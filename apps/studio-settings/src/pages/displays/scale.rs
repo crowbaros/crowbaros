@@ -126,7 +126,10 @@ impl Scale {
                 .aria_label(format!("Set scale to {label}"))
                 .aria_toggled(toggled(selected))
                 .min_w(px(50.))
-                .when(selected, |b| b.bg(rgb(p.surface_elevated)).text_color(rgb(p.focus)))
+                .when(selected, |b| {
+                    b.bg(rgb(p.surface_elevated))
+                        .text_color(rgb(crowbar_ui::compact::signal(p)))
+                })
         });
         div()
             .debug_selector(|| "Scale".into())

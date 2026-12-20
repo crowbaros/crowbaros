@@ -917,42 +917,48 @@ impl DisplaysPage {
             ))
     }
 
-    pub(crate) fn single_row_confirmation(
+    pub(crate) fn prepare_mode_confirmation(
         &mut self,
-        p: Palette,
+        on_titlebar: bool,
         window: &mut Window,
         cx: &mut Context<Settings>,
-    ) -> Option<Div> {
-        let seconds = self.state.mode_confirm.as_ref()?.seconds_left;
-        if std::mem::take(&mut self.focus_revert_pending)
-            || !(self.keep_focus.is_focused(window) || self.revert_focus.is_focused(window))
-        {
+    ) -> bool {
+        let pending = std::mem::take(&mut self.focus_revert_pending);
+        if self.state.mode_confirm.is_none() || (!pending && Layout::fit(window) != Layout::SingleRow) {
+            return false;
+        }
+        if pending || !(on_titlebar || self.keep_focus.is_focused(window) || self.revert_focus.is_focused(window)) {
             self.focus_revert(window, cx);
         }
+        true
+    }
+
+    pub(crate) fn single_row_confirmation(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Option<Div> {
+        let seconds = self.state.mode_confirm.as_ref()?.seconds_left;
+        Some(self.timed_actions(seconds, p, window, cx).flex_1().min_h_0().px(px(5.)))
+    }
+
+    fn timed_actions(&self, seconds: u8, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let (label, status) = if seconds > 0 {
             (format!("{seconds}s"), format!("Reverting in {seconds}s"))
         } else {
             ("Failed".into(), "Revert failed".into())
         };
-        Some(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .px(px(5.))
-                .gap_1()
-                .items_center()
-                .child(
-                    div()
-                        .id("display-mode-confirm")
-                        .role(Role::Status)
-                        .aria_label(status)
-                        .text_size(p.interface.px(TEXT_SUPPORTING))
-                        .flex_1()
-                        .child(label),
-                )
-                .child(self.mode_actions(!self.state.async_state.is_in_flight(), p, window, cx)),
-        )
+        div()
+            .flex()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .id("display-mode-confirm")
+                    .debug_selector(|| "Mode confirmation".into())
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
+                    .flex_1()
+                    .child(label),
+            )
+            .child(self.mode_actions(!self.state.async_state.is_in_flight(), p, window, cx))
     }
 
     fn mode_confirm_card(
@@ -964,13 +970,24 @@ impl DisplaysPage {
         window: &Window,
         cx: &Context<Settings>,
     ) -> Div {
+        if Layout::single_line_controls(window) {
+            return self.timed_actions(confirm.seconds_left, p, window, cx);
+        }
+        let monitor = || {
+            self.state
+                .async_state
+                .value()
+                .and_then(|data| data.outputs.iter().find(|output| output.name == confirm.output_name))
+                .map_or_else(|| confirm.output_name.clone(), monitor_label)
+        };
         let message = if confirm.seconds_left == 0 {
             if compact {
                 "Revert failed".into()
             } else {
                 format!(
                     "Could not revert {} for {} — choose Revert to try again.",
-                    confirm.applied_label, confirm.output_name
+                    confirm.applied_label,
+                    monitor()
                 )
             }
         } else if compact {
@@ -978,7 +995,9 @@ impl DisplaysPage {
         } else {
             format!(
                 "Keep {} for {}? Reverting in {}s.",
-                confirm.applied_label, confirm.output_name, confirm.seconds_left
+                confirm.applied_label,
+                monitor(),
+                confirm.seconds_left
             )
         };
         let card = card(p)
@@ -1144,10 +1163,6 @@ impl SettingsPage for DisplaysPage {
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
         self.choices.prepare(window);
-        if std::mem::take(&mut self.focus_revert_pending) && self.state.mode_confirm.is_some() {
-            self.focus_revert(window, cx);
-            return;
-        }
         let data = self.state.async_state.value();
         let count = data.map_or(0, |d| d.outputs.len());
         let (resolution_enabled, refresh_enabled) =
@@ -1225,7 +1240,8 @@ impl SettingsPage for DisplaysPage {
         let many = data.outputs.len() > 1;
         let rows = self
             .choices
-            .rows(|this| &mut this.pages.displays.choices, controls_enabled, p, window, cx);
+            .rows(|this| &mut this.pages.displays.choices, controls_enabled, p, window, cx)
+            .single_line(Layout::single_line_controls(window));
         let compact = Layout::fit(window) == Layout::Compact;
         page = page.child(overview(data, p, window));
         if let Some(confirm) = &self.state.mode_confirm {
@@ -1349,7 +1365,13 @@ fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
         .flex_col()
         .min_w_0()
         .gap(px(1.))
-        .line_height(px(if compact { 16. } else { 20. }))
+        .line_height(px(if Layout::single_line_controls(window) {
+            14.
+        } else if compact {
+            16.
+        } else {
+            20.
+        }))
         .child(
             div()
                 .flex()

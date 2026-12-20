@@ -91,13 +91,17 @@ pub(crate) fn monitor_name(output: &OutputInfo) -> &str {
     if identity.is_empty() || identity == output.name {
         return &output.name;
     }
-    if let Some((maker, rest)) = identity.split_once(' ')
+    if let Some((title, _)) = identity.rsplit_once(' ')
+        && let Some((maker, model)) = title.split_once(' ')
         && maker.len() == 3
         && maker.bytes().all(|ch| ch.is_ascii_uppercase())
-        && let Some((model, _)) = rest.trim().rsplit_once(' ')
         && !model.trim().is_empty()
     {
-        return model.trim();
+        let model = model.trim();
+        if model.len() == 4 && model.bytes().all(|ch| ch.is_ascii_hexdigit()) {
+            return title.trim_end();
+        }
+        return model;
     }
     identity
 }
@@ -170,9 +174,11 @@ impl ModeChoices {
         let ratio = match (width / a, height / a) {
             (8, 5) => (16, 10),
             (5, 8) => (10, 16),
+            (64, 27) | (43, 18) => (21, 9),
+            (27, 64) | (18, 43) => (9, 21),
             other => other,
         };
-        if ratio.0 > 99 || ratio.1 > 99 {
+        if ratio.0.max(ratio.1) > 32 || ratio.0.min(ratio.1) > 16 {
             label
         } else {
             format!("{label} · {}:{}", ratio.0, ratio.1)
@@ -350,6 +356,8 @@ mod tests {
             ("CRB Studio 27 SN0042", "Studio 27"),
             ("CRB Studio 27 SN0042 HDMI-A-2", "Studio 27"),
             ("  DEL DELL U2723QE 0  ", "DELL U2723QE"),
+            ("BOE 08d4 0", "BOE 08d4"),
+            ("CRB 1234 777 HDMI-A-2", "CRB 1234"),
             ("Dell U2723QE", "Dell U2723QE"),
             ("Virtual Display", "Virtual Display"),
             ("HDMI-A-2", "HDMI-A-2"),
@@ -413,6 +421,10 @@ mod tests {
         assert_eq!(choices.resolution_label(mode(1366, 768, 60_000)), "1366×768");
         assert_eq!(choices.resolution_label(mode(1440, 900, 60_000)), "1440×900 · 16:10");
         assert_eq!(choices.resolution_label(mode(900, 1440, 60_000)), "900×1440 · 10:16");
+        assert_eq!(choices.resolution_label(mode(3440, 1440, 60_000)), "3440×1440 · 21:9");
+        assert_eq!(choices.resolution_label(mode(5120, 2160, 60_000)), "5120×2160 · 21:9");
+        assert_eq!(choices.resolution_label(mode(1080, 2560, 60_000)), "1080×2560 · 9:21");
+        assert_eq!(choices.resolution_label(mode(1360, 768, 60_000)), "1360×768");
     }
 
     #[test]

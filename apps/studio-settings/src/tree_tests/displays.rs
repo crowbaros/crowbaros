@@ -269,11 +269,26 @@ fn mode_confirmation_keeps_revert_in_reach_when_the_desktop_shrinks_to_one_row(c
         resize(cx, 980., 720.);
         click_control(cx, Role::Button, "Resolution: 1920×1080");
         click_control(cx, Role::RadioButton, "Resolution: 2560×1440");
-        resize(cx, 209., 27.);
+        if keep {
+            let handle = cx.update(|w, _| w.window_handle());
+            cx.simulate_window_decorations_change(
+                handle,
+                gpui::Decorations::Client {
+                    tiling: Default::default(),
+                },
+            );
+            resize(cx, 209., crowbar_ui::TITLEBAR_HEIGHT + 27.);
+        } else {
+            resize(cx, 209., 27.);
+        }
         focused(cx, Role::Button, "Revert");
         visible(cx, Role::Button, "Keep");
         visible(cx, Role::Status, "Reverting in 15s");
         if keep {
+            for label in ["Minimize", "Maximize", "Close", "Keep", "Revert"] {
+                keypress(cx, "tab");
+                focused(cx, Role::Button, label);
+            }
             keypress(cx, "shift-tab");
             cx.executor().advance_clock(std::time::Duration::from_secs(1));
             cx.run_until_parked();
@@ -287,6 +302,38 @@ fn mode_confirmation_keeps_revert_in_reach_when_the_desktop_shrinks_to_one_row(c
             if keep { 2560 } else { 1920 }
         );
     }
+}
+
+#[gpui::test]
+fn confirmation_closes_a_page_list_opened_while_the_mode_was_changing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let displays = backends.fulcrum.clone();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    resize(cx, 316., 94.);
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.pages.displays.apply_mode(
+                0,
+                DisplayMode {
+                    width: 2560,
+                    height: 1440,
+                    refresh: 60_000,
+                },
+                cx,
+            );
+            this.toggle_pages(window, cx);
+            assert!(this.navigation.panel.is_some());
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(displays.fetch_outputs().unwrap()[0].width, 2560);
+    focused(cx, Role::Button, "Revert");
+    keypress(cx, "enter");
+    assert_eq!(displays.fetch_outputs().unwrap()[0].width, 1920);
 }
 
 #[gpui::test]
@@ -410,8 +457,15 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
-    for width in [209., 213., 284., 356., 456., 640., 704., 980.] {
-        resize(cx, width, if width < 704. { 133. } else { 480. });
+    for width in [209., 213., 284., 316., 356., 456., 640., 704., 980.] {
+        let height = if width == 316. {
+            94.
+        } else if width < 704. {
+            133.
+        } else {
+            480.
+        };
+        resize(cx, width, height);
         keypress(cx, "home");
         let viewport = scroll.bounds();
         let summary = cx.debug_bounds("Display summary").unwrap();
@@ -453,8 +507,16 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
     };
 
     let display = "Display: 1 · LongDisplayNameWithNoSpacesToUseForALineBreak · Virtual-1";
-    for width in [209., 213., 284., 356.] {
-        resize(cx, width, 133.);
+    for (width, height) in [
+        (209., 133.),
+        (213., 133.),
+        (284., 133.),
+        (356., 133.),
+        (316., 94.),
+        (209., 88.),
+        (284., 110.),
+    ] {
+        resize(cx, width, height);
         keypress(cx, "ctrl-l");
         keypress(cx, "escape");
         keypress(cx, "tab");
@@ -474,6 +536,14 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
         ] {
             keypress(cx, "tab");
             in_view(cx, role, name);
+            if let Some((field, _)) = name.split_once(": ") {
+                let target = cx.debug_bounds(field).unwrap();
+                let viewport = scroll.bounds();
+                assert!(
+                    target.top() >= viewport.top() && target.bottom() <= viewport.bottom(),
+                    "{field} at {width}×{height}: {target:?} in {viewport:?}"
+                );
+            }
             if name == display {
                 keypress(cx, "enter");
                 in_view(cx, Role::RadioButton, display);
@@ -500,6 +570,12 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
             keypress(cx, "enter");
         }
         in_view(cx, Role::Button, "Revert");
+        let legend = cx.debug_bounds("Mode confirmation").unwrap();
+        let viewport = scroll.bounds();
+        assert!(
+            legend.top() >= viewport.top() && legend.bottom() <= viewport.bottom(),
+            "countdown at {width}×{height}: {legend:?} in {viewport:?}"
+        );
         visible(cx, Role::Button, "Keep");
         visible(cx, Role::Status, "Keep mode?");
         keypress(cx, "shift-tab");
@@ -666,10 +742,11 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
 
     impl FulcrumControl for FlakyModes {
         fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
-            if self.fail_next_reread.swap(false, Ordering::SeqCst) {
+            let outputs = self.outputs.lock().unwrap();
+            if outputs[0].refresh == 59_940 && self.fail_next_reread.swap(false, Ordering::SeqCst) {
                 return Err(DisplayError::Failed("Reread unavailable".into()));
             }
-            Ok(self.outputs.lock().unwrap().clone())
+            Ok(outputs.clone())
         }
 
         fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
@@ -727,6 +804,13 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     click_control(cx, Role::RadioButton, slower);
     assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
     visible(cx, Role::Button, "Keep");
+    focused(cx, Role::Button, "Revert");
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).pages.displays.state.async_state.error(),
+            Some("Reread unavailable")
+        )
+    });
     cx.executor().advance_clock(std::time::Duration::from_secs(16));
     cx.run_until_parked();
     assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);

@@ -123,6 +123,7 @@ impl Choices {
     ) -> Rows<'a> {
         Rows {
             choices: self,
+            single_line: false,
             location: None,
             owner,
             enabled,
@@ -135,6 +136,7 @@ impl Choices {
 
 pub(super) struct Rows<'a> {
     choices: &'a Choices,
+    single_line: bool,
     location: Option<(&'a ScrollHandle, &'a FocusHandle)>,
     owner: Owner,
     enabled: bool,
@@ -182,6 +184,11 @@ pub(super) fn control(focus: &FocusHandle, p: Palette, w: &Window, enabled: bool
 }
 
 impl<'a> Rows<'a> {
+    pub(super) fn single_line(mut self, single_line: bool) -> Self {
+        self.single_line = single_line;
+        self
+    }
+
     pub(super) fn within(mut self, scroll: &'a ScrollHandle, reader: &'a FocusHandle) -> Self {
         self.location = Some((scroll, reader));
         self
@@ -219,7 +226,16 @@ impl<'a> Rows<'a> {
         let options = options.into_iter().collect::<Vec<_>>();
         let count = options.len();
         let selected = options.iter().position(|(_, chosen)| *chosen);
-        let stacked = stacked(w);
+        let stacked = stacked(w) && !self.single_line;
+        let caption_above = self.single_line && w.viewport_size().width < px(296.);
+        let button = |focus: &FocusHandle| {
+            control(focus, p, w, enabled).when(self.single_line, |row| {
+                row.min_h(px(24.))
+                    .py_0()
+                    .line_height(px(16.))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
+            })
+        };
         let label = format!("{name}: {value}");
         let text = |value: String| {
             let item = div().min_w_0();
@@ -236,7 +252,9 @@ impl<'a> Rows<'a> {
             .justify_between()
             .gap(px(8.))
             .when(stacked, |d| d.flex_col().gap(px(1.)))
-            .child(div().font_weight(p.interface.emphasis()).child(field.caption))
+            .when(!caption_above, |d| {
+                d.child(div().font_weight(p.interface.emphasis()).child(field.caption))
+            })
             .when(!stacked || !open || selected.is_none(), |d| {
                 d.child(text(value).text_color(rgb(p.muted)))
             });
@@ -252,7 +270,15 @@ impl<'a> Rows<'a> {
                 )
             })
         };
-        let group = div().flex().flex_col().min_w_0();
+        let group = div().flex().flex_col().min_w_0().when(caption_above, |d| {
+            d.child(
+                div()
+                    .px(px(9.))
+                    .font_weight(p.interface.emphasis())
+                    .text_size(p.interface.px(TEXT_LABEL))
+                    .child(field.caption),
+            )
+        });
         if options.iter().all(|(_, chosen)| *chosen) {
             let group = group
                 .debug_selector(move || name.into())
@@ -278,7 +304,7 @@ impl<'a> Rows<'a> {
             );
         }
         let focus = field.focus.clone();
-        let main = control(&focus, p, w, enabled)
+        let main = button(&focus)
             .debug_selector(move || name.into())
             .role(gpui::Role::Button)
             .aria_label(label)
@@ -312,11 +338,11 @@ impl<'a> Rows<'a> {
         });
         let group = group
             .child(trigger)
-            .on_children_prepainted(move |children, _, _| position.set(children[0].top()));
+            .on_children_prepainted(move |children, _, _| position.set(children[usize::from(caption_above)].top()));
         let Some(list) = list else { return with_note(group) };
         let apply = Rc::new(choose);
         let entries = options.into_iter().enumerate().map(|(index, (label, chosen))| {
-            let row = control(&list.items[index], p, w, enabled)
+            let row = button(&list.items[index])
                 .role(gpui::Role::RadioButton)
                 .aria_label(format!("{name}: {label}"))
                 .aria_toggled(toggled(chosen))

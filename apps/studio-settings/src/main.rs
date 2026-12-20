@@ -631,7 +631,9 @@ impl Render for Settings {
         } else {
             0.
         };
-        let vertical_inset = if compact {
+        let vertical_inset = if self.page == PageId::Displays && Layout::single_line_controls(window) {
+            2.
+        } else if compact {
             6.
         } else if self.page != PageId::Appearance {
             24.

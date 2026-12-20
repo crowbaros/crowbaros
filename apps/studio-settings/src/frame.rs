@@ -80,10 +80,13 @@ impl Settings {
         if layout != Layout::Compact {
             self.navigation.panel = None;
         }
-        if layout == Layout::SingleRow
-            && self.page == PageId::Displays
-            && self.pages.displays.state.mode_confirm.is_some()
+        if self.page == PageId::Displays
+            && self
+                .pages
+                .displays
+                .prepare_mode_confirmation(on_titlebar && !lost_control, window, cx)
         {
+            self.navigation.panel = None;
             return;
         }
         let had_details = self.navigation.details.is_focused(window) || self.reload_focus.is_focused(window);
