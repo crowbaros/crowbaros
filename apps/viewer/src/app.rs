@@ -785,9 +785,7 @@ impl Viewer {
     pub(crate) fn move_match(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = view_model::next_search_match(Some(self.match_index), self.matches.len(), backwards) {
             self.show_match(index, cx);
-            if self.text {
-                self.focus_search_hit(w, cx);
-            }
+            self.focus_search_hit(w, cx);
         }
     }
 
@@ -1274,7 +1272,9 @@ impl Viewer {
         };
         let pane_h = view_model::pdf_pane_height(
             f32::from(self.viewport.height),
-            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT + scrollbar
+            crowbar_ui::TITLEBAR_HEIGHT
+                + FOOTER_HEIGHT
+                + scrollbar
                 + if self.fill.active {
                     fill_sign::TOOLBAR_HEIGHT
                 } else {
