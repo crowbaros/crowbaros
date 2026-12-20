@@ -152,7 +152,8 @@ fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
             if !following {
                 wheel(&view, win, 780.);
             }
-            for size in [11, 20] {
+            for size in [18, 11, 12, 20] {
+                let line = super::text_size(size).scale(crate::drawer::style::BODY_LINE);
                 let before = place(win);
                 assert_eq!(before.at_bottom, following);
                 model.update(win, |m, _| {
@@ -166,8 +167,8 @@ fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
                     assert_eq!(after.turn, before.turn, "{count} turns: {before:?} -> {after:?}");
                     let expected = before.distance as f32 * after.height as f32 / before.height as f32;
                     assert!(
-                        (after.distance as f32 - expected).abs() <= 2.,
-                        "{count} turns: {before:?} -> {after:?}"
+                        (after.distance as f32 - expected).abs() <= line,
+                        "{count} turns at {size} px: {before:?} -> {after:?}"
                     );
                 }
                 next_frame(win);
