@@ -1010,6 +1010,9 @@ impl AgentSurface {
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(intent, AgentIntent::Enter) && self.pasting_comment(cx) {
+            return false;
+        }
         if !matches!(intent, AgentIntent::TakeKeyboard) {
             self.navigation_mut().settings_return = None;
         }
@@ -1576,6 +1579,10 @@ impl AgentSurface {
         self.quotes.comment_input.clone()
     }
 
+    fn pasting_comment(&self, cx: &App) -> bool {
+        self.has_quote_popover() && self.quotes.comment_input.read(cx).pasting_comment()
+    }
+
     pub(crate) fn quote_popover_snapshot(&self) -> Option<selection::QuotePopoverState> {
         self.quotes.popover.clone()
     }
@@ -1914,6 +1921,9 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) {
         if self.quote_editing_id().is_some() {
+            if self.pasting_comment(cx) {
+                return;
+            }
             self.confirm_quote_popover(window, cx);
         }
         self.close_picker(false, window, cx);
@@ -2040,6 +2050,12 @@ impl AgentSurface {
     /// Stages or updates the quote being written, moving the keys on from
     /// its comment unless the person has already put them elsewhere.
     fn finish_quote_popover(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pasting_comment(cx) {
+            if refocus {
+                window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+            }
+            return;
+        }
         let Some((popover, comment)) = self.take_comment(cx) else {
             return;
         };

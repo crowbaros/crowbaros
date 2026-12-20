@@ -2236,7 +2236,9 @@ impl AgentSurface {
             || !controller.staged_quotes.is_empty()
             || !controller.staged_images.is_empty()
             || !controller.staged_documents.is_empty();
-        let blocked = if controller.menu.is_some() {
+        let blocked = if self.pasting_comment(cx) {
+            Some("Pasting text…")
+        } else if controller.menu.is_some() {
             Some("Choose an item or press Escape")
         } else {
             controller

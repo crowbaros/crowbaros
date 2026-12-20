@@ -1111,6 +1111,50 @@ fn quote_exhibition_link(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut
 }
 
 #[gpui::test]
+fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (view, win) = quote_exhibition_link(cx);
+    win.simulate_resize(size(px(360.), px(384.)));
+    for (button, words, complete) in [("Add", "See", "See"), ("Save", " page four", "See page four")] {
+        if button == "Save" {
+            let id = view.read_with(win, |v, cx| {
+                v.model.read(cx).agent.render_snapshot().staged_quotes[0].id
+            });
+            click_drawer_control(&view, win, &format!("staged-quote:{id}"));
+        }
+        let field = view.read_with(win, |v, _| v.quote_comment_entity());
+        field.update(win, |field, cx| {
+            let delay = cx.background_executor().timer(Duration::from_secs(2));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Some(words.into())
+            });
+            field.receive_comment_paste(read, cx);
+        });
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.has_quote_popover()), "{button}");
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(Role::Button, button).unwrap().disabled);
+        assert!(tree.find(Role::Button, "Send message").is_none_or(|send| send.disabled));
+        win.executor().advance_clock(Duration::from_secs(3));
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes.len(), 1);
+            assert_eq!(snap.staged_quotes[0].comment, complete);
+            assert_eq!(snap.draft, "Keep this draft");
+            assert!(!snap.state.sending());
+        });
+    }
+}
+
+#[gpui::test]
 fn adding_a_quote_keeps_typing_in_the_original_message(cx: &mut TestAppContext) {
     let (view, win) = quote_exhibition_link(cx);
     win.simulate_input("See page 4.");

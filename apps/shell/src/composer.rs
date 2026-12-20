@@ -203,6 +203,7 @@ pub(crate) struct Composer {
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
     is_thread_input: bool,
+    comment_session: Rc<()>,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -227,6 +228,7 @@ impl Composer {
             rail_open: false,
             trap_tab: false,
             is_thread_input: false,
+            comment_session: Rc::default(),
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
             laid: Laid::default(),
@@ -257,6 +259,7 @@ impl Composer {
     }
 
     pub(crate) fn begin_comment(&mut self, text: String, cx: &mut Context<Self>) {
+        self.comment_session = Rc::default();
         self.writing = Writing::default();
         self.state.set_text(text);
         self.scroll_y = px(0.);
@@ -266,6 +269,7 @@ impl Composer {
     }
 
     pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
+        self.comment_session = Rc::default();
         self.writing = Writing::default();
         cx.notify();
         self.state.take_text()
@@ -597,12 +601,7 @@ impl Composer {
                     let read_task = cx
                         .background_executor()
                         .spawn(async move { read_text_stream_bounded(reader) });
-                    cx.spawn(async move |this, cx| {
-                        if let Some(text) = read_task.await {
-                            let _ = this.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                        }
-                    })
-                    .detach();
+                    self.receive_comment_paste(read_task, cx);
                 }
             }
             return;
@@ -610,6 +609,29 @@ impl Composer {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.paste_text(&text, cx);
         }
+    }
+
+    pub(crate) fn pasting_comment(&self) -> bool {
+        Rc::strong_count(&self.comment_session) > 1
+    }
+
+    pub(crate) fn receive_comment_paste(&mut self, read: Task<Option<String>>, cx: &mut Context<Self>) {
+        let session = self.comment_session.clone();
+        let read = read.with_timeout(std::time::Duration::from_secs(30), cx.background_executor());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let text = read.await.ok().flatten();
+            let _ = this.update(cx, |composer, cx| {
+                if Rc::ptr_eq(&session, &composer.comment_session) {
+                    drop(session);
+                    if let Some(text) = text {
+                        composer.paste_text(&text, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -1358,6 +1380,45 @@ mod tests {
             last = height;
         }
         assert_eq!(whole_line_height(last * 2.), last);
+    }
+
+    #[gpui::test]
+    fn a_pending_paste_cannot_follow_the_editor_to_another_quote(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        let window = cx.add_empty_window();
+        let input = window.new(|cx| super::Composer::new("Comment", 4096, cx));
+        for (action, expected) in [
+            ("stay", "On Friday"),
+            ("reuse", "On "),
+            ("close", ""),
+            ("switch", "At "),
+        ] {
+            input.update(window, |input, cx| {
+                input.begin_comment("On ".into(), cx);
+                let delay = cx.background_executor().timer(Duration::from_secs(2));
+                let read = cx.background_executor().spawn(async move {
+                    delay.await;
+                    Some("Friday".into())
+                });
+                input.receive_comment_paste(read, cx);
+            });
+            window.run_until_parked();
+            input.update(window, |input, cx| {
+                if matches!(action, "close" | "reuse") {
+                    assert_eq!(input.take_comment(cx), "On ");
+                }
+                if action == "reuse" {
+                    input.begin_comment("On ".into(), cx);
+                } else if action == "switch" {
+                    input.begin_comment("At ".into(), cx);
+                }
+            });
+            window.executor().advance_clock(Duration::from_secs(3));
+            window.run_until_parked();
+            assert_eq!(input.read_with(window, |input, _| input.text()), expected, "{action}");
+        }
     }
 
     #[gpui::test]

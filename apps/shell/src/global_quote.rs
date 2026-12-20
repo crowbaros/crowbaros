@@ -98,6 +98,7 @@ impl Popover for GlobalQuotePopover {
 impl GlobalQuotePopover {
     fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.preparing_image()
+            || self.comment_input.read(cx).pasting_comment()
             || self.model.read(cx).snapshot.locked
             || (self.text.trim().is_empty() && self.images.is_empty())
         {
@@ -183,7 +184,9 @@ impl Render for GlobalQuotePopover {
         let has_preview = !preview.is_empty() && !path_only;
         let has_images = !self.images.is_empty();
         let text_only = has_images && !agent.accepts_image_quote(&self.destination.target);
-        let can_confirm = !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
+        let pasting = self.comment_input.read(cx).pasting_comment();
+        let can_confirm =
+            !pasting && !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
         let menu_open = self.picker.is_some();
         let max_card_h = (f32::from(viewport.height) - VIEWPORT_PAD * 2.).max(160.);
         let width = POPOVER_WIDTH.min((f32::from(viewport.width) - VIEWPORT_PAD * 2.).max(160.));
@@ -369,7 +372,9 @@ impl Render for GlobalQuotePopover {
                 QuoteTarget::Thread(_) => "Open thread",
                 _ => "Open draft",
             };
-            let hint = if text_only {
+            let hint = if pasting {
+                "Pasting text…"
+            } else if text_only {
                 "Choose another thread for images"
             } else if self.preparing_image() {
                 "Preparing the image for review…"
