@@ -264,10 +264,12 @@ impl Controls<'_> {
             .aria_label(net.ssid.clone())
             .aria_description(details)
             .aria_expanded(open)
-            .line_height(px(14.))
+            .line_height(p.interface.px(14.))
             .px(px(4.))
             .py(px(2.))
-            .when(short, |row| row.min_h(px(30.)).line_height(px(13.)).py_0())
+            .when(short, |row| {
+                row.min_h(p.grow(30.)).line_height(p.interface.px(13.)).py_0()
+            })
             .child(
                 div()
                     .min_w_0()
@@ -365,10 +367,10 @@ impl Controls<'_> {
         let paired = self.paired();
         let short = layout::Layout::short(self.w) && !paired;
         let low = layout::Layout::height(w) < layout::Layout::PAGE_BAR + layout::Layout::ACTIONS + 71.;
-        let fit = |button: Stateful<Div>| button.when(short && low, |b| b.h(px(20.)));
+        let fit = |button: Stateful<Div>| button.when(short && low, |b| b.h(p.grow(20.)));
         let field = search_field(&page.passphrase_input, None, p, w, cx)
             .flex_1()
-            .h(px(if !short {
+            .h(p.grow(if !short {
                 27.
             } else if low {
                 21.
@@ -407,7 +409,7 @@ impl Controls<'_> {
             .when(short, |d| {
                 d.font(p.mono.font())
                     .text_size(p.mono.px(TEXT_SUPPORTING))
-                    .line_height(px(12.))
+                    .line_height(p.mono.px(12.))
             })
             .child(if short { ssid.to_owned() } else { title.clone() });
         let focused = typing || page.show.is_focused(w) || page.cancel.is_focused(w) || page.submit.is_focused(w);
@@ -437,7 +439,7 @@ impl Controls<'_> {
             );
         let form = div()
             .debug_selector(|| "Connection form".into())
-            .max_w(px(620.))
+            .max_w(p.grow(620.))
             .flex()
             .flex_col()
             .min_w_0()

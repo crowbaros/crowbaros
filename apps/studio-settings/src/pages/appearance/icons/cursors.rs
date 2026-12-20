@@ -214,7 +214,7 @@ impl Controls {
             .items_center()
             .justify_center()
             .gap(px(gap))
-            .h(px(if short { 52. } else { 80. }))
+            .h(if short { p.grow(52.) } else { px(80.) })
             .flex_none()
             .children(
                 shapes
@@ -228,7 +228,7 @@ impl Controls {
                         .debug_selector(|| "Cursor caption".into())
                         .flex()
                         .flex_col()
-                        .line_height(px(18.))
+                        .line_height(p.interface.px(18.))
                         .text_size(p.interface.px(12.))
                         .child(div().font_weight(p.interface.emphasis()).child(family.to_string()))
                         .child(div().text_color(rgb(p.muted)).child(size.to_string())),

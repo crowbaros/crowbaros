@@ -249,9 +249,13 @@ impl Controls<'_> {
             .aria_expanded(open)
             .px(px(4.))
             .py(px(2.))
-            .line_height(px(15.))
+            .line_height(p.interface.px(15.))
             .when(short, |d| {
-                d.min_h(px(30.)).line_height(px(13.)).py_0().px(px(2.)).gap(px(2.))
+                d.min_h(p.grow(30.))
+                    .line_height(p.interface.px(13.))
+                    .py_0()
+                    .px(px(2.))
+                    .gap(px(2.))
             })
             .child(
                 div()

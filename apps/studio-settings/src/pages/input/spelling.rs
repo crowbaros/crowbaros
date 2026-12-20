@@ -173,7 +173,7 @@ impl SpellingControl {
             .child(
                 div()
                     .px(px(9.))
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(p.muted))
                     .child(detail),
             )

@@ -5,7 +5,7 @@ use crate::pages::{
     choices::{Field, Rows},
     common::{tab_focus, toggled},
 };
-use crowbar_theme::typography::{FontEdits, Interface, Monospace, Reset, Size, Typography, Weight};
+use crowbar_theme::typography::{FontEdits, Interface, Monospace, Reset, Typography, Weight};
 use crowbar_ui::{compact::focus_ring, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, rgb};
 
@@ -20,23 +20,21 @@ pub(super) struct Fields {
     lock: FocusHandle,
     sample: FocusHandle,
     family: Field,
-    size: Field,
     weight: Field,
     reset: FocusHandle,
 }
 
 impl Fields {
     pub(super) fn new(kind: Kind, cx: &mut Context<Settings>) -> Self {
-        let (family, size, weight) = match kind {
-            Kind::Interface => ("Interface family", "Interface size", "Interface weight"),
-            Kind::Monospace => ("Monospace family", "Monospace size", "Monospace weight"),
+        let (family, weight) = match kind {
+            Kind::Interface => ("Interface family", "Interface weight"),
+            Kind::Monospace => ("Monospace family", "Monospace weight"),
         };
         Self {
             kind,
             lock: tab_focus(cx),
             sample: cx.focus_handle(),
             family: Field::new(family, cx).caption("Family"),
-            size: Field::new(size, cx).caption("Size"),
             weight: Field::new(weight, cx).caption("Weight"),
             reset: tab_focus(cx),
         }
@@ -46,7 +44,6 @@ impl Fields {
         self.lock.is_focused(window)
             || self.sample.is_focused(window)
             || self.family.is_focused(window)
-            || self.size.is_focused(window)
             || self.weight.is_focused(window)
             || self.reset.is_focused(window)
     }
@@ -77,9 +74,7 @@ impl Fields {
             })
             .role(Role::Switch)
             .aria_label(label)
-            .aria_description(
-                "Keep the chosen family, size and weight across themes. Unlock to use this theme’s settings.",
-            )
+            .aria_description("Keep the chosen family and weight across themes. Unlock to use this theme’s settings.")
             .aria_toggled(toggled(on))
             .bg(gpui::transparent_black())
             .gap_2()
@@ -111,7 +106,7 @@ impl Fields {
     pub(super) fn options(&self, tools: &Tools<'_, '_>, rows: &Rows<'_>, fonts: Typography, editable: bool) -> Div {
         let kind = self.kind;
         let local = fonts.adjustment;
-        let (family, size, weight, modified) = match kind {
+        let (family, weight, modified) = match kind {
             Kind::Interface => {
                 let value = local.interface.unwrap_or_default();
                 let family = row(
@@ -128,7 +123,7 @@ impl Fields {
                     |v| v.to_string(),
                     |e, v| e.interface_family = Some(v),
                 );
-                (family, value.size, value.weight, local.interface.is_some())
+                (family, value.weight, local.interface.is_some())
             }
             Kind::Monospace => {
                 let value = local.monospace.unwrap_or_default();
@@ -145,7 +140,7 @@ impl Fields {
                     |v| v.to_string(),
                     |e, v| e.monospace_family = Some(v),
                 );
-                (family, value.size, value.weight, local.monospace.is_some())
+                (family, value.weight, local.monospace.is_some())
             }
         };
         div()
@@ -153,17 +148,6 @@ impl Fields {
             .flex_col()
             .gap_1()
             .child(family)
-            .child(row(
-                rows,
-                &self.size,
-                size,
-                [Size::Small, Size::Medium, Size::Large],
-                |s| format!("{s:?}"),
-                move |e, v| match kind {
-                    Kind::Interface => e.interface_size = Some(v),
-                    Kind::Monospace => e.monospace_size = Some(v),
-                },
-            ))
             .child(row(
                 rows,
                 &self.weight,
@@ -197,7 +181,7 @@ impl Fields {
                                 );
                             })
                             .aria_label(label)
-                            .aria_description("Clear this theme’s family, size and weight. Keep any lock.")
+                            .aria_description("Clear this theme’s family and weight. Keep any lock.")
                             .bg(gpui::transparent_black())
                             .text_color(rgb(tools.palette.muted)),
                     ),

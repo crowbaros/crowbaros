@@ -200,7 +200,7 @@ fn card(
     focus: bool,
     shared: bool,
 ) -> Div {
-    let available = super::super::content_width(window);
+    let available = super::super::content_width(window, p.text_size());
     let stacked = available < 460.;
     let width = if stacked {
         (available - 20.).clamp(1., 320.)
@@ -435,7 +435,7 @@ impl Browser {
         window: &Window,
         cx: &Context<Settings>,
     ) -> Div {
-        let available = super::super::content_width(window);
+        let available = super::super::content_width(window, p.text_size());
         let compact = crate::layout::Layout::fit(window) == crate::layout::Layout::Compact;
         let stacked = available < 460.;
         let controls = &self.controls;
@@ -466,7 +466,7 @@ impl Browser {
                     activate,
                 )
                 .px_3()
-                .h(px(34.))
+                .h(p.grow(34.))
                 .whitespace_nowrap()
                 .rounded(px(8.))
                 .when(compact, |b| crate::layout::small(p, b))
@@ -739,7 +739,7 @@ impl Browser {
                     .child("Your windows and personal pictures stay private.")
             };
             let mut browse = row()
-                .h(px(if stacked { 26. } else { 32. }))
+                .h(p.grow(if stacked { 26. } else { 32. }))
                 .when(!compact, |d| d.child(private().flex_1().min_w_0()))
                 .when(compact, gpui::Styled::justify_between);
             if can_browse && self.prompt.is_none() {

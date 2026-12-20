@@ -86,6 +86,7 @@ impl AppearanceState {
         active.contrast = colors.contrast;
         active.visuals = self.visuals();
         active.typography = self.typography();
+        active.text_size = self.text_size();
         active.cursor = self.cursor();
         active.icons = self.icons();
         let pinned = self.photo_lock();

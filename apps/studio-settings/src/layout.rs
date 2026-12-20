@@ -1,3 +1,4 @@
+use crowbar_theme::typography::TextSize;
 use gpui::{Div, Stateful, Window, prelude::*, px};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,9 +60,9 @@ impl Layout {
         }
     }
 
-    pub(crate) fn sidebar(self) -> f32 {
+    pub(crate) fn sidebar(self, text: TextSize) -> f32 {
         if self == Self::Sidebar {
-            crowbar_ui::SIDEBAR_WIDTH
+            text.grow(crowbar_ui::SIDEBAR_WIDTH)
         } else {
             0.
         }
@@ -70,12 +71,16 @@ impl Layout {
 
 pub(crate) fn small(p: crate::theme::Palette, button: Stateful<Div>) -> Stateful<Div> {
     button
-        .h(px(24.))
+        .h(p.grow(24.))
         .flex_none()
         .px(px(5.))
         .rounded(px(6.))
         .whitespace_nowrap()
         .text_size(p.interface.px(12.))
+}
+
+pub(crate) fn quiet(p: crate::theme::Palette, button: Stateful<Div>) -> Stateful<Div> {
+    crowbar_ui::compact::quiet_action(button, p).h(p.grow(32.))
 }
 
 pub(crate) fn disclosure(p: crate::theme::Palette, expanded: bool) -> impl IntoElement {

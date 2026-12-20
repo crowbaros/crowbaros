@@ -181,7 +181,7 @@ impl Controls {
         let p = tools.palette;
         let window = tools.window;
         let settings = state.visuals();
-        let available = super::content_width(window);
+        let available = tools.width();
         let stack = available < 568.;
         let width = if stack {
             (available - 16.).clamp(1., 320.)
