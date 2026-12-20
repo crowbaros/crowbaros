@@ -610,7 +610,14 @@ impl Launcher {
                         .bg(rgb(crowbar_theme::mix(p.canvas, color, 0.10)))
                 })
                 .when(!enabled, |d| d.text_color(rgb(p.muted)))
-                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                .child(
+                    div()
+                        .debug_selector(|| "Launcher action label".into())
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(label),
+                )
                 .when(matches!(action, Action::New) && layout.width >= 340., |d| {
                     d.child(keycap("Shift+Enter", p.ui))
                 })

@@ -380,9 +380,12 @@ fn active_and_recent_threads_follow_live_activity_and_offer_no_archived_rows(cx:
     );
 }
 
-#[gpui::test]
-fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_run(cx: &mut TestAppContext) {
+#[test]
+fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_run() {
     use crowbar_protocol::lever::ProjectSummary;
+    let platform = gpui_platform::current_platform(true);
+    let cx = &mut TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
     let tmp = tempfile::tempdir().unwrap();
     let (sender, service) = agent::transport::project_service(&tmp.path().join("lever"));
     let (model, handle, mut win) = opened(cx);
@@ -479,6 +482,19 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     for label in details {
         let tree = crowbar_ui::assert_window_tree(&mut win);
         assert!(tree.find(Role::MenuItem, label).is_some(), "{label}");
+        let frame = win.debug_bounds("Launcher action label").unwrap();
+        let needed = win.update(|w, cx| {
+            let mono = model.read(cx).palette().mono;
+            let run = gpui::TextRun {
+                font: mono.font(),
+                len: label.len(),
+                ..Default::default()
+            };
+            w.text_system()
+                .shape_line(label.clone().into(), mono.px(12.5), &[run], None)
+                .width()
+        });
+        assert!(needed <= frame.size.width, "{label:?} needs {needed:?} in {frame:?}");
         win.simulate_keystrokes("enter");
         win.run_until_parked();
         assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
