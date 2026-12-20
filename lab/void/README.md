@@ -621,6 +621,7 @@ to blue, inspect the tracks and previews, copy and save the same frame,
 then pin it as wallpaper. Check the time and blue pixels in Quote for
 both a frame and a selected region. In Light, check the red frame
 in Theme Studio and the separate audio window in frames 09–11.
+In 12–14, Space starts the track, the clock advances and Space pauses it.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

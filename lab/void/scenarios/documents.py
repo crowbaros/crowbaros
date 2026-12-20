@@ -699,7 +699,7 @@ def viewer_media(session, directory):
         return session.snapshot()['active'].get('class') == 'com.crowbaros.Files'
 
     def blue_card(card):
-        return frame_color(card, 2) > 7000
+        return frame_color(card[:400 * 225 * 3], 2) > 7000
 
     def frame_image(source):
         path = session.work / source
@@ -745,9 +745,10 @@ def viewer_media(session, directory):
 
     attached = session.wait('Quote previews the paused blue frame', preview)
     visual_quote.dismiss(session, name, attached)
+    tools = session.region('viewer-media-06-return', 70, 82, 811, 34)
     session.key('ctrl', 'shift', 'l')
-    session.wait('The frame opens in Markup', lambda: frame_color(
-        session.region('viewer-media-07-markup', 425, 354, 220, 100), 2) > 45000)
+    session.wait('The frame opens in Markup', lambda: frames_differ(
+        [tools], [session.region('viewer-media-07-markup', 70, 82, 811, 34)], channels=2800))
     session.tap('right')
     name = 'viewer-media-08-area'
     crop = visual_quote.opening(session, name, lambda: session.tap('ret'))
@@ -771,9 +772,21 @@ def viewer_media(session, directory):
     session.tap('ret')
     session.wait('The clip keeps its own window', lambda: focused(session, 'Viewer', 'Chapters.mkv') == window)
     close_document(session, 'Viewer', 'q')
-    show('Album/Tone.wav')
-    session.tap('space')
-    session.capture('viewer-media-11-audio')
-    session.tap('space')
+    window = show('Album/Tone.wav')
+    play = session.region('viewer-media-11-audio', 450, 723, 54, 30)
+    session.tap('spc')
+
+    def playing():
+        button = session.region('viewer-media-12-playing', 450, 723, 54, 30)
+        return button if frames_differ([play], [button], channels=150) else None
+
+    pause = session.wait('Space starts audio playback', playing, timeout=8)
+    clock = session.region('viewer-media-12-playing', 600, 723, 145, 30)
+    session.wait('The playback clock advances', lambda: frames_differ(
+        [clock], [session.region('viewer-media-13-progress', 600, 723, 145, 30)], channels=40), timeout=6)
+    session.tap('spc')
+    session.wait('Space pauses the track', lambda: frames_differ(
+        [pause], [session.region('viewer-media-14-paused', 450, 723, 54, 30)], channels=150), timeout=6)
+    session.check('Audio playback keeps keyboard focus', focused(session, 'Viewer', 'Tone.wav') == window)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
