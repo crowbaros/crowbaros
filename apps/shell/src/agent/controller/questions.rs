@@ -108,6 +108,24 @@ impl AgentController {
         }
 
         let preserve = recovering || self.asks.pending_question_still_waiting(&self.state);
+        self.restore_follow_up(preserve, effects);
+        self.sync_placeholder(effects);
+    }
+
+    pub(super) fn show_quoted_draft(&mut self, target: &str, effects: &mut Vec<AgentEffect>) {
+        let current = self.state.thread() == Some(target);
+        if current && self.pending_question().is_some_and(|q| !q.sending) {
+            self.restore_follow_up(true, effects);
+        }
+        self.asks.pause_answers_for_quote(target);
+        if current {
+            self.sync_pending_question(effects);
+        } else {
+            self.sync_placeholder(effects);
+        }
+    }
+
+    fn restore_follow_up(&mut self, preserve: bool, effects: &mut Vec<AgentEffect>) {
         if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, preserve)
             && !self.state.list_view()
         {
@@ -118,7 +136,6 @@ impl AgentController {
             };
             self.composer.set_composer_text_only(restored, effects);
         }
-        self.sync_placeholder(effects);
     }
 
     pub(super) fn sync_placeholder(&mut self, effects: &mut Vec<AgentEffect>) {

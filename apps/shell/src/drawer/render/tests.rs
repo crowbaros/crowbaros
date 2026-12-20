@@ -6628,21 +6628,33 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
     }
     win.simulate_resize(size(px(420.), px(480.)));
     win.update(|w, cx| {
-        let model = view.read(cx).model.clone();
-        model.update(cx, |m, _| {
-            m.agent.handle_intent(AgentIntent::AddQuote {
-                preview: "Excerpt".into(),
-                markdown: "Excerpt".into(),
-                is_code: false,
-                code_language: None,
-                comment: String::new(),
-            });
-            m.agent
-                .handle_intent(AgentIntent::RootAskFailed("The request did not complete. ".repeat(15)));
+        view.update(cx, |v, cx| {
+            v.dispatch_intent(
+                AgentIntent::AddQuote {
+                    preview: "Excerpt".into(),
+                    markdown: "Excerpt".into(),
+                    is_code: false,
+                    code_language: None,
+                    comment: String::new(),
+                },
+                w,
+                cx,
+            );
+            v.dispatch_intent(
+                AgentIntent::RootAskFailed("The request did not complete. ".repeat(15)),
+                w,
+                cx,
+            );
         });
         w.refresh();
     });
     win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(v.input.read(cx).text().is_empty());
+        assert!(v.model.read(cx).agent.pending_question().is_none());
+    });
+    click_drawer_control(&view, win, "answer-question");
+    view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text().lines().count(), 10));
     view.read_with(win, |v, _| {
         let frame = v.frame.borrow();
         let submit = frame

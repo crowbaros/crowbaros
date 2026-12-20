@@ -1243,7 +1243,7 @@ impl AgentController {
             }
             AgentIntent::AskToggleCollapsed => {
                 if let Some(link) = self.asks.question_prompt(&self.state) {
-                    self.asks.chosen = Some(link.clone());
+                    self.asks.choose(Some(link.clone()));
                     self.sync_pending_question(&mut effects);
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
@@ -1433,7 +1433,7 @@ impl AgentController {
                 self.composer
                     .add_quote(&self.state, preview, markdown, is_code, code_language, comment);
                 self.state.clear_error();
-                self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
+                self.show_quoted_draft(&self.composer.active_key(&self.state), &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::RefreshWindows);
                 effects.push(AgentEffect::NotifyDrawer);
@@ -1461,7 +1461,7 @@ impl AgentController {
                     source,
                     images,
                 } = *input;
-                self.composer.add_quote_to_target(
+                let (_, key) = self.composer.add_quote_to_target(
                     &self.state,
                     super::types::NewStagedQuote {
                         target,
@@ -1475,9 +1475,7 @@ impl AgentController {
                         set_sticky: true,
                     },
                 );
-                let has_quotes = self.composer.has_current_quotes(&self.state);
-                self.asks
-                    .sync_composer_placeholder(&self.state, has_quotes, &mut effects);
+                self.show_quoted_draft(&key, &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::RefreshWindows);
                 if self.drawer_up {

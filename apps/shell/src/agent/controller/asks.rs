@@ -52,8 +52,13 @@ impl Asks {
                 if !collapsed {
                     return None;
                 }
+                let index = self
+                    .saved_question_progress
+                    .get(&link)
+                    .map_or(0, |saved| saved.question_index)
+                    .min(request.questions.len() - 1);
                 PendingAskKind::QuestionPrompt {
-                    prompt: request.questions.first()?.prompt.clone(),
+                    prompt: request.questions[index].prompt.clone(),
                 }
             }
             QueuedAsk::Request {
@@ -161,6 +166,7 @@ impl Asks {
                 SavedQuestionProgress {
                     question_index: prev.question_index,
                     drafts: prev.drafts,
+                    resume_answer: true,
                 },
             );
         }
@@ -229,8 +235,29 @@ impl Asks {
         }
     }
 
+    pub(super) fn choose(&mut self, request: Option<RequestLink>) {
+        if let Some(link) = &request
+            && let Some(saved) = self.saved_question_progress.get_mut(link)
+        {
+            saved.resume_answer = true;
+        }
+        self.chosen = request;
+    }
+
+    pub(super) fn pause_answers_for_quote(&mut self, thread: &str) {
+        for (link, progress) in &mut self.saved_question_progress {
+            if link.thread == thread {
+                progress.resume_answer = false;
+            }
+        }
+    }
+
     pub(super) fn keep_draft_in_front(&mut self, link: &RequestLink, writing: bool) -> bool {
-        if self.chosen.as_ref() == Some(link) || self.saved_question_progress.contains_key(link) {
+        if self
+            .saved_question_progress
+            .get(link)
+            .map_or(self.chosen.as_ref() == Some(link), |progress| progress.resume_answer)
+        {
             self.collapsed.take_if(|current| current == link);
             return false;
         }
@@ -443,6 +470,7 @@ impl QueuedAsk<'_> {
 pub(super) struct SavedQuestionProgress {
     pub(super) question_index: usize,
     pub(super) drafts: HashMap<String, PendingQuestionDraft>,
+    resume_answer: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -795,6 +795,12 @@ fn start_comment(win: &mut VisualTestContext) {
 
 #[gpui::test]
 fn a_question_during_a_quote_never_turns_the_follow_up_into_an_answer(cx: &mut TestAppContext) {
+    for before_comment in [true, false] {
+        question_while_quoting(cx, before_comment);
+    }
+}
+
+fn question_while_quoting(cx: &mut TestAppContext, before_comment: bool) {
     let (view, win) = drawer_with_turn(
         cx,
         json!({
@@ -807,8 +813,10 @@ fn a_question_during_a_quote_never_turns_the_follow_up_into_an_answer(cx: &mut T
     win.run_until_parked();
     assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.current_draft().is_empty()));
     select_schedule(&view, win);
-    start_comment(win);
-    win.simulate_input("Check");
+    if !before_comment {
+        start_comment(win);
+        win.simulate_input("Check");
+    }
     super::projects::deliver(
         &view,
         win,
@@ -818,9 +826,17 @@ fn a_question_during_a_quote_never_turns_the_follow_up_into_an_answer(cx: &mut T
             "state":"waiting"
         }),
     );
-    win.simulate_input(" this");
-    win.simulate_keystrokes("enter");
+    if before_comment {
+        click_drawer_control(&view, win, "selection-quote");
+        win.simulate_input("Check this");
+        win.run_until_parked();
+        click_drawer_control(&view, win, "quote-popover-confirm");
+    } else {
+        win.simulate_input(" this");
+        win.simulate_keystrokes("enter");
+    }
     win.run_until_parked();
+    assert!(super::projects::control_bounds(&view, win, "answer-question").is_some());
     win.simulate_input("Keep my note");
     win.run_until_parked();
     view.read_with(win, |v, cx| {

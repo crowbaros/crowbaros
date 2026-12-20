@@ -605,7 +605,10 @@ historical behavior evidence, not a current Fedora workflow.
     your draft. You can keep typing. Enter in the message
     moves focus to **Answer** without sending anything. Activate
     **Answer** to set the draft aside and open the choices. A question
-    arriving at an empty composer opens right away.
+    arriving at an empty composer opens right away. If you add a quote
+    to that thread while the question is open, you return to the message
+    with the quote attached. Choose **Answer** to resume at the same
+    question with your unfinished answer and earlier choices.
     Alt+1 through Alt+9 pick options. Bare digits also work when the input
     lacks focus. Choosing a single option advances or submits after about
     180 ms. Tab and Enter operate the choices and disclosure

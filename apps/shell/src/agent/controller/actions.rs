@@ -1488,7 +1488,7 @@ impl AgentController {
         } else {
             self.in_hand.focus(&self.state)
         };
-        self.asks.chosen = request;
+        self.asks.choose(request);
         effects.push(AgentEffect::Focus(focus));
     }
 
