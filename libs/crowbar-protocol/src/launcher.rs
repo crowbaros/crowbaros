@@ -427,6 +427,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
     },
+    /// Run a standard `[Desktop Action]` from a desktop entry through Base's
+    /// launcher service. Replies with [`Done`].
+    LaunchAction { desktop: String, action: String },
     /// Start the person's default terminal: the app their `mimeapps.list`
     /// names for `x-scheme-handler/terminal`, or `foot.desktop` when it names
     /// none that is installed. Replies with [`Done`].
@@ -1146,7 +1149,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 47;
+    const REQUEST_VARIANTS: usize = 48;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1197,6 +1200,7 @@ mod tests {
             Request::LauncherUsage {} => 44,
             Request::RecordLauncherUse { .. } => 45,
             Request::InspectViewer { .. } => 46,
+            Request::LaunchAction { .. } => 47,
         }
     }
 
@@ -1376,6 +1380,13 @@ mod tests {
                 json!({"op": "save_dock_pins", "pins": []}),
             ),
             (Request::LauncherEntries {}, json!({"op": "launcher_entries"})),
+            (
+                Request::LaunchAction {
+                    desktop: FOOT.into(),
+                    action: "new".into(),
+                },
+                json!({"op": "launch_action", "desktop": FOOT, "action":"new"}),
+            ),
             (
                 Request::Launch {
                     desktop: FOOT.into(),

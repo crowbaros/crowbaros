@@ -9,6 +9,8 @@ use crowbar_actions::apps::{
 pub(super) use crowbar_person::app_environment::app_environment;
 pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
 use crowbar_protocol::launcher::{LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -61,6 +63,23 @@ pub(super) fn launch_command(entry: &Path, args: &[String], person: &Account) ->
     }
     command.arg(entry).args(args).stdin(Stdio::null());
     command
+}
+
+pub(super) fn action_command(entry: &Path, id: &str, person: &Account) -> Result<Command, String> {
+    use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, action_entry, try_exec_runs};
+    let data = crowbar_fs::read_regular_bounded(entry, MAX_DESKTOP_ENTRY_BYTES).map_err(|e| e.to_string())?;
+    let text = std::str::from_utf8(&data).map_err(|_| "Desktop entry is not valid UTF-8")?;
+    let locale = system_locale(Path::new(LOCALE));
+    let action = action_entry(text, id, locale.split('.').next().unwrap_or_default(), |program| {
+        try_exec_runs(program, app_path(person).as_ref(), Some(&person.dir))
+    })
+    .ok_or("Desktop action unavailable")?;
+    let fd = rustix::fs::memfd_create("action.desktop", rustix::fs::MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?;
+    let mut file = File::from(fd);
+    file.write_all(action.as_bytes()).map_err(|e| e.to_string())?;
+    let mut command = launch_command(Path::new("/proc/self/fd/0"), &[], person);
+    command.stdin(file);
+    Ok(command)
 }
 
 pub(super) fn customize_command(person: &Account, invitation: &str) -> Command {
@@ -150,6 +169,46 @@ mod tests {
             dir: home.into(),
             shell: "/bin/bash".into(),
         }
+    }
+
+    #[test]
+    fn gio_runs_only_the_selected_action_with_literal_arguments_and_parent_field_codes() {
+        let home = TempDir::new().unwrap();
+        let entry = home.path().join("browser.desktop");
+        let text = r#"[Desktop Entry]
+Type=Application
+Name=My Browser
+Exec=/usr/bin/false
+Actions=private;hidden;
+Icon=browser
+[Desktop Action private]
+Name=New private window
+Exec=/usr/bin/echo --private "two words" "$HOME" %c %i %U
+[Desktop Action hidden]
+Hidden=true
+Name=Hidden
+Exec=/usr/bin/true
+[Desktop Action unlisted]
+Name=Unlisted
+Exec=/usr/bin/true
+"#;
+        std::fs::write(&entry, text).unwrap();
+        let person = person(home.path());
+        for id in ["", "hidden", "unlisted", "private;hidden"] {
+            assert!(action_command(&entry, id, &person).is_err());
+        }
+        let mut command = action_command(&entry, "private", &person).unwrap();
+        std::fs::write(
+            &entry,
+            text.replace("Type=Application", "Type=Application\nHidden=true"),
+        )
+        .unwrap();
+        assert!(action_command(&entry, "private", &person).is_err());
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"--private two words $HOME My Browser --icon browser\n");
+        std::fs::write(&entry, "x".repeat(65537)).unwrap();
+        assert!(action_command(&entry, "private", &person).is_err());
     }
 
     #[test]

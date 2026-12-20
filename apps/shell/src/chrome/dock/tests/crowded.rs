@@ -34,6 +34,7 @@ fn with_display(
                 wm_class: String::new(),
                 keywords: String::new(),
                 icon_name: String::new(),
+                actions: Vec::new(),
             })
             .collect();
         m.dock = crate::dock::Dock::with_pins(m.apps.iter().map(|a| a.id.clone()).collect());

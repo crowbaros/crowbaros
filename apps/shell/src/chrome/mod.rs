@@ -115,6 +115,7 @@ mod tests {
             wm_class: "foot".into(),
             keywords: String::new(),
             icon_name: String::new(),
+            actions: Vec::new(),
         };
         let settings = AppEntry {
             id: "com.crowbaros.StudioSettings.desktop".into(),
@@ -124,6 +125,7 @@ mod tests {
             wm_class: "com.crowbaros.StudioSettings".into(),
             keywords: String::new(),
             icon_name: String::new(),
+            actions: Vec::new(),
         };
         let foot_client = compositor::Client {
             address: "0x1".into(),

@@ -69,6 +69,7 @@ pub(super) fn dock_apps() -> Vec<AppEntry> {
         wm_class: wm_class.into(),
         keywords: String::new(),
         icon_name: String::new(),
+        actions: Vec::new(),
     };
     vec![
         entry("com.crowbaros.Files.desktop", "Files", "com.crowbaros.Files"),

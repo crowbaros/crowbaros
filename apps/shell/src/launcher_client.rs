@@ -56,6 +56,13 @@ pub(crate) enum Event {
 
 #[cfg(test)]
 use crowbar_protocol::launcher::LEVER_SETTINGS_DESKTOP;
+
+pub(crate) enum SearchLaunch {
+    App(PathBuf),
+    Action(PathBuf, String),
+    Folder(wire::FolderLaunch),
+}
+
 /// Base's desktop entry for Theme Studio.
 pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
@@ -552,6 +559,21 @@ impl LauncherClient {
         tx: Sender<Event>,
         wrap: impl FnOnce(Result<(), String>) -> Event + Send + 'static,
     ) {
+        self.launch_async(
+            compositor,
+            tx,
+            move |socket| crowbar_actions::apps::launch_desktop_at(socket, &path, &args),
+            wrap,
+        );
+    }
+
+    fn launch_async(
+        &self,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+        launch: impl FnOnce(&Path) -> Result<(), crowbar_actions::ActionError> + Send + 'static,
+        wrap: impl FnOnce(Result<(), String>) -> Event + Send + 'static,
+    ) {
         let client = self.clone();
         std::thread::spawn(move || {
             if let Err(e) = compositor.launching() {
@@ -562,8 +584,7 @@ impl LauncherClient {
                     .socket
                     .as_deref()
                     .context("Could not start the desktop launcher")?;
-                crowbar_actions::apps::launch_desktop_at(socket, &path, &args)
-                    .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
+                launch(socket).map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
             })();
             let _ = tx.send(wrap(result.map_err(|e| e.to_string())));
         });
@@ -610,14 +631,22 @@ impl LauncherClient {
 
     pub(crate) fn launch_from_search(
         &self,
-        path: PathBuf,
+        target: SearchLaunch,
         compositor: CompositorClient,
         tx: Sender<Event>,
         choice: usage::Choice,
     ) {
-        self.launch_desktop_async(path, Vec::new(), compositor, tx, move |result| {
-            Event::Launch(result.map(|()| Some(choice)))
-        });
+        use crowbar_actions::apps;
+        self.launch_async(
+            compositor,
+            tx,
+            move |socket| match target {
+                SearchLaunch::App(path) => apps::launch_desktop_at(socket, &path, &[]),
+                SearchLaunch::Action(path, id) => apps::launch_action_at(socket, &path, id),
+                SearchLaunch::Folder(folder) => apps::open_folder_at(socket, folder),
+            },
+            move |result| Event::Launch(result.map(|()| Some(choice))),
+        );
     }
 
     pub(crate) fn launch_settings_from_search(

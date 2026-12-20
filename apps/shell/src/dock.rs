@@ -406,6 +406,7 @@ mod tests {
             wm_class: class.into(),
             keywords: String::new(),
             icon_name: String::new(),
+            actions: Vec::new(),
         }
     }
 

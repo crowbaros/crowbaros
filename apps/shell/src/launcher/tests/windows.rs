@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: MIT
+
+use super::{app_entry, opened};
+use crate::{
+    agent::wire::parse_agent_event,
+    compositor::{Client, CompositorClient, Snapshot, Workspace, test_support::scripted},
+    events::Event,
+    launcher::{ItemKind, Launcher, toggle},
+};
+use gpui::{TestAppContext, VisualTestContext};
+use std::sync::Arc;
+
+fn editor(address: &str, title: &str, workspace: i32) -> Client {
+    Client {
+        address: address.into(),
+        title: title.into(),
+        class: "org.example.Writer".into(),
+        workspace: Workspace { id: workspace },
+        ..Default::default()
+    }
+}
+
+fn desktop() -> Snapshot {
+    let mut agent = editor("0x3", "Parser", 0);
+    agent.thread = Some("t-1".into());
+    let mut other = editor("0x2", "Work notes", 2);
+    other.minimized = true;
+    let active = editor("0x1", "Draft", 1);
+    Snapshot {
+        workspace: 1,
+        clients: vec![active.clone(), other, agent],
+        active,
+        connected: true,
+        ..Default::default()
+    }
+}
+
+fn install(model: &gpui::Entity<crate::model::Model>, cx: &mut TestAppContext) {
+    model.update(cx, |m, _| {
+        let mut app = app_entry("writer.desktop", "Editor");
+        app.wm_class = "org.example.Writer".into();
+        m.apps = vec![app];
+        m.agent = crate::agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"t-1","title":"Fix parser"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| crate::handle_events(model, vec![Event::Snapshot(desktop())], cx));
+}
+
+fn search(win: &mut VisualTestContext, query: &str) {
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input(query);
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn window_rows_follow_live_titles_classes_minimization_and_agent_ownership(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    install(&model, cx);
+    for (query, title, subtitle) in [
+        ("Work notes", "Work notes", "Editor · Workspace 2 · Minimized"),
+        ("#editor minimized", "Work notes", "Editor · Workspace 2 · Minimized"),
+        ("#writer draft", "Draft", "Editor · Workspace 1"),
+        ("#workspace 1", "Workspace 1", "1 window · Draft"),
+        ("#Workspace 9", "Workspace 9", "0 windows"),
+        ("#agent workspace fix", "Agent Workspace · Fix parser", "1 window"),
+        ("#parser editor", "Parser", "Editor · Agent Workspace · Fix parser"),
+    ] {
+        search(&mut win, query);
+        handle
+            .read_with(cx, |v, _| {
+                let item = v.selected_item().unwrap_or_else(|| panic!("No result for {query}"));
+                assert_eq!(item.title, title, "{query}");
+                assert_eq!(item.subtitle, subtitle);
+                if let ItemKind::Window { app, .. } = &item.kind {
+                    assert_eq!(app.as_deref(), Some("writer.desktop"));
+                }
+            })
+            .unwrap();
+    }
+    search(&mut win, "#");
+    assert_eq!(handle.read_with(cx, |v, _| v.matches.len()).unwrap(), 13);
+    search(&mut win, "#notes");
+    let mut snapshot = desktop();
+    snapshot.clients[1].title = "Outline".into();
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    assert!(handle.read_with(cx, |v, _| v.matches.is_empty()).unwrap());
+}
+
+#[gpui::test]
+fn enter_targets_the_selected_window_or_workspace_and_apps_follow_recent_personal_focus(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    install(&model, cx);
+    model.update(cx, |m, _| {
+        let mut snapshot = desktop();
+        snapshot.active = snapshot.clients[2].clone();
+        m.update_snapshot(snapshot);
+        assert_eq!(m.recent_window(&m.apps[0]).unwrap().address, "0x1");
+    });
+    for (query, request) in [
+        ("#notes", r#"{"op":"focus_window","id":"0x2"}"#),
+        ("#workspace 4", r#"{"op":"focus_workspace","id":4}"#),
+        ("#fix parser", r#"{"op":"show_agent_workspace","thread":"t-1"}"#),
+        ("Editor", r#"{"op":"focus_window","id":"0x1"}"#),
+    ] {
+        let (adapter, peer) = scripted(vec![(request, &[r#"{"reply":"ok"}"#])]);
+        model.update(cx, |m, _| {
+            m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+        });
+        search(&mut win, query);
+        win.simulate_keystrokes("enter");
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+        model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
+        peer.join().unwrap();
+        cx.update(|cx| toggle(model.clone(), cx));
+    }
+}
+
+#[gpui::test]
+fn window_actions_dispatch_only_to_the_chosen_client(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    install(&model, cx);
+    for (keys, request) in [
+        ("tab down enter", r#"{"op":"close_window","id":"0x2"}"#),
+        ("menu up enter", r#"{"op":"move_window","id":"0x2","workspace":1}"#),
+    ] {
+        let (adapter, peer) = scripted(vec![(request, &[r#"{"reply":"ok"}"#])]);
+        model.update(cx, |m, _| {
+            m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+        });
+        search(&mut win, "#notes");
+        win.simulate_keystrokes(keys);
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+        model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
+        peer.join().unwrap();
+        cx.update(|cx| toggle(model.clone(), cx));
+    }
+}
+
+#[gpui::test]
+fn actions_do_not_retarget_a_window_that_closed_or_a_workspace_that_changed(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    install(&model, cx);
+    search(&mut win, "#editor");
+    win.simulate_keystrokes("tab up");
+    let mut snapshot = desktop();
+    snapshot.workspace = 3;
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot.clone())], cx));
+    win.simulate_keystrokes("enter");
+    assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+    win.simulate_keystrokes("up");
+    snapshot.clients.remove(0);
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    win.simulate_keystrokes("enter");
+    assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+}
+
+#[gpui::test]
+fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut TestAppContext) {
+    use crate::{agent::AgentEvent, launcher_client::LauncherClient};
+    use crowbar_actions::apps::DesktopAction;
+    use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
+    use serde_json::json;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+    };
+
+    let path = "/usr/share/applications/writer.desktop";
+    let launch = json!({"op":"launch","desktop":path});
+    let private = json!({"op":"launch_action","desktop":path,"action":"private"});
+    let new = json!({"op":"launch_action","desktop":path,"action":"new-window"});
+    let folder = json!({"op":"open_folder","folder":{"app":"files","path":"/work/Books","identity":"1:42"}});
+    for (query, keys, expected) in [
+        ("Editor", "shift-enter", launch.clone()),
+        ("Editor", "tab shift-enter", launch.clone()),
+        ("Editor", "tab down enter", launch),
+        ("Editor", "shift-enter", new.clone()),
+        ("#notes", "shift-enter", new),
+        ("incognito", "enter", private.clone()),
+        ("Editor", "tab n e w space i n c enter", private),
+        ("@books", "tab down enter", folder),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        install(&model, cx);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("launcher.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (tx, rx) = crate::events::channel();
+        model.update(cx, |m, _| {
+            m.tx = tx;
+            m.launcher_client = LauncherClient::with_socket(socket);
+            let app = &mut m.apps[0];
+            app.path = path.into();
+            app.actions.push(DesktopAction {
+                id: "private".into(),
+                name: "New Incognito Window".into(),
+                icon_name: "private".into(),
+                exec: "writer --private".into(),
+            });
+            if expected["action"] == "new-window" {
+                app.actions.push(DesktopAction {
+                    id: "new-window".into(),
+                    name: "New Window".into(),
+                    icon_name: String::new(),
+                    exec: "writer --new".into(),
+                });
+            }
+            m.agent.handle_event(AgentEvent::Projects(
+                vec![ProjectSummary {
+                    id: "books".into(),
+                    name: "Books".into(),
+                    pinned: false,
+                    icon: "pencil".into(),
+                    primary: "/work/Books".into(),
+                    folders: vec!["/work/Books".into()],
+                    folder_identities: [("/work/Books".into(), DirectoryIdentity("1:42".into()))].into(),
+                    start: Default::default(),
+                }],
+                None,
+            ));
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        search(&mut win, query);
+        if query == "incognito" {
+            assert_eq!(
+                handle
+                    .read_with(cx, |v, _| v.selected_item().unwrap().title.clone())
+                    .unwrap(),
+                "Editor › New Incognito Window"
+            );
+        }
+        win.simulate_keystrokes(keys);
+        assert!(
+            handle.read_with(cx, |v, _| v.busy && v.menu.is_none()).unwrap(),
+            "{query} {keys}"
+        );
+        let chosen = handle
+            .read_with(cx, |v, _| v.selected_item().unwrap().id.clone())
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), expected);
+        stream.write_all(b"{\"ok\":true}\n").unwrap();
+        let event = rx.recv_blocking().unwrap();
+        assert!(matches!(event, Event::Launch(Ok(Some(_)))));
+        cx.update(|cx| crate::handle_events(&model, vec![event], cx));
+        assert!(model.read_with(cx, |m, _| {
+            m.launcher_history.usage.entries().iter().any(|e| {
+                if query == "#notes" {
+                    e.id == "writer.desktop" && e.query.is_none()
+                } else {
+                    e.id == chosen
+                }
+            })
+        }));
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+    }
+}
+
+#[gpui::test]
+fn the_settings_sheet_copies_the_selected_page_uri_without_launching(cx: &mut TestAppContext) {
+    for (query, uri) in [
+        (":resolution", "crowbar-studio-settings://displays"),
+        (":harnesses", "crowbar-lever-settings://harnesses"),
+    ] {
+        let (model, _, mut win) = opened(cx);
+        search(&mut win, query);
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(gpui::Role::MenuItem, "Open page").is_some());
+        assert!(tree.find(gpui::Role::MenuItem, "Copy URI").is_some());
+        win.simulate_keystrokes("c o p y enter");
+        win.run_until_parked();
+        assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(uri));
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()
+            && m.launcher_history.usage.entries().is_empty()));
+    }
+}

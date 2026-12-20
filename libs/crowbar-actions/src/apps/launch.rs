@@ -104,13 +104,30 @@ pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Resu
 }
 
 pub(crate) fn validate_launch_size(request: &PersonRequest) -> Result<(), ActionError> {
+    validate_size(request, MAX_LAUNCH_REQUEST_BYTES)
+}
+
+/// Ask Base on the shell socket to start a declared action by ID.
+pub fn launch_action_at(socket: &Path, desktop: &Path, action: String) -> Result<(), ActionError> {
+    let desktop = desktop
+        .to_str()
+        .ok_or_else(|| ActionError::invalid_input("Desktop entry path is not valid UTF-8."))?;
+    let request = launcher::Request::LaunchAction {
+        desktop: desktop.to_owned(),
+        action,
+    };
+    validate_size(&request, launcher::MAX_SHELL_REQUEST_BYTES)?;
+    send_launch(socket, &request)
+}
+
+fn validate_size(request: &impl serde::Serialize, limit: usize) -> Result<(), ActionError> {
     let encoded_len = serde_json::to_vec(request)
         .map_err(|e| ActionError::internal(e.to_string()))?
         .len()
         + 1;
-    if encoded_len > MAX_LAUNCH_REQUEST_BYTES {
+    if encoded_len > limit {
         return Err(ActionError::invalid_input(format!(
-            "Launch request exceeds the {MAX_LAUNCH_REQUEST_BYTES}-byte launcher limit."
+            "Launch request exceeds the {limit}-byte launcher limit."
         )));
     }
     Ok(())
@@ -118,6 +135,10 @@ pub(crate) fn validate_launch_size(request: &PersonRequest) -> Result<(), Action
 
 pub(crate) fn request_launch(socket: &Path, request: &PersonRequest) -> Result<(), ActionError> {
     validate_launch_size(request)?;
+    send_launch(socket, request)
+}
+
+fn send_launch(socket: &Path, request: &impl serde::Serialize) -> Result<(), ActionError> {
     let reply: Value = line_exchange_with_timeouts(
         socket,
         request,

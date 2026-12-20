@@ -170,6 +170,7 @@ fn open_app_menu(
             wm_class: String::new(),
             keywords: String::new(),
             icon_name: String::new(),
+            actions: Vec::new(),
         }];
         m.dock = crate::dock::Dock::with_pins(vec!["foot.desktop".into()]);
         m.snapshot.workspace = 1;

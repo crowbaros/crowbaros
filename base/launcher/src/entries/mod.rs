@@ -155,6 +155,7 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
     let mut listed = 0;
     let mut reads = 0;
     let mut names = Vec::new();
+    let locale = actions_apps::current_locale();
     for id in person_entry_names(places) {
         if reads == MAX_ENTRY_READS {
             omitted += 1;
@@ -183,11 +184,12 @@ fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::E
             continue;
         }
         budget -= cost;
-        entries.push(entry);
         if shown {
             listed += 1;
             names.extend(icon);
+            names.extend(actions_apps::action_icons(&entry.text, &locale));
         }
+        entries.push(entry);
     }
     names.extend(system_icon_names(places));
     let mut lookup = Lookup::new(places, MAX_ICON_LOOKUPS);
@@ -336,6 +338,7 @@ fn person_entry(places: &Places, name: &str) -> Option<String> {
 fn system_icon_names(places: &Places) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut files = Vec::new();
+    let locale = actions_apps::current_locale();
     for folder in &places.system_applications {
         let mut queue = vec![(folder.clone(), 0)];
         while let Some((dir, depth)) = queue.pop() {
@@ -369,8 +372,9 @@ fn system_icon_names(places: &Places) -> BTreeSet<String> {
             continue;
         };
         let keys = desktop_keys(text);
-        if let Some(name) = keys.icon.filter(|_| !keys.hidden && !keys.no_display) {
-            names.insert(name.to_string());
+        if !keys.hidden && !keys.no_display {
+            names.extend(keys.icon.map(str::to_owned));
+            names.extend(actions_apps::action_icons(text, &locale));
         }
     }
     names

@@ -375,6 +375,11 @@ fn dispatch(
         )),
         Request::InspectViewer { presentation } => run_viewer_request(&presentation, person),
         Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+        Request::LaunchAction { desktop, action } => {
+            let entry = app::desktop_path(&desktop)?;
+            runner.launch(&mut app::action_command(&entry, &action, person)?)?;
+            Ok(done())
+        }
         Request::OpenFolder { folder } => run_folder_request(&folder, person, runner),
         Request::OpenTerminal {} => {
             let entry = terminal::entry(&terminal::for_person(person), &app::app_path(person))?;
@@ -1349,6 +1354,26 @@ mod tests {
             assert!(reply.get("entries").is_none());
             assert!(ran.is_empty());
         }
+    }
+
+    #[test]
+    fn the_shell_can_select_a_listed_desktop_action_but_cannot_supply_a_command() {
+        let home = Home::new();
+        let person = person(home.path());
+        let entry = home.path().join("app.desktop");
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=App\nExec=true\nActions=new;\n[Desktop Action new]\nName=New\nExec=true --new\n").unwrap();
+        let mut request = json!({"op":"launch_action","desktop":entry,"action":"new"});
+        let query = |request: &Value| ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
+        let (reply, commands) = query(&request);
+        assert_eq!(reply, json!({"ok":true}));
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].program, "/usr/bin/gio");
+        assert_eq!(commands[0].args, ["launch", "/proc/self/fd/0"]);
+        request["exec"] = json!("false");
+        assert!(query(&request).1.is_empty());
+        request.as_object_mut().unwrap().remove("exec");
+        request["action"] = json!("missing");
+        assert!(query(&request).1.is_empty());
     }
 
     #[test]

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 
+mod actions;
 mod home;
 mod items;
 mod search;
 mod settings;
 mod view;
 
+use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
+use actions::Sheet;
 use items::{ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
 
@@ -15,39 +18,13 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     catalog::{self, AppEntry},
-    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover, pin_app, unpin_app},
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     ui::layer,
 };
 
 const PAGE_SIZE: usize = 8;
 const ROW_HEIGHT: f32 = 44.;
 const ROW_GAP: f32 = 2.;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DockAction {
-    Keep,
-    Remove,
-    Full,
-    Unavailable,
-}
-
-impl DockAction {
-    fn for_app(app: &AppEntry, model: &Model) -> Self {
-        if model.dock.is_pinned(&app.id) {
-            Self::Remove
-        } else if model.dock.can_pin(&app.id) {
-            Self::Keep
-        } else {
-            Self::Full
-        }
-    }
-}
-
-struct DockMenu {
-    id: String,
-    name: String,
-    action: DockAction,
-}
 
 pub(crate) struct Launcher {
     model: Entity<Model>,
@@ -62,7 +39,7 @@ pub(crate) struct Launcher {
     results_revision: u64,
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
-    menu: Option<DockMenu>,
+    menu: Option<Sheet>,
     menu_focus: FocusHandle,
     _subscription: Subscription,
 }
@@ -112,7 +89,11 @@ impl Launcher {
     }
 
     fn selected_app(&self) -> Option<&AppEntry> {
-        self.selected_item()?.app()
+        let item = self.selected_item()?;
+        match &item.kind {
+            ItemKind::Window { app: Some(id), .. } => self.items.iter().find(|i| i.id == *id)?.app(),
+            _ => item.app(),
+        }
     }
 
     fn selected_item(&self) -> Option<&LauncherItem> {
@@ -160,6 +141,17 @@ impl Launcher {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.menu {
+            if !event.modifiers.modified() && menu.matches.len() > self.layout.rows {
+                let stride = px(self.layout.stride());
+                let delta = event.delta.pixel_delta(stride).y / stride;
+                menu.selected = (menu.selected as f32 - delta)
+                    .round()
+                    .clamp(0., (menu.matches.len() - 1) as f32) as usize;
+                cx.notify();
+            }
+            return;
+        }
         let total = self.matches.len();
         if !self.can_choose(cx) || event.modifiers.modified() || total <= self.layout.rows {
             self.scroll_rows = self.offset() as f32;
@@ -193,95 +185,6 @@ impl Launcher {
         self.scroll_rows = move_by_page(self.offset()) as f32;
         self.reveal();
         cx.notify();
-    }
-
-    fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let len = self.matches.len();
-        if self.can_choose(cx) && len > 0 {
-            self.navigated = true;
-            self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
-            self.reveal();
-            cx.notify();
-        }
-    }
-
-    fn show_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_choose(cx) {
-            return;
-        }
-        if let Some(app) = self.selected_app().filter(|app| pinnable(app)) {
-            self.menu = Some(DockMenu {
-                id: app.id.clone(),
-                name: app.name.clone(),
-                action: DockAction::for_app(app, self.model.read(cx)),
-            });
-            self.navigated = true;
-            w.focus(&self.menu_focus, cx);
-            cx.notify();
-        }
-    }
-
-    fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu.take().is_none() {
-            return false;
-        }
-        w.focus(&self.input.focus_handle(cx), cx);
-        cx.notify();
-        true
-    }
-
-    fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_menu(w, cx) {
-            self.close(w, cx);
-        }
-    }
-
-    fn menu_action(&self, menu: &DockMenu, cx: &App) -> DockAction {
-        if let Some(app) = self.selected_app()
-            && app.id == menu.id
-            && app.name == menu.name
-            && menu.action == DockAction::for_app(app, self.model.read(cx))
-        {
-            menu.action
-        } else {
-            DockAction::Unavailable
-        }
-    }
-
-    fn activate_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = &self.menu else { return };
-        match self.menu_action(menu, cx) {
-            DockAction::Keep => pin_app(&self.model, &menu.id, cx),
-            DockAction::Remove => unpin_app(&self.model, &menu.id, cx),
-            _ => return,
-        }
-        self.close_menu(w, cx);
-    }
-
-    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() {
-            cx.stop_propagation();
-            return;
-        }
-        let key = &event.keystroke;
-        if self.input.read(cx).is_composing() {
-            if matches!(key.key.as_str(), "enter" | "tab") {
-                cx.stop_propagation();
-            }
-            return;
-        }
-        let mods = key.modifiers;
-        if mods.alt || mods.platform || mods.control || mods.function {
-            return;
-        }
-        match (key.key.as_str(), mods.shift) {
-            ("f10", true) | ("menu", false) if !event.is_held => self.show_menu(w, cx),
-            ("pagedown", false) => self.page(true, cx),
-            ("pageup", false) => self.page(false, cx),
-            ("enter", false) if !event.is_held => self.open(w, cx),
-            _ => return,
-        }
-        cx.stop_propagation();
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,26 +249,79 @@ impl Launcher {
                 self.close(window, cx);
                 crate::drawer::open_project(&self.model, id, output, width, cx);
             }
+            ItemKind::Window { address, .. } => {
+                let address = address.clone();
+                let compositor = m.compositor.clone();
+                self.close(window, cx);
+                compositor.focus_window(address);
+            }
+            ItemKind::Workspace(id) => {
+                let id = *id;
+                let compositor = m.compositor.clone();
+                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
+                self.close(window, cx);
+                compositor.focus_workspace(id);
+            }
+            ItemKind::AgentWorkspace(thread) => {
+                let thread = thread.clone();
+                let compositor = m.compositor.clone();
+                self.close(window, cx);
+                compositor.show_agent_workspace(thread);
+            }
+            ItemKind::DesktopAction { app, action } => self.launch_action(app.clone(), action.clone(), cx),
             ItemKind::App(app) => {
-                if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
+                if let Some(client) = m.recent_window(app) {
                     let address = client.address.clone();
                     let compositor = m.compositor.clone();
                     self.model.update(cx, |m, _| m.launcher_history.record(choice()));
                     self.close(window, cx);
                     compositor.focus_window(address);
                 } else {
-                    let compositor = m.compositor.clone();
-                    let launcher_client = m.launcher_client.clone();
-                    let tx = m.tx.carrying();
-                    let path = app.path.clone();
-                    let choice = choice();
-                    self.busy = true;
-                    self.error = None;
-                    launcher_client.launch_from_search(path, compositor, tx, choice);
-                    cx.notify();
+                    self.launch(SearchLaunch::App(app.path.clone()), cx);
                 }
             }
         }
+    }
+
+    fn launch_new(&mut self, cx: &mut Context<Self>) {
+        if self.can_choose(cx)
+            && let Some(app) = self.selected_app()
+        {
+            let target = match app.actions.iter().find(|action| action.id == "new-window") {
+                Some(action) => SearchLaunch::Action(app.path.clone(), action.id.clone()),
+                None => SearchLaunch::App(app.path.clone()),
+            };
+            self.launch(target, cx);
+        }
+    }
+
+    fn launch_action(&mut self, app: String, action: String, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .model
+            .read(cx)
+            .apps
+            .iter()
+            .find(|entry| entry.id == app && entry.actions.iter().any(|a| a.id == action))
+        else {
+            self.error = Some("This action is unavailable. Choose another app.".into());
+            cx.notify();
+            return;
+        };
+        self.launch(SearchLaunch::Action(entry.path.clone(), action), cx);
+    }
+
+    fn launch(&mut self, target: SearchLaunch, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_item() else { return };
+        let m = self.model.read(cx);
+        let choice = match &item.kind {
+            ItemKind::Window { app: Some(id), .. } => Choice::new(id, ""),
+            _ => Choice::new(&item.id, Query::parse(&self.query).text),
+        };
+        self.busy = true;
+        self.error = None;
+        m.launcher_client
+            .launch_from_search(target, m.compositor.clone(), m.tx.carrying(), choice);
+        cx.notify();
     }
 }
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod windows;
+
 use crate::{
     catalog::{self, AppEntry},
     model::Model,
@@ -15,19 +17,35 @@ pub(super) enum Domain {
     Window,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum ItemKind {
     App(Box<AppEntry>),
-    Project { id: String, primary: String, icon: Icon },
+    DesktopAction {
+        app: String,
+        action: String,
+    },
+    Project {
+        id: String,
+        primary: String,
+        icon: Icon,
+        identity: Option<crowbar_protocol::lever::DirectoryIdentity>,
+    },
     Screenshot,
     Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
     WaitingThread(String),
+    Window {
+        address: String,
+        app: Option<String>,
+    },
+    Workspace(i32),
+    AgentWorkspace(String),
 }
 
 impl ItemKind {
     pub(super) fn domain(&self) -> Domain {
         match self {
-            Self::App(_) => Domain::App,
+            Self::Window { .. } | Self::Workspace(_) | Self::AgentWorkspace(_) => Domain::Window,
+            Self::App(_) | Self::DesktopAction { .. } => Domain::App,
             Self::Screenshot => Domain::Command,
             Self::Setting(_) => Domain::Setting,
             Self::Project { .. } | Self::WaitingThread(_) => Domain::Agent,
@@ -36,7 +54,10 @@ impl ItemKind {
 
     pub(super) fn label(&self) -> &'static str {
         match self {
+            Self::Window { .. } => "Window",
+            Self::Workspace(_) | Self::AgentWorkspace(_) => "Workspace",
             Self::App(_) => "App",
+            Self::DesktopAction { .. } => "Action",
             Self::Screenshot => "Command",
             Self::Setting(_) => "Setting",
             Self::Project { .. } => "Project",
@@ -46,6 +67,9 @@ impl ItemKind {
 
     pub(super) fn icon(&self) -> Icon {
         match self {
+            Self::Window { .. } | Self::DesktopAction { .. } => Icon::Application,
+            Self::Workspace(_) => Icon::Display,
+            Self::AgentWorkspace(_) => Icon::PanelRight,
             Self::App(app) => app.builtin_icon().unwrap_or(Icon::Application),
             Self::Screenshot => Icon::Display,
             Self::Setting(entry) => super::settings::icon(entry.icon),
@@ -116,10 +140,25 @@ impl LauncherItem {
 }
 
 type Provider = fn(&Model, &mut Vec<LauncherItem>);
-const PROVIDERS: &[Provider] = &[projects, commands, settings, waiting];
+const PROVIDERS: &[Provider] = &[projects, commands, settings, waiting, windows::provide];
 
 pub(super) fn entries(apps: Vec<AppEntry>, model: &Model) -> Vec<LauncherItem> {
-    let mut items: Vec<_> = apps.into_iter().map(LauncherItem::desktop).collect();
+    let mut items = Vec::with_capacity(apps.len());
+    for app in apps {
+        for action in &app.actions {
+            items.push(LauncherItem::new(
+                format!("crowbaros:action/{}/{}", app.id, action.id),
+                format!("{} › {}", app.name, action.name),
+                String::new(),
+                &action.id,
+                ItemKind::DesktopAction {
+                    app: app.id.clone(),
+                    action: action.id.clone(),
+                },
+            ));
+        }
+        items.push(LauncherItem::desktop(app));
+    }
     for provide in PROVIDERS {
         provide(model, &mut items);
     }
@@ -137,6 +176,7 @@ fn projects(model: &Model, items: &mut Vec<LauncherItem>) {
             ItemKind::Project {
                 id: project.id.clone(),
                 primary: project.primary.clone(),
+                identity: project.folder_identities.get(&project.primary).cloned(),
                 icon: catalog::project_icon(&project.icon),
             },
         )

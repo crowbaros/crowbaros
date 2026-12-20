@@ -378,7 +378,12 @@ that takes no other program's word for who is asking.
   chooses a result. Base's launcher service owns the file in the person's
   state directory. Both ends use the decay and validation rules in
   `crowbar_protocol::launcher`. The shell keeps session choices while the
-  read is pending or the service is unavailable.
+  read is pending or the service is unavailable. Window and workspace
+  results follow Fulcrum's snapshot. Fulcrum handles focus, moves and
+  close requests. The shell and Base use `crowbar_actions::apps` to
+  discover declared desktop actions. The shell sends only the desktop
+  entry path and action ID. Base checks the entry again and gives the
+  selected action to GIO without invoking a shell.
 - **The Model is not part of what CrowbarOS trusts.**
 
 ### An act as root

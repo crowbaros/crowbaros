@@ -44,21 +44,23 @@ pub use catalog::{
     read_personal_entries_in, read_personal_entry_names, read_personal_entry_text, system_application_dirs,
 };
 pub use desktop_entry::{
-    HICOLOR_PNG_SIZES, MAX_DESKTOP_ENTRY_BYTES, is_executable, main_group_pairs, parse_desktop_entry,
-    parse_desktop_entry_with, try_exec_runs, try_exec_runs_with_lstat, validate_args_for_desktop_file,
+    HICOLOR_PNG_SIZES, MAX_DESKTOP_ENTRY_BYTES, action_entry, action_icons, is_executable, main_group_pairs,
+    parse_desktop_entry, parse_desktop_entry_with, try_exec_runs, try_exec_runs_with_lstat,
+    validate_args_for_desktop_file,
 };
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
 #[cfg(test)]
 pub(crate) use launch::start_with;
 pub use launch::{
-    ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path, launch_desktop_at,
-    start, start_as, wait_for_launch,
+    ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path, launch_action_at,
+    launch_desktop_at, start, start_as, wait_for_launch,
 };
 pub use output::{APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LogMark, open_apps_output};
 pub use terminal::{
     FALLBACK_TERMINAL, PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, TERMINAL_HANDLER, default_apps_for, default_terminal,
 };
 pub use types::{
-    AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopEntry, Launch, StartFor,
+    AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopAction, DesktopEntry, Launch,
+    StartFor,
 };
 pub use uri::{is_valid_uri, looks_like_cli_link};

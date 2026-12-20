@@ -236,9 +236,12 @@ preserve space for results. Keep the selected row and its actions in
 view at every scale.
 
 Up and Down or Ctrl+P and Ctrl+N move the selection. Page Up and Page
-Down move by the visible row count. Enter chooses, and Escape backs
-out of the open menu before closing the launcher. Keep Shift+F10,
-Menu and right-click available for dock actions.
+Down move by the visible row count. Enter chooses. Shift+Enter on an
+app requests a new window. Tab, Shift+F10, Menu, the ellipsis and
+right-click open actions in the same panel. Show the selected item's
+name above the actions and keep typing in a separate filter. Escape
+or Backspace with an empty filter returns to the selected result.
+Escape in search closes the launcher.
 
 ## Elevation & Depth
 
