@@ -193,6 +193,7 @@ impl State {
 
     fn screencopy_image(&mut self, offer: Frame) -> Option<crate::image::Image> {
         if self.locked()
+            || self.showing_idle_art()
             || !self
                 .outputs()
                 .iter()

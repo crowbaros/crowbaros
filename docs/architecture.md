@@ -529,8 +529,12 @@ outputs and drawing, with no seat, clipboard, capture, idle inhibitor or
 lock interface. This limits that connection. The player still runs with
 the person's ordinary file permissions.
 
-Input, a protected ask, lock, switching away, the suspend deadline or loss
-of every output ends the visit. Fulcrum removes the picture and closes the
+Input, a protected ask, a screenshot or stream, a visible idle inhibitor,
+lock, switching away, the suspend deadline or loss of every output ends
+the visit. Fulcrum consumes waking input and hides the pointer while
+showing a picture. Each output drives its own picture's frame callbacks.
+Temporary blockers defer another offer by the art delay. A failed launch
+waits for new activity. Fulcrum removes the picture and closes the
 invitation without waiting for the player. The launcher closes the player's
 input pipe and reaps it. A missing, failed or stalled player cannot move
 the lock or suspend deadline. Only the shell can draw the lock screen.

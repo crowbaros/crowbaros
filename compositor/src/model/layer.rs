@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1;
 
 use crate::{
@@ -5,10 +7,18 @@ use crate::{
     model::ids::{ClientId, SurfaceId},
 };
 
+pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
+
 #[derive(Clone, Copy)]
 pub(crate) enum ScreenshotOutput {
-    Capture(u64),
-    Preview(u64),
+    Capture(u64, Instant),
+    Preview(u64, Option<Instant>),
+}
+
+impl ScreenshotOutput {
+    pub(crate) fn preparing(self) -> bool {
+        matches!(self, Self::Capture(_, since) | Self::Preview(_, Some(since)) if since.elapsed() < Duration::from_secs(5))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

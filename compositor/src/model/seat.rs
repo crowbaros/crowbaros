@@ -264,6 +264,7 @@ impl Seat {
             || !self.physical_modifiers.is_empty()
             || !self.withheld.is_empty()
             || !self.withheld_buttons.is_empty()
+            || self.gesture.is_some()
     }
 
     pub(crate) fn has_buttons_held(&self) -> bool {

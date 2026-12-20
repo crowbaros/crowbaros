@@ -23,7 +23,7 @@ use crate::{
     geometry::Rect,
     model::{
         ids::{ClientId, SurfaceId},
-        layer::{LayerSurface, Placement, ScreenshotOutput},
+        layer::{CAPTURE_NAMESPACE, LayerSurface, Placement, ScreenshotOutput},
         surface::{Role, ShownState},
     },
 };
@@ -31,7 +31,6 @@ use crate::{
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.
 pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 
-pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
 const CAPTURE_NOTICE_NAMESPACE: &str = "crowbaros-capture-notice";
 
 use zwlr_layer_surface_v1::anchor as edge;
@@ -81,16 +80,16 @@ impl State {
             },
             // Default `None` output to the summon/first output; close immediately if none exist.
             None if namespace == CAPTURE_NAMESPACE => match self.screenshot_output {
-                Some(ScreenshotOutput::Capture(number))
+                Some(ScreenshotOutput::Capture(number, since))
                     if self.outputs().iter().any(|output| output.number == number) =>
                 {
-                    self.screenshot_output = Some(ScreenshotOutput::Preview(number));
+                    self.screenshot_output = Some(ScreenshotOutput::Preview(number, Some(since)));
                     number
                 }
                 _ => 0,
             },
             None if namespace == CAPTURE_NOTICE_NAMESPACE => match self.screenshot_output.take() {
-                Some(ScreenshotOutput::Preview(number) | ScreenshotOutput::Capture(number)) => self
+                Some(ScreenshotOutput::Preview(number, _) | ScreenshotOutput::Capture(number, _)) => self
                     .outputs()
                     .iter()
                     .find(|output| output.number == number)
@@ -284,6 +283,12 @@ impl State {
         }
         let output = layer.output;
         let takes_keys = layer.takes_keys();
+        if newly_mapped
+            && layer.namespace == CAPTURE_NAMESPACE
+            && let Some(ScreenshotOutput::Preview(_, since)) = &mut self.screenshot_output
+        {
+            *since = None;
+        }
         if newly_mapped && let Some(pos) = self.layers.iter().position(|entry| entry.surface == surface) {
             let entry = self.layers.remove(pos);
             self.layers.push(entry);

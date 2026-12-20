@@ -19,7 +19,7 @@ use crate::{
         cursor::Cursor,
         grabs::Grab,
         ids::{BufferId, ClientId, SurfaceId},
-        layer::LayerSurface,
+        layer::{CAPTURE_NAMESPACE, LayerSurface, ScreenshotOutput},
         lock::LOCK_NAMESPACE,
         modes::Mode,
         output::Output,
@@ -36,7 +36,13 @@ impl State {
     }
 
     pub(crate) fn capturing_desktop(&self) -> bool {
-        self.captures.active_stream_sessions().next().is_some() || !self.capture_outline_targets().is_empty()
+        self.screenshot_output.is_some_and(ScreenshotOutput::preparing)
+            || self
+                .layers
+                .iter()
+                .any(|layer| layer.mapped && layer.namespace == CAPTURE_NAMESPACE)
+            || self.captures.active_stream_sessions().next().is_some()
+            || !self.capture_outline_targets().is_empty()
     }
 
     pub(crate) fn idle_visit_mut(&mut self) -> &mut Option<crate::model::lock::IdleVisit> {

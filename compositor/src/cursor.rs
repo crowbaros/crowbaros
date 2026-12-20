@@ -86,6 +86,9 @@ impl State {
 
     /// The pointer on one output, as a cursor plane would show it.
     pub(crate) fn pointer_image(&self, output: u64) -> PointerImage {
+        if self.showing_idle_art() {
+            return PointerImage::None;
+        }
         let Some(output) = self.outputs().iter().find(|o| o.number == output) else {
             return PointerImage::None;
         };

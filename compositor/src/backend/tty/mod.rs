@@ -442,7 +442,7 @@ impl Tty {
     fn session_event(&mut self, state: &mut State, event: SessionEvent) {
         match event {
             SessionEvent::Disabled => {
-                state.end_idle_art();
+                state.defer_idle_art();
                 log::info!("the session is paused: another virtual terminal is showing");
                 // No display shows an ask now, so its wait starts afresh.
                 state.ask_set_covered(true);
