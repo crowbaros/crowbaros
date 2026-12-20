@@ -102,8 +102,10 @@ package count, Void root, glibc versions and SHA-256 digests of the executable,
 pack and Cargo lockfile. The builder chooses the trusted record. Base checks
 it before compilation, compares the offline manifest with the one inside
 the pack and verifies all nine copied files again before installing them
-together in `/usr/local/lib/murmuration`. The licences and art credits are
-also available under `/usr/share/licenses/murmuration`.
+together in `/usr/local/lib/murmuration`. The image's own dynamic loader
+checks the player's library and symbol version requirements before Base
+writes the disk. The licences and art credits are also available under
+`/usr/share/licenses/murmuration`.
 
 Use `check` with the same two options to boot a fresh lab image, check the
 private socket and opt-in state, inspect the installed pack, and exercise

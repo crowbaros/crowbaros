@@ -1559,6 +1559,28 @@ class MurmurationPair(unittest.TestCase):
             murmuration.install(self.source, self.destination, self.expected)
         self.assertEqual(murmuration.verify(self.destination), self.expected)
 
+    def test_the_image_loader_must_find_every_library_and_symbol_version_for_fjord(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        start = script.index('if [ -n "${MURMURATION_PAIR:-}" ]')
+        install = script[start:script.index('\nfi', start) + 3]
+        loader = r'''
+chroot() {
+    test "$*" = "$R /lib64/ld-linux-x86-64.so.2 --list /usr/local/lib/murmuration/fjord" || return 2
+    printf '%s\n' 'libc.so.6 => /usr/lib/libc.so.6'
+    if [ -n "$DIAGNOSTIC" ]; then printf '%s\n' "$DIAGNOSTIC" >&2; fi
+    return "$STATUS"
+}
+'''
+        for status, diagnostic in [(0, ''), (0, 'GLIBC version not found'), (127, 'missing library'), (1, '')]:
+            with self.subTest(status=status, diagnostic=diagnostic), tempfile.TemporaryDirectory() as root:
+                run = subprocess.run(
+                    ['sh', '-eu', '-c', loader + install],
+                    env=dict(os.environ, MURMURATION_PAIR=str(self.source), MURMURATION_DIGEST=self.expected,
+                             REPO_ROOT=str(rootfs.ROOT), R=root, STATUS=str(status), DIAGNOSTIC=diagnostic),
+                    text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, status == 0 and not diagnostic, run.stderr)
+                self.assertIn(diagnostic, run.stderr)
+
     def test_same_record_inside_the_pair_or_linked_outside_is_not_an_independent_pin(self):
         edition = self.source / 'edition.json'
         linked, alias = self.root / 'link', self.root / 'alias'

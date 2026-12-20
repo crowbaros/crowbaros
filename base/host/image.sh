@@ -117,6 +117,10 @@ install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
 if [ -n "${MURMURATION_PAIR:-}" ]; then
   python3 "$REPO_ROOT/base/murmuration.py" "$R/usr/local/lib/murmuration"
+  if ! loader_error=$(chroot "$R" /lib64/ld-linux-x86-64.so.2 --list /usr/local/lib/murmuration/fjord 2>&1 >/dev/null) || [ -n "$loader_error" ]; then
+    printf 'The image cannot load Fjord: %s\n' "$loader_error" >&2
+    exit 1
+  fi
   install -d "$R/usr/share/licenses/murmuration"
   for notice in LICENSE THIRD-PARTY.txt COPYRIGHT-library.html Fjord.json; do
     ln -s "../../../local/lib/murmuration/$notice" "$R/usr/share/licenses/murmuration/$notice"
