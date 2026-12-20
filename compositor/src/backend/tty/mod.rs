@@ -351,6 +351,7 @@ impl Tty {
             plane.showing = wanted_cursor;
         }
         monitor.needs_modeset = false;
+        monitor.initial_fallbacks.clear();
         monitor.flip_pending = true;
     }
 
@@ -415,6 +416,7 @@ impl Tty {
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
                         log::warning!("could not show a frame on {}: {error}", monitor.name);
+                        monitor.modeset_failed(state, &error);
                         if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                             log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                         }
@@ -622,6 +624,7 @@ impl Backend for Tty {
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
                         log::warning!("could not show a frame on {}: {error}", monitor.name);
+                        monitor.modeset_failed(state, &error);
                         invalidate_gpu_damage(monitor);
                         if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                             log::warning!("the pointer is drawn with the frame on {}", monitor.name);
@@ -688,6 +691,7 @@ impl Backend for Tty {
             Err(error) => {
                 let monitor = &mut self.monitors[index];
                 log::warning!("could not show a frame on {}: {error}", monitor.name);
+                monitor.modeset_failed(state, &error);
                 if framebuffer.is_some() {
                     invalidate_gpu_damage(monitor);
                 }
@@ -761,7 +765,17 @@ impl Backend for Tty {
             release(&self.device, older);
         }
         let monitor = &mut self.monitors[index];
+        if let Some(index) = monitor
+            .initial_fallbacks
+            .iter()
+            .position(|candidate| *candidate == wanted)
+        {
+            monitor.initial_fallbacks.drain(..=index);
+        } else {
+            monitor.initial_fallbacks.clear();
+        }
         monitor.mode = mode;
+        self.device.destroy_blob(monitor.mode_blob);
         monitor.mode_blob = blob;
         monitor.needs_modeset = true;
         monitor.front = 1;

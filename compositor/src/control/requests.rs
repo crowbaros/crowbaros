@@ -442,14 +442,7 @@ impl State {
                 .copied()
                 .ok_or_else(|| format!("{name} has no mode {width}x{height} at {refresh} mHz"))?;
             if known != (output.size.0, output.size.1, output.refresh) {
-                let Some(mut backend) = self.backend.take() else {
-                    return Err("no backend to show the mode".into());
-                };
-                let result = backend.set_mode(self, number, known);
-                if self.backend.is_none() {
-                    self.backend = Some(backend);
-                }
-                result?;
+                self.switch_output_mode(number, known)?;
             }
         }
         if let Some(scale) = wanted.scale_120 {
@@ -464,6 +457,33 @@ impl State {
         self.layout.clear_pending(number);
         self.layout.set(&output.identity, output.into());
         Ok(())
+    }
+
+    fn switch_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) -> Result<(), String> {
+        let Some(mut backend) = self.backend.take() else {
+            return Err("no backend to show the mode".into());
+        };
+        let result = backend.set_mode(self, number, mode);
+        if self.backend.is_none() {
+            self.backend = Some(backend);
+        }
+        result
+    }
+
+    pub(crate) fn retry_initial_mode(&mut self, number: u64, failed: (i32, i32, i32), fallbacks: &[(i32, i32, i32)]) {
+        if !self
+            .outputs
+            .iter()
+            .any(|output| output.number == number && output.mode() == failed)
+        {
+            return;
+        }
+        for &fallback in fallbacks {
+            match self.switch_output_mode(number, fallback) {
+                Ok(()) => break,
+                Err(error) => crate::log::warning!("could not light a fallback mode: {error}"),
+            }
+        }
     }
 
     fn input_config_reply(&self) -> String {
@@ -827,6 +847,19 @@ mod tests {
             ),
             ("DP-1", (1920, 1080), 59_951, (2560, 1080), 180)
         );
+    }
+
+    #[test]
+    fn a_failed_initial_modeset_falls_back_once_without_saving_a_choice() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let failed = state.outputs()[0].mode();
+        let fallback = (1920, 1080, 59_951);
+        state.retry_initial_mode(number, failed, &[fallback]);
+        assert_eq!(state.outputs()[0].mode(), fallback);
+        state.retry_initial_mode(number, failed, &[failed]);
+        assert_eq!(state.outputs()[0].mode(), fallback);
+        assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
     }
 
     #[test]

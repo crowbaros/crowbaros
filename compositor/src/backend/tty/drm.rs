@@ -60,6 +60,7 @@ pub(super) struct Monitor {
     pub(super) frames: u64,
     /// The modes the monitor can show.
     pub(super) modes: Vec<ModeInfo>,
+    pub(super) initial_fallbacks: Vec<(i32, i32, i32)>,
     /// The buffers of the mode it showed before, until a commit of the new
     /// one has replaced them on the display.
     pub(super) retired: Option<Buffers>,
@@ -327,7 +328,7 @@ impl Tty {
                 .position(|monitor| monitor.connector == connector.id);
             let shown = lit.map(|index| (self.monitors[index].modes.as_slice(), self.monitors[index].mode));
             let key = state.layout_key(&identity, &connector.name());
-            let mode = match hotplug(shown, &connector.modes, state.saved_mode(&key)) {
+            let mode = match hotplug(shown, &connector.modes, state.saved_mode(&key), connector.mm_size) {
                 Hotplug::Keep => continue,
                 Hotplug::Retake(switch_to) => {
                     if let Some(index) = lit {
@@ -379,9 +380,16 @@ impl Tty {
                             .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 2))
                 })
                 .map(|plane| plane.id);
-            match self.light(state, &connector, crtc, (plane.id, cursor), mode, &identity) {
-                Ok(monitor) => self.monitors.push(monitor),
-                Err(error) => log::warning!("could not light {}: {error}", connector.name()),
+            let mut attempts = initial_modes(&connector.modes, mode).into_iter();
+            while let Some(candidate) = attempts.next() {
+                match self.light(state, &connector, crtc, (plane.id, cursor), candidate, &identity) {
+                    Ok(mut monitor) => {
+                        monitor.initial_fallbacks = attempts.map(|mode| mode_triple(&mode)).collect();
+                        self.monitors.push(monitor);
+                        break;
+                    }
+                    Err(error) => log::warning!("could not light {}: {error}", connector.name()),
+                }
             }
         }
     }
@@ -497,6 +505,7 @@ impl Tty {
             frames: 0,
             cursor,
             modes: connector.modes.clone(),
+            initial_fallbacks: Vec::new(),
             retired: None,
         })
     }
@@ -556,20 +565,61 @@ fn mode_triple(mode: &ModeInfo) -> (i32, i32, i32) {
     )
 }
 
-/// The mode a monitor shows: the one saved for it, where it offers that
-/// (a saved refresh of 0 takes any), else the one it prefers, else its
-/// first.
-fn pick_mode(modes: &[ModeInfo], saved: Option<(i32, i32, i32)>) -> Option<ModeInfo> {
-    let saved = saved.and_then(|(width, height, refresh)| {
-        modes.iter().find(|mode| {
+fn pick_mode(modes: &[ModeInfo], saved: Option<(i32, i32, i32)>, mm: (u32, u32)) -> Option<ModeInfo> {
+    if let Some((width, height, refresh)) = saved
+        && let Some(mode) = modes.iter().find(|mode| {
             let (w, h, r) = mode_triple(mode);
             (w, h) == (width, height) && (refresh == 0 || r == refresh)
         })
-    });
-    saved
-        .or_else(|| modes.iter().find(|mode| mode.preferred()))
-        .or_else(|| modes.first())
-        .copied()
+    {
+        return Some(*mode);
+    }
+    let Some(preferred) = modes.iter().find(|mode| mode.preferred()) else {
+        return modes.first().copied();
+    };
+    let matches =
+        |mode: &ModeInfo| crate::default_scale::shape_matches((i32::from(mode.hdisplay), i32::from(mode.vdisplay)), mm);
+    if saved.is_none() && matches(preferred) == Some(false) {
+        return modes
+            .iter()
+            .filter(|mode| matches(mode) == Some(true))
+            .max_by_key(|mode| {
+                (
+                    u32::from(mode.hdisplay) * u32::from(mode.vdisplay),
+                    mode.refresh_millihertz(),
+                )
+            })
+            .or(Some(preferred))
+            .copied();
+    }
+    Some(*preferred)
+}
+
+fn initial_modes(modes: &[ModeInfo], picked: ModeInfo) -> Vec<ModeInfo> {
+    let mut attempts = vec![picked];
+    for mode in [modes.iter().find(|mode| mode.preferred()), modes.first()]
+        .into_iter()
+        .flatten()
+    {
+        if !attempts.contains(mode) {
+            attempts.push(*mode);
+        }
+    }
+    attempts
+}
+
+impl Monitor {
+    pub(super) fn modeset_failed(&self, state: &State, error: &io::Error) {
+        if !self.needs_modeset || error.kind() == io::ErrorKind::PermissionDenied || self.initial_fallbacks.is_empty() {
+            return;
+        }
+        let output = self.output;
+        let failed = mode_triple(&self.mode);
+        let fallbacks = self.initial_fallbacks.clone();
+        state.remote().send(Box::new(move |state| {
+            state.retry_initial_mode(output, failed, &fallbacks)
+        }));
+    }
 }
 
 /// What a hotplug does to a connected monitor.
@@ -587,8 +637,13 @@ enum Hotplug {
 /// What a hotplug does to a monitor that offers `offered`, where `shown`
 /// is the modes it offered and the mode it shows if it is lit, and `saved`
 /// is the mode the layout keeps for it.
-fn hotplug(shown: Option<(&[ModeInfo], ModeInfo)>, offered: &[ModeInfo], saved: Option<(i32, i32, i32)>) -> Hotplug {
-    let picked = pick_mode(offered, saved);
+fn hotplug(
+    shown: Option<(&[ModeInfo], ModeInfo)>,
+    offered: &[ModeInfo],
+    saved: Option<(i32, i32, i32)>,
+    mm: (u32, u32),
+) -> Hotplug {
+    let picked = pick_mode(offered, saved, mm);
     match (shown, picked) {
         (None, Some(mode)) => Hotplug::Light(mode),
         (None, None) => Hotplug::Keep,
@@ -614,30 +669,59 @@ mod tests {
     #[test]
     fn a_monitor_shows_its_saved_mode_where_it_offers_it() {
         let modes = [mode(1920, 1080, 60, true), mode(1280, 720, 60, false)];
-        assert_eq!(pick_mode(&modes, Some((1280, 720, 60_000))), Some(modes[1]));
-        assert_eq!(pick_mode(&modes, Some((1280, 720, 0))), Some(modes[1]));
-        assert_eq!(pick_mode(&modes, Some((1280, 720, 75_000))), Some(modes[0]));
-        assert_eq!(pick_mode(&modes, Some((800, 600, 0))), Some(modes[0]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 60_000)), (0, 0)), Some(modes[1]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 0)), (0, 0)), Some(modes[1]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 75_000)), (0, 0)), Some(modes[0]));
+        assert_eq!(pick_mode(&modes, Some((800, 600, 0)), (0, 0)), Some(modes[0]));
     }
 
     #[test]
     fn a_monitor_with_no_saved_mode_shows_the_one_it_prefers_or_else_its_first() {
         let modes = [mode(1280, 720, 60, false), mode(1920, 1080, 60, true)];
-        assert_eq!(pick_mode(&modes, None), Some(modes[1]));
-        assert_eq!(pick_mode(&modes[..1], None), Some(modes[0]));
-        assert_eq!(pick_mode(&[], None), None);
+        assert_eq!(pick_mode(&modes, None, (0, 0)), Some(modes[1]));
+        assert_eq!(pick_mode(&modes[..1], None, (0, 0)), Some(modes[0]));
+        assert_eq!(pick_mode(&[], None, (0, 0)), None);
+    }
+
+    #[test]
+    fn a_compatibility_preference_yields_only_to_the_largest_matching_panel_mode() {
+        let small = mode(1920, 1080, 60, false);
+        let compatibility = mode(3840, 2160, 60, true);
+        let native = mode(6144, 2560, 120, false);
+        let modes = [
+            small,
+            compatibility,
+            mode(5120, 2160, 144, false),
+            native,
+            mode(6144, 2560, 60, false),
+            mode(7680, 4320, 240, false),
+        ];
+        let panel = (1210, 500);
+        for mm in [panel, (500, 1210)] {
+            assert_eq!(hotplug(None, &modes, None, mm), Hotplug::Light(native));
+            for saved in [small, compatibility] {
+                assert_eq!(pick_mode(&modes, Some(mode_triple(&saved)), mm), Some(saved));
+            }
+        }
+        assert_eq!(initial_modes(&modes, native), [native, compatibility, small]);
+        assert_eq!(initial_modes(&modes, compatibility), [compatibility, small]);
+        assert_eq!(initial_modes(&modes, small), [small, compatibility]);
+        assert_eq!(pick_mode(&modes[..2], None, panel), Some(compatibility));
+        for mm in [(0, 0), (1210, 0), (24, 10), (600, 338)] {
+            assert_eq!(pick_mode(&modes, None, mm), Some(compatibility));
+        }
     }
 
     #[test]
     fn a_monitor_not_yet_lit_is_lit_in_its_picked_mode() {
         let modes = [mode(1280, 720, 60, false), mode(1920, 1080, 60, true)];
-        assert_eq!(hotplug(None, &modes, None), Hotplug::Light(modes[1]));
+        assert_eq!(hotplug(None, &modes, None, (0, 0)), Hotplug::Light(modes[1]));
     }
 
     #[test]
     fn a_lit_monitor_that_offers_the_same_modes_is_left_alone() {
         let modes = [mode(1920, 1080, 60, true), mode(1280, 720, 60, false)];
-        assert_eq!(hotplug(Some((&modes, modes[1])), &modes, None), Hotplug::Keep);
+        assert_eq!(hotplug(Some((&modes, modes[1])), &modes, None, (0, 0)), Hotplug::Keep);
     }
 
     #[test]
@@ -645,7 +729,7 @@ mod tests {
         let before = [mode(1852, 1089, 120, true), mode(1280, 960, 60, false)];
         let after = [mode(2304, 1920, 120, true), mode(1280, 960, 60, false)];
         assert_eq!(
-            hotplug(Some((&before, before[0])), &after, None),
+            hotplug(Some((&before, before[0])), &after, None, (0, 0)),
             Hotplug::Retake(Some(after[0]))
         );
     }
@@ -655,7 +739,7 @@ mod tests {
         let before = [mode(1852, 1089, 120, true), mode(1280, 960, 60, false)];
         let after = [mode(2304, 1920, 120, true), mode(1280, 960, 60, false)];
         assert_eq!(
-            hotplug(Some((&before, before[1])), &after, Some((1280, 960, 0))),
+            hotplug(Some((&before, before[1])), &after, Some((1280, 960, 0)), (0, 0)),
             Hotplug::Retake(None)
         );
     }
