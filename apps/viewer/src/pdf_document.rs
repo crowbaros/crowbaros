@@ -826,6 +826,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quiet_pdf_prompts_report_missing_text_and_invalid_input(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_streams(&["BT /F1 12 Tf 40 200 Td (Needle) Tj ET"]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("tab");
+        for (keys, query, expected) in [
+            ("ctrl-f", "Absent".to_owned(), "No matches in this document."),
+            (
+                "ctrl-f",
+                "x".repeat(4097),
+                "Use a search phrase shorter than 4096 bytes.",
+            ),
+            ("ctrl-g", "2".to_owned(), "Enter a page number from 1 to 1."),
+        ] {
+            win.simulate_keystrokes(keys);
+            win.update(|w, cx| {
+                let field = view.read(cx).field.clone();
+                field.update(cx, |f, cx| f.set_value(query, w, cx));
+            });
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let s = view.read(cx);
+                assert_eq!(s.status, expected);
+                assert_eq!(s.hud.text(), Some(expected));
+            });
+        }
+    }
+
+    #[gpui::test]
     fn a_failed_later_batch_preserves_hits_and_warns_the_reader(cx: &mut gpui::TestAppContext) {
         let count = SEARCH_BATCH_PAGES + 4;
         let file = fixture_with_streams(&vec!["BT /F1 12 Tf 40 200 Td (Needle) Tj ET"; count]);

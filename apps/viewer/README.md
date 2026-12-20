@@ -41,8 +41,10 @@ a small notice at the bottom.
 
 Animated GIF and WebP pictures play when they open, unless **Reduced motion**
 or **High contrast** is on in Studio Settings. Then they open paused on the
-first frame. Reduced motion starts on. `Space` plays or pauses,
-and `.` and `,` step one frame forward or back, which also pauses. The
+first frame. Reduced motion starts on. `Space` plays or pauses.
+An animation with a fixed number of plays stops on its last frame.
+Press `Space` to replay it. `.` and `,` pause and step one frame forward
+or back, wrapping at either end. The
 footer shows the frame, and the frame stays as you rotate, copy or pin it.
 Markup and area selection pause the animation on the frame in view.
 Scroll vertically or pinch to zoom a picture around the pointer.

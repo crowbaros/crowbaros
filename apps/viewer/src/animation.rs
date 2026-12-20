@@ -20,6 +20,7 @@ pub(crate) struct Animation {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) frames: Vec<Frame>,
+    pub(crate) repeats: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,13 +32,17 @@ pub(crate) enum Kind {
 pub(crate) fn decode(bytes: &[u8], kind: Kind, limits: image::Limits) -> Result<Option<Animation>, String> {
     match kind {
         Kind::Gif => {
-            if !animated_gif(bytes).map_err(decode_error)? {
+            let Some(repeat) = gif_repetition(bytes).map_err(decode_error)? else {
                 return Ok(None);
-            }
+            };
+            let repeats = match repeat {
+                gif::Repeat::Finite(n) => Some(u32::from(n)),
+                gif::Repeat::Infinite => None,
+            };
             let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
             let (width, height) = decoder.dimensions();
-            collect(width, height, decoder.into_frames())
+            collect(width, height, repeats, decoder.into_frames())
         }
         Kind::WebP => {
             let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
@@ -46,23 +51,35 @@ pub(crate) fn decode(bytes: &[u8], kind: Kind, limits: image::Limits) -> Result<
             }
             decoder.set_limits(limits).map_err(decode_error)?;
             let (width, height) = decoder.dimensions();
-            collect(width, height, decoder.into_frames())
+            let repeats = match decoder.loop_count() {
+                image::metadata::LoopCount::Finite(plays) => Some(plays.get() - 1),
+                image::metadata::LoopCount::Infinite => None,
+            };
+            collect(width, height, repeats, decoder.into_frames())
         }
     }
 }
 
-fn animated_gif(bytes: &[u8]) -> Result<bool, gif::DecodingError> {
+fn gif_repetition(bytes: &[u8]) -> Result<Option<gif::Repeat>, gif::DecodingError> {
     let mut options = gif::DecodeOptions::new();
     options.skip_frame_decoding(true);
     let mut reader = options.read_info(bytes)?;
-    Ok(reader.next_frame_info()?.is_some() && reader.next_frame_info()?.is_some())
+    if reader.next_frame_info()?.is_none() || reader.next_frame_info()?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(reader.repeat()))
 }
 
 fn decode_error(error: impl std::fmt::Display) -> String {
     format!("Cannot decode this animation: {error}")
 }
 
-fn collect(width: u32, height: u32, frames: image::Frames<'_>) -> Result<Option<Animation>, String> {
+fn collect(
+    width: u32,
+    height: u32,
+    repeats: Option<u32>,
+    frames: image::Frames<'_>,
+) -> Result<Option<Animation>, String> {
     let budget = frame_budget(width, height)?;
     let mut out = Vec::new();
     for frame in frames {
@@ -89,6 +106,7 @@ fn collect(width: u32, height: u32, frames: image::Frames<'_>) -> Result<Option<
             width,
             height,
             frames: out,
+            repeats,
         })),
     }
 }
@@ -138,17 +156,21 @@ pub(crate) struct Playback {
     displayed: usize,
     frame_revision: u64,
     count: usize,
+    repeats: Option<u32>,
+    completed_repeats: u32,
     playing: bool,
     serial: u64,
 }
 
 impl Playback {
-    pub(crate) fn new(count: usize, motion: bool) -> Self {
+    pub(crate) fn new(count: usize, motion: bool, repeats: Option<u32>) -> Self {
         Self {
             frame: 0,
             displayed: 0,
             frame_revision: 0,
             count: count.max(1),
+            repeats,
+            completed_repeats: 0,
             playing: count > 1 && motion,
             serial: 0,
         }
@@ -189,11 +211,17 @@ impl Playback {
 
     pub(crate) fn toggle(&mut self) {
         self.playing = !self.playing && self.count > 1;
-        self.bump();
+        if self.playing && self.at_end() {
+            self.completed_repeats = 0;
+            self.request(0);
+        } else {
+            self.bump();
+        }
     }
 
     pub(crate) fn step(&mut self, forward: bool) {
         self.playing = false;
+        self.completed_repeats = 0;
         self.request(if forward {
             (self.frame + 1) % self.count
         } else {
@@ -205,8 +233,20 @@ impl Playback {
         if serial != self.serial || !self.playing {
             return false;
         }
+        if self.at_end() {
+            self.playing = false;
+            self.bump();
+            return false;
+        }
+        if self.frame + 1 == self.count && self.repeats.is_some() {
+            self.completed_repeats += 1;
+        }
         self.request((self.frame + 1) % self.count);
         true
+    }
+
+    fn at_end(self) -> bool {
+        self.frame + 1 == self.count && self.repeats == Some(self.completed_repeats)
     }
 
     fn request(&mut self, frame: usize) {
@@ -352,17 +392,32 @@ mod tests {
             ..allowed
         })));
         assert!(!motion_allowed(Some(base)));
-        assert!(!Playback::new(3, false).playing() && Playback::new(3, true).playing());
+        assert!(!Playback::new(3, false, None).playing() && Playback::new(3, true, None).playing());
     }
 
     proptest! {
+        #[test]
+        fn finite_playback_stops_after_the_initial_play_and_all_repeats(count in 2usize..50, repeats in 0u32..20) {
+            let mut playback = Playback::new(count, true, Some(repeats));
+            for index in 1..count * (repeats as usize + 1) {
+                prop_assert!(playback.tick(playback.serial()));
+                prop_assert_eq!(playback.frame(), index % count);
+                playback.presented();
+            }
+            prop_assert!(!playback.tick(playback.serial()));
+            prop_assert!(!playback.playing());
+            prop_assert_eq!(playback.displayed(), count - 1);
+            playback.toggle();
+            prop_assert_eq!((playback.frame(), playback.playing()), (0, true));
+        }
+
         #[test]
         fn playback_stays_in_range_and_ignores_stale_ticks(
             count in 1usize..50,
             motion in any::<bool>(),
             steps in proptest::collection::vec(0u8..4, 0..60),
         ) {
-            let mut playback = Playback::new(count, motion);
+            let mut playback = Playback::new(count, motion, None);
             prop_assert_eq!(playback.playing(), count > 1 && motion);
             for step in steps {
                 let before = playback;
@@ -393,7 +448,7 @@ mod tests {
 
         #[test]
         fn stepping_forward_then_back_returns_to_the_same_frame(count in 1usize..200, start in 0usize..400) {
-            let mut playback = Playback::new(count, false);
+            let mut playback = Playback::new(count, false, None);
             for _ in 0..start % count {
                 playback.step(true);
             }

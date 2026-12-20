@@ -263,7 +263,7 @@ impl Viewer {
                 let playback = loaded
                     .animation
                     .as_ref()
-                    .map(|a| animation::Playback::new(a.frames.len(), motion()));
+                    .map(|a| animation::Playback::new(a.frames.len(), motion(), a.repeats));
                 Ok((
                     Document::Image(Arc::new(loaded), siblings, opened),
                     raster,
@@ -881,7 +881,7 @@ impl Viewer {
                 if let Some(Document::Pdf(doc)) = &self.document {
                     match view_model::parse_page_number(&value, doc.page_count()) {
                         Ok(page) => self.select_page(page, cx),
-                        Err(e) => self.status = e,
+                        Err(e) => self.report(e, cx),
                     }
                 }
             }
@@ -907,7 +907,7 @@ impl Viewer {
                         s.busy = false;
                         match result {
                             Ok(results) => s.apply_search(query, results, cx),
-                            Err(e) => s.status = e,
+                            Err(e) => s.report(e, cx),
                         }
                         cx.notify();
                     });
@@ -924,12 +924,12 @@ impl Viewer {
         self.search_skipped_pages = results.skipped_pages;
         self.match_index = 0;
         if self.matches.is_empty() {
-            self.status = if self.search_skipped_pages > 0 {
+            let message = if self.search_skipped_pages > 0 {
                 "No matches found · Some pages skipped"
             } else {
                 "No matches in this document."
-            }
-            .into();
+            };
+            self.report(message, cx);
         } else {
             self.show_match(0, cx);
             if self.text_page == Some(self.page) {
@@ -1286,9 +1286,12 @@ impl Viewer {
             let _ = this.update(cx, |s, cx| {
                 if generation == s.generation
                     && let Some(playback) = &mut s.playback
-                    && playback.tick(serial)
                 {
-                    s.present_frame(false, cx);
+                    if playback.tick(serial) {
+                        s.present_frame(false, cx);
+                    } else if !playback.playing() {
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1299,6 +1302,7 @@ impl Viewer {
         let Some(playback) = &mut self.playback else {
             return;
         };
+        let previous = playback.frame();
         playback.toggle();
         let playback = *playback;
         self.flash(
@@ -1309,7 +1313,11 @@ impl Viewer {
             },
             cx,
         );
-        self.schedule_frame(cx);
+        if playback.frame() == previous {
+            self.schedule_frame(cx);
+        } else {
+            self.present_frame(false, cx);
+        }
         cx.notify();
     }
 

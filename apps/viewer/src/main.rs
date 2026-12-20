@@ -497,6 +497,69 @@ mod tests {
     }
 
     #[gpui::test]
+    fn finite_animations_hold_the_last_frame_until_replayed_or_stepped(cx: &mut gpui::TestAppContext) {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(init);
+        for (name, plays) in [("Once.gif", 1), ("Twice.gif", 2), ("Twice.webp", 2)] {
+            let path = dir.path().join(name);
+            if name.ends_with(".gif") {
+                let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+                if plays > 1 {
+                    encoder.set_repeat(Repeat::Finite(plays - 1)).unwrap();
+                }
+                for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+                    let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba(color));
+                    let delay = image::Delay::from_numer_denom_ms(50, 1);
+                    encoder
+                        .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
+                        .unwrap();
+                }
+            } else {
+                let mut bytes = include_bytes!("testdata/two-frames.webp").to_vec();
+                let at = bytes.windows(4).position(|id| id == b"ANIM").unwrap() + 12;
+                bytes[at..at + 2].copy_from_slice(&plays.to_le_bytes());
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let (view, win) = cx.add_window_view(|w, cx| {
+                let mut s = Viewer::new(None, w, cx);
+                s.motion = || true;
+                s
+            });
+            win.simulate_keystrokes("ctrl-o");
+            win.simulate_path_prompt_response(|_| Some(vec![path]));
+            win.run_until_parked();
+            let state = |win: &mut gpui::VisualTestContext| {
+                win.update(|_, cx| {
+                    let playback = view.read(cx).playback.unwrap();
+                    (playback.displayed(), playback.playing())
+                })
+            };
+            for index in 0..usize::from(plays) * 2 {
+                assert_eq!(state(win), (index % 2, true), "{name} at {index}");
+                let delay = win.update(|_, cx| {
+                    let Some(app::Document::Image(loaded, ..)) = &view.read(cx).document else {
+                        panic!()
+                    };
+                    loaded.animation.as_ref().unwrap().frames[index % 2].delay
+                });
+                win.executor().advance_clock(delay);
+                win.run_until_parked();
+            }
+            assert_eq!(state(win), (1, false), "{name}");
+            win.simulate_keystrokes("space");
+            win.run_until_parked();
+            assert_eq!(state(win), (0, true));
+            win.simulate_keystrokes(",");
+            win.run_until_parked();
+            assert_eq!(state(win), (1, false));
+            win.simulate_keystrokes(".");
+            win.run_until_parked();
+            assert_eq!(state(win), (0, false));
+        }
+    }
+
+    #[gpui::test]
     fn reduced_motion_opens_an_animation_paused_until_space(cx: &mut gpui::TestAppContext) {
         use image::codecs::gif::{GifEncoder, Repeat};
         let dir = tempfile::tempdir().unwrap();

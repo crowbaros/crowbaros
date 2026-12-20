@@ -214,6 +214,7 @@ mod tests {
             animation: Some(crate::animation::Animation {
                 width: 2,
                 height: 1,
+                repeats: None,
                 frames: [[255, 0, 0, 255], [0, 0, 255, 255]]
                     .map(|pixel| crate::animation::Frame {
                         rgba: pixel.repeat(2),
