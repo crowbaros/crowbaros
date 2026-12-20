@@ -79,6 +79,10 @@ impl Lightbox {
         &self.items[self.selected]
     }
 
+    pub(crate) fn contains_image(&self, image: &Arc<RenderImage>) -> bool {
+        self.items.iter().any(|item| Arc::ptr_eq(&item.raster.image, image))
+    }
+
     fn label(&self, index: usize) -> String {
         let item = &self.items[index];
         let mark = if self.winner == Some(index) {
@@ -145,7 +149,9 @@ impl Lightbox {
         match self.drag {
             Some(Drag::Slider { left, width }) => self.set_fraction((f32::from(at.x) - left) / width.max(1.)),
             Some(Drag::Pan(start)) => {
-                self.pan += at - start;
+                if self.zoom > 1. {
+                    self.pan += at - start;
+                }
                 self.drag = Some(Drag::Pan(at));
             }
             None => {}
@@ -186,7 +192,7 @@ impl Lightbox {
                     self.pan = Point::default();
                 }
             }
-            Command::Pan(x, y) => self.pan += gpui::point(px(x), px(y)),
+            Command::Pan(x, y) if self.zoom > 1. => self.pan += gpui::point(px(x), px(y)),
             Command::Adjust(step) => self.set_fraction(self.fraction() + step),
             Command::Blink if self.mode == Mode::Onion => {
                 let index = if self.blink.unwrap_or(self.selected) == 0 {
@@ -211,16 +217,7 @@ impl Lightbox {
             Command::Close => {
                 if let Some(session) = view.lightbox.take() {
                     for item in session.items {
-                        if !view
-                            .visible_raster()
-                            .is_some_and(|r| Arc::ptr_eq(&r.image, &item.raster.image))
-                            && !view
-                                .previous
-                                .as_ref()
-                                .is_some_and(|r| Arc::ptr_eq(&r.raster.image, &item.raster.image))
-                        {
-                            view.retired.push(item.raster.image);
-                        }
+                        view.retire_image(item.raster.image);
                     }
                 }
                 view.focus.focus(w, cx);
@@ -300,8 +297,10 @@ pub(crate) fn open(view: &mut Viewer, launch: Launch, cx: &mut Context<Viewer>) 
             s.busy = false;
             match result {
                 Ok(session) => {
-                    s.held = None;
                     s.lightbox = Some(session);
+                    if let Some(held) = s.held.take() {
+                        s.retire_image(held.raster.image);
+                    }
                     s.status.clear();
                 }
                 Err(e) => s.status = e,
@@ -318,7 +317,7 @@ pub(crate) fn hold(view: &mut Viewer, cx: &mut Context<Viewer>) {
         return;
     }
     if let Some(held) = view.held.take() {
-        view.retired.push(held.raster.image);
+        view.retire_image(held.raster.image);
         view.status.clear();
         cx.notify();
         return;
@@ -348,7 +347,7 @@ pub(crate) fn choose(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
     if !view.can_change_file() {
         return;
     }
-    let current = match view.document.as_ref().map(|_| Input::current(view)).transpose() {
+    let current = match view.document.is_some().then(|| Input::current(view)).transpose() {
         Ok(input) => input,
         Err(e) => {
             view.status = e;
@@ -372,6 +371,7 @@ pub(crate) fn choose(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
         );
         return;
     }
+    let limit = source::LIMIT - usize::from(current.is_some());
     let request = cx.prompt_for_paths(gpui::PathPromptOptions {
         files: true,
         directories: false,
@@ -386,7 +386,7 @@ pub(crate) fn choose(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
             s.busy = false;
             s.focus.focus(w, cx);
             match result {
-                Ok(Ok(Some(paths))) if paths.len() <= source::LIMIT && paths.iter().all(|p| p.is_absolute()) => {
+                Ok(Ok(Some(paths))) if paths.len() <= limit && paths.iter().all(|p| p.is_absolute()) => {
                     let inputs = current
                         .into_iter()
                         .chain(paths.into_iter().map(|p| Input::File(p, None)))
@@ -403,7 +403,7 @@ pub(crate) fn choose(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
                     );
                 }
                 Ok(Ok(None)) => {}
-                _ => s.status = "Choose up to 12 local files.".into(),
+                _ => s.status = format!("Choose up to {limit} local files."),
             }
             cx.notify();
         });
@@ -415,10 +415,9 @@ pub(crate) fn previous(view: &mut Viewer, cx: &mut Context<Viewer>) {
     if !view.can_change_file() {
         return;
     }
-    if let Some(previous) = &view.previous
+    if let Some(mut prior) = view.previous.clone()
         && let Ok(Input::Ready(mut current)) = Input::current(view)
     {
-        let mut prior = previous.clone();
         prior.revision = Some("Previous");
         current.revision = Some("Current");
         view.lightbox = Some(Lightbox::new(vec![prior, current], Mode::Swipe, None));

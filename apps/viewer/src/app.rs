@@ -282,9 +282,29 @@ impl Viewer {
             && !self.fill.protects_document()
     }
 
+    pub(crate) fn retire_image(&mut self, image: Arc<RenderImage>) {
+        let shared = self
+            .raster
+            .iter()
+            .chain(self.pages.values())
+            .chain(self.held.iter().chain(&self.previous).map(|item| &item.raster))
+            .any(|raster| Arc::ptr_eq(&raster.image, &image))
+            || self
+                .lightbox
+                .as_ref()
+                .is_some_and(|session| session.contains_image(&image))
+            || self
+                .markup
+                .as_ref()
+                .is_some_and(|markup| Arc::ptr_eq(&markup.preview, &image));
+        if !shared {
+            self.retired.push(image);
+        }
+    }
+
     pub(crate) fn dismiss_previous(&mut self) {
         if let Some(previous) = self.previous.take() {
-            self.retired.push(previous.raster.image);
+            self.retire_image(previous.raster.image);
         }
     }
 
@@ -610,10 +630,10 @@ impl Viewer {
         self.playback = None;
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
-            self.retired.push(raster.image);
+            self.retire_image(raster.image);
         }
         for (_, raster) in std::mem::take(&mut self.pages) {
-            self.retired.push(raster.image);
+            self.retire_image(raster.image);
         }
         self.page = 0;
         self.page_text = String::new();
@@ -769,7 +789,7 @@ impl Viewer {
                             if let Some(raster) = Raster::new(raster.width, raster.height, raster.rgba) {
                                 s.page_render_widths.insert(i, target_width);
                                 if let Some(old) = s.pages.insert(i, raster) {
-                                    cx.drop_image(old.image, None);
+                                    s.retire_image(old.image);
                                 }
                             } else {
                                 s.page_failures.insert(i, "Invalid page raster dimensions.".into());
@@ -806,14 +826,10 @@ impl Viewer {
                     s.page_render_widths.retain(|i, _| keep.contains(i));
                     s.page_layouts.retain(|i, _| keep.contains(i));
                     s.page_layout_failures.retain(|i| keep.contains(i));
-                    s.pages.retain(|i, r| {
-                        if keep.contains(i) {
-                            true
-                        } else {
-                            cx.drop_image(r.image.clone(), None);
-                            false
-                        }
-                    });
+                    let evicted = s.pages.extract_if(.., |i, _| !keep.contains(i)).collect::<Vec<_>>();
+                    for (_, page) in evicted {
+                        s.retire_image(page.image);
+                    }
                 }
                 s.clamp_pdf_scroll_x();
                 s.reveal_search_hit(cx);
@@ -1324,7 +1340,7 @@ impl Viewer {
                     if let Some(playback) = &mut s.playback {
                         playback.presented();
                     }
-                    cx.drop_image(old.image, None);
+                    s.retire_image(old.image);
                 }
                 if serial == s.playback.map(animation::Playback::serial) {
                     s.schedule_frame(cx);

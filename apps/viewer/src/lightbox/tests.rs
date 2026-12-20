@@ -108,6 +108,16 @@ fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut Te
     for (key, label) in [("2", "Swipe divider"), ("3", "Overlay opacity")] {
         win.simulate_keystrokes(key);
         win.run_until_parked();
+        let expected = if key == "2" {
+            "Divider 50% · Drag the divider or press ↑ / ↓"
+        } else {
+            "Opacity 50% · ↑ / ↓ to adjust · Space to blink"
+        };
+        assert!(
+            crowbar_ui::assert_window_tree(win)
+                .find(Role::Status, expected)
+                .is_some()
+        );
         let slider = crowbar_ui::assert_window_tree(win)
             .find(Role::Slider, label)
             .unwrap()
@@ -171,6 +181,17 @@ fn files_picker_zoom_drag_blink_and_grid_work_in_both_palettes(cx: &mut TestAppC
         Some(vec![second.clone()])
     });
     win.run_until_parked();
+    win.simulate_keystrokes("shift-right");
+    let start = center(win, Role::Image, "1 · a.png");
+    let end = start - point(px(8.), px(4.));
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.simulate_keystrokes("ctrl-=");
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        assert_eq!(v.lightbox.as_ref().unwrap().pan, Point::default())
+    });
     for theme in [
         crowbar_theme::builtin::nullkeel_light(),
         crowbar_theme::builtin::nullkeel_dark(),
@@ -360,6 +381,74 @@ fn quitting_a_comparison_closes_only_its_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn releasing_a_hold_keeps_the_open_picture_until_it_is_replaced(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = photo(dir.path(), "current.png", 40);
+    let next = photo(dir.path(), "next.png", 55);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([path, next], w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-b");
+    win.run_until_parked();
+    let current = viewer.read_with(win, |v, _| v.held.as_ref().unwrap().raster.image.clone());
+    viewer.update(win, |v, cx| {
+        hold(v, cx);
+        assert!(v.held.is_none());
+        assert!(Arc::ptr_eq(&v.raster.as_ref().unwrap().image, &current));
+        assert!(!v.retired.iter().any(|image| Arc::ptr_eq(image, &current)));
+    });
+    win.simulate_keystrokes("ctrl-shift-b");
+    win.run_until_parked();
+    win.simulate_keystrokes("n");
+    win.run_until_parked();
+    viewer.update(win, |v, cx| {
+        assert!(!Arc::ptr_eq(&v.raster.as_ref().unwrap().image, &current));
+        hold(v, cx);
+        assert!(v.retired.iter().any(|image| Arc::ptr_eq(image, &current)));
+    });
+}
+
+#[gpui::test]
+fn holding_and_comparing_freeze_the_displayed_animation_frame(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("animation.webp");
+    std::fs::write(&path, include_bytes!("../testdata/two-frames.webp")).unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| {
+        let mut v = Viewer::new(None, w, cx);
+        v.motion = || true;
+        v
+    });
+    win.simulate_keystrokes("ctrl-o");
+    win.simulate_path_prompt_response(|_| Some(vec![path]));
+    win.run_until_parked();
+    let playing = |win: &mut VisualTestContext| viewer.read_with(win, |v, _| v.playback.unwrap().playing());
+    assert!(playing(win));
+    win.simulate_keystrokes("ctrl-shift-b");
+    win.run_until_parked();
+    assert!(!playing(win));
+    let held = viewer.read_with(win, |v, _| v.held.as_ref().unwrap().raster.image.clone());
+    win.simulate_keystrokes(".");
+    win.run_until_parked();
+    win.simulate_keystrokes("space");
+    win.run_until_parked();
+    assert!(playing(win));
+    let current = viewer.read_with(win, |v, _| v.raster.as_ref().unwrap().image.clone());
+    assert!(!Arc::ptr_eq(&held, &current));
+    win.simulate_keystrokes("ctrl-d");
+    win.run_until_parked();
+    assert!(!playing(win));
+    win.executor().advance_clock(std::time::Duration::from_secs(2));
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| {
+        let session = v.lightbox.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&session.items[0].raster.image, &held));
+        assert!(Arc::ptr_eq(&session.items[1].raster.image, &current));
+        assert!(Arc::ptr_eq(&v.raster.as_ref().unwrap().image, &current));
+    });
+}
+
+#[gpui::test]
 fn holding_a_page_compares_two_views_of_the_same_pdf(cx: &mut TestAppContext) {
     let pdf = pdf_document::tests::fixture_with_sizes(&[300, 400]);
     cx.update(init);
@@ -404,7 +493,16 @@ fn holding_a_page_compares_two_views_of_the_same_pdf(cx: &mut TestAppContext) {
         });
         win.simulate_keystrokes("right");
     }
-    win.simulate_keystrokes("escape");
+    win.update(|w, cx| {
+        viewer.update(cx, |v, cx| {
+            Lightbox::run(v, Command::Close, w, cx);
+            assert!(v.lightbox.is_none());
+            assert_eq!(v.pages.len(), 2);
+            for page in v.pages.values() {
+                assert!(!v.retired.iter().any(|image| Arc::ptr_eq(image, &page.image)));
+            }
+        });
+    });
     win.run_until_parked();
     viewer.read_with(win, |v, _| assert_eq!(v.page, 1));
 }
@@ -425,6 +523,13 @@ fn the_largest_grid_keeps_every_variant_selectable_and_failed_loading_is_transac
     viewer.read_with(win, |s, _| {
         assert!(s.lightbox.is_none() && s.status.contains("Item 3"));
         assert_eq!(s.path.as_ref(), Some(&paths[0]));
+    });
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|_| Some(paths.clone()));
+    win.run_until_parked();
+    viewer.read_with(win, |s, _| {
+        assert!(s.lightbox.is_none());
+        assert_eq!(s.status, "Choose up to 11 local files.");
     });
     win.simulate_keystrokes("ctrl-d");
     win.simulate_path_prompt_response(|_| Some(paths[1..].to_vec()));

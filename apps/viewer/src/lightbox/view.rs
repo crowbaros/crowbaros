@@ -434,11 +434,14 @@ impl Lightbox {
                     .child(button("Ask Agent", "Control+Shift+A", Command::Ask)),
             )
             .child(
-                row()
-                    .h(px(STATUS))
-                    .bg(rgb(p.surface))
-                    .text_color(rgb(p.muted))
-                    .child(div().truncate().child(status)),
+                row().h(px(STATUS)).bg(rgb(p.surface)).text_color(rgb(p.muted)).child(
+                    div()
+                        .id("proof-status")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
+                        .truncate()
+                        .child(status),
+                ),
             )
             .into_any_element()
     }

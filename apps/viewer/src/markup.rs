@@ -50,7 +50,7 @@ type Snapshot = Box<dyn FnOnce() -> Result<quote::QuoteImage, String> + Send>;
 
 pub(crate) struct Markup {
     editor: Editor<Entity<TextInput>>,
-    preview: Arc<RenderImage>,
+    pub(crate) preview: Arc<RenderImage>,
     lasso: bool,
     selecting: bool,
     region: Option<Region>,
@@ -295,7 +295,7 @@ impl Viewer {
                 }
                 if let Some(image) = image {
                     let old = std::mem::replace(&mut m.preview, image);
-                    s.retire_markup_image(old);
+                    s.retire_image(old);
                     s.status.clear();
                 } else {
                     s.status = "Could not preview this edit. Undo and try again.".into();
@@ -306,15 +306,9 @@ impl Viewer {
         .detach();
     }
 
-    fn retire_markup_image(&mut self, image: Arc<RenderImage>) {
-        if !self.visible_raster().is_some_and(|r| Arc::ptr_eq(&r.image, &image)) {
-            self.retired.push(image);
-        }
-    }
-
     fn close_markup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(markup) = self.markup.take() {
-            self.retire_markup_image(markup.preview);
+            self.retire_image(markup.preview);
         }
         self.status.clear();
         self.focus.focus(w, cx);

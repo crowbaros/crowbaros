@@ -105,7 +105,7 @@ impl Launch {
 }
 
 impl Input {
-    pub(super) fn current(view: &Viewer) -> Result<Self, String> {
+    pub(super) fn current(view: &mut Viewer) -> Result<Self, String> {
         if let Some(Document::Media(media)) = &view.document {
             let path = view.path.clone().ok_or("Open a file first.")?;
             let frame = media.frame().ok_or("Wait for a video frame.")?;
@@ -113,6 +113,9 @@ impl Input {
             return Ok(Self::Frame(path, frame, media.position()));
         }
         let raster = view.visible_raster().ok_or("Wait for the page to load.")?.clone();
+        if let Some(playback) = &mut view.playback {
+            playback.freeze();
+        }
         Item::snapshot(view, raster)
             .map(Self::Ready)
             .ok_or_else(|| "Open a file first.".into())
