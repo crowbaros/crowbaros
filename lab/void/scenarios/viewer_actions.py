@@ -98,12 +98,17 @@ def playback(session, video):
 
 
 def proofing(session, root):
+    act(session, 'viewer', 'open', root + '/sample.pdf', '--page', '2')
+    address = session.wait('The citation target opens', lambda: documents.focused(session, 'Viewer', 'sample.pdf'))
+    wid = session.wait('The citation target has a window ID', lambda: window(session))
     names = [root + '/' + name for name in ('first.png', 'second.png', 'third.png')]
     prepare = ('cd ' + shlex.quote(root)
                + ' && cp sample.png first.png && cp sibling.png second.png && cp frame.png third.png')
     rules = [
         {'match': 'prepare drafts', 'tool_call': {'name': 'shell', 'arguments': {
             'command': prepare, 'description': 'Prepare three pictures'}}, 'after_tool': 'Three drafts are ready.'},
+        {'match': 'offer a page', 'tool_call': {'name': 'crowbar_viewer_jump', 'arguments': {
+            'window': wid, 'page': 12, 'highlight': 'The next page - 12'}}, 'after_tool': 'Check the final page.'},
         {'match': 'offer drafts', 'tool_call': {'name': 'crowbar_viewer_compare', 'arguments': {
             'paths': names, 'mode': 'grid', 'for': 'person'}}, 'after_tool': 'Choose a draft in Viewer.'},
         {'match': 'use this one', 'reply': 'I have your choice.'},
@@ -126,6 +131,7 @@ def proofing(session, root):
         stub.lever_surface({'op': 'rename', 'thread': tid, 'title': 'Visual review'})
         session.wait('The thread has a name', lambda: any(
             t['thread'] == tid and t['title'] == 'Visual review' for t in session.agent_view()['state']['threads']))
+        offered_jump(stub, tid, address, wid)
         inspect(stub, tid)
         pick(stub, tid, names[1])
         project_desktop.act(stub, tid, 'open privately')
@@ -140,11 +146,41 @@ def proofing(session, root):
         session.capture('viewer-actions-11-visit')
 
 
+def offer(stub, tid, message):
+    session = stub.session
+    previous = {c['id'] for c in session.agent_view()['controls']}
+    project_desktop.act(stub, tid, message)
+    return session.wait('The drawer offers Inspect in Viewer', lambda: next((
+        c['id'] for c in session.agent_view()['controls']
+        if c['id'].startswith('viewer-inspect:') and c['id'] not in previous), None))
+
+
+def offered_jump(stub, tid, address, wid):
+    session = stub.session
+    control = offer(stub, tid, 'offer a page')
+    highlight = bytes((53, 130, 156))
+    session.check('The offered jump leaves the page and drawer focus alone',
+                  session.region('viewer-actions-04a-citation', 250, 240, 510, 200).count(highlight) < 100
+                  and not session.snapshot()['active']['address'])
+    project_desktop.click(stub, control)
+    session.wait('Clicking the card reveals the cited words', lambda: session.region(
+        'viewer-actions-04b-highlight', 250, 240, 510, 200).count(highlight) > 2000)
+    session.check('Activating a jump preserves the window and keeps focus in the drawer',
+                  window(session) == wid and not session.snapshot()['active']['address'])
+    project_desktop.close_drawer(stub)
+    session.wait('The cited window regains focus', lambda: documents.focused(session, 'Viewer', 'sample.pdf') == address)
+    session.key('ctrl', 'shift', 'c')
+    session.check('The original window is on page twelve',
+                  b'Viewer - page 12' in session.clipboard('text/plain;charset=utf-8'))
+    documents.close_document(session, 'Viewer', 'q')
+    session.key(*AGENT_SUMMON)
+    session.wait('The original thread returns', lambda: (v := session.agent_view()) and v['drawer_up']
+                 and v['state']['thread'] == tid and not v['state']['loading'])
+
+
 def inspect(stub, tid):
     session = stub.session
-    project_desktop.act(stub, tid, 'offer drafts')
-    control = session.wait('The drawer offers Inspect in Viewer', lambda: next((
-        c['id'] for c in session.agent_view()['controls'] if c['id'].startswith('viewer-inspect:')), None))
+    control = offer(stub, tid, 'offer drafts')
     desktop = session.snapshot()
     session.check('Offering a comparison leaves the drawer in control',
                   not any(c['class'] == 'com.crowbaros.Viewer' for c in desktop['clients'])
@@ -176,11 +212,11 @@ def pick(stub, tid, winner):
                           lambda: (v := session.agent_view()) and v['drawer_up'] and v['state']['thread'] == tid
                           and any(c['id'].startswith('staged-quote:') for c in v['controls']) and v)
     session.check('Staging the pick sends nothing', len(project_desktop.turns(stub)) == before
-                  and len(review['state']['turns']) == 2)
+                  and len(review['state']['turns']) == 3)
     session.capture('viewer-actions-09-staged')
     project_desktop.click(stub, 'send')
     sent = session.wait('The local thread receives the decision',
-                        lambda: (v := session.agent_view()) and project_desktop.completed(v, tid, 3) and v, timeout=60)
+                        lambda: (v := session.agent_view()) and project_desktop.completed(v, tid, 4) and v, timeout=60)
     message = sent['state']['turns'][-1]['message']
     session.check('The sent decision identifies the picked file',
                   winner in message and 'Picked variant 2 of 3' in message and 'use this one' in message)

@@ -663,6 +663,7 @@ Open `viewer-actions-*.png` in order.
 | --- | --- |
 | 01–03 | The same window moves from page 2 to the highlighted title on page 12 and a rectangle below the heading on page 3. |
 | 04 | A jump during playback pauses on the blue frame at five seconds. |
+| 04a–04b | The drawer offers a citation while page 2 remains visible. Activating the card highlights the title on page 12 without taking focus. |
 | 05–06 | The thread offers **Inspect in Viewer**. Only a click opens the three drafts in Grid. |
 | 07–09 | With a different draft active, Quote addresses the pick to Visual review. The decision stays in the composer until Send. |
 | 10–11 | The person's workspace stays put while the thread opens the PDF. Visit the Agent workspace to see page 3. |
