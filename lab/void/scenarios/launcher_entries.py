@@ -127,6 +127,37 @@ def _calculation(session, client):
     session.check('Enter copies the answer', session.clipboard('text/plain;charset=utf-8', APP_ID) == b'1600')
 
 
+def _settings_pages(session):
+    address = None
+    for query, page, events in [
+        (':resolution', 'displays', ('displays-loaded',)),
+        (':sound', 'sound', ('sound-loaded', 'sound-unavailable')),
+    ]:
+        _open_launcher(session)
+        session.type(query)
+        session.capture(f'launcher-entries-settings-{page}-search')
+        offset = len(session.app_log())
+        session.key('ret')
+        window = session.wait('Studio Settings opens', lambda: portal._client(session, portal.SETTINGS_CLASS))
+        session.wait('Studio Settings takes focus', lambda: session.snapshot()['active']['address'] == window['address'])
+        session.wait(f'Studio Settings loads {page}', lambda: any(
+            f'STUDIO event={event}' in session.app_log()[offset:] for event in events), timeout=20)
+        session.capture(f'launcher-entries-settings-{page}')
+        clients = [c['address'] for c in session.snapshot()['clients'] if c['class'] == portal.SETTINGS_CLASS]
+        if address is None:
+            address = window['address']
+            session.check('Displays opens in a single Studio Settings window', clients == [address])
+            _open_launcher(session)
+            session.type('smplvndr')
+            session.key('ret')
+            other = session.wait('the sample app opens over Settings', lambda: _client(session))
+            session.wait('the sample app takes focus', lambda: session.snapshot()['active']['address'] == other['address'])
+        else:
+            session.check('Sound refocuses the same Studio Settings window', clients == [address])
+    portal._close_settings(session)
+    _close_entry(session)
+
+
 def _compact(session):
     display = compact_notifications.output(session)
     original = {key: display[key] for key in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
@@ -167,6 +198,7 @@ def launcher_entries(session):
             session.run('sv restart crowbar-shell')
             session.ready()
             _in_theme(session, 'light')
+            _settings_pages(session)
             _compact(session)
         finally:
             _remove_entry(session)

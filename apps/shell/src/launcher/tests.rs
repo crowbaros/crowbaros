@@ -881,10 +881,8 @@ fn settings_deep_link_launches_canonical_uri_even_when_settings_window_is_alread
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
-    let sock_dir = std::path::PathBuf::from("/tmp").join(format!("cb-shell-settings-dl-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&sock_dir);
-    std::fs::create_dir_all(&sock_dir).unwrap();
-    let sock = sock_dir.join("launcher.sock");
+    let sock_dir = tempfile::tempdir().unwrap();
+    let sock = sock_dir.path().join("launcher.sock");
     let listener = UnixListener::bind(&sock).unwrap();
 
     let (req_tx, req_rx) = std::sync::mpsc::channel();
@@ -937,5 +935,4 @@ fn settings_deep_link_launches_canonical_uri_even_when_settings_window_is_alread
     );
 
     server.join().unwrap();
-    let _ = std::fs::remove_dir_all(&sock_dir);
 }

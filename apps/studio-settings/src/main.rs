@@ -1058,11 +1058,6 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     Ok(CliAction::Run { page })
 }
 
-struct ExternalNavigation {
-    request: ControlRequest,
-    reply: std::sync::mpsc::SyncSender<ControlReply>,
-}
-
 fn bind_settings_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-l", SettingsPages, Some("StudioSettings")),
@@ -1191,7 +1186,7 @@ fn main() -> std::process::ExitCode {
         target: requested_page.map(|page| page.to_protocol().uri().to_owned()),
         trial_invitation,
     };
-    let (instance_guard, nav_rx) = match acquire_or_forward(
+    let (_instance_guard, navigation) = match acquire_or_forward(
         &SettingsApp::StudioSettings.control_socket_for_current_user(),
         &nav_request,
     ) {
@@ -1205,32 +1200,10 @@ fn main() -> std::process::ExitCode {
                 }
             };
         }
-        Ok(AcquireOutcome::Primary(listener)) => {
-            let (tx, rx) = async_channel::bounded::<ExternalNavigation>(16);
-            let guard = listener.spawn(move |request| {
-                let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-                if tx
-                    .send_blocking(ExternalNavigation {
-                        request,
-                        reply: reply_tx,
-                    })
-                    .is_err()
-                {
-                    return ControlReply::Error {
-                        message: "Studio Settings is closing".into(),
-                    };
-                }
-                reply_rx
-                    .recv_timeout(std::time::Duration::from_secs(3))
-                    .unwrap_or_else(|_| ControlReply::Error {
-                        message: "Studio Settings did not respond in time".into(),
-                    })
-            });
-            (Some(guard), Some(rx))
-        }
+        Ok(AcquireOutcome::Primary(listener)) => crowbar_ui::SettingsNavigation::start(listener),
         Err(err) => {
-            log::warn!("STUDIO event=single-instance-unavailable {err}");
-            (None, None)
+            eprintln!("Studio Settings: {err}");
+            return std::process::ExitCode::FAILURE;
         }
     };
 
@@ -1242,7 +1215,6 @@ fn main() -> std::process::ExitCode {
         }
     };
     let initial_page = requested_page.unwrap_or(PageId::Appearance);
-    let _instance_guard = instance_guard;
     gpui_platform::application().run(move |cx: &mut App| {
         bootstrap_app(cx);
         bind_text_input_keys(cx);
@@ -1274,25 +1246,7 @@ fn main() -> std::process::ExitCode {
                     weak.update(cx, |this, cx| this.request_window_close(window, cx))
                         .unwrap_or(true)
                 });
-                if let Some(nav_rx) = nav_rx {
-                    let weak = entity.downgrade();
-                    w.spawn(cx, async move |cx| {
-                        while let Ok(nav) = nav_rx.recv().await {
-                            let reply = cx
-                                .update(|window, cx| {
-                                    weak.update(cx, |this, cx| this.handle_external_navigation(nav.request, window, cx))
-                                        .unwrap_or_else(|_| ControlReply::Error {
-                                            message: "Studio Settings window closed".into(),
-                                        })
-                                })
-                                .unwrap_or_else(|_| ControlReply::Error {
-                                    message: "Studio Settings window closed".into(),
-                                });
-                            let _ = nav.reply.send(reply);
-                        }
-                    })
-                    .detach();
-                }
+                navigation.attach(&entity, w, cx, Settings::handle_external_navigation);
                 entity
             },
         )

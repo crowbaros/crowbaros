@@ -19,7 +19,11 @@ cargo test --release --locked --all-features
 ../../target/release/crowbaros-lever-settings --version
 ```
 
-You can also open directly on a specific page:
+A second invocation focuses the same window for this account. Requests
+for a specific page respect pending edits. Gallery runs and sessions
+with a custom `--socket` have their own windows.
+
+These commands open a specific page.
 
 ```sh
 crowbaros-lever-settings --page harnesses

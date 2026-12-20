@@ -39,11 +39,6 @@ enum CliAction {
     ExitOk,
 }
 
-struct ExternalNavigation {
-    request: ControlRequest,
-    reply: std::sync::mpsc::SyncSender<ControlReply>,
-}
-
 fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     let mut page: Option<PageId> = None;
     let mut project = None;
@@ -158,31 +153,12 @@ fn main() -> std::process::ExitCode {
                 };
             }
             Ok(AcquireOutcome::Primary(listener)) => {
-                let (tx, rx) = async_channel::bounded::<ExternalNavigation>(16);
-                let guard = listener.spawn(move |request| {
-                    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-                    if tx
-                        .send_blocking(ExternalNavigation {
-                            request,
-                            reply: reply_tx,
-                        })
-                        .is_err()
-                    {
-                        return ControlReply::Error {
-                            message: "Lever Settings is closing".into(),
-                        };
-                    }
-                    reply_rx
-                        .recv_timeout(std::time::Duration::from_secs(3))
-                        .unwrap_or_else(|_| ControlReply::Error {
-                            message: "Lever Settings did not respond in time".into(),
-                        })
-                });
+                let (guard, rx) = crowbar_ui::SettingsNavigation::start(listener);
                 (Some(guard), Some(rx))
             }
             Err(err) => {
-                eprintln!("Lever Settings: single-instance unavailable ({err})");
-                (None, None)
+                eprintln!("Lever Settings: {err}");
+                return std::process::ExitCode::FAILURE;
             }
         }
     } else {
@@ -256,29 +232,8 @@ fn main() -> std::process::ExitCode {
                         })
                         .unwrap_or(true)
                     });
-                    if let Some(nav_rx) = nav_rx {
-                        let weak = entity.downgrade();
-                        window
-                            .spawn(cx, async move |cx| {
-                                while let Ok(nav) = nav_rx.recv().await {
-                                    let reply = cx
-                                        .update(|window, cx| {
-                                            weak.update(cx, |this, cx| {
-                                                this.handle_external_navigation(nav.request, window, cx)
-                                            })
-                                            .unwrap_or_else(|_| {
-                                                ControlReply::Error {
-                                                    message: "Lever Settings window closed".into(),
-                                                }
-                                            })
-                                        })
-                                        .unwrap_or_else(|_| ControlReply::Error {
-                                            message: "Lever Settings window closed".into(),
-                                        });
-                                    let _ = nav.reply.send(reply);
-                                }
-                            })
-                            .detach();
+                    if let Some(navigation) = nav_rx {
+                        navigation.attach(&entity, window, cx, LeverSettingsView::handle_external_navigation);
                     }
                     entity
                 },

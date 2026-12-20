@@ -34,6 +34,11 @@ development Wayland session. It has also rendered on
 [Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
 is retained as dated evidence.
 
+Use `--page displays` or `crowbar-studio-settings://displays` to open
+Displays directly. A second invocation focuses the person's existing
+window. With no page it leaves the current page in view. A page request
+leaves unsaved work and unconfirmed display changes in place.
+
 ## Small windows
 
 If only one row fits, choose **Expand** or **Full screen** to use the

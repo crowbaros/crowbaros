@@ -223,6 +223,10 @@ and a stable footer below. Show up to eight 44px rows with 2px gaps.
 muted and stays out of the keyboard order. Typing searches all items.
 Only show the scope prefix when the person types it.
 
+For a Settings result, show the page name, its icon and a muted
+**Setting** label. The second line gives the app and page as a
+breadcrumb, then a few terms the person can search for.
+
 Align each icon with the title and its muted description. Highlight
 matching title characters in the theme's signal color. Keep the
 selection visible with a tinted row and use a quiet, right-aligned

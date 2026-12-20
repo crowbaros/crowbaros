@@ -620,12 +620,12 @@ impl DisplaysPage {
         window.focus(&self.revert_focus, cx);
     }
 
-    /// Synchronously reverts any unconfirmed resolution/refresh change before closing.
-    /// Returns `true` if no revert was needed or the revert succeeded, `false` if rollback failed.
     pub(crate) fn has_pending_mode_confirm(&self) -> bool {
         self.state.mode_confirm.is_some()
     }
 
+    /// Synchronously reverts any unconfirmed resolution/refresh change before closing.
+    /// Returns `true` if no revert was needed or the revert succeeded, `false` if rollback failed.
     pub(crate) fn revert_pending_mode_sync(&mut self) -> bool {
         let Some(mut confirm) = self.state.mode_confirm.take() else {
             return true;

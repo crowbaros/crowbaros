@@ -86,7 +86,9 @@ pub struct SingleInstanceGuard {
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
-        let _ = UnixStream::connect(&self.socket_path);
+        if UnixStream::connect(&self.socket_path).is_err() {
+            return;
+        }
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -296,18 +298,6 @@ fn serve_stream(
 }
 
 impl SingleInstanceListener {
-    /// Path where this listener is bound.
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
-    }
-
-    /// Accepts and handles a single client connection, verifying `SO_PEERCRED`
-    /// UID ownership before decoding and dispatching the request.
-    pub fn accept_one(&self, handler: impl FnOnce(ControlRequest) -> ControlReply) -> io::Result<bool> {
-        let (stream, _) = self.listener.accept()?;
-        Ok(serve_stream(stream, self.expected_uid, handler))
-    }
-
     /// Spawns a background thread accepting control requests until the returned
     /// [`SingleInstanceGuard`] is dropped.
     pub fn spawn(self, handler: impl Fn(ControlRequest) -> ControlReply + Send + 'static) -> SingleInstanceGuard {
@@ -347,12 +337,9 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Barrier, Mutex};
 
-    fn temp_socket(label: &str) -> (PathBuf, PathBuf) {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from("/tmp").join(format!("cb-settings-si-{}-{label}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let sock = dir.join("socket");
+    fn temp_socket() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("instance/socket");
         (dir, sock)
     }
 
@@ -365,7 +352,7 @@ mod tests {
 
     #[test]
     fn primary_accepts_forwarded_navigation_and_cleans_up_on_drop() {
-        let (dir, sock) = temp_socket("roundtrip");
+        let (_dir, sock) = temp_socket();
         let AcquireOutcome::Primary(listener) = acquire_or_forward(&sock, &nav(None)).unwrap() else {
             panic!("expected primary");
         };
@@ -395,14 +382,12 @@ mod tests {
 
         drop(guard);
         assert!(!sock.exists(), "socket should be removed when guard drops");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn stale_socket_after_crash_is_detected_unlinked_and_rebound() {
-        let (dir, sock) = temp_socket("stale");
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        let (_dir, sock) = temp_socket();
+        fs::create_dir_all(sock.parent().unwrap()).unwrap();
         let stale_listener = UnixListener::bind(&sock).unwrap();
         drop(stale_listener);
         assert!(sock.exists());
@@ -416,12 +401,11 @@ mod tests {
         });
         assert!(sock.exists());
         drop(guard);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn racing_starts_elect_exactly_one_primary_and_forward_every_peer() {
-        let (dir, sock) = temp_socket("race");
+        let (_dir, sock) = temp_socket();
         let workers = 6usize;
         let barrier = Arc::new(Barrier::new(workers));
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -478,25 +462,22 @@ mod tests {
         assert_eq!(primaries.load(Ordering::SeqCst), 1);
         assert_eq!(forwarded_count.load(Ordering::SeqCst), workers - 1);
         assert_eq!(received.lock().unwrap().len(), workers - 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn non_socket_file_at_socket_path_is_refused_without_unlinking() {
-        let (dir, sock) = temp_socket("nonsocket");
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        let (_dir, sock) = temp_socket();
+        fs::create_dir_all(sock.parent().unwrap()).unwrap();
         fs::write(&sock, "keep me").unwrap();
 
         let err = acquire_or_forward(&sock, &nav(None)).unwrap_err();
         assert!(matches!(err, SingleInstanceError::InvalidPath(_)), "{err:?}");
         assert_eq!(fs::read_to_string(&sock).unwrap(), "keep me");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn malformed_and_oversized_requests_return_error_reply_without_crashing_server() {
-        let (dir, sock) = temp_socket("malformed");
+        let (_dir, sock) = temp_socket();
         let AcquireOutcome::Primary(listener) = acquire_or_forward(&sock, &nav(None)).unwrap() else {
             panic!("expected primary");
         };
@@ -529,12 +510,11 @@ mod tests {
         );
 
         drop(guard);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn trial_invitation_forwards_over_single_instance_socket() {
-        let (dir, sock) = temp_socket("trial");
+        let (_dir, sock) = temp_socket();
         let AcquireOutcome::Primary(listener) = acquire_or_forward(&sock, &nav(None)).unwrap() else {
             panic!("expected primary");
         };
@@ -564,6 +544,5 @@ mod tests {
         assert_eq!(seen.lock().unwrap().as_ref(), Some(&req));
 
         drop(guard);
-        let _ = fs::remove_dir_all(&dir);
     }
 }
