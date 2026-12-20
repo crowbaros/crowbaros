@@ -63,6 +63,8 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppsList
         | ActionId::InputGet
         | ActionId::PowerGet
+        | ActionId::IdleArtGet
+        | ActionId::IdleArtDisable
         | ActionId::PowerRestart
         | ActionId::PowerOff
         | ActionId::PowerSleep
@@ -643,7 +645,56 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(Value::Object(map))
         }
+        ActionId::IdleArtSet => parse_idle_art_set_flags(flags),
     }
+}
+
+fn parse_idle_art_set_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut map = Map::new();
+    let mut i = 0;
+    while i < flags.len() {
+        let (flag, inline_val) = split_flag(&flags[i]);
+        let take_val = |i: &mut usize| -> Result<String, ActionError> {
+            if let Some(v) = inline_val {
+                Ok(v.to_string())
+            } else {
+                *i += 1;
+                flags
+                    .get(*i)
+                    .cloned()
+                    .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+            }
+        };
+        let value = take_val(&mut i)?;
+        match flag {
+            "--profile" if matches!(value.as_str(), "automatic" | "eco" | "balanced") => {
+                map.insert("profile".into(), Value::from(value));
+            }
+            "--profile" => {
+                return Err(ActionError::invalid_input(
+                    "Invalid value for --profile. Expected automatic, eco or balanced.",
+                ));
+            }
+            "--fixed" | "--gentle" | "--dim" | "--natural" => {
+                map.insert(
+                    flag.trim_start_matches("--").into(),
+                    Value::from(parse_bool(flag, &value)?),
+                );
+            }
+            other => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{other}' for idle-art set."
+                )));
+            }
+        }
+        i += 1;
+    }
+    if map.is_empty() {
+        return Err(ActionError::invalid_input(
+            "Provide at least one setting to change: --profile, --fixed, --gentle, --dim or --natural.",
+        ));
+    }
+    Ok(Value::Object(map))
 }
 
 fn absolute_path(value: &str) -> Result<String, ActionError> {

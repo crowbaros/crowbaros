@@ -9,6 +9,7 @@ use crate::appearance::{
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
+use crate::idle_art::IdleArtState;
 use crate::input::Input;
 use crate::power::{self, Power, PowerActResult};
 use crate::services::{self, Service, ServiceActResult, ServiceList};
@@ -516,6 +517,21 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                         cfg.suspend_after_secs
                     ),
                     format!("live: {}", cfg.live),
+                ]
+                .join("\n")
+            } else {
+                serde_json::to_string_pretty(output).unwrap_or_default()
+            }
+        }
+        ActionId::IdleArtGet | ActionId::IdleArtSet | ActionId::IdleArtDisable => {
+            if let Ok(state) = serde_json::from_value::<IdleArtState>(output.clone()) {
+                [
+                    format!("enabled: {}", state.enabled),
+                    format!("profile: {:?}", state.settings.profile).to_lowercase(),
+                    format!("fixed: {}", state.settings.fixed),
+                    format!("gentle: {}", state.settings.gentle),
+                    format!("dim: {}", state.settings.dim),
+                    format!("natural: {}", state.settings.natural),
                 ]
                 .join("\n")
             } else {

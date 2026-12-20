@@ -42,6 +42,50 @@ pub struct IdleArtSettings {
     pub natural: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleArtSetArgs {
+    pub profile: Option<Profile>,
+    pub fixed: Option<bool>,
+    pub gentle: Option<bool>,
+    pub dim: Option<bool>,
+    pub natural: Option<bool>,
+}
+
+impl IdleArtSetArgs {
+    pub fn is_empty(&self) -> bool {
+        self.profile.is_none()
+            && self.fixed.is_none()
+            && self.gentle.is_none()
+            && self.dim.is_none()
+            && self.natural.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), ActionError> {
+        if self.is_empty() {
+            return Err(ActionError::invalid_input(
+                "Provide at least one setting to change: profile, fixed, gentle, dim or natural.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleArtGetArgs {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleArtDisableArgs {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdleArtState {
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub settings: IdleArtSettings,
+}
+
 const fn schema_version() -> u32 {
     IDLE_ART_SCHEMA_VERSION
 }
@@ -116,6 +160,31 @@ pub fn load_saved(paths: &IdleArtPaths) -> Result<Option<IdleArtSettings>, Actio
     )
 }
 
+pub fn get(paths: &IdleArtPaths) -> Result<IdleArtState, ActionError> {
+    let settings = load_saved(paths)?.unwrap_or_default();
+    Ok(IdleArtState {
+        enabled: paths.idle_path().symlink_metadata().is_ok(),
+        settings,
+    })
+}
+
+pub fn set_with(paths: &IdleArtPaths, args: &IdleArtSetArgs) -> Result<IdleArtState, ActionError> {
+    args.validate()?;
+    let current = load_saved(paths)?.unwrap_or_default();
+    let settings = IdleArtSettings {
+        schema_version: IDLE_ART_SCHEMA_VERSION,
+        profile: args.profile.unwrap_or(current.profile),
+        fixed: args.fixed.unwrap_or(current.fixed),
+        gentle: args.gentle.unwrap_or(current.gentle),
+        dim: args.dim.unwrap_or(current.dim),
+        natural: args.natural.unwrap_or(current.natural),
+    };
+    Ok(IdleArtState {
+        settings: set(paths, &settings)?,
+        enabled: true,
+    })
+}
+
 pub fn set(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<IdleArtSettings, ActionError> {
     settings.validate()?;
     let _lock = settings_store::open_and_acquire_lock(&IDLE_ART_SPEC, paths.config_dir(), &paths.lock_path())?;
@@ -180,5 +249,35 @@ mod tests {
         fs::write(&outside, "{}").unwrap();
         symlink(&outside, paths.idle_path()).unwrap();
         assert!(load_saved(&paths).is_err());
+    }
+
+    #[test]
+    fn action_set_keeps_unspecified_choices_and_get_reports_enabled() {
+        let root = tempdir().unwrap();
+        let paths = IdleArtPaths::in_home(root.path());
+        let first = set_with(
+            &paths,
+            &IdleArtSetArgs {
+                profile: Some(Profile::Eco),
+                fixed: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(first.settings.profile, Profile::Eco);
+        assert!(first.settings.fixed);
+        let second = set_with(
+            &paths,
+            &IdleArtSetArgs {
+                dim: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(second.settings.profile, Profile::Eco);
+        assert!(second.settings.fixed && second.settings.dim);
+        assert_eq!(get(&paths).unwrap(), second);
+        disable(&paths).unwrap();
+        assert!(!get(&paths).unwrap().enabled);
     }
 }

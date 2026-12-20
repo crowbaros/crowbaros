@@ -28,6 +28,7 @@ use crate::fulcrum::FulcrumBridge;
 #[cfg(test)]
 use crate::fulcrum::SocketFulcrumBridge;
 use crate::git::{self, GitCloneArgs};
+use crate::idle_art::{self, IdleArtDisableArgs, IdleArtGetArgs, IdleArtPaths, IdleArtSetArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
 use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
 #[cfg(test)]
@@ -64,6 +65,7 @@ pub struct DispatchContext<'a> {
     pub input_paths: Option<&'a InputPaths>,
     pub spelling_paths: Option<&'a SpellingPaths>,
     pub power_paths: Option<&'a PowerPaths>,
+    pub idle_art_paths: Option<&'a IdleArtPaths>,
     pub fulcrum: &'a dyn FulcrumBridge,
     pub windows: &'a dyn WindowsPort,
     pub theme_packages: Option<&'a dyn install::ThemePackagesPort>,
@@ -98,6 +100,13 @@ pub(crate) fn run_json(
 ) -> Result<(ActionId, Value), ActionError> {
     let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
     let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
+    let idle_art_paths = IdleArtPaths::in_dir(
+        paths
+            .config_dir()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("murmuration"),
+    );
     let fulcrum = SocketFulcrumBridge::disabled();
     let windows = SocketWindows::disabled();
     let socket = root_helper::default_socket_path();
@@ -111,6 +120,7 @@ pub(crate) fn run_json(
             input_paths: Some(&input_paths),
             spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
             power_paths: Some(&power_paths),
+            idle_art_paths: Some(&idle_art_paths),
             fulcrum: &fulcrum,
             windows: &windows,
             theme_packages: None,
@@ -178,6 +188,7 @@ pub fn run_json_streaming_in(
             | ActionId::TransferSet
             | ActionId::TransferDevices
             | ActionId::TransferSend
+            | ActionId::IdleArtSet
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -193,6 +204,10 @@ pub fn run_json_streaming_in(
     let spelling_paths = || {
         ctx.spelling_paths
             .ok_or_else(|| ActionError::unavailable("Spelling settings are unavailable."))
+    };
+    let idle_art_paths = || {
+        ctx.idle_art_paths
+            .ok_or_else(|| ActionError::unavailable("Idle-art settings paths are unavailable."))
     };
     let value = match id {
         ActionId::ViewerInfo => {
@@ -528,6 +543,23 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power set: {e}")))?;
             let result = power::set_with(paths, &parsed, ctx.fulcrum)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::IdleArtGet => {
+            let _: IdleArtGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for idle-art get: {e}")))?;
+            serde_json::to_value(idle_art::get(idle_art_paths()?)?).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::IdleArtSet => {
+            let parsed: IdleArtSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for idle-art set: {e}")))?;
+            serde_json::to_value(idle_art::set_with(idle_art_paths()?, &parsed)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::IdleArtDisable => {
+            let _: IdleArtDisableArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for idle-art disable: {e}")))?;
+            idle_art::disable(idle_art_paths()?)?;
+            serde_json::to_value(idle_art::get(idle_art_paths()?)?).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => {
             let act = match id {

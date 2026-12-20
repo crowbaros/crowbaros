@@ -247,6 +247,18 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                       [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::IdleArtGet => format!("Usage: crowbar idle-art get [--json]\n\n{}\n", desc.description),
+        ActionId::IdleArtSet => format!(
+            "Usage: crowbar idle-art set [--profile <automatic|eco|balanced>] \\
+             \x20                         [--fixed <true|false>] [--gentle <true|false>] \\
+             \x20                         [--dim <true|false>] [--natural <true|false>] \\
+             \x20                         [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::IdleArtDisable => format!(
+            "Usage: crowbar idle-art disable [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => format!(
             "Usage: crowbar power {} [--json] [--input <json|->]\n\n{}\n",
             id.act(),

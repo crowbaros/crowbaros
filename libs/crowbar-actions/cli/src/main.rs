@@ -17,6 +17,7 @@ use crowbar_actions::describe::{ActionId, describe};
 use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_streaming_in};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::fulcrum::SocketFulcrumBridge;
+use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
@@ -241,6 +242,12 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         ActionId::PowerGet | ActionId::PowerSet => Some(PowerPaths::for_user().map_err(|e| (e, json_requested))?),
         _ => None,
     };
+    let idle_art_paths = match id {
+        ActionId::IdleArtGet | ActionId::IdleArtSet | ActionId::IdleArtDisable => {
+            Some(IdleArtPaths::for_user().map_err(|e| (e, json_requested))?)
+        }
+        _ => None,
+    };
     let fulcrum = SocketFulcrumBridge::from_env();
     let windows = SocketWindows::from_env();
     let socket = root_helper::default_socket_path();
@@ -268,6 +275,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         input_paths: input_paths.as_ref(),
         spelling_paths: spelling_paths.as_ref(),
         power_paths: power_paths.as_ref(),
+        idle_art_paths: idle_art_paths.as_ref(),
         fulcrum: &fulcrum,
         windows: &windows,
         theme_packages: Some(&crowbar_vendor_apps::Engine),

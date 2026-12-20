@@ -16,6 +16,9 @@ pub(super) enum Action {
     InputSet,
     PowerGet,
     PowerSet,
+    IdleArtGet,
+    IdleArtSet,
+    IdleArtDisable,
 }
 
 pub(super) fn theme_slugs() -> Vec<&'static str> {
@@ -282,6 +285,38 @@ fn power_output_schema() -> Value {
     })
 }
 
+fn idle_art_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "enabled": { "type": "boolean", "description": "Whether idle art will start after the desktop is idle." },
+            "schema_version": { "type": "integer", "const": crate::idle_art::IDLE_ART_SCHEMA_VERSION },
+            "profile": { "type": "string", "enum": ["automatic", "eco", "balanced"] },
+            "fixed": { "type": "boolean", "description": "Keep the flock layout fixed." },
+            "gentle": { "type": "boolean", "description": "Use the gentler movement mode." },
+            "dim": { "type": "boolean", "description": "Dim the idle-art picture." },
+            "natural": { "type": "boolean", "description": "Use natural timing." }
+        },
+        "required": ["enabled", "schema_version", "profile", "fixed", "gentle", "dim", "natural"],
+        "additionalProperties": false
+    })
+}
+
+fn idle_art_set_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "profile": { "type": "string", "enum": ["automatic", "eco", "balanced"] },
+            "fixed": { "type": "boolean" },
+            "gentle": { "type": "boolean" },
+            "dim": { "type": "boolean" },
+            "natural": { "type": "boolean" }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+    })
+}
+
 pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
     match action {
         Action::AppearanceGet => ActionDescriptor {
@@ -477,6 +512,36 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "additionalProperties": false
             }),
             output_schema: power_output_schema(),
+        },
+        Action::IdleArtGet => ActionDescriptor {
+            thing: id.thing().into(),
+            act: id.act().into(),
+            summary: "Read the person's Murmuration idle-art settings.".into(),
+            description: "Read whether Fjord idle art is enabled and its saved playback choices. The action returns disabled when no idle-art preference is saved.".into(),
+            mutates: false,
+            needs_root: false,
+            input_schema: super::empty_input_schema(),
+            output_schema: idle_art_output_schema(),
+        },
+        Action::IdleArtSet => ActionDescriptor {
+            thing: id.thing().into(),
+            act: id.act().into(),
+            summary: "Change the person's Murmuration idle-art settings.".into(),
+            description: "Enable Fjord idle art and change one or more playback choices. Unspecified choices keep their saved values. The tested offline pair must be installed by Base before playback can begin.".into(),
+            mutates: true,
+            needs_root: false,
+            input_schema: idle_art_set_input_schema(),
+            output_schema: idle_art_output_schema(),
+        },
+        Action::IdleArtDisable => ActionDescriptor {
+            thing: id.thing().into(),
+            act: id.act().into(),
+            summary: "Disable the person's Murmuration idle art.".into(),
+            description: "Remove the saved Fjord idle-art preference. The installed pair remains available for a later enable.".into(),
+            mutates: true,
+            needs_root: false,
+            input_schema: super::empty_input_schema(),
+            output_schema: idle_art_output_schema(),
         },
     }
 }
