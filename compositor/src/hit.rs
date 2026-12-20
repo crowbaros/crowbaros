@@ -1,4 +1,6 @@
-use crate::{State, geometry::Rect, model::ids::SurfaceId, scene::LayerTreeScale};
+use crate::{State, geometry::Rect, model::ids::SurfaceId};
+
+type LayerTreeScale = (i32, i32, i32, i32);
 
 use crate::model::frame::{self, Part};
 
@@ -14,6 +16,18 @@ impl From<(SurfaceId, (i32, i32))> for Hit {
 }
 
 impl State {
+    pub(crate) fn layer_tree_scale(&self, id: SurfaceId) -> Option<LayerTreeScale> {
+        let root = self.root_of(id);
+        let layer = self.layer_of(root)?;
+        if layer.sent.is_empty() {
+            return None;
+        }
+        let (source_width, source_height) = self.surface(root)?.current.size();
+        let (target_width, target_height) = (layer.rect.width, layer.rect.height);
+        (source_width > 0 && source_height > 0 && (source_width, source_height) != (target_width, target_height))
+            .then_some((target_width, source_width, target_height, source_height))
+    }
+
     /// The surface under a point of the desktop, and where its corner is:
     /// the shell's overlay and top layers, then popups and windows from the
     /// top down, then its bottom and background layers. A surface's input
@@ -208,8 +222,8 @@ impl State {
                 let (width, height) = surface.current.size();
                 let local = (point.0 - origin.0, point.1 - origin.1);
                 let (shown_width, shown_height) = scale.map_or((width, height), |scale| {
-                    let (_, width) = State::scale_layer_span(0, width, scale.0, scale.1);
-                    let (_, height) = State::scale_layer_span(0, height, scale.2, scale.3);
+                    let (_, width) = scale_layer_span(0, width, scale.0, scale.1);
+                    let (_, height) = scale_layer_span(0, height, scale.2, scale.3);
                     (width, height)
                 });
                 let inside = local.0 >= 0 && local.1 >= 0 && local.0 < shown_width && local.1 < shown_height;
@@ -233,11 +247,11 @@ impl State {
                 let at = (
                     origin.0
                         + scale.map_or(child.position.0, |scale| {
-                            State::scale_layer_dimension(child.position.0, scale.0, scale.1)
+                            scale_layer_dimension(child.position.0, scale.0, scale.1)
                         }),
                     origin.1
                         + scale.map_or(child.position.1, |scale| {
-                            State::scale_layer_dimension(child.position.1, scale.2, scale.3)
+                            scale_layer_dimension(child.position.1, scale.2, scale.3)
                         }),
                 );
                 if let Some(hit) = self.tree_hit_scaled(*member, at, point, depth + 1, scale) {
@@ -341,6 +355,22 @@ impl State {
 
 fn unscale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
     unscale_layer_dimension_f64(f64::from(value), target, source).floor() as i32
+}
+
+fn scale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
+    if source <= 0 {
+        return value;
+    }
+    if target <= 0 {
+        return 0;
+    }
+    (i64::from(value) * i64::from(target) / i64::from(source)) as i32
+}
+
+fn scale_layer_span(start: i32, size: i32, target: i32, source: i32) -> (i32, i32) {
+    let scaled_start = scale_layer_dimension(start, target, source);
+    let scaled_end = scale_layer_dimension(start.saturating_add(size), target, source);
+    (scaled_start, scaled_end.saturating_sub(scaled_start))
 }
 
 fn unscale_layer_dimension_f64(value: f64, target: i32, source: i32) -> f64 {

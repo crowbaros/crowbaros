@@ -50,8 +50,6 @@ const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 
-pub(crate) type LayerTreeScale = (i32, i32, i32, i32);
-
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
         use crate::model::ask::AskTone;
@@ -770,18 +768,6 @@ impl State {
     pub fn render_output_with_cursor(&self, number: u64) -> Option<Image> {
         let scene = self.scene_with_cursor(number)?;
         Some(self.draw_scene(&scene))
-    }
-
-    pub(crate) fn layer_tree_scale(&self, id: SurfaceId) -> Option<LayerTreeScale> {
-        let root = self.root_of(id);
-        let layer = self.layer_of(root)?;
-        if layer.sent.is_empty() {
-            return None;
-        }
-        let (source_width, source_height) = self.surface(root)?.current.size();
-        let (target_width, target_height) = (layer.rect.width, layer.rect.height);
-        (source_width > 0 && source_height > 0 && (source_width, source_height) != (target_width, target_height))
-            .then_some((target_width, source_width, target_height, source_height))
     }
 
     fn push_layer_tree(
