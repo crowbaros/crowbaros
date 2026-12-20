@@ -595,8 +595,10 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     });
     win.simulate_keystrokes("ctrl-a backspace");
     win.simulate_input("@book build");
-    win.simulate_keystrokes("tab");
+    win.simulate_keystrokes("tab up");
     win.run_until_parked();
+    let ready = crowbar_ui::assert_window_tree(&mut win);
+    assert!(!ready.find(Role::MenuItem, run).unwrap().disabled);
     model.update(cx, |m, _| assert!(m.scripts.refresh(false)));
     cx.update(|cx| {
         let removed = crate::events::Event::Agent(Box::new(AgentEvent::Projects(Vec::new(), None)));
@@ -605,5 +607,18 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(tree.find(Role::Status, "Action unavailable").is_some());
-    assert!(model.read_with(cx, |m, _| m.scripts.loading && m.agent.project().saved.is_empty()));
+    assert!(tree.find(Role::MenuItem, run).unwrap().disabled);
+    handle
+        .read_with(cx, |view, _| {
+            let menu = view.menu.as_ref().unwrap();
+            assert_eq!(menu.action(menu.selected).unwrap().label(), run);
+        })
+        .unwrap();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.scripts.loading && m.agent.project().saved.is_empty());
+        assert!(!m.scripts.running);
+        assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Succeeded"));
+    });
 }
