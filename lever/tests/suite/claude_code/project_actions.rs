@@ -405,23 +405,31 @@ fn after_a_crash_lever_ends_the_persons_action_and_the_first_message_waits_for_a
 #[test]
 fn a_clean_lever_shutdown_stops_an_action_before_the_first_turn_and_its_children() {
     let dir = TempDir::new();
-    let command = "trap '' TERM; sleep 4 & echo $! > child; printf ready; wait";
+    let command = "trap '' TERM; sleep 30 & echo $! > child; printf ready; wait";
     let (mut lever, mut peer, thread, request) = launch_with_actions(&dir.0, "ask-first", json!([]), command);
     let mut drawer = watch(&lever);
     write_frame(&mut peer, &request).unwrap();
     read_until(&mut drawer, |v| {
         v["event"] == "project-script" && v["stdout"] == "ready"
     });
-    let child = fs::read_to_string(dir.0.join("work/child"))
-        .unwrap()
-        .trim()
-        .parse::<u32>()
-        .unwrap();
+    let child = common::read_pid_file(&dir.0.join("work/child"));
     assert!(common::alive(child));
-    lever.signal(libc::SIGTERM);
-    assert!(lever.wait().success());
     let group = dir.0.join("groups/threads").join(thread).join("project-action");
-    assert_eq!(fs::read(group.join("cgroup.kill")).unwrap(), b"1\n");
+    let events = group.join("cgroup.events");
+    fs::write(&events, "populated 1\n").unwrap();
+    lever.signal(libc::SIGTERM);
+    common::wait_until("Lever to end the action group", || {
+        fs::read(group.join("cgroup.kill")).unwrap() == b"1\n"
+    });
+    common::wait_until("the action’s child to stop", || !common::alive(child));
+    let checks = crowbar_fs::inotify::Inotify::new().unwrap();
+    checks.add_watch(&events, libc::IN_ACCESS).unwrap();
+    common::wait_until("Lever to recheck the populated action group", || {
+        assert!(common::alive(lever.pid()), "Lever left a populated action group");
+        !checks.read(4096).events.is_empty()
+    });
+    fs::write(events, "populated 0\n").unwrap();
+    assert!(lever.wait().success());
     assert!(!common::alive(child));
 }
 
