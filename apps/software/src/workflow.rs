@@ -523,7 +523,7 @@ impl Packages {
                                             .as_ref()
                                             .map_or_else(|| "Available".into(), |v| format!("Installed {v}"));
                                         div()
-                                            .h(px(64.))
+                                            .h(p.grow(64.))
                                             .w_full()
                                             .flex()
                                             .items_center()
@@ -650,7 +650,7 @@ impl Packages {
                                 .filter_map(|i| flow.preview.as_ref()?.rows.get(i))
                                 .map(|row| {
                                     div()
-                                        .h(px(28.))
+                                        .h(p.grow(28.))
                                         .font(p.mono.font())
                                         .text_size(p.mono.px(14.))
                                         .child(row.clone())
@@ -839,7 +839,7 @@ impl Packages {
                                         let can_act = row.installed || row.source != "missing";
                                         let is_installed = row.installed;
                                         div()
-                                            .h(px(68.))
+                                            .h(p.grow(68.))
                                             .w_full()
                                             .flex()
                                             .items_center()
