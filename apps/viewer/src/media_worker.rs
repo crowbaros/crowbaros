@@ -281,7 +281,6 @@ impl Source {
             command.args(["-vf", "scale=144:90:force_original_aspect_ratio=decrease"]);
         }
         command.args(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
-<<<<<<< HEAD
         let png = run_command(
             command,
             &self.file,
@@ -292,9 +291,6 @@ impl Source {
             return Err("No video frame at this position.".into());
         }
         Ok(png)
-=======
-        worker::run(command, if preview { 128 << 10 } else { MAX_FRAME }, cancelled)
->>>>>>> a58c03d (fix(apps): capture the last displayed video frame through end of playback)
     }
 }
 
