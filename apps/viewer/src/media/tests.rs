@@ -121,6 +121,7 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
             until(&rx, |u| u.state.position.unwrap() >= 2.7);
             player.send(Control::Pause(false)).unwrap();
             let last = until(&rx, |u| u.state.ended);
+            assert_eq!(last.state.position.and_then(milliseconds), info.duration(), "{ext}");
             assert!(captured(last.state.position.unwrap())[(0, 0)][1] > 200);
             assert!(captured(2.999)[(0, 0)][1] > 200);
             player.send(Control::Pause(true)).unwrap();
@@ -136,6 +137,27 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
         drop(player);
         assert!(rx.is_closed());
     }
+}
+
+#[test]
+fn end_of_file_selects_the_last_frame_even_before_the_final_clock_event() {
+    let root = tempfile::tempdir().unwrap();
+    let stop = AtomicBool::new(false);
+    let path = fixture(root.path(), "mp4");
+    let source = Arc::new(Source::open(&path, &stop).unwrap());
+    let mut state = State {
+        position: Some(2.8),
+        ..Default::default()
+    };
+    let position = |state| Update::new(source.clone(), state, None).state.position.unwrap();
+    assert_eq!(position(state), 2.8);
+    state.ended = true;
+    let end = position(state);
+    assert_eq!(end, 3.0);
+    assert!(decode(&source.frame(end, &stop).unwrap()).unwrap()[(0, 0)][1] > 200);
+    state.ended = false;
+    state.position = Some(0.);
+    assert_eq!(position(state), 0.);
 }
 
 #[test]

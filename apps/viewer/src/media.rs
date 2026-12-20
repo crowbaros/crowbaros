@@ -25,6 +25,17 @@ pub(crate) struct Update {
     pub(crate) image: Option<Arc<gpui::RenderImage>>,
 }
 
+impl Update {
+    fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>) -> Self {
+        if state.ended
+            && let Some(end) = source.info.duration()
+        {
+            state.position = Some(end as f64 / 1000.);
+        }
+        Self { source, state, image }
+    }
+}
+
 pub(crate) type Updates = Receiver<Result<Update, String>>;
 type ResultChannel<T> = Sender<Result<T, String>>;
 type Strip = Vec<(u64, image::RgbaImage)>;
@@ -182,11 +193,7 @@ fn play(
         if state.ready && state.position.is_some() && (source.info.video().is_none() || image.is_some()) {
             if changed
                 && tx
-                    .force_send(Ok(Update {
-                        source: source.clone(),
-                        state,
-                        image: image.clone(),
-                    }))
+                    .force_send(Ok(Update::new(source.clone(), state, image.clone())))
                     .is_err()
             {
                 break;
