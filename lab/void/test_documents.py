@@ -153,6 +153,7 @@ class DocumentChecks(unittest.TestCase):
               patch.object(documents, 'viewer_quiet') as quiet,
               patch.object(documents, 'viewer_folder') as folder,
               patch.object(documents, 'viewer_media') as media,
+              patch.object(documents, 'viewer_proofing') as proofing,
               patch.object(documents, 'media_library') as library,
               patch.object(documents, 'match_highlights', return_value=True)):
             checks = self.run_check('viewer')
@@ -162,6 +163,7 @@ class DocumentChecks(unittest.TestCase):
         quiet.assert_called_once_with(self.session, '/tmp/with space')
         folder.assert_called_once_with(self.session, '/tmp/with space')
         media.assert_called_once_with(self.session, '/tmp/with space')
+        proofing.assert_called_once_with(self.session, '/tmp/with space')
         self.assertEqual(library.call_args_list, [call(self.session, False)] * 2)
         return checks
 
@@ -284,6 +286,14 @@ class DocumentChecks(unittest.TestCase):
         self.assertEqual(documents.heading_bounds([background] * 110 + [heading] * 180), (282, 190, 1.8))
         with self.assertRaises(AssertionError):
             documents.heading_bounds([background] * 200)
+
+    def test_lightbox_counts_the_two_images_and_the_page_below_the_toolbar(self):
+        gold, blue, page = (bytes(rgb) for rgb in ((221, 163, 74), (74, 163, 221), (38, 64, 97)))
+        toolbar = [gold + blue + page] * 80
+        self.assertEqual(documents.proofing_colors(toolbar), (0, 0, 0))
+        pair = toolbar + [gold * 50 + blue * 30] * 40
+        self.assertEqual(documents.proofing_colors(pair), (2000, 1200, 0))
+        self.assertEqual(documents.proofing_colors(pair + [page * 15] * 60), (2000, 1200, 900))
 
     def test_viewer_opens_both_formats_and_copies_the_rotation_and_last_page(self):
         self.assertEqual(self.viewer(), ['01-image', '02-rotated', '03-sibling', '04-pdf', '05-first-match',
