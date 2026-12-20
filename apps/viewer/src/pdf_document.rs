@@ -1592,6 +1592,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn bookmark_navigation_keeps_a_fill_entry_in_place(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-shift-s d");
+        win.run_until_parked();
+        let entry = |win: &mut gpui::VisualTestContext| {
+            crowbar_ui::assert_window_tree(win)
+                .controls
+                .into_iter()
+                .find(|control| control.role == gpui::Role::Group && control.name.ends_with(", page 1, item 1"))
+                .unwrap()
+        };
+        let before = entry(win);
+        assert!(before.bounds.is_some());
+        win.simulate_keystrokes("ctrl-shift-o down enter");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).page, 1));
+        win.simulate_keystrokes("ctrl-shift-o pageup");
+        win.run_until_parked();
+        let after = entry(win);
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.bounds, after.bounds);
+    }
+
+    #[gpui::test]
     fn outline_rail_loads_bookmarks_toggles_and_jumps_to_target_page(cx: &mut gpui::TestAppContext) {
         let file = fixture_with_outlines();
         cx.update(crate::init);

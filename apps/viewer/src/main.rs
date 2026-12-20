@@ -115,6 +115,8 @@ fn init(cx: &mut gpui::App) {
         KeyBinding::new("shift-up", SelectUp, Some("Viewer && !Input && !Signing")),
         KeyBinding::new("shift-down", SelectDown, Some("Viewer && !Input && !Signing")),
         KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
+        KeyBinding::new("up", PanUp, Some("ViewerOutline")),
+        KeyBinding::new("down", PanDown, Some("ViewerOutline")),
         KeyBinding::new("enter", Confirm, Some("ViewerOutline")),
         KeyBinding::new("escape", Dismiss, Some("Viewer")),
     ]);

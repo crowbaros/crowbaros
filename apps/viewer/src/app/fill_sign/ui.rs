@@ -316,7 +316,14 @@ impl Viewer {
     pub(crate) fn fill_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let m = key.modifiers;
-        if !self.fill.active || self.prompt.is_some() || self.text || m.alt || m.platform || m.function {
+        if !self.fill.active
+            || self.prompt.is_some()
+            || self.text
+            || m.alt
+            || m.platform
+            || m.function
+            || (!m.control && self.outline.focus.is_focused(w))
+        {
             return;
         }
         let name = key.key.as_str();
