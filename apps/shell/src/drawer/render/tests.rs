@@ -2237,7 +2237,7 @@ fn a_finishing_turn_cannot_switch_stop_to_archive_under_a_command_gesture(cx: &m
         });
         let (view, win) = cx
             .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
-        win.simulate_resize(size(px(427.), px(960.)));
+        win.simulate_resize(size(px(427.), px(if input == "enter" { 320. } else { 960. })));
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         win.simulate_input("/");
         win.run_until_parked();
@@ -2249,7 +2249,8 @@ fn a_finishing_turn_cannot_switch_stop_to_archive_under_a_command_gesture(cx: &m
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();
         assert_eq!(model.read_with(win, |m, _| m.agent.render_snapshot().highlight), stop);
-        let position = projects::control_bounds(&view, win, "command:stop").unwrap().center();
+        let bounds = projects::control_bounds(&view, win, "command:stop").unwrap();
+        let position = bounds.center();
         if input == "release" {
             win.simulate_mouse_down(position, MouseButton::Left, Default::default());
             win.run_until_parked();
@@ -2284,6 +2285,24 @@ fn a_finishing_turn_cannot_switch_stop_to_archive_under_a_command_gesture(cx: &m
             assert!(!m.agent.confirm_delete());
             assert_eq!(m.agent.state().thread(), Some("parent"));
         });
+        win.update(|w, _| w.refresh());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(
+            projects::control_bounds(&view, win, "command:stop"),
+            Some(bounds),
+            "{input}"
+        );
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == gpui::Role::Button
+                    && node.label() == Some("/stop")
+                    && node.is_disabled()),
+            "{input}"
+        );
     }
 }
 

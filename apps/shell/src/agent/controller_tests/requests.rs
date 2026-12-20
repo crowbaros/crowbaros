@@ -587,6 +587,7 @@ fn a_stop_command_stays_bound_to_the_listed_turn_until_the_person_edits_the_comm
                 "{draft}, new turn {advance}"
             );
             assert_eq!(ctrl.current_draft(), draft);
+            assert!(ctrl.state().error().is_none(), "{draft}, new turn {advance}");
             let menu = ctrl.menu().unwrap();
             let stop = &menu.items[index];
             assert_eq!(stop.id, "command:stop");

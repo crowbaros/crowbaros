@@ -42,6 +42,10 @@ impl Choices {
         let item = &self.menu.items[at];
         let detail = item.refusal.as_ref().unwrap_or(&item.detail);
         let refused = item.refusal.is_some();
+        let explanation = match &item.take {
+            agent::slash::Take::Refuse(why) => why,
+            _ => detail,
+        };
         let on = at == self.highlight;
         let modes = matches!(self.menu.kind, MenuKind::Modes | MenuKind::DefaultModes);
         let commands = self.menu.kind == MenuKind::Commands;
@@ -50,7 +54,8 @@ impl Choices {
             .id(SharedString::from(item.id.clone()))
             .role(Role::Button)
             .aria_label(item.label.clone())
-            .aria_description(detail.clone())
+            .aria_description(explanation.clone())
+            .aria_disabled(refused)
             .relative()
             .flex_none()
             .w_full()
@@ -80,8 +85,11 @@ impl Choices {
                         .bg(rgb(p.focus)),
                 )
             })
-            .when(refused, |r| r.opacity(0.55))
-            .cursor_pointer()
+            .when(!refused, Styled::cursor_pointer)
+            .when(explanation != detail, |r| {
+                let why = explanation.clone();
+                r.tooltip(move |_, cx| cx.new(|_| style::Tip::new(why.clone(), p)).into())
+            })
             .child(
                 div()
                     .flex_none()
@@ -93,7 +101,7 @@ impl Choices {
                     .when(!commands, |d| d.text_size(p.interface.px(style::UI)))
                     .when(modes && !summarize, |d| d.w(p.interface.px(88.)))
                     .when(summarize, |d| d.flex_1().min_w_0())
-                    .text_color(rgb(p.text))
+                    .text_color(rgb(if refused { p.muted } else { p.text }))
                     .when_else(
                         modes,
                         |d| d.child(item.label.clone()),

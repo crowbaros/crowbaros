@@ -46,6 +46,7 @@ impl AgentController {
             }
             Take::Run(run) => self.run(run, effects),
             Take::Refuse(why) => self.refuse(why, effects),
+            Take::Unavailable => {}
         }
     }
 

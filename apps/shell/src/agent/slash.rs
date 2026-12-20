@@ -11,6 +11,8 @@
 use crate::agent::{self, AgentState, Provider};
 use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewStatus, TurnDelegate};
 
+const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
+
 /// A command of the drawer's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Own {
@@ -83,7 +85,7 @@ impl Own {
             Own::New => "Start a new thread",
             Own::Threads => "Go to the list of threads",
             Own::Project => "Make this thread a project",
-            Own::Stop => "Stop the turn the Agent is working on",
+            Own::Stop => "Stop this turn",
             Own::Archive => "Put this thread away, and keep it",
             Own::Delete => "Delete this thread for good",
             Own::Side | Own::Btw => "Ask a read-only question alongside this conversation",
@@ -117,7 +119,6 @@ impl Own {
 
     /// Why the command cannot be taken now, when it cannot.
     fn refusal(self, state: &AgentState) -> Option<String> {
-        const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
         if !state.connected() && !matches!(self, Own::Threads | Own::Settings) {
             return Some("The Agent is not reachable right now.".into());
         }
@@ -214,6 +215,7 @@ pub(crate) enum Take {
     Run(Run),
     /// It cannot be taken now, and why.
     Refuse(String),
+    Unavailable,
 }
 
 /// What the drawer carries out.
@@ -578,6 +580,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
         }
         let refusal = stale.map(str::to_owned).or_else(|| own.refusal(state));
         let take = match &refusal {
+            Some(_) if stale.is_some() => Take::Unavailable,
             Some(why) => Take::Refuse(why.clone()),
             None if own.takes_choice() => Take::Fill(format!("/{} ", own.name())),
             None => Take::Run(match own {
@@ -599,7 +602,10 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 detail: own.description().to_string(),
                 tag: None,
                 current: false,
-                refusal,
+                refusal: match refusal.as_deref() {
+                    Some(WORKING) => Some("After this turn".into()),
+                    _ => refusal,
+                },
                 take,
             },
             own.name().to_string(),
@@ -1413,7 +1419,11 @@ mod tests {
             .map(|item| item.label.as_str())
             .collect();
         assert_eq!(refused, ["/model", "/effort", "/mode", "/new", "/threads", "/project"]);
-        assert!(matches!(&working.items[0].take, Take::Refuse(why) if why.contains("/stop")));
+        for name in ["/model", "/effort", "/mode", "/project"] {
+            let item = working.items.iter().find(|item| item.label == name).unwrap();
+            assert_eq!(item.refusal.as_deref(), Some("After this turn"));
+            assert!(matches!(&item.take, Take::Refuse(why) if why.contains("/stop")));
+        }
         assert_eq!(
             resolve("/mode plan", &state),
             Resolve::Refuse(Own::Mode.refusal(&state).unwrap())
