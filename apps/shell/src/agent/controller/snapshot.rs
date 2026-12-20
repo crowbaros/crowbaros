@@ -218,7 +218,7 @@ impl AgentController {
             staged_documents: self.composer.current_documents(&self.state),
             staged_delegate: self.composer.current_delegate(&self.state),
             intake_progress: self.composer.intake_progress(&self.state),
-            attachment_notice: self.composer.attachment_notice.clone(),
+            attachment_notice: self.composer.notices.visible().cloned(),
             draft_save_failed: self.composer.save_failed,
             draft_threads: self.composer.draft_thread_ids(),
             unsent_threads,

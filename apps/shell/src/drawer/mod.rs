@@ -2184,21 +2184,20 @@ impl AgentSurface {
         self.apply_effects(effects, window, cx);
     }
 
-    fn text_only_notice(&mut self, target_key: String, cx: &mut Context<Self>) {
+    fn input_failed(&mut self, notice: String, cx: &mut Context<Self>) {
+        let effects = self
+            .model
+            .update(cx, |m, _| m.agent.handle_intent(AgentIntent::TextInputFailed(notice)));
+        self.apply_effects(effects, None, cx);
+    }
+
+    fn text_only_notice(&mut self, cx: &mut Context<Self>) {
         let notice = if self.model.read(cx).agent.pending_question().is_some() {
             "Answers accept text only."
         } else {
             "Only text can be pasted into this thread."
         };
-        self.apply_intake_outcome(
-            target_key,
-            crate::composer_attachments::IntakeOutcome {
-                notice: Some(notice.into()),
-                ..Default::default()
-            },
-            None,
-            cx,
-        );
+        self.input_failed(notice.into(), cx);
     }
 
     fn receive_pasted_files(
@@ -2228,13 +2227,7 @@ impl AgentSurface {
         .detach();
     }
 
-    fn apply_pasted_text(
-        &mut self,
-        target_key: String,
-        point: PastePoint,
-        result: Result<Vec<u8>, String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_pasted_text(&mut self, point: PastePoint, result: Result<Vec<u8>, String>, cx: &mut Context<Self>) {
         let notice = match result {
             Ok(bytes) if !bytes.is_empty() => {
                 let text = String::from_utf8_lossy(&bytes);
@@ -2249,15 +2242,7 @@ impl AgentSurface {
             Ok(_) => return,
             Err(notice) => notice,
         };
-        self.apply_intake_outcome(
-            target_key,
-            crate::composer_attachments::IntakeOutcome {
-                notice: Some(notice),
-                ..Default::default()
-            },
-            None,
-            cx,
-        );
+        self.input_failed(notice, cx);
     }
 
     fn receive_pasted_text(&mut self, target_key: String, task: Task<Result<Vec<u8>, String>>, cx: &mut Context<Self>) {
@@ -2276,7 +2261,7 @@ impl AgentSurface {
                 let accepts = this.model.read(cx).agent.accepts_input(&pending);
                 drop(pending);
                 if accepts {
-                    this.apply_pasted_text(target_key, point, result, cx);
+                    this.apply_pasted_text(point, result, cx);
                 }
                 cx.notify();
             });
@@ -2300,7 +2285,7 @@ impl AgentSurface {
                 return;
             };
             if text_only && !matches!(kind, ClipboardOfferKind::Text) {
-                self.text_only_notice(target_key, cx);
+                self.text_only_notice(cx);
                 return;
             }
             match kind {
@@ -2345,7 +2330,7 @@ impl AgentSurface {
                     };
                     if owned {
                         let point = self.input.read(cx).paste_point();
-                        self.apply_pasted_text(target_key, point, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
+                        self.apply_pasted_text(point, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
                     } else {
                         let task = cx
                             .background_executor()
@@ -2374,7 +2359,7 @@ impl AgentSurface {
                 _ => None,
             }) {
                 if text_only {
-                    self.text_only_notice(target_key, cx);
+                    self.text_only_notice(cx);
                     return;
                 }
                 let fmt = match img_entry.format() {
@@ -2516,14 +2501,15 @@ impl AgentSurface {
             let _ = this.update_in(cx, |this, window, cx| {
                 let accepts = this.model.read(cx).agent.accepts_input(&pending);
                 drop(pending);
-                if let Some(text) = paths
-                    && let Some(point) = point
-                    && accepts
-                {
-                    this.apply_pasted_text(target_key, point, Ok(text.into_bytes()), cx);
-                } else if let Some(outcome) = outcome
-                    && (!reference || accepts)
-                {
+                if let Some(point) = point {
+                    if accepts {
+                        if let Some(text) = paths {
+                            this.apply_pasted_text(point, Ok(text.into_bytes()), cx);
+                        } else if let Some(notice) = outcome.and_then(|o| o.notice) {
+                            this.input_failed(notice, cx);
+                        }
+                    }
+                } else if let Some(outcome) = outcome {
                     this.apply_intake_outcome(target_key, outcome, Some(window), cx);
                 }
                 cx.notify();

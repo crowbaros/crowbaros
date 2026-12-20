@@ -1083,6 +1083,9 @@ impl AgentController {
                     return effects;
                 }
                 let text_changed = text != self.composer.current_draft;
+                if text_changed {
+                    self.composer.notices.text = None;
+                }
                 self.composer.current_draft.clone_from(&text);
                 self.slash_menu.forget_dismissal_unless_for(&text);
                 if !self.state.list_view() {
@@ -1530,20 +1533,21 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::TextInputFailed(notice) => {
+                if let Some(question) = &mut self.asks.pending_question {
+                    question.input_notice = Some(notice);
+                } else {
+                    self.composer.notices.text = Some(notice);
+                }
+                effects.push(AgentEffect::NotifyDrawer);
+            }
             AgentIntent::StageAttachments {
                 target_key,
                 images,
                 documents,
                 notice,
             } => {
-                if images.is_empty()
-                    && documents.is_empty()
-                    && let Some(question) = &mut self.asks.pending_question
-                    && question.link.thread == target_key
-                {
-                    question.input_notice = notice;
-                    effects.push(AgentEffect::NotifyDrawer);
-                } else if self
+                if self
                     .composer
                     .stage_attachments(&self.state, &target_key, images, documents, notice)
                 {
@@ -1585,7 +1589,7 @@ impl AgentController {
                 }
             }
             AgentIntent::DismissAttachmentNotice => {
-                if self.composer.attachment_notice.take().is_some() {
+                if self.composer.notices.dismiss() {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }

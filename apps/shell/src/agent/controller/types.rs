@@ -1093,6 +1093,7 @@ pub(crate) enum AgentIntent {
     RestoreQuotes,
     /// Stop offering to put the removed quotes back.
     ForgetRemovedQuotes,
+    TextInputFailed(String),
     /// Stage pasted or picked images and documents into `target_key` (or current draft).
     StageAttachments {
         target_key: String,

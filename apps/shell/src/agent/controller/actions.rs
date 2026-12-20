@@ -297,7 +297,7 @@ impl AgentController {
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
                 self.composer.active_unsent = None;
                 self.composer.sticky_quote_target = None;
-                self.composer.attachment_notice = None;
+                self.composer.notices = Default::default();
                 if self.state.thread().is_none()
                     && !self.composer.unsent_threads.is_empty()
                     && !self.state.destination_chosen()
@@ -485,7 +485,7 @@ impl AgentController {
                 self.project.close();
                 self.shares.clear_new_thread_shares();
                 self.composer.sticky_quote_target = None;
-                self.composer.attachment_notice = None;
+                self.composer.notices = Default::default();
                 if self.state.select_thread(None) {
                     self.in_hand.wait_until_opened();
                     if self.state.configured() {
@@ -1269,7 +1269,7 @@ impl AgentController {
             .map_or_else(|| self.composer.allocate_unsent(), |d| d.id.clone());
         self.composer.active_unsent = Some(id);
         self.composer.sticky_quote_target = None;
-        self.composer.attachment_notice = None;
+        self.composer.notices = Default::default();
         if self.state.select_thread(None) {
             self.in_hand.wait_until_opened();
             if self.state.configured() {
@@ -1351,7 +1351,7 @@ impl AgentController {
         self.shares.close_share_menu();
         self.composer.active_unsent = None;
         self.composer.sticky_quote_target = None;
-        self.composer.attachment_notice = None;
+        self.composer.notices = Default::default();
         if self.state.select_thread(Some(thread.clone())) {
             self.in_hand.wait_until_opened();
             if self.state.configured() {

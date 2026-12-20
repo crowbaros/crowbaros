@@ -17,6 +17,22 @@ use crate::agent::types::{
 
 const UNSENT_DRAFT_PREFIX: &str = "draft:";
 
+#[derive(Debug, Default)]
+pub(super) struct IntakeNotices {
+    pub(super) text: Option<String>,
+    files: Option<String>,
+}
+
+impl IntakeNotices {
+    pub(super) fn visible(&self) -> Option<&String> {
+        self.text.as_ref().or(self.files.as_ref())
+    }
+
+    pub(super) fn dismiss(&mut self) -> bool {
+        self.text.take().is_some() || self.files.take().is_some()
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Composer {
     pub(super) dismissed_suggestions: HashMap<String, u64>,
@@ -27,7 +43,7 @@ pub(super) struct Composer {
     pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
     pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
     pub(super) delegates: HashMap<String, TurnDelegate>,
-    pub(super) attachment_notice: Option<String>,
+    pub(super) notices: IntakeNotices,
     pub(super) current_draft: String,
     pub(super) submitted: Option<Submission>,
     pub(super) waiting_for_save: Option<AgentEffect>,
@@ -64,7 +80,7 @@ impl Composer {
             attached_images: HashMap::new(),
             attached_documents: HashMap::new(),
             delegates: HashMap::new(),
-            attachment_notice: None,
+            notices: IntakeNotices::default(),
             current_draft: String::new(),
             submitted: None,
             waiting_for_save: None,
@@ -419,9 +435,12 @@ impl Composer {
             self.ensure_unsent_row(state, &key, fallback_title);
         }
         let notice_for_active = key == self.active_key(state);
-        let notice_changed = notice_for_active && notice != self.attachment_notice;
+        let notice_changed = notice_for_active && (self.notices.text.is_some() || notice != self.notices.files);
         if notice_for_active {
-            self.attachment_notice = notice;
+            self.notices = IntakeNotices {
+                text: None,
+                files: notice,
+            };
         }
         added || notice_changed
     }
@@ -439,7 +458,7 @@ impl Composer {
             self.prune_unsent_if_empty(&key);
         }
         if removed {
-            self.attachment_notice = None;
+            self.notices = IntakeNotices::default();
         }
         removed
     }
@@ -457,7 +476,7 @@ impl Composer {
             self.prune_unsent_if_empty(&key);
         }
         if removed {
-            self.attachment_notice = None;
+            self.notices = IntakeNotices::default();
         }
         removed
     }
@@ -466,7 +485,8 @@ impl Composer {
         let key = self.active_key(state);
         let removed_imgs = self.attached_images.remove(&key).is_some_and(|l| !l.is_empty());
         let removed_docs = self.attached_documents.remove(&key).is_some_and(|l| !l.is_empty());
-        let had_notice = self.attachment_notice.take().is_some();
+        let had_notice = self.notices.visible().is_some();
+        self.notices = IntakeNotices::default();
         if removed_imgs || removed_docs {
             self.prune_unsent_if_empty(&key);
         }
@@ -862,7 +882,7 @@ impl Composer {
         let was_active = self.active_unsent.as_deref() == Some(id);
         if was_active {
             self.active_unsent = None;
-            self.attachment_notice = None;
+            self.notices = IntakeNotices::default();
         }
         before != self.unsent_threads.len() || was_active
     }

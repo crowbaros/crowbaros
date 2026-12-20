@@ -949,6 +949,44 @@ fn send_waits_for_the_picker_and_cancel_restores_the_original_message(cx: &mut T
 }
 
 #[gpui::test]
+fn typing_after_a_declined_paste_uncovers_the_existing_file_notice(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (view, win) = composer(cx, 1);
+    let snapshot = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot());
+    let before = snapshot(win);
+    assert_eq!(before.attachment_notice.as_deref(), Some("Skipped one folder"));
+    win.update(|w, cx| {
+        w.focus(&view.read(cx).input.focus_handle(cx), cx);
+        view.update(cx, |this, cx| {
+            let (key, _) = this.model.update(cx, |m, _| m.agent.attachment_intake_context());
+            let delay = cx.background_executor().timer(Duration::from_secs(2));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Ok(b"Old words".to_vec())
+            });
+            this.receive_pasted_text(key, read, cx);
+        });
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-a");
+    win.executor().advance_clock(Duration::from_secs(3));
+    win.run_until_parked();
+    let snap = snapshot(win);
+    assert_eq!(snap.draft, before.draft);
+    assert_eq!(
+        snap.attachment_notice.as_deref(),
+        Some("Couldn’t paste here. Try again.")
+    );
+    win.simulate_input("Keep this note");
+    win.run_until_parked();
+    let snap = snapshot(win);
+    assert_eq!(snap.draft, "Keep this note");
+    assert_eq!(snap.attachment_notice, before.attachment_notice);
+    assert!(!snap.state.sending());
+    assert_eq!((snap.staged_images.len(), snap.staged_documents.len()), (1, 1));
+}
+
+#[gpui::test]
 fn a_stalled_text_paste_keeps_enter_from_sending_half_a_message(cx: &mut TestAppContext) {
     let (view, win) = composer(cx, 0);
     click_drawer_control(&view, win, "dismiss-attachment-notice");
@@ -985,6 +1023,11 @@ fn a_stalled_text_paste_keeps_enter_from_sending_half_a_message(cx: &mut TestApp
     );
     assert_eq!(snap.draft, "Review this");
     assert!(!snap.state.sending() && snap.state.turns().is_empty());
+    win.simulate_input(" instead");
+    win.run_until_parked();
+    let snap = snapshot(win);
+    assert_eq!(snap.draft, "Review this instead");
+    assert!(snap.attachment_notice.is_none());
 }
 
 #[gpui::test]

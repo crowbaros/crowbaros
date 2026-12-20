@@ -469,7 +469,7 @@ impl AgentController {
             };
             self.shares.close_share_menu();
             self.composer.forget_removed_quotes();
-            self.composer.attachment_notice = None;
+            self.composer.notices = Default::default();
             self.composer.submit(
                 Submission {
                     key,
@@ -616,7 +616,7 @@ impl AgentController {
             delegate: staged_delegate,
         };
         self.composer.forget_removed_quotes();
-        self.composer.attachment_notice = None;
+        self.composer.notices = Default::default();
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
         let instance = if thread.is_none() {
