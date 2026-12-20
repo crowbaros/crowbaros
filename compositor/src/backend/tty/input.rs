@@ -139,17 +139,7 @@ impl Tty {
                 horizontal,
                 vertical,
             } => state.pointer_axis(horizontal, vertical, time),
-            InputEvent::PinchBegin { time, fingers } => state.pointer_gesture_pinch_begin(time, fingers),
-            InputEvent::PinchUpdate {
-                time,
-                dx,
-                dy,
-                scale,
-                rotation,
-            } => state.pointer_gesture_pinch_update(time, dx, dy, scale, rotation),
-            InputEvent::PinchEnd { time, cancelled } => {
-                state.pointer_gesture_pinch_end(time, cancelled);
-            }
+            InputEvent::Gesture { time, gesture } => state.pointer_gesture(time, gesture),
         }
     }
 }

@@ -65,8 +65,9 @@ pub(crate) enum ObjectKind {
     /// A `zwp_primary_selection_offer_v1` the compositor made.
     PrimaryOffer(crate::model::ids::PrimaryOfferId),
     PointerGestures,
-    PointerGesturePinch {
-        pointer: u32,
+    PointerGesture {
+        kind: fulcrum_sys::libinput::GestureKind,
+        pointer: Option<u32>,
     },
     DataDevice,
     Viewporter,

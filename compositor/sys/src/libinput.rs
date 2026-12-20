@@ -50,7 +50,7 @@ unsafe extern "C" {
     fn libinput_event_pointer_has_axis(event: *mut c_void, axis: c_int) -> c_int;
     fn libinput_event_pointer_get_scroll_value(event: *mut c_void, axis: c_int) -> f64;
     fn libinput_event_gesture_get_time(event: *mut c_void) -> u32;
-    fn libinput_event_gesture_get_finger_count(event: *mut c_void) -> u32;
+    fn libinput_event_gesture_get_finger_count(event: *mut c_void) -> c_int;
     fn libinput_event_gesture_get_cancelled(event: *mut c_void) -> c_int;
     fn libinput_event_gesture_get_dx(event: *mut c_void) -> f64;
     fn libinput_event_gesture_get_dy(event: *mut c_void) -> f64;
@@ -70,6 +70,9 @@ const EVENT_POINTER_BUTTON: c_int = 402;
 const EVENT_POINTER_SCROLL_WHEEL: c_int = 404;
 const EVENT_POINTER_SCROLL_FINGER: c_int = 405;
 const EVENT_POINTER_SCROLL_CONTINUOUS: c_int = 406;
+const EVENT_GESTURE_SWIPE_BEGIN: c_int = 800;
+const EVENT_GESTURE_SWIPE_UPDATE: c_int = 801;
+const EVENT_GESTURE_SWIPE_END: c_int = 802;
 const EVENT_GESTURE_PINCH_BEGIN: c_int = 803;
 const EVENT_GESTURE_PINCH_UPDATE: c_int = 804;
 const EVENT_GESTURE_PINCH_END: c_int = 805;
@@ -130,19 +133,36 @@ pub enum InputEvent {
         horizontal: f64,
         vertical: f64,
     },
-    PinchBegin {
+    Gesture {
         time: u32,
+        gesture: Gesture,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GestureKind {
+    Pinch,
+    Swipe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gesture {
+    Begin {
+        kind: GestureKind,
         fingers: u32,
     },
-    PinchUpdate {
-        time: u32,
+    Pinch {
         dx: f64,
         dy: f64,
         scale: f64,
         rotation: f64,
     },
-    PinchEnd {
-        time: u32,
+    Swipe {
+        dx: f64,
+        dy: f64,
+    },
+    End {
+        kind: GestureKind,
         cancelled: bool,
     },
 }
@@ -381,29 +401,36 @@ impl Input {
                         vertical: value(AXIS_VERTICAL),
                     }
                 }
-                EVENT_GESTURE_PINCH_BEGIN => {
-                    let gesture = libinput_event_get_gesture_event(event);
-                    InputEvent::PinchBegin {
-                        time: libinput_event_gesture_get_time(gesture),
-                        fingers: libinput_event_gesture_get_finger_count(gesture),
-                    }
-                }
-                EVENT_GESTURE_PINCH_UPDATE => {
-                    let gesture = libinput_event_get_gesture_event(event);
-                    InputEvent::PinchUpdate {
-                        time: libinput_event_gesture_get_time(gesture),
-                        dx: libinput_event_gesture_get_dx(gesture),
-                        dy: libinput_event_gesture_get_dy(gesture),
-                        scale: libinput_event_gesture_get_scale(gesture),
-                        rotation: libinput_event_gesture_get_angle_delta(gesture),
-                    }
-                }
-                EVENT_GESTURE_PINCH_END => {
-                    let gesture = libinput_event_get_gesture_event(event);
-                    InputEvent::PinchEnd {
-                        time: libinput_event_gesture_get_time(gesture),
-                        cancelled: libinput_event_gesture_get_cancelled(gesture) != 0,
-                    }
+                EVENT_GESTURE_SWIPE_BEGIN..=EVENT_GESTURE_PINCH_END => {
+                    let event = libinput_event_get_gesture_event(event);
+                    let time = libinput_event_gesture_get_time(event);
+                    let gesture_kind = if kind < EVENT_GESTURE_PINCH_BEGIN {
+                        GestureKind::Swipe
+                    } else {
+                        GestureKind::Pinch
+                    };
+                    let gesture = match kind {
+                        EVENT_GESTURE_SWIPE_BEGIN | EVENT_GESTURE_PINCH_BEGIN => Gesture::Begin {
+                            kind: gesture_kind,
+                            fingers: u32::try_from(libinput_event_gesture_get_finger_count(event)).ok()?,
+                        },
+                        EVENT_GESTURE_SWIPE_UPDATE => Gesture::Swipe {
+                            dx: libinput_event_gesture_get_dx(event),
+                            dy: libinput_event_gesture_get_dy(event),
+                        },
+                        EVENT_GESTURE_PINCH_UPDATE => Gesture::Pinch {
+                            dx: libinput_event_gesture_get_dx(event),
+                            dy: libinput_event_gesture_get_dy(event),
+                            scale: libinput_event_gesture_get_scale(event),
+                            rotation: libinput_event_gesture_get_angle_delta(event),
+                        },
+                        EVENT_GESTURE_SWIPE_END | EVENT_GESTURE_PINCH_END => Gesture::End {
+                            kind: gesture_kind,
+                            cancelled: libinput_event_gesture_get_cancelled(event) != 0,
+                        },
+                        _ => return None,
+                    };
+                    InputEvent::Gesture { time, gesture }
                 }
                 _ => return None,
             })

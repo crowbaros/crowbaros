@@ -1,10 +1,13 @@
 use crate::common::Compositor;
 use crowbar_probe::Client;
+use fulcrum_sys::libinput::{Gesture, GestureKind};
 use fulcrum_wire::{
-    Arg, ObjectId,
+    Arg, Fixed, ObjectId,
     protocol::{
-        pointer_gestures_unstable_v1::{zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1},
-        wayland::wl_seat,
+        pointer_gestures_unstable_v1::{
+            zwp_pointer_gesture_pinch_v1, zwp_pointer_gesture_swipe_v1, zwp_pointer_gestures_v1,
+        },
+        wayland::{wl_pointer, wl_seat},
     },
 };
 
@@ -40,9 +43,35 @@ fn a_touchpad_pinch_reaches_the_focused_surface_with_absolute_scale() {
     let compositor = Compositor::start();
     let (mut client, _, pinch, _) = pinch_client(&compositor);
 
-    compositor.with(|state| state.pinch_begin_for_tests(10, 2));
-    compositor.with(|state| state.pinch_update_for_tests(11, 1.5, -2.0, 1.25, 3.0));
-    compositor.with(|state| state.pinch_end_for_tests(12, false));
+    compositor.with(|state| {
+        state.pointer_gesture(
+            10,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+    });
+    compositor.with(|state| {
+        state.pointer_gesture(
+            11,
+            Gesture::Pinch {
+                dx: 1.5,
+                dy: -2.0,
+                scale: 1.25,
+                rotation: 3.0,
+            },
+        );
+    });
+    compositor.with(|state| {
+        state.pointer_gesture(
+            12,
+            Gesture::End {
+                kind: GestureKind::Pinch,
+                cancelled: false,
+            },
+        );
+    });
     client.roundtrip().unwrap();
 
     let begin = client.take_event(pinch, "begin").unwrap();
@@ -53,8 +82,13 @@ fn a_touchpad_pinch_reaches_the_focused_surface_with_absolute_scale() {
     let update = client.take_event(pinch, "update").unwrap();
     assert!(matches!(
         update.args.as_slice(),
-        [Arg::Uint(11), Arg::Fixed(dx), Arg::Fixed(dy), Arg::Fixed(scale), Arg::Fixed(rotation)]
-            if dx.to_f64() == 1.5 && dy.to_f64() == -2.0 && scale.to_f64() == 1.25 && rotation.to_f64() == 3.0
+        [
+            Arg::Uint(11),
+            Arg::Fixed(Fixed(384)),
+            Arg::Fixed(Fixed(-512)),
+            Arg::Fixed(Fixed(320)),
+            Arg::Fixed(Fixed(768))
+        ]
     ));
     let end = client.take_event(pinch, "end").unwrap();
     assert!(matches!(
@@ -68,7 +102,15 @@ fn losing_pointer_focus_cancels_the_active_pinch_and_sends_no_new_begin() {
     let compositor = Compositor::start();
     let (mut client, _, pinch, _) = pinch_client(&compositor);
 
-    compositor.with(|state| state.pinch_begin_for_tests(20, 2));
+    compositor.with(|state| {
+        state.pointer_gesture(
+            20,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+    });
     client.roundtrip().unwrap();
     assert!(client.take_event(pinch, "begin").is_some());
     compositor.pointer(1, 1);
@@ -76,7 +118,15 @@ fn losing_pointer_focus_cancels_the_active_pinch_and_sends_no_new_begin() {
     let end = client.take_event(pinch, "end").unwrap();
     assert!(matches!(end.args.as_slice(), [Arg::Uint(_), Arg::Uint(_), Arg::Int(1)]));
 
-    compositor.with(|state| state.pinch_begin_for_tests(21, 2));
+    compositor.with(|state| {
+        state.pointer_gesture(
+            21,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+    });
     client.roundtrip().unwrap();
     assert!(client.take_event(pinch, "begin").is_none());
 }
@@ -86,13 +136,158 @@ fn destroying_a_pinch_object_stops_its_active_delivery() {
     let compositor = Compositor::start();
     let (mut client, _, pinch, _) = pinch_client(&compositor);
 
-    compositor.with(|state| state.pinch_begin_for_tests(30, 2));
+    compositor.with(|state| {
+        state.pointer_gesture(
+            30,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+    });
     client.roundtrip().unwrap();
     assert!(client.take_event(pinch, "begin").is_some());
     client
         .request(pinch, zwp_pointer_gesture_pinch_v1::Request::Destroy)
         .unwrap();
-    compositor.with(|state| state.pinch_update_for_tests(31, 1.0, 1.0, 1.1, 0.0));
+    client.roundtrip().unwrap();
+    compositor.with(|state| {
+        state.pointer_gesture(
+            31,
+            Gesture::Pinch {
+                dx: 1.0,
+                dy: 1.0,
+                scale: 1.1,
+                rotation: 0.0,
+            },
+        );
+    });
     client.roundtrip().unwrap();
     assert!(client.events.iter().all(|event| event.object != pinch));
+}
+
+#[test]
+fn a_version_one_client_can_subscribe_to_both_gestures_on_one_pointer() {
+    let compositor = Compositor::start();
+    let (mut client, pointer, pinch, gestures) = pinch_client(&compositor);
+    let swipe = client.new_id(zwp_pointer_gesture_swipe_v1::NAME);
+    client
+        .request(
+            gestures,
+            zwp_pointer_gestures_v1::Request::GetSwipeGesture {
+                id: swipe,
+                pointer: ObjectId(pointer),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    compositor.with(|state| {
+        state.pointer_gesture(
+            40,
+            Gesture::Begin {
+                kind: GestureKind::Swipe,
+                fingers: 3,
+            },
+        );
+        state.pointer_gesture(41, Gesture::Swipe { dx: -5., dy: 2. });
+        state.pointer_gesture(
+            42,
+            Gesture::End {
+                kind: GestureKind::Swipe,
+                cancelled: true,
+            },
+        );
+    });
+    client.roundtrip().unwrap();
+    assert!(client.take_event(pinch, "begin").is_none());
+    assert!(matches!(
+        client.take_event(swipe.0, "begin").unwrap().args.as_slice(),
+        [Arg::Uint(_), Arg::Uint(40), Arg::Object(Some(_)), Arg::Uint(3)]
+    ));
+    assert!(matches!(
+        client.take_event(swipe.0, "update").unwrap().args.as_slice(),
+        [Arg::Uint(41), Arg::Fixed(Fixed(-1280)), Arg::Fixed(Fixed(512))]
+    ));
+    assert!(matches!(
+        client.take_event(swipe.0, "end").unwrap().args.as_slice(),
+        [Arg::Uint(_), Arg::Uint(42), Arg::Int(1)]
+    ));
+    client
+        .request(swipe.0, zwp_pointer_gesture_swipe_v1::Request::Destroy)
+        .unwrap();
+    client.roundtrip().unwrap();
+}
+
+#[test]
+fn releasing_another_clients_pointer_cannot_cancel_a_pinch() {
+    let compositor = Compositor::start();
+    let (mut client, pointer, pinch, _) = pinch_client(&compositor);
+    let mut other = compositor.app();
+    let seat = other.bind(wl_seat::NAME, 7).unwrap();
+    let other_pointer = other.new_id(wl_pointer::NAME);
+    other
+        .request(seat, wl_seat::Request::GetPointer { id: other_pointer })
+        .unwrap();
+    other.roundtrip().unwrap();
+    compositor.with(|state| {
+        state.pointer_gesture(
+            50,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+    });
+    other.request(other_pointer.0, wl_pointer::Request::Release).unwrap();
+    other.roundtrip().unwrap();
+    client.roundtrip().unwrap();
+    assert!(client.take_event(pinch, "begin").is_some());
+    assert!(client.take_event(pinch, "end").is_none());
+    client.request(pointer, wl_pointer::Request::Release).unwrap();
+    client.roundtrip().unwrap();
+    assert!(matches!(
+        client.take_event(pinch, "end").unwrap().args.as_slice(),
+        [Arg::Uint(_), Arg::Uint(_), Arg::Int(1)]
+    ));
+    compositor.with(|state| {
+        state.pointer_gesture(
+            51,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+    });
+    client.roundtrip().unwrap();
+    assert!(client.take_event(pinch, "begin").is_none());
+}
+
+#[test]
+fn locking_cancels_the_gesture_and_prevents_further_delivery() {
+    let compositor = Compositor::start();
+    let (mut client, _, pinch, _) = pinch_client(&compositor);
+    compositor.with(|state| {
+        state.pointer_gesture(
+            60,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+        state.lock("test");
+        state.pointer_gesture(
+            61,
+            Gesture::Begin {
+                kind: GestureKind::Pinch,
+                fingers: 2,
+            },
+        );
+    });
+    client.roundtrip().unwrap();
+    assert!(client.take_event(pinch, "begin").is_some());
+    assert!(matches!(
+        client.take_event(pinch, "end").unwrap().args.as_slice(),
+        [Arg::Uint(_), Arg::Uint(_), Arg::Int(1)]
+    ));
+    assert!(client.take_event(pinch, "begin").is_none());
 }

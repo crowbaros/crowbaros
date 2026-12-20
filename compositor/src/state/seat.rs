@@ -64,3 +64,57 @@ impl State {
         self.seat.keyboard_focus()
     }
 }
+
+impl State {
+    pub(crate) fn cancel_client_gesture(&mut self, client: crate::model::ids::ClientId) {
+        if self.seat.gesture().is_some_and(|active| active.client == client) {
+            self.cancel_pointer_gesture();
+        }
+    }
+
+    pub(crate) fn cancel_pointer_gesture(&mut self) {
+        if let Some(active) = self.seat.take_gesture() {
+            self.send_gesture_end(active.client, active.kind, active.objects, active.time, true);
+        }
+    }
+
+    pub(crate) fn send_gesture_end(
+        &mut self,
+        client_id: crate::model::ids::ClientId,
+        kind: fulcrum_sys::libinput::GestureKind,
+        objects: Vec<u32>,
+        time: u32,
+        cancelled: bool,
+    ) {
+        use fulcrum_sys::libinput::GestureKind;
+        use fulcrum_wire::protocol::pointer_gestures_unstable_v1::{
+            zwp_pointer_gesture_pinch_v1 as pinch, zwp_pointer_gesture_swipe_v1 as swipe,
+        };
+
+        let serial = self.next_serial();
+        let Some(client) = self.client_mut(client_id) else {
+            return;
+        };
+        let cancelled = i32::from(cancelled);
+        for id in objects {
+            match kind {
+                GestureKind::Pinch => client.send(
+                    id,
+                    pinch::Event::End {
+                        serial,
+                        time,
+                        cancelled,
+                    },
+                ),
+                GestureKind::Swipe => client.send(
+                    id,
+                    swipe::Event::End {
+                        serial,
+                        time,
+                        cancelled,
+                    },
+                ),
+            }
+        }
+    }
+}

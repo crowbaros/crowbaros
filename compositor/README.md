@@ -427,6 +427,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   unwaited, only when the wait would take the shell's reserve of descriptors;
   an explicit-sync wait that cannot be set up for any other reason is the
   client's `no_memory` error.
+- **Touchpad gestures**. Fulcrum advertises version 1 of
+  `zwp_pointer_gestures_v1`. Pinches and swipes from libinput go to the
+  surface under the person's pointer. Pinch scale is relative to the
+  start of the gesture. Losing pointer focus cancels the gesture.
 - **The data device**: copy and paste work between the shell and every app,
   as on any desktop. There is one selection, and the client that
   holds the keyboard is offered it, as it gains the keyboard and when the
@@ -1172,7 +1176,7 @@ alike.
 | `src/model/cursor.rs` | The separate desktop and protected cursor caches and the redraw serial |
 | `src/xcursor.rs` | The startup XCursor theme and the images cached for each shape and scale |
 | `src/xcursor/bundled.rs` | Scaled images and hotspots from the bundled cursor masks |
-| `src/seat/` | The keyboard and the pointer, and who has them: `mod.rs` (`wl_seat`, `wl_keyboard`, and `wl_pointer`), `keyboard.rs` (which surface has the keyboard, and which had it before), and `pointer.rs` (what is under the pointer, and the surface a button holds it to) |
+| `src/seat/` | The keyboard and the pointer, and who has them: `mod.rs` (`wl_seat`, `wl_keyboard`, and `wl_pointer`), `pointer/gestures.rs` (touchpad pinch and swipe), `keyboard.rs` (which surface has the keyboard, and which had it before), and `pointer.rs` (what is under the pointer, and the surface a button holds it to) |
 | `src/input/` | The person's keys, pointer, and buttons as a backend reads them: `keys.rs` (each key, and the compositor's Super chords) and `pointer.rs` (motion, buttons, and the wheel) |
 | `src/workspaces.rs` | The nine workspaces |
 | `src/modes.rs` | Maximized, fullscreen, and snapped windows |

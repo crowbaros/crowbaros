@@ -1,3 +1,5 @@
+mod gestures;
+
 use fulcrum_sys::xkb::{Keyboard, KeymapNames};
 use fulcrum_wire::{
     Fixed, ObjectId,
