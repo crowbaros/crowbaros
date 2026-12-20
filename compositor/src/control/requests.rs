@@ -932,6 +932,25 @@ mod tests {
     }
 
     #[test]
+    fn a_hotplug_during_a_trial_places_the_neighbor_beside_the_new_mode() {
+        for replacement in [(1600, 900, 60_000), (3840, 2160, 60_000), (2560, 1440, 60_000)] {
+            let mut state = desk_with_two_displays();
+            let output = &state.outputs()[0];
+            let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+            state.control_request(0, fixture!("trial_output.request"));
+            let timer = state.outputs()[0].trial.as_ref().unwrap().timer;
+            assert_eq!(state.outputs()[1].position, (1920, 0));
+            state.set_output_modes(number, vec![before, replacement]);
+            state.retake_output_mode(number, replacement);
+            assert_eq!(state.outputs()[0].mode(), replacement);
+            assert_eq!(state.outputs()[1].position, (state.outputs()[0].logical_size().0, 0));
+            assert!(!state.output_trial_active());
+            assert!(!state.timer_is_set(timer));
+            assert_eq!(state.saved_mode(&identity), None);
+        }
+    }
+
+    #[test]
     fn a_monitor_that_withdraws_the_rollback_mode_ends_the_trial_without_saving_it() {
         let mut state = desk_with_two_displays();
         let output = &state.outputs()[0];

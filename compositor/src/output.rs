@@ -210,6 +210,17 @@ impl State {
         });
     }
 
+    pub(crate) fn retake_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
+        self.set_output_mode(number, mode, None);
+        let restored = self
+            .outputs
+            .iter()
+            .find(|output| output.number == number)
+            .and_then(|output| output.trial.as_ref())
+            .is_some_and(|trial| trial.previous == mode);
+        self.finish_output_trial(number, restored);
+    }
+
     pub(crate) fn output_trial_active(&self) -> bool {
         self.outputs.iter().any(|output| output.trial.is_some())
     }
