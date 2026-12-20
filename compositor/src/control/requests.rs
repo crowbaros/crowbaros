@@ -932,21 +932,49 @@ mod tests {
     }
 
     #[test]
-    fn a_hotplug_during_a_trial_places_the_neighbor_beside_the_new_mode() {
-        for replacement in [(1600, 900, 60_000), (3840, 2160, 60_000), (2560, 1440, 60_000)] {
-            let mut state = desk_with_two_displays();
-            let output = &state.outputs()[0];
-            let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
-            state.control_request(0, fixture!("trial_output.request"));
-            let timer = state.outputs()[0].trial.as_ref().unwrap().timer;
+    fn a_hotplug_during_a_trial_preserves_the_decision_and_neighbor_positions() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        let replacement = (1600, 900, 60_000);
+        state.control_request(0, fixture!("trial_output.request"));
+        let applied = state.outputs()[0].mode();
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let timer = pending.timer;
+        let deadline = pending.deadline_ns;
+        let mut backend = Headless::default();
+        state.set_output_modes(number, vec![before, applied, replacement]);
+        for candidate in [replacement, before] {
+            state.retake_output_mode(&mut backend, number, candidate).unwrap();
+            assert_eq!(state.outputs()[0].mode(), applied);
             assert_eq!(state.outputs()[1].position, (1920, 0));
-            state.set_output_modes(number, vec![before, replacement]);
-            state.retake_output_mode(number, replacement);
+            assert!(state.timer_is_set(timer));
+            assert_eq!(state.outputs()[0].trial.as_ref().unwrap().deadline_ns, deadline);
+        }
+        state.set_output_modes(number, vec![before, replacement]);
+        state.retake_output_mode(&mut backend, number, replacement).unwrap();
+        state.turn(Some(Duration::ZERO)).unwrap();
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.outputs()[1].position, (2560, 0));
+        assert!(!state.output_trial_active());
+        assert!(!state.timer_is_set(timer));
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+    }
+
+    #[test]
+    fn a_replacement_after_rollback_withdrawal_places_the_neighbor_beside_the_new_mode() {
+        for replacement in [(1600, 900, 60_000), (3840, 2160, 60_000)] {
+            let mut state = desk_with_two_displays();
+            let number = state.outputs()[0].number;
+            state.control_request(0, fixture!("trial_output.request"));
+            state.set_output_modes(number, vec![replacement]);
+            state
+                .retake_output_mode(&mut Headless::default(), number, replacement)
+                .unwrap();
             assert_eq!(state.outputs()[0].mode(), replacement);
             assert_eq!(state.outputs()[1].position, (state.outputs()[0].logical_size().0, 0));
             assert!(!state.output_trial_active());
-            assert!(!state.timer_is_set(timer));
-            assert_eq!(state.saved_mode(&identity), None);
+            assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
         }
     }
 

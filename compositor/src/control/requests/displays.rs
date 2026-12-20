@@ -183,7 +183,6 @@ impl State {
             return Ok(());
         };
         let previous = trial.previous;
-        let timer = trial.timer;
         let result = if output.mode() == previous {
             self.queue_redraw(number);
             Ok(())
@@ -194,20 +193,24 @@ impl State {
             self.finish_output_trial(number, true);
             return Ok(());
         }
-        self.cancel_timer(timer);
-        let retry = self.set_timer(Instant::now() + Duration::from_secs(1), TimerKey::OutputTrial(number));
+        self.schedule_output_revert(number, Duration::from_secs(1));
+        result
+    }
+
+    pub(crate) fn schedule_output_revert(&mut self, number: u64, after: Duration) {
+        let retry = self.set_timer(Instant::now() + after, TimerKey::OutputTrial(number));
         if let Some(trial) = self
             .outputs
             .iter_mut()
             .find(|o| o.number == number)
             .and_then(|o| o.trial.as_mut())
         {
-            trial.timer = retry;
             trial.reverting = true;
+            let previous = std::mem::replace(&mut trial.timer, retry);
+            self.cancel_timer(previous);
         } else {
             self.cancel_timer(retry);
         }
-        result
     }
 
     fn switch_output_mode(&mut self, number: u64, mode: (i32, i32, i32), scale: Option<u32>) -> Result<(), String> {

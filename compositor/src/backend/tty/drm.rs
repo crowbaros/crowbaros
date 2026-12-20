@@ -438,12 +438,10 @@ impl Tty {
         monitor.modes.clone_from(&connector.modes);
         let output = monitor.output;
         state.set_output_modes(output, connector.modes.iter().map(mode_triple).collect());
-        if let Some(mode) = switch_to {
-            let mode = mode_triple(&mode);
-            match crate::state::Backend::set_mode(self, state, output, mode) {
-                Ok(()) => state.retake_output_mode(output, mode),
-                Err(error) => log::warning!("could not show {} in its new mode: {error}", connector.name()),
-            }
+        if let Some(mode) = switch_to
+            && let Err(error) = state.retake_output_mode(self, output, mode_triple(&mode))
+        {
+            log::warning!("could not show {} in its new mode: {error}", connector.name());
         }
     }
 

@@ -210,15 +210,22 @@ impl State {
         });
     }
 
-    pub(crate) fn retake_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
-        self.set_output_mode(number, mode, None);
-        let restored = self
+    pub(crate) fn retake_output_mode(
+        &mut self,
+        backend: &mut dyn crate::state::Backend,
+        number: u64,
+        mode: (i32, i32, i32),
+    ) -> Result<(), String> {
+        if self
             .outputs
             .iter()
-            .find(|output| output.number == number)
-            .and_then(|output| output.trial.as_ref())
-            .is_some_and(|trial| trial.previous == mode);
-        self.finish_output_trial(number, restored);
+            .any(|output| output.number == number && output.trial.is_some())
+        {
+            return Ok(());
+        }
+        backend.set_mode(self, number, mode)?;
+        self.set_output_mode(number, mode, None);
+        Ok(())
     }
 
     pub(crate) fn output_trial_active(&self) -> bool {
@@ -255,13 +262,17 @@ impl State {
     /// Takes the modes an output's monitor offers now: width, height, and
     /// refresh in millihertz.
     pub fn set_output_modes(&mut self, number: u64, modes: Vec<(i32, i32, i32)>) {
-        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
-            output.modes = modes;
-            if let Some(trial) = &output.trial
-                && !output.modes.contains(&trial.previous)
-            {
-                self.finish_output_trial(number, false);
-            }
+        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
+            return;
+        };
+        output.modes = modes;
+        let Some(trial) = &output.trial else {
+            return;
+        };
+        if !output.modes.contains(&trial.previous) {
+            self.finish_output_trial(number, false);
+        } else if !trial.reverting && !output.modes.contains(&output.mode()) {
+            self.schedule_output_revert(number, Duration::ZERO);
         }
     }
 
