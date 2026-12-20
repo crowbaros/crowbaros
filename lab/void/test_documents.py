@@ -195,6 +195,15 @@ class DocumentChecks(unittest.TestCase):
             self.assertEqual(documents.blue_chapter(pixels, captioned=True), shown)
             self.assertEqual(documents.blue_chapter(pixels, captioned=False), hidden)
 
+    def test_timeline_focus_requires_dashes_above_and_below_the_chapter_ticks(self):
+        track = bytes((60, 80, 90))
+        tick = bytes((163, 234, 244))
+        dash = (track * 3 + tick * 3) * 133 + track * 2
+        plain = (track * 198 + tick * 2) * 4
+        self.assertTrue(documents.timeline_has_focus(dash * 2 + plain * 8 + dash * 2))
+        for missing in (b'', plain * 12, dash * 12, dash * 2 + plain * 10, plain * 10 + dash * 2):
+            self.assertFalse(documents.timeline_has_focus(missing))
+
     def test_media_probe_requires_one_player_and_no_playback_library_for_pictures(self):
         for expected in (False, True):
             for actual in ([expected], [not expected], [], [expected, expected]):

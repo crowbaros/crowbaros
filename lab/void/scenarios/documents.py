@@ -694,6 +694,17 @@ def blue_chapter(pixels, *, captioned):
     return light > 400 if captioned else light == 0
 
 
+def timeline_has_focus(pixels):
+    stride = 800 * 3
+    rows = [pixels[i:i + stride] for i in range(0, len(pixels), stride)]
+
+    def dashed(row):
+        colors = list(zip(row[::3], row[1::3], row[2::3]))
+        return sum(a != b for a, b in zip(colors, colors[1:])) > 100
+
+    return len(rows) == 12 and all(dashed(row) for row in (rows[0], rows[-1])) and not dashed(rows[6])
+
+
 def viewer_playback(session, directory):
     clips = directory + '/Clips'
 
@@ -736,6 +747,17 @@ def viewer_playback(session, directory):
     window = show(clips + '/Chapters.mkv', 'Chapters.mkv')
     session.wait('Viewer publishes the clip on MPRIS', lambda: 'Chapters.mkv' in
                  default_apps.player_property(session, 'Metadata'))
+    timeline = (120, 704, 800, 12)
+    session.tap('f')
+    sample('04-full', timeline, 0, 26000)
+    session.tap('f6')
+    session.wait('One F6 from fullscreen focuses the timeline', lambda: timeline_has_focus(
+        session.region('viewer-player-04-focus', *timeline)))
+    session.key('shift', 'right')
+    session.wait('A focused timeline seeks a second', lambda: 900 <= position() <= 1100)
+    session.tap('f6')
+    session.wait('F6 returns focus to the clip', lambda: not timeline_has_focus(
+        session.region('viewer-player-04-canvas', *timeline)))
     session.qmp.pointer(549 / 1280, 707 / 960)
     hover = sample('04-timeline', (460, 440, 180, 244), 2, 10000)
     session.check('The blue preview clears the subtitle line', frame_color(hover[-180 * 60 * 3:], 2) == 0)

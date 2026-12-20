@@ -2138,6 +2138,7 @@ impl Viewer {
     fn update_panel(&mut self, panel: quiet::Panel, reveal: bool, w: &mut Window, cx: &mut Context<Self>) {
         use quiet::Panel;
         let available = match panel {
+            Panel::Timeline => matches!(self.document, Some(Document::Media(_))),
             Panel::Inspector => matches!(self.document, Some(Document::Image(..) | Document::Media(_))),
             _ => matches!(self.document, Some(Document::Pdf(_))) && (panel != Panel::Text || !self.fill.active),
         };
@@ -2155,6 +2156,13 @@ impl Viewer {
         self.edge_controls = false;
         self.hud.clear();
         match panel {
+            Panel::Timeline => {
+                if self.slider_focus.is_focused(w) {
+                    self.focus.focus(w, cx);
+                } else {
+                    self.slider_focus.focus(w, cx);
+                }
+            }
             Panel::Inspector => {
                 self.inspector = reveal || !self.inspector;
                 media_view::previews(self, cx);
@@ -2180,7 +2188,7 @@ impl Viewer {
                 }
             }
         }
-        if panel != Panel::Inspector {
+        if matches!(panel, Panel::Text | Panel::Outline | Panel::Thumbnails) {
             self.fit_pdf_panels(self.outline.focus.is_focused(w));
             self.reanchor_pdf_horizontal(center);
             self.refresh_pdf_layout(cx);

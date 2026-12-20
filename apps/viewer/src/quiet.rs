@@ -8,6 +8,7 @@ pub(crate) const ZOOM_STEP: f32 = 1.2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Panel {
     Inspector,
+    Timeline,
     Thumbnails,
     Outline,
     Text,

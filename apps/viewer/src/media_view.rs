@@ -1435,6 +1435,13 @@ pub(crate) mod tests {
         win.simulate_keystrokes("f6");
         let restored = position(win, 1000);
         assert_eq!(win.last_a11y_tree_update().unwrap().focus, restored);
+        win.simulate_keystrokes("f");
+        win.run_until_parked();
+        win.update(|w, _| assert!(w.is_fullscreen()));
+        win.simulate_keystrokes("f6");
+        let from_fullscreen = position(win, 1000);
+        assert_eq!(win.last_a11y_tree_update().unwrap().focus, from_fullscreen);
+        win.update(|w, _| assert!(!w.is_fullscreen()));
     }
 
     #[gpui::test]

@@ -1057,16 +1057,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &ToggleLoop, _, cx| media_view::loop_playback(s, cx)))
             .on_action(cx.listener(|s, _: &VolumeUp, _, cx| media_view::volume(s, true, cx)))
             .on_action(cx.listener(|s, _: &VolumeDown, _, cx| media_view::volume(s, false, cx)))
-            .on_action(cx.listener(|s, _: &FocusSlider, w, cx| {
-                if s.slider_focus.is_focused(w) {
-                    s.focus.focus(w, cx);
-                } else {
-                    if !s.layers().chrome_shown() {
-                        s.toggle_chrome(w, cx);
-                    }
-                    s.slider_focus.focus(w, cx);
-                }
-            }))
+            .on_action(cx.listener(|s, _: &FocusSlider, w, cx| s.toggle_panel(quiet::Panel::Timeline, w, cx)))
             .on_action(cx.listener(|s, _: &ToggleMute, _, cx| media_view::mute(s, cx)))
             .on_action(cx.listener(|s, _: &CycleSubtitle, _, cx| media_view::cycle_subtitle(s, cx)))
             .on_action(cx.listener(|s, _: &CycleAudio, _, cx| media_view::cycle_audio(s, cx)))

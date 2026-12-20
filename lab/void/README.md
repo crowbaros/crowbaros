@@ -617,8 +617,10 @@ the clipboard includes the new title and Ctrl+Shift+D compares the pages.
 
 Check that the picture and PDF windows have no playback library loaded.
 In `viewer-player-01` through `03`, move across the first tile. Red turns
-blue and then green without registering a player on MPRIS. In 04–08,
-hover over the timeline for a blue preview, then press Page Down to reach
+blue and then green without registering a player on MPRIS. In 04, press F
+and then F6. Check that the window returns with a dashed outline on the
+timeline. Shift+Right moves one second and F6 returns focus to the clip.
+Hover over the timeline for a blue preview, then press Page Down to reach
 the blue chapter. English captions appear over the French track. C hides
 them. Check the forward and backward frame steps and the change in volume
 from 150% to 145% in the log.
