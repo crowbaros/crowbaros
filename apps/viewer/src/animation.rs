@@ -5,7 +5,7 @@ mod gif;
 mod timeline;
 mod webp;
 
-use timeline::{Summary, Timeline};
+use timeline::Timeline;
 
 use crate::image_input::Input;
 use canvas::View;
@@ -54,6 +54,33 @@ impl Drop for Job {
 struct Frame {
     rgba: Vec<u8>,
     delay: Duration,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Summary {
+    pub(crate) dimensions: (u32, u32),
+    pub(crate) count: usize,
+    pub(crate) complete: bool,
+    pub(crate) duration: Duration,
+    pub(crate) repeats: Option<u32>,
+}
+
+impl Summary {
+    fn new(dimensions: (u32, u32), repeats: Option<u32>) -> Self {
+        Self {
+            dimensions,
+            count: 0,
+            complete: false,
+            duration: Duration::ZERO,
+            repeats,
+        }
+    }
+
+    fn add(&mut self, delay: Duration) -> Result<(), String> {
+        self.count = self.count.checked_add(1).ok_or("Invalid animation frame count.")?;
+        self.duration = self.duration.checked_add(delay).ok_or("Invalid animation duration.")?;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]

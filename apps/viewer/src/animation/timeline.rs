@@ -1,36 +1,8 @@
 // SPDX-License-Identifier: MIT
-use super::{Input, Kind, Target, decode_error, gif, webp};
-use std::time::Duration;
+use super::{Input, Kind, Summary, Target, decode_error, gif, webp};
 
 const INITIAL_HEADERS: usize = 2048;
 const SMALL_FILE: u64 = 256 << 10;
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Summary {
-    pub(crate) dimensions: (u32, u32),
-    pub(crate) count: usize,
-    pub(crate) complete: bool,
-    pub(crate) duration: Duration,
-    pub(crate) repeats: Option<u32>,
-}
-
-impl Summary {
-    pub(super) fn new(dimensions: (u32, u32), repeats: Option<u32>) -> Self {
-        Self {
-            dimensions,
-            count: 0,
-            complete: false,
-            duration: Duration::ZERO,
-            repeats,
-        }
-    }
-
-    fn add(&mut self, delay: Duration) -> Result<(), String> {
-        self.count = self.count.checked_add(1).ok_or("Invalid animation frame count.")?;
-        self.duration = self.duration.checked_add(delay).ok_or("Invalid animation duration.")?;
-        Ok(())
-    }
-}
 
 enum Headers {
     Gif(Box<gif::Headers>),
