@@ -2,7 +2,7 @@
 use super::*;
 use crowbar_actions::{
     ErrorKind,
-    viewer::{JumpArgs, Presentation, jump_socket, launch_person},
+    viewer::{JumpArgs, Presentation, bind_jump, jump_socket, launch_person},
 };
 use gpui::{TestAppContext, VisualTestContext};
 use std::{process::Command, thread, time::Instant};
@@ -39,7 +39,7 @@ pub(crate) fn exchange(
     thread::scope(|scope| {
         let client = scope.spawn(|| {
             launch_person(
-                &Presentation::Jump(args),
+                &Presentation::Jump(bind_jump(args, root)?),
                 Command::new(std::env::current_exe().unwrap()),
                 root,
             )

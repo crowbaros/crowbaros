@@ -6,7 +6,16 @@ use crate::{
 };
 use crowbar_ipc::{cgroup::is_valid_thread_cgroup_name, frames::FramedStream, line::line_exchange_stream};
 use crowbar_protocol::launcher::PersonRequest;
-use std::{env, os::unix::process::CommandExt, path::PathBuf, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    os::unix::{
+        fs::{FileTypeExt, MetadataExt},
+        process::CommandExt,
+    },
+    path::PathBuf,
+    time::Duration,
+};
 
 fn location(page: Option<u32>, at: Option<&str>) -> Result<(), ActionError> {
     if let Some(n) = page {
@@ -39,7 +48,7 @@ pub fn validate_presentation(presentation: &Presentation) -> Result<(), ActionEr
             }
             &a.paths
         }
-        Presentation::Jump(a) => return JumpLocation::parse(a).map(drop),
+        Presentation::Jump(a) => return JumpLocation::parse(&a.citation).map(drop),
     };
     if paths.is_empty() || paths.len() > apps::MAX_START_ARGS {
         return Err(invalid("Choose 1 to 64 local paths."));
@@ -109,14 +118,61 @@ pub fn jump_socket(runtime: &Path, thread: Option<&str>, window: &str) -> Result
     Ok(runtime.join(format!("viewer-{scope}-{window}.sock")))
 }
 
-pub(super) fn jump(args: &JumpArgs, runtime: &Path, thread: Option<&str>) -> Result<(), ActionError> {
+fn socket_instance(socket: &Path) -> Result<[u8; 32], ActionError> {
+    let metadata =
+        fs::symlink_metadata(socket).map_err(|_| ActionError::unavailable("Cannot reach this Viewer window."))?;
+    if !metadata.file_type().is_socket() || metadata.uid() != crowbar_ipc::current_euid() {
+        return Err(ActionError::permission_denied("Invalid Viewer socket."));
+    }
+    Ok(Sha256::new()
+        .chain_update(metadata.dev().to_le_bytes())
+        .chain_update(metadata.ino().to_le_bytes())
+        .chain_update(metadata.ctime().to_le_bytes())
+        .chain_update(metadata.ctime_nsec().to_le_bytes())
+        .finalize()
+        .into())
+}
+
+pub fn bind_jump(citation: JumpArgs, runtime: &Path) -> Result<BoundJump, ActionError> {
+    let socket = jump_socket(runtime, None, &citation.window)?;
+    Ok(BoundJump {
+        citation,
+        instance: socket_instance(&socket)?,
+    })
+}
+
+fn runtime_dir() -> Result<PathBuf, ActionError> {
+    env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| ActionError::unavailable("Missing runtime directory."))
+}
+
+pub(crate) fn present_jump(args: JumpArgs, windows: &dyn WindowsPort) -> Result<Presented, ActionError> {
+    JumpLocation::parse(&args)?;
+    present(Presentation::Jump(bind_jump(args, &runtime_dir()?)?), windows)
+}
+
+pub(super) fn jump(target: &BoundJump, runtime: &Path, thread: Option<&str>) -> Result<(), ActionError> {
+    let args = &target.citation;
     let socket = jump_socket(runtime, thread, &args.window)?;
+    let person = jump_socket(runtime, None, &args.window)?;
+    let ensure_current = || {
+        if socket_instance(&person)? == target.instance {
+            Ok(())
+        } else {
+            Err(ActionError::conflict(
+                "This Viewer window has closed. Ask for a new citation.",
+            ))
+        }
+    };
+    ensure_current()?;
     let mut stream = FramedStream::connect_before(&socket, 4096, std::time::Instant::now() + Duration::from_secs(1))
         .map_err(|_| ActionError::unavailable("Cannot reach this Viewer window."))?
         .into_inner();
     if crowbar_ipc::peer_uid(&stream).ok() != Some(crowbar_ipc::current_euid()) {
         return Err(ActionError::permission_denied("Viewer belongs to another account."));
     }
+    ensure_current()?;
     line_exchange_stream::<_, Result<(), ActionError>>(
         &mut stream,
         args,
@@ -175,7 +231,7 @@ fn destination(
             let window = list
                 .windows
                 .iter()
-                .find(|w| w.id == a.window && w.app_id == "com.crowbaros.Viewer")
+                .find(|w| w.id == a.citation.window && w.app_id == "com.crowbaros.Viewer")
                 .ok_or_else(|| invalid("Choose an open Viewer window from windows list."))?;
             Some(if window.workspace == windows::AGENT_WORKSPACE {
                 Target::Agent
@@ -217,9 +273,7 @@ pub fn present(mut presentation: Presentation, windows: &dyn WindowsPort) -> Res
                 return Err(ActionError::permission_denied("Missing Agent workspace."));
             };
             if let Presentation::Jump(a) = &presentation {
-                let runtime = env::var_os("XDG_RUNTIME_DIR")
-                    .ok_or_else(|| ActionError::unavailable("Missing runtime directory."))?;
-                jump(a, Path::new(&runtime), id)?;
+                jump(a, &runtime_dir()?, id)?;
             } else {
                 apps::notify_start(&caller, windows)?;
                 let mut command = Command::new(VIEWER_PROGRAM);
@@ -230,7 +284,9 @@ pub fn present(mut presentation: Presentation, windows: &dyn WindowsPort) -> Res
         (None, Target::Person) => inspect(presentation.clone())?,
     }
     Ok(match presentation {
-        Presentation::Jump(a) => Presented::Jumped { window: a.window },
+        Presentation::Jump(a) => Presented::Jumped {
+            window: a.citation.window,
+        },
         _ => Presented::Started { target },
     })
 }
@@ -276,34 +332,81 @@ mod tests {
 
     #[test]
     fn window_ownership_routes_a_jump_and_only_the_matching_viewer_can_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let _personal = UnixListener::bind(jump_socket(root.path(), None, "0x2").unwrap()).unwrap();
+        let bound = bind_jump(citation(), root.path()).unwrap();
         for workspace in 1..=9 {
             assert_eq!(
-                destination(&mut Presentation::Jump(citation()), Some("t-one"), &Desktop(workspace)).unwrap(),
+                destination(
+                    &mut Presentation::Jump(bound.clone()),
+                    Some("t-one"),
+                    &Desktop(workspace)
+                )
+                .unwrap(),
                 Target::Person
             );
         }
         assert_eq!(
             destination(
-                &mut Presentation::Jump(citation()),
+                &mut Presentation::Jump(bound.clone()),
                 Some("t-one"),
                 &Desktop(windows::AGENT_WORKSPACE)
             )
             .unwrap(),
             Target::Agent
         );
-        let root = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(jump_socket(root.path(), Some("t-one"), "0x2").unwrap()).unwrap();
-        for thread in [None, Some("t-other")] {
-            assert!(jump(&citation(), root.path(), thread).is_err());
-        }
+        assert!(jump(&bound, root.path(), Some("t-other")).is_err());
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let line = crowbar_ipc::line::read_bounded_line(&stream, 4096).unwrap();
             assert_eq!(serde_json::from_str::<JumpArgs>(&line).unwrap(), citation());
             crowbar_ipc::line::write_json_line(&mut stream, &Ok::<(), ActionError>(())).unwrap();
         });
-        jump(&citation(), root.path(), Some("t-one")).unwrap();
+        jump(&bound, root.path(), Some("t-one")).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_saved_jump_expires_when_the_same_window_id_gets_a_new_listener() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let listen = || {
+            let delivered = delivered.clone();
+            JumpServer::listen(
+                root.path(),
+                None,
+                || Ok(Some(("0x2".into(), 1))),
+                move |request| {
+                    delivered.fetch_add(1, Ordering::SeqCst);
+                    request.finish(Ok(()));
+                },
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let card = || {
+            let offer = Presentation::Jump(bind_jump(citation(), root.path()).unwrap());
+            serde_json::from_str::<Presentation>(&serde_json::to_string(&offer).unwrap()).unwrap()
+        };
+        let activate = |offer: &Presentation| launch_person(offer, Command::new(VIEWER_PROGRAM), root.path());
+        assert!(serde_json::from_value::<Presentation>(serde_json::json!({"jump": citation()})).is_err());
+        assert!(bind_jump(citation(), root.path()).is_err());
+        let first = listen();
+        let original = card();
+        activate(&original).unwrap();
+        assert_eq!(delivered.load(Ordering::SeqCst), 1);
+        drop(first);
+        assert!(activate(&original).is_err());
+        let _replacement = listen();
+        assert_eq!(activate(&original).unwrap_err().kind, crate::ErrorKind::Conflict);
+        assert_eq!(delivered.load(Ordering::SeqCst), 1);
+        activate(&card()).unwrap();
+        assert_eq!(delivered.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -385,7 +488,13 @@ mod tests {
                 highlight: highlight.map(str::to_owned),
                 ..citation()
             };
-            assert!(validate_presentation(&Presentation::Jump(args)).is_err());
+            assert!(
+                validate_presentation(&Presentation::Jump(BoundJump {
+                    citation: args,
+                    instance: [1; 32]
+                }))
+                .is_err()
+            );
         }
     }
 }

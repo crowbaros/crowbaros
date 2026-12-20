@@ -352,7 +352,8 @@ mod tests {
             at: None,
             highlight: None,
         };
-        let jump = |scope| surface::jump(&args, dir.path(), scope);
+        let bound = bind_jump(args, dir.path()).unwrap();
+        let jump = |scope| surface::jump(&bound, dir.path(), scope);
         assert_eq!(jump(None).unwrap_err().kind, ErrorKind::PermissionDenied);
         assert!(jump(Some("t-one")).is_err());
         for place in 1..9 {
@@ -414,7 +415,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = jump_socket(root.path(), None, "0x1").unwrap();
         let listen = || JumpServer::listen(root.path(), None, || Ok(Some(("0x1".into(), 1))), |_| panic!());
-        drop(UnixListener::bind(&path).unwrap());
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        mknodat(CWD, &path, FileType::Socket, Mode::RUSR | Mode::WUSR, 0).unwrap();
         let server = listen().unwrap().unwrap();
         let registered = fs::symlink_metadata(&path).unwrap();
         assert!(listen().is_err());

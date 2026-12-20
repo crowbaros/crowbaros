@@ -184,11 +184,18 @@ pub struct JumpArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundJump {
+    pub citation: JumpArgs,
+    pub instance: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Presentation {
     Open(OpenArgs),
     Compare(CompareArgs),
-    Jump(JumpArgs),
+    Jump(BoundJump),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

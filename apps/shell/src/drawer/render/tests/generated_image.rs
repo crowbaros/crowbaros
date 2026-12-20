@@ -183,7 +183,7 @@ fn viewer_offer_is_a_single_keyboard_target_and_arrival_keeps_composer_focus(cx:
             parse_agent_event(&json!({
                 "event":"act","thread":"thread","turn":1,"act":"card",
                 "kind":crowbar_protocol::viewer::INSPECT,"title":"Inspect in Viewer",
-                "state":"done","at":0,"detail":json!({"jump":{"window":"0x2","page":4}}).to_string()
+                "state":"done","at":0,"detail":json!({"jump":{"citation":{"window":"0x2","page":4},"instance":vec![7;32]}}).to_string()
             }))
             .unwrap(),
         );

@@ -926,6 +926,8 @@ fn viewer_launches_follow_the_caller_and_a_person_offer_never_reaches_either_dis
     fs::write(&input, b"draft").unwrap();
     let path = input.to_str().unwrap();
     let socket = desktop.dir.0.join("thread");
+    let _viewer =
+        UnixListener::bind(crowbar_actions::viewer::jump_socket(&desktop.dir.0, None, "0x77").unwrap()).unwrap();
     let command = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
         cmd.arg("viewer")
@@ -933,6 +935,7 @@ fn viewer_launches_follow_the_caller_and_a_person_offer_never_reaches_either_dis
             .arg("--json")
             .env_clear()
             .env("PATH", &bin)
+            .env("XDG_RUNTIME_DIR", &desktop.dir.0)
             .env("CROWBAR_LAUNCH_SOCKET", &desktop.launcher);
         cmd
     };
@@ -992,7 +995,8 @@ fn viewer_launches_follow_the_caller_and_a_person_offer_never_reaches_either_dis
     );
     let jump = result(agent(&["jump", "0x77", "--page", "4", "--highlight", "text"]));
     assert_eq!(jump["status"], "offered");
-    assert_eq!(jump["inspect"]["jump"]["highlight"], "text");
+    assert_eq!(jump["inspect"]["jump"]["citation"]["highlight"], "text");
+    assert_eq!(jump["inspect"]["jump"]["instance"].as_array().unwrap().len(), 32);
     assert_eq!(desktop.launches().len(), 1);
     assert!(!peer.requests().iter().any(|op| op.contains("focus")));
 }

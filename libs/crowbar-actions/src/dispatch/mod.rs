@@ -228,7 +228,7 @@ pub fn run_json_streaming_in(
         ActionId::ViewerJump => {
             let input: JumpArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer jump: {e}")))?;
-            serde_json::json!(viewer::present(Presentation::Jump(input), ctx.windows)?)
+            serde_json::json!(viewer::present_jump(input, ctx.windows)?)
         }
         ActionId::GitClone => {
             let parsed: GitCloneArgs = serde_json::from_value(args)

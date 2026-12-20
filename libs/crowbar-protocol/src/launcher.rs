@@ -1214,14 +1214,17 @@ mod tests {
         vec![
             (
                 Request::InspectViewer {
-                    presentation: crate::viewer::Presentation::Jump(crate::viewer::JumpArgs {
-                        window: "0x1".into(),
-                        page: Some(1),
-                        highlight: None,
-                        at: None,
+                    presentation: crate::viewer::Presentation::Jump(crate::viewer::BoundJump {
+                        instance: [7; 32],
+                        citation: crate::viewer::JumpArgs {
+                            window: "0x1".into(),
+                            page: Some(1),
+                            highlight: None,
+                            at: None,
+                        },
                     }),
                 },
-                json!({"op":"inspect_viewer","presentation":{"jump":{"window":"0x1","page":1,"at":null,"highlight":null}}}),
+                json!({"op":"inspect_viewer","presentation":{"jump":{"instance":vec![7;32],"citation":{"window":"0x1","page":1,"at":null,"highlight":null}}}}),
             ),
             (
                 Request::OpenFolder {
@@ -1471,14 +1474,17 @@ mod tests {
         vec![
             (
                 PersonRequest::InspectViewer {
-                    presentation: crate::viewer::Presentation::Jump(crate::viewer::JumpArgs {
-                        window: "0x1".into(),
-                        page: Some(1),
-                        highlight: None,
-                        at: None,
+                    presentation: crate::viewer::Presentation::Jump(crate::viewer::BoundJump {
+                        instance: [7; 32],
+                        citation: crate::viewer::JumpArgs {
+                            window: "0x1".into(),
+                            page: Some(1),
+                            highlight: None,
+                            at: None,
+                        },
                     }),
                 },
-                json!({"op":"inspect_viewer","presentation":{"jump":{"window":"0x1","page":1,"at":null,"highlight":null}}}),
+                json!({"op":"inspect_viewer","presentation":{"jump":{"instance":vec![7;32],"citation":{"window":"0x1","page":1,"at":null,"highlight":null}}}}),
             ),
             (
                 PersonRequest::OpenFolder {

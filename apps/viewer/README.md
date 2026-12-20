@@ -341,7 +341,8 @@ for a rectangle in PDF points measured from the top left. Escape clears
 the highlight. For media, `crowbar viewer jump 0x2 --at 01:25` pauses at
 the cited time. Jumps leave keyboard focus where it is and never open a
 window. A thread offers **Inspect in Viewer** for a window on the person's
-workspace. The jump takes effect when the person activates the card.
+workspace. The jump takes effect when the person activates the card. Closing
+the window expires its jump cards, even if the desktop reuses the ID.
 
 `--inspect PATH` reads a document without opening a window and prints JSON
 with its kind and dimensions or page count. It exercises the same input

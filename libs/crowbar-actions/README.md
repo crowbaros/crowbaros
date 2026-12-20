@@ -700,7 +700,8 @@ Jump follows the window's workspace. A thread targeting the person gets
 when it receives this result from its tool call. Running the CLI alone
 returns the offer without recording a card. Only a click or keyboard
 activation sends the card to the launcher. A launch reports `started`
-and an acknowledged jump reports `jumped`.
+and an acknowledged jump reports `jumped`. A jump card expires when its
+Viewer window closes. A new window with the same ID needs a new card.
 
 ## Windows and workspaces
 

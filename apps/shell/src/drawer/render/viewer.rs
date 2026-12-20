@@ -12,7 +12,7 @@ fn description(presentation: &Presentation) -> String {
     match presentation {
         Presentation::Open(a) => format!("{}{}", a.paths.join(" · "), location(a.page, a.at.as_deref())),
         Presentation::Compare(a) => format!("{} · {}", a.mode.name(), a.paths.join(" · ")),
-        Presentation::Jump(a) => format!(
+        Presentation::Jump(crowbar_protocol::viewer::BoundJump { citation: a, .. }) => format!(
             "Window {}{}{}",
             a.window,
             location(a.page, a.at.as_deref()),

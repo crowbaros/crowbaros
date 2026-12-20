@@ -850,7 +850,11 @@ The event carries only a window ID. The command checks the workspace before
 routing a jump. The request goes to
 `viewer-person-<window>.sock` or `viewer-thread-<id>-<window>.sock` under
 the runtime directory. `crowbar_actions::viewer::jump_socket` checks the
-names. Each connection carries one JSON line of `JumpArgs` and one line
+names. A jump presentation carries the citation and a digest of the person
+socket's device, inode and change time. The sender checks this identity
+before and after connecting. This binds a saved card to the lifetime of the
+window even if Fulcrum later reuses its ID. The launcher refuses expired
+cards before sending any citation. Each connection carries one JSON line of `JumpArgs` and one line
 of `Result<(), ActionError>`, each bounded to 4096 bytes. A missing response
 fails the action. There is no fallback to a new window or another workspace.
 

@@ -9,7 +9,8 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
-pub use surface::{inspect, jump_socket, launch_person, present, validate_presentation};
+pub(crate) use surface::present_jump;
+pub use surface::{bind_jump, inspect, jump_socket, launch_person, present, validate_presentation};
 
 fn invalid(message: &str) -> ActionError {
     ActionError::invalid_input(message)
