@@ -75,14 +75,14 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
         if let Some(harness) = row.and_then(|r| r.harness_name.as_ref().or(r.instance.as_ref())) {
             details.push(harness.clone());
         }
-        details.push(status.label().into());
         items.push(LauncherItem::new(
             format!("crowbaros:thread/{id}"),
             title.to_owned(),
             details.join(" · "),
             &format!(
-                "thread {} {}",
+                "thread {} {} {}",
                 details.join(" "),
+                status.label(),
                 if status == Status::Ask { "request waiting" } else { "" }
             ),
             ItemKind::Thread { id: id.clone(), status },

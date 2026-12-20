@@ -124,6 +124,7 @@ fn active_and_recent_threads_follow_live_activity_and_offer_no_archived_rows(cx:
             .unwrap(),
         );
     });
+    win.simulate_resize(gpui::size(gpui::px(213.), gpui::px(133.)));
     for (working, waiting, ask, label) in [
         (true, false, false, "Working"),
         (true, true, false, "Waiting for you"),
@@ -142,12 +143,15 @@ fn active_and_recent_threads_follow_live_activity_and_offer_no_archived_rows(cx:
         win.simulate_keystrokes("ctrl-a backspace");
         win.simulate_input("@example");
         win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, label).is_some(), "{label}");
         handle
             .read_with(cx, |v, _| {
                 assert_eq!(v.matches.len(), 1);
                 let row = v.selected_item().unwrap();
                 assert_eq!(row.title, "Design review");
-                assert!(row.subtitle.ends_with(label));
+                assert_eq!(row.subtitle, "Agent · Example");
+                assert!(row.aliases.contains(&label.to_lowercase()));
                 assert_eq!(row.kind.label(), label);
                 assert!(!v.items.iter().any(|i| i.title == "Meeting notes"));
             })

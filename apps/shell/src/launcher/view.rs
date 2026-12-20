@@ -406,6 +406,9 @@ impl Launcher {
             .aria_selected(selected)
             .aria_description(match (pinned, item.subtitle.is_empty()) {
                 _ if confirming => "Press Enter to confirm or Escape to cancel".to_owned(),
+                _ if matches!(item.kind, super::ItemKind::Thread { .. }) => {
+                    format!("{} · {}", item.subtitle, item.kind.label())
+                }
                 (true, false) => format!("{} · In Dock", item.subtitle),
                 (true, true) => "In Dock".to_owned(),
                 (false, true) => item.kind.label().to_owned(),
@@ -767,7 +770,11 @@ impl Launcher {
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if self.layout.rows == 1 && total > 1 {
+        let count = if width < 420.
+            && let Some(super::ItemKind::Thread { status, .. }) = self.selected_item().map(|item| &item.kind)
+        {
+            status.label().to_owned()
+        } else if self.layout.rows == 1 && total > 1 {
             format!("{} of {total}", offset + 1)
         } else if total > self.layout.rows {
             format!("{}–{} of {total}", offset + 1, offset + self.layout.rows)
