@@ -39,6 +39,7 @@ pub(crate) const MAX_CACHED_TILES: usize = 32;
 pub(crate) struct PdfDocument {
     snapshot: NamedTempFile,
     pages: usize,
+    pub(crate) encrypted: bool,
     page_sizes: Mutex<BTreeMap<usize, (f32, f32)>>,
 }
 
@@ -251,12 +252,23 @@ impl PdfDocument {
             return Err("This file does not contain a PDF header.".into());
         }
         let info = run_pdf_tool("pdfinfo", &[snapshot.path().as_os_str().into()], 1024 * 1024)?;
-        let pages = parse_page_count(&String::from_utf8_lossy(&info))?;
+        let info = String::from_utf8_lossy(&info);
+        let pages = parse_page_count(&info)?;
+        let encrypted = info
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("Encrypted:"))
+            .is_some_and(|value| value.split_whitespace().next() == Some("yes"));
         Ok(Self {
             snapshot,
             pages,
+            encrypted,
             page_sizes: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    pub(crate) fn snapshot_path(&self) -> &Path {
+        self.snapshot.path()
     }
 
     pub(crate) fn page_count(&self) -> usize {
@@ -691,7 +703,7 @@ impl SearchResults {
     }
 }
 
-fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
     bounded_pdf_tool(program, args, output_limit, TOOL_TIMEOUT)?
         .ok_or_else(|| "This PDF exceeds the output limit.".to_string())
 }
@@ -1585,6 +1597,34 @@ mod tests {
         win.simulate_keystrokes("down down enter");
         win.run_until_parked();
         win.update(|_, cx| assert_eq!(view.read(cx).page, 2));
+    }
+
+    #[gpui::test]
+    fn bookmark_navigation_keeps_a_fill_entry_in_place(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-shift-s d");
+        win.run_until_parked();
+        let entry = |win: &mut gpui::VisualTestContext| {
+            crowbar_ui::assert_window_tree(win)
+                .controls
+                .into_iter()
+                .find(|control| control.role == gpui::Role::Group && control.name.ends_with(", page 1, item 1"))
+                .unwrap()
+        };
+        let before = entry(win);
+        assert!(before.bounds.is_some());
+        win.simulate_keystrokes("ctrl-shift-o down enter");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).page, 1));
+        win.simulate_keystrokes("ctrl-shift-o pageup");
+        win.run_until_parked();
+        let after = entry(win);
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.bounds, after.bounds);
     }
 
     #[gpui::test]

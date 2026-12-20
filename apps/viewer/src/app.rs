@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod fill_sign;
+
 use super::*;
 
 #[derive(Clone)]
@@ -20,6 +22,7 @@ pub(crate) enum Document {
 pub(crate) enum Prompt {
     Find,
     Page,
+    FillText(usize, Option<usize>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageScale {
@@ -33,6 +36,7 @@ pub(crate) const FOOTER_HEIGHT: f32 = 32.;
 pub(crate) const PDF_SCROLLBAR_HEIGHT: f32 = 14.;
 
 pub(crate) struct Viewer {
+    pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
     pub(crate) window_controls_focus: crowbar_ui::WindowControlFocus,
     pub(crate) field: Entity<InputState>,
@@ -97,6 +101,7 @@ impl Viewer {
             cx.notify();
         });
         let mut s = Self {
+            fill: Default::default(),
             wallpaper_source,
             focus: cx.focus_handle(),
             window_controls_focus: crowbar_ui::WindowControlFocus::new(cx),
@@ -271,6 +276,8 @@ impl Viewer {
     }
     fn replace_document(&mut self, path: PathBuf) {
         self.generation += 1;
+        self.fill.clear(&mut self.retired);
+        self.prompt = None;
         self.path = Some(path);
         self.drag = None;
         self.match_index = 0;
@@ -312,10 +319,23 @@ impl Viewer {
         self.scale = ImageScale::ShrinkToFit;
     }
 
+    pub(crate) fn may_leave_fill(&mut self, replacing: bool, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let field = self.field.read(cx);
+        let writing = matches!(self.prompt, Some(Prompt::FillText(..))) && !field.value().is_empty();
+        let blocked = self.busy || field.is_composing();
+        self.fill.may_leave(writing, replacing, blocked, w, cx)
+    }
+
     pub(crate) fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.prompt.is_some() {
+        if self.busy || matches!(self.prompt, Some(Prompt::Find | Prompt::Page)) {
             return;
         }
+        if self.may_leave_fill(true, w, cx) {
+            self.choose_replacement(w, cx);
+        }
+    }
+
+    pub(crate) fn choose_replacement(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let request = crowbar_ui::choose_file("Open", cx);
         self.busy = true;
         cx.notify();
@@ -770,7 +790,10 @@ impl Viewer {
     }
 
     pub(crate) fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !matches!(self.document, Some(Document::Pdf(_))) {
+        if self.busy
+            || matches!(self.prompt, Some(Prompt::FillText(..)))
+            || !matches!(self.document, Some(Document::Pdf(_)))
+        {
             return;
         }
         self.page_selection = None;
@@ -789,6 +812,20 @@ impl Viewer {
         };
         self.focus.focus(w, cx);
         match prompt {
+            Prompt::FillText(page, edit) => match self.fill.text(
+                self.page_sizes.get(&page),
+                self.visible_page_rect(page),
+                page,
+                edit,
+                value,
+            ) {
+                Ok(message) => self.status = message,
+                Err(error) => {
+                    self.status = error;
+                    self.prompt = Some(prompt);
+                    self.field.update(cx, |f, cx| f.focus(w, cx));
+                }
+            },
             Prompt::Page => {
                 if let Some(Document::Pdf(doc)) = &self.document {
                     match view_model::parse_page_number(&value, doc.page_count()) {
@@ -857,6 +894,7 @@ impl Viewer {
 
     fn set_current_page(&mut self, page: usize) {
         if self.page != page {
+            self.fill.leave_page();
             self.page = page;
             self.text_page = None;
             self.page_text.clear();
@@ -1243,7 +1281,14 @@ impl Viewer {
         };
         let pane_h = view_model::pdf_pane_height(
             f32::from(self.viewport.height),
-            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT + scrollbar,
+            crowbar_ui::TITLEBAR_HEIGHT
+                + FOOTER_HEIGHT
+                + scrollbar
+                + if self.fill.active {
+                    fill_sign::TOOLBAR_HEIGHT
+                } else {
+                    0.
+                },
             !self.matches.is_empty(),
             self.prompt.is_some(),
         );
@@ -1266,6 +1311,10 @@ impl Viewer {
             return raster.width as f32 / raster.height as f32;
         }
         1.0 / 1.414
+    }
+
+    fn visible_page_rect(&self, page: usize) -> Option<(f32, f32, f32, f32)> {
+        view_model::visible_page_norm_rect(page, self.pdf_page_aspect(page), self.pdf_viewport())
     }
 
     pub(crate) fn pdf_page_placement(&self, page: usize) -> view_model::PagePlacement {
@@ -1360,14 +1409,9 @@ impl Viewer {
         };
         let top = self.first_visible_page(doc.page_count());
         if top != self.page
-            && !self.page_selection.is_some_and(|selection| {
-                view_model::visible_page_norm_rect(
-                    selection.page,
-                    self.pdf_page_aspect(selection.page),
-                    self.pdf_viewport(),
-                )
-                .is_some()
-            })
+            && !self
+                .page_selection
+                .is_some_and(|selection| self.visible_page_rect(selection.page).is_some())
         {
             self.set_current_page(top);
         }

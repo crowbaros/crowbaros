@@ -140,10 +140,12 @@ class DocumentChecks(unittest.TestCase):
         self.session.clipboard.side_effect = [png, text]
         with (patch.object(documents, 'viewer_quotes') as quotes,
               patch.object(documents, 'viewer_reading') as reading,
+              patch.object(documents, 'viewer_signing') as signing,
               patch.object(documents, 'match_highlights', return_value=True)):
             checks = self.run_check('viewer')
         quotes.assert_called_once_with(self.session, '/tmp/with space')
         reading.assert_called_once_with(self.session, '/tmp/with space')
+        signing.assert_called_once_with(self.session, '/tmp/with space')
         return checks
 
     def test_pdf_highlights_must_move_in_the_page_not_just_the_controls(self):
@@ -173,6 +175,18 @@ class DocumentChecks(unittest.TestCase):
         for start, end in ((0, 0), (18, 80), (18, 153), (45, 126)):
             self.assertFalse(documents.heading_selected(base, selected(start, end), (284, 190, 1)))
         self.assertTrue(documents.heading_selected(base, selected(16, 130), (284, 190, 1)))
+
+    def test_filled_pdf_requires_ink_in_all_three_locations_above_the_heading(self):
+        white = bytes([255]) * (876 * 3)
+        heading = white[:222 * 3] + bytes((38, 64, 97)) * 620 + white[842 * 3:]
+        body = [white] * 190 + [heading] * 180 + [white] * 220
+        entry = bytearray(white)
+        for x in (70, 180, 279):
+            self.assertFalse(documents.filled_page(body))
+            start = 3 * (222 + round(x * 1.8))
+            entry[start:start + 36] = bytes(36)
+            body[110:120] = [bytes(entry)] * 10
+        self.assertTrue(documents.filled_page(body))
 
     def test_pdf_drag_tracks_the_large_heading_and_ignores_the_rail(self):
         blue = bytes((38, 64, 97))

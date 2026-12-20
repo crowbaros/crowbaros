@@ -10,8 +10,8 @@ open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
 to browse images in the same folder. **Image tools** groups Actual size,
 Copy image, wallpaper actions and image metadata. PDF pages use Poppler's
-`pdfinfo`, `pdftoppm`, and `pdftotext` utilities and `qpdf` for outlines.
-Void supplies these in the `poppler` and `qpdf` packages.
+`pdfinfo`, `pdftoppm`, and `pdftotext` utilities and `qpdf` for outlines
+and signed copies. Void supplies these in the `poppler` and `qpdf` packages.
 Rendering and file reads run away from the UI thread. PDFs offer viewport-DPI
 tiled rendering, page navigation, independently rendered thumbnails, a
 toggleable outline rail, text search with inline on-page match highlights,
@@ -74,8 +74,56 @@ discarding unsaved edits.
 | Ctrl+T | Toggle PDF text; opening it focuses keyboard selection |
 | Ctrl+A / Shift+Arrows | Select text on the current PDF page |
 | Ctrl+Shift+C | Copy the current PDF page's text |
+| Ctrl+Shift+S | Open or leave Fill & Sign |
 | Escape | Dismiss a prompt |
 | Ctrl+Q | Quit |
+
+## Fill & Sign
+
+Open an unencrypted PDF and choose **Fill & Sign**. Click a spot on any
+page, then choose **Text**, **Date** or **Signature**. Without a click, Viewer
+places the item on the current page. Drag the item to move it or drag its
+lower-right corner to resize it. Double-click a text box to edit it.
+Dates use the local time and date format, falling back to YYYY-MM-DD.
+
+Under **Library**, choose **Import…** and open a transparent PNG or a photo
+of dark ink on plain white paper. For a photo, adjust **Paper threshold**
+until the preview shows just the strokes. **Keep and place** saves the
+cropped ink as a private PNG and adds it to the page. **Remove** asks for
+confirmation and leaves existing placements intact. Viewer keeps up to 32
+signatures in `$XDG_DATA_HOME/crowbaros-viewer/signatures/`, using
+`~/.local/share` when the data home is unset. The folder and files have
+owner-only permissions. Anyone with access to that account can reuse them.
+
+| Keys in Fill & Sign | Action |
+| --- | --- |
+| Tab / Shift+Tab, Enter | Move between controls and activate one |
+| T / D / S | Add text, today's date or a signature |
+| I in the library | Import an image |
+| Arrows / Home / End in the photo preview | Adjust the threshold or jump to its limits |
+| [ / ] | Select the previous or next item across pages |
+| Arrows / Shift+Arrows | Move or resize the selected item |
+| Enter / Delete | Edit selected text or remove a selected item |
+| Ctrl+S | Choose where to save a signed copy |
+| Escape | Back out one step |
+
+**Save copy…** suggests `<name>-signed.pdf` in Files. Choose a new name
+if it already exists. Viewer works from the PDF opened at the start of
+the session and never overwrites the original or another file. **Done**
+returns to the original page and keeps the items in memory. Reopen
+**Fill & Sign** to keep editing. Viewer asks before discarding unsaved
+edits on close or when opening another document. Open the signed copy to
+quote or mark up the filled page. The copy contains permanent page
+content, including searchable text. A visual signature provides no
+certificate or cryptographic proof of identity.
+
+Viewer uses bounded `qpdf` workers with JSON v2 and page overlays to
+preserve the original page graphics and selectable text. A copy can
+contain up to 256 items and 24 MiB of decoded signature pixels. Each
+signature fits within 1,536 pixels per side and 524,288 pixels in total.
+Each text box holds one line up to 512 UTF-8 bytes in the bundled Manrope
+font. Viewer refuses unsupported characters, PDF metadata reaching 8 MiB
+and output reaching 64 MiB.
 
 ## Build and run on Void
 

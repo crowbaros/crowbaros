@@ -591,6 +591,12 @@ Clicking **Final chapter** shows page 12 and highlights the matching
 bookmark. Close and reopen the outline. Up, Enter returns to the first
 page.
 
+In frames 22–30, Fill & Sign imports a synthetic ink stroke on paper.
+Two Left presses change the paper threshold. The stroke, text box and date
+sit above the heading in Dark and Light. Files suggests `sample-signed.pdf`.
+The copied PDF reopens with all three items in place. Check the source
+hash, the private library permissions and the extracted text in the log.
+
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
 

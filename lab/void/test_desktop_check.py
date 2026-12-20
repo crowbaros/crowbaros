@@ -559,6 +559,15 @@ class BaseBootChecks(unittest.TestCase):
 
 
 class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
+    def test_signing_uses_a_synthetic_ink_stroke_with_a_clean_paper_border(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'paper.png'
+            path.write_bytes(apps.paper_signature())
+            width, height, rows = guest.png_pixels(path)
+        self.assertEqual((width, height), (240, 60))
+        self.assertTrue(all(row[:36] == row[-36:] == bytes([248]) * 36 for row in rows))
+        self.assertEqual(sum(row.count(18) for row in rows), 216 * 5 * 3)
+
     def test_images_are_distinct_and_the_pdf_reaches_beyond_visible_thumbnails(self):
         fixtures = apps.viewer_fixtures()
         with tempfile.TemporaryDirectory() as directory:
