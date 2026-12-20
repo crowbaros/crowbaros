@@ -638,11 +638,14 @@ impl LeverSettingsView {
         let next = PageId::from_protocol(destination.page);
 
         if next != self.state.page {
-            if self.providers.saving || self.projects.saving || self.state.install.busy() {
-                cx.notify();
+            if self.state.confirm.is_some() {
+                self.restore_focus(window, cx);
                 return ControlReply::Ok {
                     outcome: NavigateOutcome::BlockedByDraft,
                 };
+            }
+            if self.providers.saving || self.projects.saving || self.state.install.busy() {
+                return self.navigation_blocked("Wait for the current operation to finish.", cx);
             }
             if self.providers.draft_is_dirty() {
                 self.state.confirm = Some(PendingConfirm::DiscardUnsavedProvider {
@@ -653,15 +656,20 @@ impl LeverSettingsView {
                     outcome: NavigateOutcome::BlockedByDraft,
                 };
             }
-            if (self.state.connected && self.state.draft_is_dirty())
-                || self.state.add_wizard.is_some()
-                || self.project_images.is_some()
-            {
-                cx.notify();
-                return ControlReply::Ok {
-                    outcome: NavigateOutcome::BlockedByDraft,
-                };
+            if self.state.add_wizard.is_some() {
+                return self.navigation_blocked("Finish adding the harness or cancel first.", cx);
             }
+            if self.project_images.is_some() {
+                return self.navigation_blocked("Finish editing project images first.", cx);
+            }
+            if self.editing.is_some() {
+                return self.navigation_blocked("Finish editing the harness field first.", cx);
+            }
+            if self.state.page == PageId::Harnesses && self.state.connected && self.state.draft_is_dirty() {
+                window.focus(&self.focus_for("detail-save", cx), cx);
+                return self.navigation_blocked("Save or discard your harness changes first.", cx);
+            }
+            self.state.notice = None;
             self.state.set_page_local(next, self.backend.as_ref());
             if next == PageId::Projects
                 && let Some(project_id) = destination.project_id
@@ -679,10 +687,7 @@ impl LeverSettingsView {
             && let Some(project_id) = destination.project_id
         {
             if self.projects.saving || self.project_images.is_some() {
-                cx.notify();
-                return ControlReply::Ok {
-                    outcome: NavigateOutcome::BlockedByDraft,
-                };
+                return self.navigation_blocked("Finish editing this project first.", cx);
             }
             self.projects.select(project_id);
             self.open_dropdown = None;
@@ -690,6 +695,19 @@ impl LeverSettingsView {
         cx.notify();
         ControlReply::Ok {
             outcome: NavigateOutcome::Navigated,
+        }
+    }
+
+    fn navigation_blocked(
+        &mut self,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) -> crowbar_protocol::settings::ControlReply {
+        use crowbar_protocol::settings::{ControlReply, NavigateOutcome};
+        self.state.notice = Some(message.into());
+        cx.notify();
+        ControlReply::Ok {
+            outcome: NavigateOutcome::BlockedByDraft,
         }
     }
 

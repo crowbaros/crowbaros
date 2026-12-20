@@ -18,6 +18,7 @@ pub(crate) enum Panel {
 
 pub(crate) struct Navigation {
     pub(crate) panel: Option<Panel>,
+    pub(crate) blocked_by_draft: bool,
     details: FocusHandle,
     message: ScrollHandle,
     pages: FocusHandle,
@@ -34,6 +35,7 @@ impl Navigation {
     pub(crate) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
             panel: None,
+            blocked_by_draft: false,
             details: tab_focus(cx),
             message: ScrollHandle::new(),
             pages: tab_focus(cx),
@@ -432,6 +434,11 @@ impl Settings {
                 bluetooth = self.pages.bluetooth.state.compact_notice();
                 bluetooth.as_deref()
             }
+        };
+        let notice = if self.navigation.blocked_by_draft && self.pages.active(self.page).has_unsaved_edits() {
+            Some("Save or undo first")
+        } else {
+            notice
         };
         let label = match (scope, notice) {
             (Some(scope), None) => scope_label(scope, Layout::tight(window), p).aria_description(status),

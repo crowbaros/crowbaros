@@ -3320,6 +3320,16 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
         assert_eq!(v.state.page, PageId::Harnesses);
         assert_eq!(v.state.draft.as_ref().unwrap().name, "Unsaved Edit");
     });
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    assert!(
+        tree.find(Role::Status, "Save or discard your harness changes first.")
+            .is_some()
+    );
+    assert_eq!(
+        tree.find(Role::Button, "Save").unwrap().id,
+        crowbar_ui::capture_window_tree(window).unwrap().focus
+    );
 
     window.update(|w, _| w.remove_window());
 

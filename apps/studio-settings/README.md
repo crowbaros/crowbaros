@@ -37,7 +37,9 @@ is retained as dated evidence.
 Use `--page displays` or `crowbar-studio-settings://displays` to open
 Displays directly. A second invocation focuses the person's existing
 window. With no page it leaves the current page in view. A page request
-leaves unsaved work and unconfirmed display changes in place.
+leaves unsaved work and unconfirmed display changes in place. When an
+Appearance draft blocks a request, the footer explains how to continue
+and focus moves to **Save changes** when available.
 
 ## Small windows
 

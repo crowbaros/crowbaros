@@ -20,7 +20,8 @@ cargo test --release --locked --all-features
 ```
 
 A second invocation focuses the same window for this account. Requests
-for a specific page respect pending edits. Gallery runs and sessions
+for a specific page respect pending edits. For a harness draft, Settings
+shows a reminder and focuses **Save**. Gallery runs and sessions
 with a custom `--socket` have their own windows.
 
 These commands open a specific page.

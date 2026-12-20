@@ -3289,6 +3289,15 @@ pub(crate) mod tests {
         );
         assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Appearance);
         assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Status, "Save or undo your Appearance changes first.")
+                .is_some()
+        );
+        assert_eq!(
+            tree.find(Role::Button, "Save changes").unwrap().id,
+            capture_window_tree(cx).unwrap().focus
+        );
 
         let blocked_trial = cx.update(|window, cx| {
             view.update(cx, |settings, cx| {
@@ -3310,6 +3319,34 @@ pub(crate) mod tests {
             }
         );
         assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+    }
+
+    #[gpui::test]
+    fn a_forwarded_preview_during_reload_is_either_opened_or_reported(cx: &mut TestAppContext) {
+        use crowbar_protocol::settings::ControlRequest;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let paths = paths.with_launcher_socket(dir.path().join("unavailable"));
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            view.update(cx, |settings, cx| {
+                assert!(settings.pages.appearance.refresh(cx));
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: None,
+                        trial_invitation: Some("a".repeat(32)),
+                    },
+                    w,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).pages.appearance.error()).as_deref(),
+            Some("Could not open that preview. Choose the theme again.")
+        );
     }
 
     #[gpui::test]

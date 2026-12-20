@@ -1268,6 +1268,10 @@ impl AppearancePage {
         );
         self.state = state;
         self.watch_preview_end(preview_end, cx);
+        self.accept_pending_trial(cx);
+    }
+
+    fn accept_pending_trial(&mut self, cx: &mut Context<Settings>) {
         if let Some(invitation) = self.pending_trial_invitation.take()
             && !self.state.has_unsaved_edits()
         {
@@ -1297,7 +1301,10 @@ impl AppearancePage {
             self.pending_trial_invitation = Some(invitation);
             return;
         }
-        let Some(revision) = self.state.latest_revision().map(|rev| rev.choice().revision()) else {
+        let Some(revision) = self.revision_number().filter(|_| !self.state.load_error) else {
+            self.state
+                .error
+                .get_or_insert_with(|| "Could not open that preview. Choose the theme again.".into());
             return;
         };
         let paths = self.state.paths.clone();
@@ -1530,7 +1537,9 @@ impl SettingsPage for AppearancePage {
                 let page = &mut this.pages.appearance;
                 page.gallery.reset();
                 page.pictures.invalidate();
-                if !page.state.finish_reload(loaded) {
+                if page.state.finish_reload(loaded) {
+                    page.accept_pending_trial(cx);
+                } else {
                     page.refresh(cx);
                 }
                 cx.notify();

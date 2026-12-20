@@ -214,6 +214,7 @@ impl Settings {
         window.activate_window();
         cx.activate(true);
 
+        self.navigation.blocked_by_draft = false;
         if self.pages.any_save_busy() || self.close_guard.confirming_close {
             cx.notify();
             return ControlReply::Ok {
@@ -223,10 +224,7 @@ impl Settings {
 
         if let Some(invitation) = trial_invitation {
             if self.pages.has_unsaved_edits() || self.pages.displays.has_pending_mode_confirm() {
-                cx.notify();
-                return ControlReply::Ok {
-                    outcome: NavigateOutcome::BlockedByDraft,
-                };
+                return self.keep_draft(window, cx);
             }
             if self.page != PageId::Appearance {
                 self.select_page(PageId::Appearance, window, cx);
@@ -247,10 +245,7 @@ impl Settings {
             if self.pages.active(self.page).has_unsaved_edits()
                 || (self.page == PageId::Displays && self.pages.displays.has_pending_mode_confirm())
             {
-                cx.notify();
-                return ControlReply::Ok {
-                    outcome: NavigateOutcome::BlockedByDraft,
-                };
+                return self.keep_draft(window, cx);
             }
             self.select_page(next, window, cx);
             return ControlReply::Ok {
@@ -265,6 +260,27 @@ impl Settings {
         cx.notify();
         ControlReply::Ok {
             outcome: NavigateOutcome::Navigated,
+        }
+    }
+
+    fn keep_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ControlReply {
+        if !self.pages.displays.has_pending_mode_confirm() {
+            if !self.pages.active(self.page).has_unsaved_edits()
+                && let Some(page) = PageId::ALL
+                    .into_iter()
+                    .find(|&id| self.pages.active(id).has_unsaved_edits())
+            {
+                self.select_page(page, window, cx);
+            }
+            self.navigation.panel = None;
+            self.navigation.blocked_by_draft = true;
+            if self.pages.active(self.page).can_primary() && Layout::fit(window) != Layout::SingleRow {
+                window.focus(&self.save_focus, cx);
+            }
+        }
+        cx.notify();
+        ControlReply::Ok {
+            outcome: NavigateOutcome::BlockedByDraft,
         }
     }
 
@@ -337,6 +353,7 @@ impl Settings {
             self.navigation.reveal = false;
         }
         self.page = next;
+        self.navigation.blocked_by_draft = false;
         self.navigation.panel = None;
         self.fit_display(window, cx);
         window.focus(self.page_focus(window), cx);
@@ -488,8 +505,18 @@ impl Settings {
                 },
             )
             .track_focus(&self.root)
-            .capture_key_down(cx.listener(|this, _, _, _| this.navigation.browsing = false))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.navigation.browsing = true))
+            .capture_key_down(cx.listener(|this, _, _, cx| {
+                this.navigation.browsing = false;
+                if std::mem::take(&mut this.navigation.blocked_by_draft) {
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.navigation.browsing = true;
+                if std::mem::take(&mut this.navigation.blocked_by_draft) {
+                    cx.notify();
+                }
+            }))
             .on_scroll(cx.listener(|this, _, _, _| this.navigation.browsing = true))
             .on_action(cx.listener(|this, _: &SettingsPages, w, cx| this.toggle_pages(w, cx)))
             .on_action(cx.listener(|_, _: &FullScreen, w, cx| {
@@ -713,7 +740,11 @@ impl Render for Settings {
         let primary_label = active.primary_label();
         let can_refresh = active.can_refresh();
         let active_error = self.page_error(layout);
-        let status = active.footer_status();
+        let status = if self.navigation.blocked_by_draft && active.has_unsaved_edits() {
+            format!("Save or undo your {} changes first.", self.page.label())
+        } else {
+            active.footer_status()
+        };
         let show_footer = (compact && active_error.is_some())
             || self.page != PageId::Appearance
             || self.close_guard.confirming_close
