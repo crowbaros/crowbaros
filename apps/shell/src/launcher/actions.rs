@@ -116,7 +116,7 @@ impl Action {
             ],
             ItemKind::Themes => vec![Self::Primary("Browse themes")],
             ItemKind::Theme(_) | ItemKind::Tone(_) => themes.commands(item).into_iter().map(Self::Theme).collect(),
-            ItemKind::Ask => vec![Self::Primary("Ask Agent"), Self::Draft],
+            ItemKind::Ask { .. } => vec![Self::Primary("Ask Agent"), Self::Draft],
             ItemKind::Thread { .. } => vec![Self::Primary("Open thread in Agent")],
             ItemKind::Command(command) => vec![Self::Primary(command.title())],
             ItemKind::DesktopAction { .. } => vec![Self::Primary("Run action")],
@@ -376,7 +376,7 @@ impl Launcher {
                 if !event.is_held
                     && self
                         .selected_item()
-                        .is_some_and(|item| matches!(item.kind, ItemKind::Ask)) =>
+                        .is_some_and(|item| matches!(item.kind, ItemKind::Ask { .. })) =>
             {
                 self.ask_agent(false, w, cx);
             }

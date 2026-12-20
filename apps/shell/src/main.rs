@@ -240,6 +240,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         | agent::AgentEvent::ThreadUpdated { .. }
                         | agent::AgentEvent::Connected { .. }
                         | agent::AgentEvent::Instances(_)
+                        | agent::AgentEvent::Catalog { .. }
+                        | agent::AgentEvent::Offer(_)
                         | agent::AgentEvent::Status(_)
                         | agent::AgentEvent::Disconnected
                 );

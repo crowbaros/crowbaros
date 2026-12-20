@@ -73,7 +73,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         if query.domain.is_some_and(|domain| domain != item.kind.domain()) {
             continue;
         }
-        if matches!(item.kind, super::ItemKind::Ask) {
+        if matches!(item.kind, super::ItemKind::Ask { .. }) {
             if !text.is_empty() {
                 ask = Some(index);
             }
@@ -280,7 +280,15 @@ mod tests {
 
     #[test]
     fn long_scattered_title_matches_leave_questions_first_and_keep_local_results_reachable() {
-        let ask = || LauncherItem::new("ask".into(), "Ask Agent".into(), String::new(), "", ItemKind::Ask);
+        let ask = || {
+            LauncherItem::new(
+                "ask".into(),
+                "Ask Agent".into(),
+                String::new(),
+                "",
+                ItemKind::Ask { send: true },
+            )
+        };
         let first_two = |title: &str, query: &str, aliases: &str| {
             let candidate = LauncherItem::new(
                 "window".into(),

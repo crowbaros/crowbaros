@@ -119,20 +119,23 @@ pub(super) fn scripts(m: &Model, items: &mut Vec<LauncherItem>) {
 
 pub(super) fn ask(m: &Model) -> LauncherItem {
     let state = m.agent.state();
-    let detail = if !state.connected() {
-        "Lever is offline · Open a draft in the Agent’s surface"
+    let reason = if !state.connected() {
+        Some("Lever is offline · Open a draft in the Agent’s surface".to_owned())
     } else if state.no_harness() {
-        "No harness is on · Open the Agent’s surface for setup"
-    } else if state.needs_first_run_card() {
-        "Finish Model setup in Lever Settings to send"
+        Some("No harness is on · Open the Agent’s surface for setup".to_owned())
+    } else if state.new_thread_needs_setup() {
+        Some("Finish Model setup in Lever Settings to send".to_owned())
     } else {
-        "Start a new thread in the Agent’s surface · Ctrl+Enter"
+        state
+            .new_thread_instance_unusable()
+            .map(|reason| format!("{} · Open a draft in the Agent’s surface", reason.chip_label()))
     };
+    let send = reason.is_none();
     LauncherItem::new(
         "crowbaros:ask".into(),
         "Ask Agent".into(),
-        detail.into(),
+        reason.unwrap_or_else(|| "Start a new thread in the Agent’s surface · Ctrl+Enter".into()),
         "",
-        ItemKind::Ask,
+        ItemKind::Ask { send },
     )
 }

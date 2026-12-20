@@ -87,7 +87,7 @@ impl Launcher {
                 launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
                 cx.notify();
             }
-            ItemKind::Ask => self.ask_agent(true, window, cx),
+            ItemKind::Ask { send } => self.ask_agent(*send, window, cx),
             ItemKind::ProjectAction(_) => self.show_menu(window, cx),
             ItemKind::Thread { id, .. } => {
                 if !m.agent.can_open_from_launcher() || !m.agent.state().connected() {

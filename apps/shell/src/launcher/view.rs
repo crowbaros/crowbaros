@@ -162,7 +162,7 @@ fn item_details(
     };
     let icon = if let Some(theme) = theme {
         super::themes::swatch(theme, p.line, size).into_any_element()
-    } else if matches!(item.kind, super::ItemKind::Thread { .. } | super::ItemKind::Ask) {
+    } else if matches!(item.kind, super::ItemKind::Thread { .. } | super::ItemKind::Ask { .. }) {
         img(ImageSource::Resource(Resource::Embedded(
             crate::drawer::bar_mark_asset(&m.preferences).into(),
         )))
@@ -392,7 +392,7 @@ impl Launcher {
         };
         let name = if confirming {
             format!("{} now?", item.title)
-        } else if matches!(item.kind, ItemKind::Ask) {
+        } else if matches!(item.kind, ItemKind::Ask { .. }) {
             format!("Ask Agent: “{}”", super::Query::parse(&self.query).text)
         } else {
             satisfied.unwrap_or(&item.title).to_owned()
@@ -812,7 +812,7 @@ impl Launcher {
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
             Some(ItemKind::Command(Command::Scale)) => "choose",
             Some(ItemKind::Command(_)) => "run",
-            Some(super::ItemKind::Ask) if self.model.read(cx).agent.state().can_send() => "send",
+            Some(ItemKind::Ask { send: true }) => "send",
             Some(super::ItemKind::ProjectAction(_)) => "review",
             _ => "open",
         };

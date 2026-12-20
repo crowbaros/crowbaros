@@ -47,7 +47,9 @@ pub(super) enum ItemKind {
         id: String,
         status: Status,
     },
-    Ask,
+    Ask {
+        send: bool,
+    },
     Window {
         address: String,
         app: Option<String>,
@@ -74,7 +76,7 @@ impl ItemKind {
             Self::Theme(_) => Domain::Theme,
             Self::App(_) | Self::DesktopAction { .. } => Domain::App,
             Self::Setting(_) => Domain::Setting,
-            Self::Project { .. } | Self::Thread { .. } | Self::Ask | Self::ProjectAction(_) => Domain::Agent,
+            Self::Project { .. } | Self::Thread { .. } | Self::Ask { .. } | Self::ProjectAction(_) => Domain::Agent,
         }
     }
 
@@ -91,7 +93,7 @@ impl ItemKind {
             Self::Project { .. } => "Project",
             Self::ProjectAction(_) => "Action",
             Self::Thread { status, .. } => status.label(),
-            Self::Ask => "Agent",
+            Self::Ask { .. } => "Agent",
         }
     }
 
@@ -105,7 +107,7 @@ impl ItemKind {
             Self::Setting(entry) => super::settings::icon(entry.icon),
             Self::Themes | Self::Theme(_) | Self::Tone(_) => Icon::Palette,
             Self::Project { icon, .. } => *icon,
-            Self::Thread { .. } | Self::Ask | Self::ProjectAction(_) => Icon::PanelRight,
+            Self::Thread { .. } | Self::Ask { .. } | Self::ProjectAction(_) => Icon::PanelRight,
         }
     }
 }

@@ -83,6 +83,20 @@ fn enter_sends_the_question_while_shortcuts_draft_even_when_an_app_matches(cx: &
     }
 }
 
+fn assert_ask_row(win: &mut gpui::VisualTestContext, detail: &str, hint: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let option = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Ask Agent: “why is my fan loud”"))
+        .unwrap();
+    assert_eq!(option.1.description(), Some(detail));
+    assert!(
+        crowbar_ui::assert_window_tree(win).find(Role::Status, hint).is_some(),
+        "{hint}"
+    );
+}
+
 #[gpui::test]
 fn the_ask_row_explains_setup_and_keeps_the_question_unsent(cx: &mut TestAppContext) {
     for (online, harness, detail) in [
@@ -112,26 +126,61 @@ fn the_ask_row_explains_setup_and_keeps_the_question_unsent(cx: &mut TestAppCont
         cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
         win.simulate_input("why is my fan loud");
         win.run_until_parked();
-        let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
-        let option = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| {
-                node.role() == Role::ListBoxOption && node.label() == Some("Ask Agent: “why is my fan loud”")
-            })
-            .unwrap();
-        assert_eq!(option.1.description(), Some(detail));
-        assert!(
-            crowbar_ui::assert_window_tree(&mut win)
-                .find(Role::Status, "Enter open")
-                .is_some()
-        );
+        assert_ask_row(&mut win, detail, "Enter open");
         win.simulate_keystrokes("enter");
         win.run_until_parked();
         model.read_with(cx, |m, _| {
             assert!(m.agent_window.is_some());
             assert_eq!(m.agent.current_draft(), "why is my fan loud");
             assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn the_ask_hint_and_send_follow_the_new_threads_harness_even_when_another_thread_is_open(cx: &mut TestAppContext) {
+    for (default, current, send) in [("locked", "ready", false), ("ready", "locked", true)] {
+        let (model, _, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(AgentEvent::Instances(
+                serde_json::from_value(serde_json::json!({
+                    "instances": [
+                        {"id":"opencode","name":"OpenCode","enabled":true,"kind":"opencode","program":"opencode","state":default},
+                        {"id":"spare","name":"Spare","enabled":true,"kind":"opencode","program":"opencode","state":current}
+                    ],
+                    "new_thread":{"instance":"opencode"}
+                })).unwrap(),
+            ));
+            m.agent.handle_intent(AgentIntent::Action(agent::ThreadAction::Open("work".into())));
+            m.agent.handle_event(parse_agent_event(&serde_json::json!({
+                "reply":"resumed", "thread":"work", "instance":"spare", "turns":[]
+            })).unwrap());
+            assert_eq!(m.agent.state().active_instance(), Some("spare"));
+            assert_eq!(m.agent.state().can_send(), !send);
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input("why is my fan loud");
+        win.run_until_parked();
+        if send {
+            assert_ask_row(
+                &mut win,
+                "Start a new thread in the Agent’s surface · Ctrl+Enter",
+                "Enter send",
+            );
+        } else {
+            assert_ask_row(
+                &mut win,
+                "OpenCode (Locked) · Open a draft in the Agent’s surface",
+                "Enter open",
+            );
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.state().active_instance(), Some("opencode"));
+            assert_eq!(m.agent.state().sending(), send);
+            assert_eq!(m.agent.current_draft(), "why is my fan loud");
         });
     }
 }
