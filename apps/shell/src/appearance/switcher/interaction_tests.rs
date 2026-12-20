@@ -26,6 +26,7 @@ enum Reply {
     Conflict,
     RefuseSecond,
     RefuseKeep,
+    RefuseCustomize,
     Withhold,
     WithholdSecond,
     Unavailable,
@@ -141,6 +142,9 @@ impl Switcher {
                         saved.theme_id = command["id"].as_str().unwrap().into();
                         saved.selected_background = command["background"].as_str().map(String::from);
                         json!({"ok":true,"appearance":saved,"applications":report})
+                    }
+                    "customize_theme" if scenario == Reply::RefuseCustomize => {
+                        json!({"ok":false,"error":"Preview refused"})
                     }
                     "launch" | "customize_theme" => json!({"ok":true}),
                     _ => json!({"ok":false,"error":"Unexpected operation"}),

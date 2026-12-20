@@ -18,7 +18,7 @@ use actions::Sheet;
 use crowbar_actions::power::PowerAct;
 use items::{Command, ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
-use themes::Command as ThemeCommand;
+use themes::{Command as ThemeCommand, Primary as ThemePrimary};
 
 use crowbar_ui::{TextInput, TextInputStyle};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
@@ -61,7 +61,7 @@ pub(crate) struct Launcher {
 impl Popover for Launcher {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.themes.cancel(cx);
-        self.themes.browser.loading = None;
+        self.themes.browser.end_session();
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         self.menu = None;
         self.device_read = None;
@@ -175,32 +175,42 @@ impl Launcher {
 
     fn theme_action(&mut self, command: ThemeCommand, w: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected_theme() else { return };
-        let browser = &mut self.themes.browser;
         let operation = match command {
             ThemeCommand::Apply => return self.apply_theme(w, cx),
-            ThemeCommand::Customize => Operation::Customize(browser.displayed(cx).map(|live| live.owner.clone())),
+            ThemeCommand::Customize => match self.themes.primary(index, cx) {
+                ThemePrimary::Keep(live) => Operation::Customize(Some(live.owner.clone())),
+                ThemePrimary::Done if self.model.read(cx).trial_sequence.is_none() => Operation::Customize(None),
+                _ => return,
+            },
             ThemeCommand::Favorite(value) => {
-                let Some(hint) = browser.hint(index) else { return };
+                let Some(hint) = self.themes.browser.hint(index) else {
+                    return;
+                };
                 Operation::Favorite(hint.clone(), value)
             }
             ThemeCommand::Studio => {
-                browser.cancel(cx);
+                self.themes.browser.cancel(cx);
                 Operation::Create
             }
         };
-        browser.operate(operation, w, cx);
+        self.themes.browser.operate(operation, w, cx);
     }
 
     fn apply_theme(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.sync_themes(w, cx);
         let Some(index) = self.selected_theme() else { return };
-        let browser = &mut self.themes.browser;
-        if browser.active == Some(index) {
-            self.close(w, cx);
-        } else if let Some(live) = browser.displayed(cx).filter(|live| live.choice.index == index) {
-            browser.operate(Operation::Keep(live.owner.clone()), w, cx);
-        } else if browser.pending.is_none() && !browser.live.as_ref().is_some_and(|live| live.choice.index == index) {
-            self.preview_theme(index, w, cx);
+        match self.themes.primary(index, cx) {
+            ThemePrimary::Done => self.close(w, cx),
+            ThemePrimary::Keep(live) => {
+                let owner = live.owner.clone();
+                self.themes.browser.operate(Operation::Keep(owner), w, cx);
+            }
+            ThemePrimary::Preview => {
+                let browser = &self.themes.browser;
+                if browser.pending.is_none() && !browser.live.as_ref().is_some_and(|live| live.choice.index == index) {
+                    self.preview_theme(index, w, cx);
+                }
+            }
         }
         cx.notify();
     }

@@ -49,9 +49,24 @@ fn assert_reverted(ui: &Switcher, cx: &mut TestAppContext) {
 #[gpui::test]
 fn launcher_browses_themes_debounces_arrows_and_keeps_only_a_visible_receipt(cx: &mut TestAppContext) {
     let mut ui = open(Reply::Ready, cx);
+    let studio = crowbar_actions::apps::parse_desktop_entry(
+        "com.crowbaros.ThemeStudio.desktop".into(),
+        crate::launcher_client::THEME_STUDIO_DESKTOP.into(),
+        "[Desktop Entry]\nType=Application\nName=Theme Studio\nExec=crowbaros-theme-studio\n",
+        "C",
+    )
+    .unwrap();
+    ui.model.update(cx, |m, _| m.apps.push(studio.into()));
+    cx.update(|cx| launcher::refresh_entries(&ui.model, cx));
     search(&mut ui, "theme");
     let tree = crowbar_ui::assert_window_tree(&mut ui.window);
-    for name in ["Themes →", "Switch to Dark", "Switch to Light", "Appearance"] {
+    for name in [
+        "Themes →",
+        "Switch to Dark",
+        "Switch to Light",
+        "Appearance",
+        "Theme Studio",
+    ] {
         assert!(tree.find(Role::ListBoxOption, name).is_some(), "{name}");
     }
     ui.keys("enter");
@@ -61,6 +76,13 @@ fn launcher_browses_themes_debounces_arrows_and_keeps_only_a_visible_receipt(cx:
     assert!(ui.trials().is_empty());
     ui.keys("down ctrl-n");
     ui.keys("enter");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(Role::Alert, "Loading preview…").is_some());
+    ui.keys("enter");
+    assert!(
+        ui.model
+            .read_with(cx, |m, _| m.popover::<launcher::Launcher>().is_some())
+    );
     show_light(&mut ui, cx);
     ui.keys("enter");
     assert_eq!(ui.trials().len(), 2);
@@ -191,11 +213,84 @@ fn launcher_refusal_of_a_replacement_cannot_keep_the_previous_row(cx: &mut TestA
     ui.keys("enter ctrl-p");
     show_light(&mut ui, cx);
     ui.keys("up");
+    ui.keys("tab down down enter");
+    assert_eq!(ui.calls("favorite_theme")[0]["id"], "nord");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(Role::Status, "Enter preview").is_some());
+    assert!(tree.find(Role::Status, "Enter keep").is_none());
     ui.keys("enter");
     ui.keys("escape");
     assert!(ui.trials().len() >= 2);
     assert!(ui.trials().iter().all(|command| command["action"] == "browse"));
     ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn launcher_returns_to_the_saved_design_without_applying_a_theme(cx: &mut TestAppContext) {
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "theme");
+    ui.keys("enter ctrl-p");
+    show_light(&mut ui, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(Role::Status, "Enter keep").is_some());
+    ui.keys("down");
+    assert_reverted(&ui, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(Role::Status, "Enter done").is_some());
+    ui.keys("enter");
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    assert_eq!(ui.trials().len(), 1);
+
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "switch to dark");
+    ui.keys("enter");
+    assert!(ui.trials().is_empty());
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn escape_during_a_launcher_handoff_closes_once_and_honors_the_service_reply(cx: &mut TestAppContext) {
+    for (reply, customize, accepted) in [
+        (Reply::Ready, false, true),
+        (Reply::RefuseKeep, false, false),
+        (Reply::Ready, true, true),
+        (Reply::RefuseCustomize, true, false),
+    ] {
+        let mut ui = open(reply, cx);
+        search(&mut ui, "theme");
+        ui.keys("enter ctrl-p");
+        show_light(&mut ui, cx);
+        if customize {
+            ui.keys("tab down");
+        }
+        ui.window.update(|w, cx| {
+            let view = w.root::<launcher::Launcher>().unwrap().unwrap();
+            w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            view.update(cx, |this, _| assert!(this.browser().busy));
+            w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            assert!(ui.model.read(cx).active_popover.is_none());
+            view.update(cx, |this, _| assert!(!this.browser().busy));
+            assert_eq!(ui.model.read(cx).trial_sequence, Some(1));
+        });
+        ui.window.run_until_parked();
+        ui.assert_disconnected();
+        assert_eq!(ui.calls("customize_theme").len(), usize::from(customize));
+        assert_eq!(ui.trials().len(), if customize { 1 } else { 2 });
+        ui.model.read_with(cx, |m, _| {
+            assert!(m.active_popover.is_none());
+            assert_eq!(m.trial_sequence, accepted.then_some(1));
+            assert!(!m.cancellable_preview);
+            assert_eq!(
+                m.themes.as_ref().unwrap().active.theme_id,
+                if accepted { "nullkeel-light" } else { "nullkeel-dark" }
+            );
+        });
+        ui.window.update(|w, cx| {
+            w.root::<launcher::Launcher>().unwrap().unwrap().update(cx, |this, _| {
+                assert!(this.browser().message.is_none());
+            });
+        });
+    }
 }
 
 #[gpui::test]

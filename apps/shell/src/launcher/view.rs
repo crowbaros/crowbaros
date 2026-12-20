@@ -354,7 +354,12 @@ impl Launcher {
                         .hover(move |s| s.bg(rgb(p.surface)))
                         .child(p.icon(Icon::ChevronLeft, p.muted, 16.))
                         .child("Themes")
-                        .on_click(cx.listener(|this, _, w, cx| this.back_from_themes(w, cx))),
+                        .aria_disabled(!self.can_choose(cx))
+                        .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                            if event.click_count() == 1 && this.can_choose(cx) {
+                                this.back_from_themes(w, cx);
+                            }
+                        })),
                 )
             })
             .child(div().flex_1().min_w_0().child(self.input.clone()))
@@ -466,7 +471,9 @@ impl Launcher {
                             this.show_menu(w, cx);
                         }
                     }));
-                let tip = if pinned && !self.layout.show_pin() {
+                let tip = if matches!(item.kind, ItemKind::Themes) {
+                    "Actions"
+                } else if pinned && !self.layout.show_pin() {
                     "In Dock · Tab"
                 } else {
                     "Actions · Tab"
@@ -746,13 +753,9 @@ impl Launcher {
                 .child(count),
         );
         let label = match self.selected_item().map(|item| &item.kind) {
-            Some(super::ItemKind::Theme(_) | super::ItemKind::Tone(_)) => {
-                if self.themes.browser.displayed(cx).is_some() {
-                    "keep"
-                } else {
-                    "done"
-                }
-            }
+            Some(ItemKind::Theme(_) | ItemKind::Tone(_)) => self
+                .selected_theme()
+                .map_or("preview", |index| self.themes.primary(index, cx).label()),
             Some(
                 super::ItemKind::Window { .. } | super::ItemKind::Workspace(_) | super::ItemKind::AgentWorkspace(_),
             ) => "switch",
@@ -775,7 +778,12 @@ impl Launcher {
                             .is_some_and(|item| matches!(item.kind, super::ItemKind::Themes)),
                     |d| d.child(shortcut("Tab", "actions", p.ui)),
                 )
-                .child(shortcut("Enter", label, p.ui))
+                .child(
+                    shortcut("Enter", label, p.ui)
+                        .id("launcher-enter")
+                        .role(Role::Status)
+                        .aria_label(format!("Enter {label}")),
+                )
                 .when(width >= 355., |d| {
                     let exit = if self.themes.parent.is_some() { "back" } else { "close" };
                     d.child(shortcut("Esc", exit, p.ui))
@@ -786,7 +794,6 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_themes(w, cx);
         let sections = if self.menu.is_none()
             && self.themes.parent.is_none()
             && self.query.trim().is_empty()
@@ -808,6 +815,7 @@ impl Render for Launcher {
             self.layout = layout;
             self.reveal();
         }
+        self.sync_themes(w, cx);
         let page = Page {
             revision: self.results_revision,
             offset: self.offset(),
@@ -930,7 +938,7 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Close, w, cx| {
-                if this.menu.is_none() && this.themes.parent.is_some() {
+                if this.themes.parent.is_some() && this.can_choose(cx) {
                     this.back_from_themes(w, cx);
                 } else {
                     this.dismiss(w, cx);

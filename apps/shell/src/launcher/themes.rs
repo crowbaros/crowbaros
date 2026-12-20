@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Hit, ItemKind, LauncherItem, Query, items::Domain, search, usage};
-use crate::{appearance::browse::Browser, model::Model};
+use crate::{
+    appearance::browse::{Browser, preview::Live},
+    model::Model,
+};
 use crowbar_theme::{Appearance, Theme};
 use gpui::App;
 
@@ -77,6 +80,22 @@ impl Command {
     }
 }
 
+pub(super) enum Primary<'a> {
+    Done,
+    Keep(&'a Live),
+    Preview,
+}
+
+impl Primary<'_> {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Keep(_) => "keep",
+            Self::Preview => "preview",
+        }
+    }
+}
+
 pub(super) struct Themes {
     pub browser: Browser,
     pub parent: Option<String>,
@@ -102,6 +121,16 @@ impl Themes {
         }
     }
 
+    pub(super) fn primary(&self, index: usize, cx: &App) -> Primary<'_> {
+        if self.browser.active == Some(index) {
+            Primary::Done
+        } else if let Some(live) = self.browser.displayed(cx).filter(|live| live.choice.index == index) {
+            Primary::Keep(live)
+        } else {
+            Primary::Preview
+        }
+    }
+
     pub(super) fn commands(&self, item: &LauncherItem) -> [Command; 4] {
         let favorite = self
             .index(item)
@@ -123,10 +152,11 @@ impl Themes {
             return false;
         }
         match command {
-            Command::Apply | Command::Customize => {
-                (browser.active == Some(index) && m.trial_sequence.is_none())
-                    || browser.displayed(cx).is_some_and(|live| live.choice.index == index)
-            }
+            Command::Apply | Command::Customize => match self.primary(index, cx) {
+                Primary::Done => m.trial_sequence.is_none(),
+                Primary::Keep(_) => true,
+                Primary::Preview => false,
+            },
             Command::Favorite(value) => browser.hint(index).is_some_and(|hint| hint.favorite == Some(!value)),
             Command::Studio => true,
         }
@@ -174,10 +204,10 @@ impl Themes {
         if let Some((_, warning)) = &browser.warning {
             return Some(warning);
         }
-        self.highlighted?;
         if browser.busy {
             return Some("Applying choice…");
         }
+        self.highlighted?;
         if let Some(message) = &browser.message {
             return Some(message);
         }

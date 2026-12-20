@@ -135,6 +135,12 @@ impl Browser {
         }
     }
 
+    pub(crate) fn end_session(&mut self) {
+        self.session = std::rc::Rc::default();
+        self.busy = false;
+        self.loading = None;
+    }
+
     pub(crate) fn cancel(&mut self, cx: &mut App) {
         self.pending = None;
         self.live = None;
