@@ -398,6 +398,11 @@ impl DisplaysState {
     }
 
     fn settle_mode<T>(&mut self, name: &str, outcome: ModeOutcome<T>, mode: DisplayMode, status: &str) -> Option<T> {
+        let failure_status = if outcome.still_showing(name, mode) {
+            "Could not verify the display change."
+        } else {
+            "Display changes not applied."
+        };
         let ModeOutcome { result, outputs } = outcome;
         let read_error = match outputs {
             Ok(outputs) => {
@@ -425,8 +430,7 @@ impl DisplaysState {
                 Some(taken)
             }
             Err(error) => {
-                self.async_state
-                    .finish_mutation_err(error.message(), "Could not verify the display change.");
+                self.async_state.finish_mutation_err(error.message(), failure_status);
                 None
             }
         }
@@ -1786,10 +1790,11 @@ mod tests {
 
     #[test]
     fn a_refused_or_unacknowledged_trial_never_invents_a_deadline() {
-        for outputs in [
-            Ok(vec![output("DP-1", 120)]),
-            Ok(vec![applied_output()]),
-            Err(DisplayError::Failed("reread timed out".into())),
+        let unverified = "Could not verify the display change.";
+        for (outputs, status) in [
+            (Ok(vec![output("DP-1", 120)]), "Display changes not applied."),
+            (Ok(vec![applied_output()]), unverified),
+            (Err(DisplayError::Failed("reread timed out".into())), unverified),
         ] {
             let (mut state, request) = applying_mode();
             state.mark_revert_on_arrival();
@@ -1805,6 +1810,7 @@ mod tests {
             assert!(state.mode_confirm.is_none());
             assert!(!state.take_revert_on_arrival());
             assert_eq!(state.async_state.error(), Some("reply unavailable"));
+            assert_eq!(state.footer_status(), status);
             assert!(state.begin_refresh().is_some());
         }
     }
