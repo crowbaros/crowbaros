@@ -353,3 +353,119 @@ fn snapped_lists_keep_the_filename_visible_beside_the_inspector(cx: &mut gpui::T
     assert!(cx.debug_bounds("List filename").unwrap().size.width >= px(180.));
     assert!(cx.debug_bounds("List size").is_some() && cx.debug_bounds("List modified").is_some());
 }
+
+#[gpui::test]
+fn a_picker_selects_all_visible_files_of_the_requested_kind_and_keeps_the_dialog_open(cx: &mut gpui::TestAppContext) {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["A", "B"] {
+        fs::create_dir(d.path().join(name)).unwrap();
+    }
+    for name in ["One.txt", "Two.txt", ".draft"] {
+        fs::write(d.path().join(name), "a").unwrap();
+    }
+    for (directory, multiple) in [(false, true), (true, true), (false, false)] {
+        let spec = Picker {
+            title: "Choose".into(),
+            accept: "Attach".into(),
+            directory,
+            multiple,
+            folder: None,
+            wayland_parent: None,
+            save_name: None,
+        };
+        let (app, win) = picker_window(cx, d.path(), spec);
+        let selection = |win: &mut gpui::VisualTestContext| {
+            app.read_with(win, |app, _| {
+                app.controller
+                    .pane()
+                    .selected_entries()
+                    .iter()
+                    .map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        win.simulate_keystrokes("home");
+        win.run_until_parked();
+        let first = selection(win);
+        for mode in ["ctrl-2", "ctrl-3", "ctrl-1"] {
+            win.simulate_keystrokes(mode);
+            win.simulate_keystrokes("ctrl-a ctrl-a");
+            win.run_until_parked();
+            if !multiple {
+                assert_eq!(selection(win), first);
+            } else {
+                assert_eq!(
+                    selection(win),
+                    if directory { ["A", "B"] } else { ["One.txt", "Two.txt"] }
+                );
+                let tree = crowbar_ui::assert_window_tree(win);
+                assert!(tree.find(Role::Button, "Attach").is_some());
+            }
+            win.simulate_keystrokes("home ctrl-l ctrl-a");
+            win.run_until_parked();
+            assert_eq!(selection(win), first);
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn an_attachment_picker_leaves_the_selection_and_both_actions_reachable_on_small_displays(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{px, size};
+    let d = tempfile::tempdir().unwrap();
+    for name in ["North plan.txt", "South plan.txt"] {
+        fs::write(d.path().join(name), "a").unwrap();
+    }
+    let spec = Picker {
+        title: "Attach files".into(),
+        accept: "Attach".into(),
+        directory: false,
+        multiple: true,
+        folder: None,
+        wayland_parent: None,
+        save_name: None,
+    };
+    let (_app, win) = picker_window(cx, d.path(), spec);
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    for (width, height) in [
+        (213., 133.),
+        (320., 200.),
+        (425., 284.),
+        (539., 320.),
+        (780., 520.),
+        (880., 560.),
+    ] {
+        win.simulate_resize(size(px(width), px(height)));
+        for key in ["home", "home shift-down"] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            let visible = |role, name: &str| {
+                let b = tree
+                    .find(role, name)
+                    .and_then(|n| n.bounds)
+                    .unwrap_or_else(|| panic!("Missing {name} at {width}"));
+                assert!(
+                    b.x0 >= 0.
+                        && b.y0 >= 0.
+                        && b.x1 <= f64::from(width) * scale
+                        && b.y1 <= f64::from(height) * scale
+                        && b.y1 - b.y0 >= 24. * scale
+                        && b.x1 - b.x0 >= 24. * scale,
+                    "{name} {width}x{height} {b:?}"
+                );
+                b
+            };
+            let folder = visible(Role::ListBox, "Folder contents");
+            let cancel = visible(Role::Button, "Cancel");
+            let attach = visible(Role::Button, "Attach");
+            assert!(cancel.x1 <= attach.x0 && folder.y1 <= cancel.y0);
+            if width < 540. {
+                visible(Role::Button, "Parent folder");
+            }
+        }
+    }
+}

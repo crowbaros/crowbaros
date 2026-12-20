@@ -14,6 +14,10 @@ use std::{
     path::Path,
 };
 
+fn accepts(spec: &Picker, entry: &fs_model::Entry) -> bool {
+    !entry.is_special && entry.is_dir == spec.directory
+}
+
 fn selection<'a>(pane: &'a Pane, spec: &Picker) -> Vec<&'a Path> {
     if pane.loading || pane.location.is_trash() || pane.error.is_some() {
         return vec![];
@@ -25,7 +29,7 @@ fn selection<'a>(pane: &'a Pane, spec: &Picker) -> Vec<&'a Path> {
     {
         return vec![dir];
     }
-    if (!spec.multiple && entries.len() > 1) || entries.iter().any(|e| e.is_special || e.is_dir != spec.directory) {
+    if (!spec.multiple && entries.len() > 1) || entries.iter().any(|e| !accepts(spec, e)) {
         return vec![];
     }
     entries.into_iter().map(|entry| entry.path.as_path()).collect()
@@ -250,6 +254,20 @@ impl FilesApp {
         cx.quit();
     }
 
+    pub(crate) fn select_all_for_picker(&mut self) -> bool {
+        let Some(spec) = self
+            .picker
+            .as_ref()
+            .filter(|spec| spec.multiple && spec.save_name.is_none())
+        else {
+            return false;
+        };
+        self.controller
+            .pane_mut()
+            .select_all_matching(|entry| accepts(spec, entry));
+        true
+    }
+
     pub(crate) fn accept_picker(&mut self, cx: &mut Context<Self>) {
         if self.save_form.is_some() {
             self.check_destination(false, cx);
@@ -268,7 +286,7 @@ impl FilesApp {
         let count = paths.len();
         let pane = self.controller.pane();
         let saving = self.save_form.as_ref();
-        let small = saving.is_some() && window.viewport_size().width < px(380.);
+        let small = window.viewport_size().width < px(380.);
         let enabled = saving.map_or(count > 0, |form| form.can_save(pane, cx))
             && self.controller.prompt.is_none()
             && self.controller.overlay.is_none();
@@ -299,12 +317,14 @@ impl FilesApp {
                     .text_size(px(TEXT_BODY))
                     .child(summary),
             })
-            .when(saving.is_none() && enabled && count == 1 && !spec.directory, |d| {
-                d.child(compact::shortcut("Space", "Preview", p))
-            })
-            .when(saving.is_none() && enabled && (spec.directory || count > 1), |d| {
-                d.child(compact::keycap("Ctrl+Enter", p))
-            });
+            .when(
+                !small && saving.is_none() && enabled && count == 1 && !spec.directory,
+                |d| d.child(compact::shortcut("Space", "Preview", p)),
+            )
+            .when(
+                !small && saving.is_none() && enabled && (spec.directory || count > 1),
+                |d| d.child(compact::keycap("Ctrl+Enter", p)),
+            );
         if let Some(review) = saving.and_then(|form| form.review_bar(pane, window, p, cx)) {
             return div().flex().flex_col().flex_shrink_0().child(review).child(row);
         }
