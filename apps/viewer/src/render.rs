@@ -618,7 +618,7 @@ impl Render for Viewer {
                                                         .border_color(rgb(p.focus)),
                                                 )
                                             })
-                                            .h(px(30.))
+                                            .h(p.grow(30.))
                                             .w_full()
                                             .pl(px(indent))
                                             .pr_2()
@@ -930,7 +930,7 @@ impl Render for Viewer {
                                 crowbar_ui::ButtonVariant::Primary,
                                 !self.busy,
                             )
-                            .h(px(34.))
+                            .h(p.grow(34.))
                             .px_3()
                             .rounded(px(8.))
                             .when(!self.busy, |b| b.on_click(cx.listener(|s, _, w, cx| s.choose(w, cx)))),
@@ -1224,7 +1224,7 @@ impl Render for Viewer {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(40.))
+                    .h(p.grow(40.))
                     .flex_shrink_0()
                     .px_3()
                     .bg(rgb(p.surface))
@@ -1297,7 +1297,7 @@ impl Render for Viewer {
             .when(chrome && (has || !footer_status.is_empty()), |root| {
                 root.child(
                     div()
-                        .h(px(FOOTER_HEIGHT))
+                        .h(p.grow(FOOTER_HEIGHT))
                         .flex_shrink_0()
                         .px_4()
                         .flex()

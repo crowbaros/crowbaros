@@ -538,6 +538,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_bars_grow_with_the_text_size_and_the_picture_still_fits_between_them(cx: &mut gpui::TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Portrait.png");
+        image::RgbaImage::new(900, 1500).save(&path).unwrap();
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        for (width, height) in [(1000_f32, 720_f32), (640., 480.)] {
+            for text in [11, 13, 20] {
+                let size = TextSize::new(text).unwrap();
+                let palette = crowbar_ui::UiPalette::default().with_text_size(size);
+                view.update(win, |viewer, cx| {
+                    viewer.palette = palette;
+                    crowbar_ui::sync_component_theme(palette, cx);
+                    cx.notify();
+                });
+                win.simulate_resize(gpui::size(px(width + 1.), px(height)));
+                win.simulate_resize(gpui::size(px(width), px(height)));
+                win.run_until_parked();
+                let at = format!("{width}x{height} at {text}px");
+                let tree = crowbar_ui::assert_window_tree(win);
+                let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+                assert!(crossings.is_empty(), "{at}: {crossings:?}");
+                for control in tree.controls.iter().filter(|c| !c.hidden) {
+                    if let Some(b) = control.bounds {
+                        assert!(
+                            b.x0 >= 0.
+                                && b.y0 >= 0.
+                                && b.x1 <= f64::from(width) * scale
+                                && b.y1 <= f64::from(height) * scale,
+                            "{at}: {} {b:?}",
+                            control.name
+                        );
+                    }
+                }
+                let bars = crowbar_ui::titlebar_height(palette) + palette.grow(app::FOOTER_HEIGHT);
+                assert_eq!(
+                    bars,
+                    px(size.grow(crowbar_ui::TITLEBAR_HEIGHT) + size.grow(app::FOOTER_HEIGHT))
+                );
+                win.update(|_, cx| {
+                    let viewer = view.read(cx);
+                    let pane = viewer.image_scroll.bounds();
+                    assert_eq!(pane.top(), crowbar_ui::titlebar_height(palette), "{at}");
+                    assert_eq!(pane.size.height, px(height) - bars, "{at}");
+                    let picture = 1500. * viewer.view.zoom + 2. * app::CANVAS_PADDING;
+                    assert!(px(picture) <= pane.size.height + px(0.5), "{at}: {picture} in {pane:?}");
+                    assert!(px(picture) >= pane.size.height - px(1.5), "{at}: {picture} in {pane:?}");
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
     fn wheel_zoom_keeps_an_off_center_stripe_under_the_pointer_in_the_window(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Landscape.png");

@@ -82,7 +82,7 @@ fn outlines(m: &Markup, view: Viewport, p: UiPalette) -> Vec<Div> {
 impl Viewer {
     fn markup_button(&self, name: &'static str, w: &Window) -> Stateful<Div> {
         button(name, None, name, self.palette, w, ButtonVariant::Ghost, !self.busy)
-            .h(px(32.))
+            .h(self.palette.grow(32.))
             .px_2()
             .rounded(px(7.))
             .whitespace_nowrap()
@@ -98,7 +98,7 @@ impl Viewer {
             .items_center()
             .justify_center()
             .gap(px(3.))
-            .h(px(TOOLS_HEIGHT))
+            .h(p.grow(TOOLS_HEIGHT))
             .bg(rgb(p.surface));
         if m.discard.is_some() {
             return toolbar;
@@ -191,7 +191,7 @@ impl Viewer {
             .items_center()
             .gap_1()
             .px_3()
-            .h(px(FOOT_HEIGHT))
+            .h(p.grow(FOOT_HEIGHT))
             .bg(rgb(p.surface));
         if m.discard.is_some() {
             return row
@@ -281,7 +281,7 @@ impl Viewer {
                     ButtonVariant::Ghost,
                     !self.busy,
                 )
-                .h(px(32.))
+                .h(p.grow(32.))
                 .px_2()
                 .rounded(px(7.))
                 .flex_none()
@@ -305,8 +305,8 @@ impl Viewer {
                 w.remove_window();
             }
         });
-        let mut viewport = m.editor.viewport(canvas(w));
-        viewport.origin.y -= canvas_top(w);
+        let mut viewport = m.editor.viewport(canvas(w, p));
+        viewport.origin.y -= canvas_top(w, p);
         let picture = rect(viewport.origin, viewport.size())
             .id("markup-picture")
             .role(Role::Image)

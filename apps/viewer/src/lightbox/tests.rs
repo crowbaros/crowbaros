@@ -87,8 +87,8 @@ proptest! {
                 9 => Command::Mode(Mode::Side),
                 10 => Command::Fit,
                 _ => Command::Select(n)
-            }, viewport);
-            let (_, width, height) = state.panes(viewport);
+            }, viewport, UiPalette::default());
+            let (_, width, height) = state.panes(viewport, UiPalette::default());
             let edge = width.min(height) * state.zoom;
             prop_assert!(f32::from(state.pan.x).abs() <= ((edge - width) / 2.).max(0.));
             prop_assert!(f32::from(state.pan.y).abs() <= ((edge - height) / 2.).max(0.));

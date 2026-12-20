@@ -154,12 +154,12 @@ impl Lightbox {
         }
     }
 
-    fn motion(&mut self, at: Point<Pixels>, viewport: Size<Pixels>) {
+    fn motion(&mut self, at: Point<Pixels>, viewport: Size<Pixels>, p: UiPalette) {
         match self.drag {
             Some(Drag::Slider { left, width }) => self.set_fraction((f32::from(at.x) - left) / width.max(1.)),
             Some(Drag::Pan(start)) => {
                 self.pan += at - start;
-                self.clamp_pan(viewport);
+                self.clamp_pan(viewport, p);
                 self.drag = Some(Drag::Pan(at));
             }
             None => {}
@@ -170,7 +170,7 @@ impl Lightbox {
         self.winner == Some(self.selected) && self.selected().position.is_none()
     }
 
-    fn apply(&mut self, command: Command, viewport: Size<Pixels>) {
+    fn apply(&mut self, command: Command, viewport: Size<Pixels>, p: UiPalette) {
         match command {
             Command::Mode(mode) => {
                 self.mode = mode;
@@ -207,7 +207,7 @@ impl Lightbox {
             }
             _ => {}
         }
-        self.clamp_pan(viewport);
+        self.clamp_pan(viewport, p);
     }
 
     fn run(view: &mut Viewer, command: Command, w: &mut Window, cx: &mut Context<Viewer>) {
@@ -277,7 +277,7 @@ impl Lightbox {
             }
             Command::Pin | Command::Theme => view.status = "Pick an image first.".into(),
             Command::Pick | Command::Reject => {
-                session.apply(command, w.viewport_size());
+                session.apply(command, w.viewport_size(), view.palette);
                 let action = if matches!(command, Command::Pick) {
                     if session.winner == Some(session.selected) {
                         "Picked"
@@ -292,7 +292,7 @@ impl Lightbox {
                 view.status = format!("{action} variant {} of {}.", session.selected + 1, session.items.len());
             }
             _ => {
-                session.apply(command, w.viewport_size());
+                session.apply(command, w.viewport_size(), view.palette);
                 if matches!(command, Command::Mode(_)) {
                     view.focus.focus(w, cx);
                 }
