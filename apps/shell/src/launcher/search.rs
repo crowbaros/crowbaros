@@ -178,11 +178,13 @@ fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) ->
     let mut partial = false;
     for alias in item.aliases.split_whitespace() {
         if alias == term {
+            spans.truncate(before);
             return Some(ALIAS);
         }
         partial |= term.len() > 1 && alias.starts_with(term);
     }
     if partial {
+        spans.truncate(before);
         return Some(ALIAS_PREFIX);
     }
     if matched > 0 {
@@ -311,6 +313,22 @@ mod tests {
                 }
                 assert_eq!(first_two(&title, "why", "why"), [0]);
             }
+        }
+    }
+
+    #[test]
+    fn alias_matches_highlight_only_the_terms_that_won_in_the_title() {
+        let item = command("book", "Book · Writing several Chapters in early May", "", "why");
+        for query in ["book wh", "why book"] {
+            let hits = ranked(
+                std::slice::from_ref(&item),
+                &Query::parse(query),
+                &LauncherUsage::default(),
+                0,
+            );
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].spans.len(), 1);
+            assert_eq!(hits[0].spans[0], 0..4);
         }
     }
 
