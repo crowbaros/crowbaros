@@ -197,8 +197,40 @@ fn text(a: viewer::TextArgs) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use serde_json::json;
     use std::{fs, os::unix::fs::symlink};
+
+    proptest! {
+        #[test]
+        fn page_requests_bound_both_edges_before_rendering(
+            x in prop_oneof![0..=16384u32, any::<u32>()],
+            y in prop_oneof![0..=16384u32, any::<u32>()],
+            width in prop_oneof![0..=5000u32, any::<u32>()],
+            height in prop_oneof![0..=5000u32, any::<u32>()],
+        ) {
+            let request = Read::Page(viewer::PageArgs {
+                path: "/book.pdf".into(), page: 1, dpi: None,
+                region: Some([x, y, width, height]), output: "/page.png".into(),
+            });
+            let fits = |origin: u32, span: u32| {
+                (1..=4096).contains(&span)
+                    && u64::from(origin) + u64::from(span) <= u64::from(crate::pdf_document::MAX_VIRTUAL_EDGE)
+            };
+            prop_assert_eq!(viewer::validate_read(&request).is_ok(), fits(x, width) && fits(y, height));
+        }
+
+        #[test]
+        fn frame_requests_and_window_locations_agree_to_the_millisecond(ms in 0..=9_000_000_000_000_u64) {
+            let at = format!("{}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
+            let request = Read::Frame(viewer::FrameArgs {
+                path: "/clip.mp4".into(), at: at.clone(), output: "/frame.png".into(),
+            });
+            prop_assert!(viewer::validate_read(&request).is_ok());
+            prop_assert_eq!(milliseconds(viewer::seconds(&at).unwrap()), Some(ms));
+            prop_assert_eq!(crate::location(&["--at".into(), at.into()]).unwrap(), crate::Location::Time(ms));
+        }
+    }
 
     #[test]
     fn pdf_pages_words_and_crops_share_viewer_coordinates_and_never_replace_a_copy() {
