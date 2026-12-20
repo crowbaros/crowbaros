@@ -586,9 +586,11 @@ In frames 17–18, drag across “A quiet place” on the page and copy it.
 Shift+Right extends the selection to “to”. Ask Agent shows those four words
 with the page number. In frame 19, seven zoom steps
 reach 300%. Check the letter edges and the joins between tiles. In frames
-20–21, switch to Light and press Ctrl+Shift+O to open the outline. Clicking **Final chapter** shows page
-12 and highlights the matching bookmark. In frames 05–06 the active
-highlight must move between the two occurrences on the page itself.
+20–21, switch to Light and press Ctrl+Shift+O to open the outline.
+Clicking **Final chapter** shows page 12 and highlights the matching
+bookmark. Close and reopen the outline. Up, Enter returns to the first
+page. In frames 05–06 the active highlight must move between the two
+occurrences on the page itself.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

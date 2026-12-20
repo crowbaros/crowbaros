@@ -416,12 +416,35 @@ impl Render for Viewer {
                 );
             }
             if self.outline_open {
-                let outline_items = self.outline.clone();
+                let outline_items = self.outline.items.clone();
+                let cursor = self.outline.cursor.filter(|_| self.outline.focus.is_focused(w));
                 let active_outline = pdf_outline::active_outline_index(&outline_items, self.page);
                 let entity = cx.entity();
                 row = row.child(
                     div()
                         .id("outline-rail")
+                        .role(gpui::Role::ListBox)
+                        .aria_label("PDF outline")
+                        .key_context("ViewerOutline")
+                        .track_focus(&self.outline.focus)
+                        .on_action(cx.listener(|s, _: &PanUp, _, cx| {
+                            s.outline.step(false);
+                            cx.notify();
+                        }))
+                        .on_action(cx.listener(|s, _: &PanDown, _, cx| {
+                            s.outline.step(true);
+                            cx.notify();
+                        }))
+                        .on_action(cx.listener(|s, _: &Confirm, w, cx| {
+                            if let Some(page) = s.outline.target() {
+                                s.select_page(page, cx);
+                                s.focus.focus(w, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
+                            s.focus.focus(w, cx);
+                            cx.notify();
+                        }))
                         .w(px(220.))
                         .h_full()
                         .flex_shrink_0()
@@ -446,7 +469,7 @@ impl Render for Viewer {
                                 .p_3()
                                 .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
-                                .child("No outline in this document.")
+                                .child(self.outline.notice)
                                 .into_any_element()
                         } else {
                             uniform_list("outline-list", outline_items.len(), move |range, _, _| {
@@ -461,6 +484,22 @@ impl Render for Viewer {
                                         let page_badge = target_page.map(|pg| format!("{}", pg + 1));
                                         div()
                                             .id(("outline-item", idx))
+                                            .relative()
+                                            .when_some(target_page, |d, page| {
+                                                d.role(gpui::Role::ListBoxOption)
+                                                    .aria_label(format!("{title} · Page {}", page + 1))
+                                                    .aria_selected(is_active)
+                                            })
+                                            .when(cursor == Some(idx), |d| {
+                                                d.aria_active_descendant().child(
+                                                    div()
+                                                        .absolute()
+                                                        .inset_0()
+                                                        .border_2()
+                                                        .border_dashed()
+                                                        .border_color(rgb(p.focus)),
+                                                )
+                                            })
                                             .h(px(30.))
                                             .w_full()
                                             .pl(px(indent))
@@ -499,14 +538,17 @@ impl Render for Viewer {
                                                 )
                                             })
                                             .when_some(target_page, move |d, pg| {
-                                                d.on_click(move |_, _, cx| {
-                                                    entity.update(cx, |s, cx| s.select_page(pg, cx));
+                                                d.on_click(move |_, w, cx| {
+                                                    entity.update(cx, |s, cx| {
+                                                        s.select_page(pg, cx);
+                                                        s.focus.focus(w, cx);
+                                                    });
                                                 })
                                             })
                                     })
                                     .collect::<Vec<_>>()
                             })
-                            .track_scroll(&self.outline_scroll)
+                            .track_scroll(&self.outline.scroll)
                             .flex_1()
                             .min_h_0()
                             .w_full()
@@ -886,10 +928,19 @@ impl Render for Viewer {
                 s.refresh_pdf_layout(cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|s, _: &Outline, _, cx| {
+            .on_action(cx.listener(|s, _: &Outline, w, cx| {
+                if !matches!(s.document, Some(Document::Pdf(_))) || s.prompt.is_some() {
+                    return;
+                }
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.outline_open = !s.outline_open;
+                if s.outline_open {
+                    s.outline.locate(s.page);
+                    s.outline.focus.focus(w, cx);
+                } else {
+                    s.focus.focus(w, cx);
+                }
                 s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
                 cx.notify();

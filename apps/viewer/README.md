@@ -65,7 +65,7 @@ discarding unsaved edits.
 | Ctrl+F | Find text in a PDF |
 | F3 / Shift+F3 | Next / previous text match |
 | Ctrl+B | Toggle PDF thumbnails |
-| Ctrl+Shift+O | Toggle PDF outline |
+| Ctrl+Shift+O | Toggle the PDF outline. Move between bookmarks with Up and Down, then press Enter to jump or Escape to return to the page |
 | Ctrl+T | Toggle PDF text; opening it focuses keyboard selection |
 | Ctrl+A / Shift+Arrows | Select text on the current PDF page |
 | Ctrl+Shift+C | Copy the current PDF page's text |

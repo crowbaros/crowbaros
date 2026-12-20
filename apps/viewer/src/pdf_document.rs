@@ -1276,30 +1276,35 @@ mod tests {
         win.update(|_, cx| {
             let viewer = view.read(cx);
             assert!(!viewer.outline_open);
-            assert_eq!(viewer.outline.len(), 3);
+            assert_eq!(viewer.outline.items.len(), 3);
             assert_eq!(
-                crate::pdf_outline::active_outline_index(&viewer.outline, viewer.page),
+                crate::pdf_outline::active_outline_index(&viewer.outline.items, viewer.page),
                 Some(0)
             );
         });
         win.simulate_keystrokes("ctrl-shift-o");
         win.run_until_parked();
-        win.update(|_, cx| {
-            assert!(view.read(cx).outline_open);
-            view.update(cx, |s, cx| {
-                let target = s.outline[2].page.unwrap();
-                s.select_page(target, cx);
-            });
-        });
+        win.update(|_, cx| assert!(view.read(cx).outline_open));
+        win.simulate_keystrokes("down down");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).page, 0));
+        win.simulate_keystrokes("enter");
         win.run_until_parked();
         win.update(|_, cx| {
             let viewer = view.read(cx);
             assert_eq!(viewer.page, 2);
             assert_eq!(
-                crate::pdf_outline::active_outline_index(&viewer.outline, viewer.page),
+                crate::pdf_outline::active_outline_index(&viewer.outline.items, viewer.page),
                 Some(2)
             );
         });
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert_eq!(
+            tree.find(gpui::Role::ListBoxOption, "Chapter 2 · Page 3")
+                .unwrap()
+                .selected,
+            Some(true)
+        );
         win.simulate_keystrokes("ctrl-shift-o");
         win.run_until_parked();
         win.update(|_, cx| assert!(!view.read(cx).outline_open));
@@ -1652,7 +1657,7 @@ mod tests {
             assert!(viewer.outline_open);
             assert!(viewer.pdf_scroll_x <= viewer.pdf_max_scroll_x());
             view.update(cx, |s, cx| {
-                let target = s.outline[2].page.unwrap();
+                let target = s.outline.items[2].page.unwrap();
                 s.select_page(target, cx);
             });
         });
@@ -1661,7 +1666,7 @@ mod tests {
             let viewer = view.read(cx);
             assert_eq!(viewer.page, 2);
             assert_eq!(
-                crate::pdf_outline::active_outline_index(&viewer.outline, viewer.page),
+                crate::pdf_outline::active_outline_index(&viewer.outline.items, viewer.page),
                 Some(2)
             );
             assert!(viewer.tile_cache.entries().len() <= MAX_CACHED_TILES);

@@ -55,9 +55,8 @@ pub(crate) struct Viewer {
     pub(crate) thumbnail_cache: view_model::PageCache<Raster>,
     pub(crate) thumbnail_scroll: UniformListScrollHandle,
     pub(crate) thumbnail_top: usize,
-    pub(crate) outline: Vec<pdf_outline::OutlineItem>,
+    pub(crate) outline: pdf_outline::Rail,
     pub(crate) outline_open: bool,
-    pub(crate) outline_scroll: UniformListScrollHandle,
     pub(crate) view: ViewState,
     pub(crate) scale: ImageScale,
     pub(crate) page: usize,
@@ -121,9 +120,8 @@ impl Viewer {
             thumbnail_cache: view_model::PageCache::new(),
             thumbnail_scroll: UniformListScrollHandle::new(),
             thumbnail_top: 0,
-            outline: Vec::new(),
+            outline: pdf_outline::Rail::new(cx.focus_handle()),
             outline_open: false,
-            outline_scroll: UniformListScrollHandle::new(),
             view: ViewState::default(),
             scale: ImageScale::ShrinkToFit,
             page: 0,
@@ -212,15 +210,9 @@ impl Viewer {
                 let page = doc.render_page_viewport(0, display_width, scale_factor)?;
                 let text = readable_pdf_text(doc.page_text(0));
                 let layout = doc.page_text_layout(0).map(Arc::new);
-                let outline = doc.outline().unwrap_or_default();
                 let raster = Raster::new(page.width, page.height, page.rgba)
                     .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((
-                    Document::Pdf(doc),
-                    raster,
-                    text,
-                    Some((size, initial_width, layout, outline)),
-                ))
+                Ok::<_, String>((Document::Pdf(doc), raster, text, Some((size, initial_width, layout))))
             } else {
                 let loaded = image_document::load_image(&path)?;
                 let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
@@ -239,7 +231,7 @@ impl Viewer {
                         let pdf = matches!(doc, Document::Pdf(_));
                         if pdf {
                             s.pages.insert(0, raster);
-                            if let Some((size, width, layout, outline)) = pdf_page0 {
+                            if let Some((size, width, layout)) = pdf_page0 {
                                 s.page_sizes.insert(0, size);
                                 s.page_render_widths.insert(0, width);
                                 match layout {
@@ -250,12 +242,12 @@ impl Viewer {
                                         s.page_layout_failures.insert(0);
                                     }
                                 }
-                                s.outline = outline;
                             }
                         } else {
                             s.raster = Some(raster);
                         }
                         s.document = Some(doc);
+                        s.fetch_outline(cx);
                         s.fit_image();
                         s.page_text = text;
                         s.text_page = Some(s.page);
@@ -291,8 +283,7 @@ impl Viewer {
         self.image_scroll = ScrollHandle::new();
         self.thumbnail_scroll = UniformListScrollHandle::new();
         self.thumbnail_top = 0;
-        self.outline.clear();
-        self.outline_scroll = UniformListScrollHandle::new();
+        self.outline = pdf_outline::Rail::new(self.outline.focus.clone());
         for raster in self.thumbnail_cache.reset() {
             self.retired.push(raster.image);
         }
@@ -338,6 +329,25 @@ impl Viewer {
                     Err(error) => s.status = error.into(),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_outline(&self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let doc = doc.clone();
+        let generation = self.generation;
+        let task = cx.background_executor().spawn(async move { doc.outline() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.generation == generation {
+                    s.outline.install(result, s.page);
+                    cx.notify();
+                }
             });
         })
         .detach();

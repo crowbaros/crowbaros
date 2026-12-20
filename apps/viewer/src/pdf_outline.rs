@@ -32,8 +32,67 @@ pub(crate) fn active_outline_index(items: &[OutlineItem], current_page: usize) -
     items
         .iter()
         .enumerate()
-        .filter_map(|(index, item)| item.page.filter(|&page| page <= current_page).map(|_| index))
-        .next_back()
+        .filter_map(|(index, item)| Some((item.page.filter(|&page| page <= current_page)?, index)))
+        .max()
+        .map(|(_, index)| index)
+}
+
+pub(crate) struct Rail {
+    pub(crate) items: std::sync::Arc<[OutlineItem]>,
+    pub(crate) focus: gpui::FocusHandle,
+    pub(crate) scroll: gpui::UniformListScrollHandle,
+    pub(crate) cursor: Option<usize>,
+    pub(crate) notice: &'static str,
+}
+
+impl Rail {
+    pub(crate) fn new(focus: gpui::FocusHandle) -> Self {
+        Self {
+            items: Default::default(),
+            focus,
+            scroll: gpui::UniformListScrollHandle::new(),
+            cursor: None,
+            notice: "Reading the outline…",
+        }
+    }
+
+    pub(crate) fn install(&mut self, result: Result<Vec<OutlineItem>, String>, page: usize) {
+        match result {
+            Ok(items) => {
+                self.items = items.into();
+                self.notice = "No outline in this document.";
+                self.locate(page);
+            }
+            Err(_) => self.notice = "Could not read the outline.",
+        }
+    }
+
+    pub(crate) fn locate(&mut self, page: usize) {
+        self.reveal(
+            active_outline_index(&self.items, page).or_else(|| self.items.iter().position(|i| i.page.is_some())),
+        );
+    }
+
+    pub(crate) fn step(&mut self, forward: bool) {
+        let Some(index) = self.cursor else { return };
+        let next = if forward {
+            (index + 1..self.items.len()).find(|&i| self.items[i].page.is_some())
+        } else {
+            (0..index).rev().find(|&i| self.items[i].page.is_some())
+        };
+        self.reveal(next.or(self.cursor));
+    }
+
+    fn reveal(&mut self, row: Option<usize>) {
+        self.cursor = row;
+        if let Some(index) = row {
+            self.scroll.scroll_to_item(index, gpui::ScrollStrategy::Top);
+        }
+    }
+
+    pub(crate) fn target(&self) -> Option<usize> {
+        self.items.get(self.cursor?)?.page
+    }
 }
 
 fn collect_outline_entries(entries: &[serde_json::Value], depth: usize, page_count: usize, out: &mut Vec<OutlineItem>) {
@@ -202,6 +261,24 @@ mod tests {
             .collect();
         let capped = parse_qpdf_outlines_json(&serde_json::json!({ "outlines": many }).to_string(), 10).unwrap();
         assert_eq!(capped.len(), MAX_OUTLINE_ITEMS);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn active_bookmark_is_the_nearest_preceding_destination_in_any_order(
+            pages in proptest::collection::vec(proptest::option::of(0_usize..100), 0..64),
+            current in 0_usize..100,
+        ) {
+            let items = pages.iter().map(|&page| OutlineItem {
+                title: String::new(),
+                depth: 0,
+                page,
+            }).collect::<Vec<_>>();
+            let found = active_outline_index(&items, current);
+            let destination = pages.iter().flatten().filter(|&&p| p <= current).max();
+            let expected = destination.and_then(|&p| pages.iter().rposition(|page| *page == Some(p)));
+            proptest::prop_assert_eq!(found, expected);
+        }
     }
 
     #[test]
