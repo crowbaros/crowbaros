@@ -891,6 +891,47 @@ mod tests {
     }
 
     #[test]
+    fn a_trial_needs_a_current_mode_the_monitor_can_restore() {
+        let mut state = desk_with_two_displays();
+        let output = &state.outputs()[0];
+        let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+        let offered = (1920, 1080, 59_951);
+        state.set_output_modes(number, vec![offered]);
+        assert!(
+            state
+                .control_request(0, fixture!("trial_output.request"))
+                .contains("error")
+        );
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert!(!state.output_trial_active());
+        assert_eq!(state.saved_mode(&identity), None);
+        state.set_output_modes(number, vec![offered, before]);
+        assert!(
+            state
+                .control_request(0, fixture!("trial_output.request"))
+                .contains("output_trial")
+        );
+        assert_eq!(state.outputs()[0].mode(), offered);
+    }
+
+    #[test]
+    fn a_trial_mode_the_monitor_no_longer_offers_cannot_be_saved() {
+        let mut state = desk_with_two_displays();
+        let output = &state.outputs()[0];
+        let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+        state.control_request(0, fixture!("trial_output.request"));
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns.to_string();
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline);
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline);
+        state.set_output_modes(number, vec![before]);
+        assert!(state.control_request(0, &keep).contains("error"));
+        assert_eq!(state.saved_mode(&identity), None);
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert!(!state.output_trial_active());
+    }
+
+    #[test]
     fn a_monitor_that_withdraws_the_rollback_mode_ends_the_trial_without_saving_it() {
         let mut state = desk_with_two_displays();
         let output = &state.outputs()[0];

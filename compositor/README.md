@@ -297,8 +297,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   up to 15 seconds for `confirm_output` before saving the mode. On
   `revert_output` or expiry it restores the previous mode and placement
   even if the app has exited. Other layout changes wait for this trial
-  to end. If the monitor disconnects or stops offering the previous
-  mode, the trial ends without saving. Of monitors connected at once
+  to end. The monitor must offer the current mode when the trial starts
+  and the new mode when the person chooses Keep. If the monitor
+  disconnects or stops offering the previous mode, the trial ends
+  without saving. Of monitors connected at once
   that report one identity, the first keeps it and
   each further one is kept by the identity and its connector's name, so
   each keeps a place of its own.

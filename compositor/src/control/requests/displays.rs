@@ -86,6 +86,9 @@ impl State {
         }
         let number = output.number;
         let previous = output.mode();
+        if !output.modes.contains(&previous) {
+            return Err("the monitor no longer offers the current mode for rollback".into());
+        }
         let positions = self.outputs.iter().map(|o| (o.number, o.position)).collect();
         self.flush_pending_layout_persist();
         self.switch_output_mode(number, mode, None)?;
@@ -133,6 +136,9 @@ impl State {
         }
         if trial.reverting || monotonic_ns() >= deadline_ns || !self.timer_is_set(trial.timer) {
             return Err("this display trial has expired".into());
+        }
+        if !output.modes.contains(&output.mode()) {
+            return Err("the monitor no longer offers this display mode".into());
         }
         if !self.backend.as_ref().is_some_and(|backend| backend.mode_ready(number)) {
             return Err("the display has not switched to this mode".into());
