@@ -71,9 +71,12 @@ impl IdleArtState {
         match result {
             Ok(data) => {
                 self.async_state.finish_ready(data);
-                self.async_state.error = self.conflict.take();
+                if !self.refresh_pending {
+                    self.async_state.error = self.conflict.take();
+                }
             }
             Err(error) => {
+                self.conflict = None;
                 self.async_state.data = AsyncData::Failed(error.clone());
                 self.async_state.finish_load_failed(error);
             }
@@ -761,6 +764,31 @@ mod tests {
         assert!(!page.finish_refresh(Ok(idle(false, true))));
         assert_eq!(page.async_state.error(), Some("changed elsewhere"));
         assert!(!page.async_state.value().unwrap().enabled);
+    }
+
+    #[test]
+    fn only_the_final_successful_refresh_after_a_conflict_reports_it() {
+        for failed in [false, true] {
+            let mut page = IdleArtState::default();
+            assert!(page.async_state.begin_refresh());
+            assert!(!page.finish_refresh(Ok(idle(true, true))));
+            assert!(page.begin_apply(IdleChange::Toggle).is_some());
+            assert!(page.finish_apply(Err(ActionError::conflict("changed elsewhere"))));
+            assert!(page.async_state.begin_refresh());
+            if failed {
+                assert!(!page.finish_refresh(Err("unreadable".into())));
+                assert_eq!(page.async_state.error(), Some("unreadable"));
+            } else {
+                assert!(!page.external_change());
+                assert!(page.finish_refresh(Ok(idle(true, true))));
+            }
+            assert!(page.async_state.begin_refresh());
+            assert!(!page.finish_refresh(Ok(idle(false, true))));
+            assert_eq!(page.async_state.error(), (!failed).then_some("changed elsewhere"));
+            assert!(page.async_state.begin_refresh());
+            assert!(!page.finish_refresh(Ok(idle(false, true))));
+            assert!(page.async_state.error().is_none());
+        }
     }
 
     #[test]
