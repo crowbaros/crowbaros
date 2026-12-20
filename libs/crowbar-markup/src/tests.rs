@@ -178,6 +178,20 @@ proptest! {
     }
 
     #[test]
+    fn integer_preview_edges_include_exactly_the_native_pixels_they_cover(
+        extent in 1u32..=16_384, pixels in 1u32..=u32::MAX,
+        a in 0u32..16_384, b in 0u32..16_384,
+    ) {
+        let lo = a.min(b) % extent;
+        let hi = lo + 1 + a.max(b) % (extent - lo);
+        let region = Region { start: (0., f64::from(lo)), end: (1., f64::from(hi)) };
+        let rect = region.pixels((1., f64::from(extent)), (1, pixels)).unwrap();
+        let edge = |i| u64::from(i) * u64::from(pixels);
+        prop_assert_eq!(u64::from(rect.y), edge(lo) / u64::from(extent));
+        prop_assert_eq!(u64::from(rect.y + rect.height), edge(hi).div_ceil(u64::from(extent)));
+    }
+
+    #[test]
     fn lasso_is_direction_independent_and_bounded(
         start in (-100.0f64..1100., -100.0f64..900.),
         end in (-100.0f64..1100., -100.0f64..900.),

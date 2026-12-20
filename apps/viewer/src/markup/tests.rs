@@ -882,6 +882,46 @@ fn lasso_rounds_at_native_pixels_only_once_after_an_edit_and_a_crop() {
 }
 
 #[test]
+fn exact_lasso_edges_fit_the_native_copy_and_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    for (width, height, top, bottom, y, rows, columns) in [
+        (10_700, 4096, 49., 200., 256, 789, 6),
+        (11_450, 4384, 0., 147., 0, 822, 7),
+    ] {
+        let path = dir.path().join(format!("{width}.svg"));
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="{width}" height="{height}" fill="red"/></svg>"#
+        );
+        std::fs::write(&path, svg).unwrap();
+        let image = image_document::load_image(&path).unwrap();
+        assert_eq!((image.width, image.height), (2048, 784));
+        let raster = Raster::photo(&image, 0, 0).unwrap();
+        let request = quote::document("com.crowbaros.Viewer", Some(&path), None, None).unwrap();
+        let mut markup = Markup::new(raster, request, true).unwrap();
+        markup.region = Some(Region {
+            start: (1., top),
+            end: (2., bottom),
+        });
+        let output = markup.output();
+        let saved = path.with_extension("png");
+        output.save(&saved, &Arc::default()).unwrap();
+        let copy = image::open(saved).unwrap().into_rgba8();
+        assert_eq!(copy.dimensions(), (columns, rows));
+        let QuoteRequest::Submit { metadata, images, .. } = output.submit(markup.request, &Arc::default()).unwrap();
+        assert_eq!(
+            metadata.region,
+            Some(QuoteRegion {
+                x: 5,
+                y,
+                width: columns,
+                height: rows
+            })
+        );
+        assert_eq!(images, [quote::png(&copy, "Viewer selection").unwrap()]);
+    }
+}
+
+#[test]
 fn a_large_marked_lasso_cannot_include_pixels_outside_the_native_crop() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("poster.svg");
