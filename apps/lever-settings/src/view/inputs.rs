@@ -62,7 +62,6 @@ fn styled_input(mut input: TextInput, mono: bool, palette: UiPalette) -> TextInp
         })
         .with_line_height(20.)
         .with_submit_cancel_keys(false)
-        .with_inner_height(38.)
         .with_inner_padding(9.)
 }
 
