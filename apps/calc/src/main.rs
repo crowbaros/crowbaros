@@ -314,7 +314,7 @@ impl Render for Calc {
                     )
                     .flex_1()
                     .px_1()
-                    .h(px(32.)),
+                    .h(p.grow(32.)),
                 );
             }
             display = display.child(widths);
@@ -329,7 +329,7 @@ impl Render for Calc {
                         .flex()
                         .gap_3()
                         .text_size(p.interface.px(12.))
-                        .child(div().w(px(32.)).text_color(rgb(p.muted)).child(label))
+                        .child(div().w(p.grow(32.)).text_color(rgb(p.muted)).child(label))
                         .child(
                             div()
                                 .id(("base", i))
@@ -362,7 +362,7 @@ impl Render for Calc {
                 w,
                 cx,
             )
-            .h(px(30.));
+            .h(p.grow(30.));
         let mut history_list = div()
             .id("history")
             .flex_1()
@@ -538,7 +538,7 @@ impl Render for Calc {
             )
             .child(
                 div()
-                    .h(px(32.))
+                    .h(p.grow(32.))
                     .flex_shrink_0()
                     .px_4()
                     .flex()
