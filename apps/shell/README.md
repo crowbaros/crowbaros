@@ -784,10 +784,17 @@ historical behavior evidence, not a current Fedora workflow.
   returns to the draft. A path alone leaves it to the harness to request
   or read the file under the thread's access rules.
 - Send waits for that draft's file choices and pastes to finish.
-  Pressing Enter early leaves the draft unsent. If a file paste takes
-  longer than 30 seconds, the drawer asks you to try attaching it again.
+  The drawer returns as soon as Files closes. You can keep typing while
+  the files are prepared. Pressing Enter early leaves the draft unsent.
+  A paste that stalls for 30 seconds ends with a warning.
   When a selection exceeds a limit, the notice names the first file
   left out and counts any others over that limit.
+- In a message, answer or quote comment, text that you type while a
+  paste arrives goes after the pasted words. If you change the selection,
+  the drawer keeps it and asks you to paste again. A new question cannot
+  take the paste. Answers accept text, including paths. Wait for a paste
+  to finish before adding a quote, saving a comment or submitting an answer.
+  Canceling a comment drops any paste still on the way.
 - Quotes, attached files and the selected delegate scroll together above
   the message. Tab or Shift+Tab to a file to open it or to its remove
   button to leave it out. Enter and Space activate the focused button.
