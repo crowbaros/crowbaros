@@ -2193,11 +2193,12 @@ impl Viewer {
             "Saving wallpaper…"
         }
         .into();
+        let cancelled = self.output_job.token();
         let task = cx.background_executor().spawn(async move {
             let pixels = photo
                 .as_ref()
-                .map(|(image, frame, turns)| (image.as_ref(), *frame, *turns));
-            crate::wallpaper::change(shown, pixels)
+                .map(|(image, frame, turns)| wallpaper::Photo::Image(image, *frame, *turns));
+            wallpaper::change(shown, pixels, &cancelled)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

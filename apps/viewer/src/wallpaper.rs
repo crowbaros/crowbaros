@@ -1,41 +1,75 @@
 // SPDX-License-Identifier: MIT
 //! Save a normalized image that the shell can read through Base's launcher.
-use crate::image_document::LoadedImage;
+use crate::{app::Raster, image_document::LoadedImage, large_image};
 use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_theme::wallpaper::{MAX_EDGE, MAX_PIXELS, Status};
+use std::sync::{Arc, atomic::AtomicBool};
 
-/// Reduce before rotating so even a large source needs only one bounded output.
-fn normalized(image: &LoadedImage, frame: usize, turns: u8) -> Result<image::RgbaImage, String> {
-    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(image.width, image.height, image.frame(frame))
-        .ok_or("The image has invalid dimensions")?;
-    if image.width == 0 || image.height == 0 {
+pub(crate) enum Photo<'a> {
+    Image(&'a LoadedImage, usize, u8),
+    Winner(&'a Raster),
+    Frame(&'a image::RgbaImage),
+}
+
+fn dimensions((width, height): (u32, u32)) -> Result<(u32, u32), String> {
+    if width == 0 || height == 0 {
         return Err("The image is empty".into());
     }
-    let scale = (f64::from(MAX_EDGE) / f64::from(image.width.max(image.height)))
-        .min((MAX_PIXELS as f64 / (f64::from(image.width) * f64::from(image.height))).sqrt())
+    let scale = (f64::from(MAX_EDGE) / f64::from(width.max(height)))
+        .min((MAX_PIXELS as f64 / (f64::from(width) * f64::from(height))).sqrt())
         .min(1.);
-    let width = ((f64::from(image.width) * scale).floor() as u32).max(1);
-    let height = ((f64::from(image.height) * scale).floor() as u32).max(1);
-    let resized = image::imageops::resize(&source, width, height, image::imageops::FilterType::Triangle);
-    Ok(match turns % 4 {
-        1 => image::imageops::rotate90(&resized),
-        2 => image::imageops::rotate180(&resized),
-        3 => image::imageops::rotate270(&resized),
-        _ => resized,
-    })
+    let side = |size| ((f64::from(size) * scale).floor() as u32).max(1);
+    Ok((side(width), side(height)))
 }
 
-pub(crate) type Photo<'a> = (&'a LoadedImage, usize, u8);
+impl Photo<'_> {
+    fn normalized(self, cancelled: &Arc<AtomicBool>) -> Result<image::RgbaImage, String> {
+        let original = |source: &large_image::Original| {
+            let size = source.dimensions();
+            source.region(large_image::full(size), dimensions(size)?, cancelled)
+        };
+        let (size, rgba, turns) = match self {
+            Self::Image(image, frame, turns) => {
+                if let Some(source) = &image.original {
+                    return original(&source.rotated(turns));
+                }
+                ((image.width, image.height), image.frame(frame), turns)
+            }
+            Self::Winner(raster) => {
+                if let Some(source) = &raster.original {
+                    return original(source);
+                }
+                return Photo::Frame(&raster.pixels()?).normalized(cancelled);
+            }
+            Self::Frame(pixels) => (pixels.dimensions(), pixels.as_raw().as_slice(), 0),
+        };
+        let (width, height) = dimensions(size)?;
+        let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(size.0, size.1, rgba)
+            .ok_or("The image has invalid dimensions")?;
+        let resized = image::imageops::resize(&source, width, height, image::imageops::FilterType::Triangle);
+        Ok(match turns % 4 {
+            1 => image::imageops::rotate90(&resized),
+            2 => image::imageops::rotate180(&resized),
+            3 => image::imageops::rotate270(&resized),
+            _ => resized,
+        })
+    }
+}
 
-pub(crate) fn change(shown: Status, photo: Option<Photo<'_>>) -> Result<(), String> {
+pub(crate) fn change(shown: Status, photo: Option<Photo<'_>>, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
     let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
-    change_in(&paths, shown, photo)
+    change_in(&paths, shown, photo, cancelled)
 }
 
-fn change_in(paths: &AppearancePaths, shown: Status, photo: Option<Photo<'_>>) -> Result<(), String> {
+fn change_in(
+    paths: &AppearancePaths,
+    shown: Status,
+    photo: Option<Photo<'_>>,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<(), String> {
     let expected = appearance::load_wallpaper_for_edit(paths, shown).map_err(|e| e.message)?;
-    if let Some((image, frame, turns)) = photo {
-        let pixels = normalized(image, frame, turns)?;
+    if let Some(photo) = photo {
+        let pixels = photo.normalized(cancelled)?;
         appearance::set_personal_wallpaper(paths, &expected, pixels.width(), pixels.height(), pixels.as_raw())
             .map_err(|e| e.to_string())
     } else {
@@ -61,7 +95,7 @@ mod tests {
             .display_appearance()
             .map_err(|e| e.to_string())?
             .wallpaper_status();
-        change_in(paths, shown, Some((image, 0, turns)))
+        change_in(paths, shown, Some(Photo::Image(image, 0, turns)), &Arc::default())
     }
 
     fn example() -> LoadedImage {
@@ -93,7 +127,7 @@ mod tests {
                     let (image, frame, turns) = view.displayed_photo().unwrap();
                     assert_eq!(frame, visible);
                     assert!(image.frame(visible)[visible * 2] > 200);
-                    change_in(&paths, shown, Some((&image, frame, turns))).unwrap();
+                    change_in(&paths, shown, Some(Photo::Image(&image, frame, turns)), &Arc::default()).unwrap();
                     view.copy(cx);
                     image.frame(visible).to_vec()
                 })
@@ -180,7 +214,7 @@ mod tests {
         save_in(&paths, &example(), 1).unwrap();
         let pinned = store.display_appearance().unwrap();
         assert!(pinned.wallpaper_pinned());
-        change_in(&paths, pinned.wallpaper_status(), None).unwrap();
+        change_in(&paths, pinned.wallpaper_status(), None, &Arc::default()).unwrap();
         let saved = store.display_appearance().unwrap();
         assert_eq!(saved.theme_id(), "harbor");
         assert_eq!(saved.identity(&store).selected_background(), Some("second.png"));
@@ -197,8 +231,36 @@ mod tests {
         let shown = store.display_appearance().unwrap().wallpaper_status();
         save_in(&paths, &example(), 1).unwrap();
         let saved = store.display_appearance().unwrap();
-        assert!(change_in(&paths, shown, None).is_err());
+        assert!(change_in(&paths, shown, None, &Arc::default()).is_err());
         assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[test]
+    fn a_large_picture_pins_original_detail_at_wallpaper_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.svg");
+        fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="1536"><rect width="8192" height="1536" fill="red"/><rect x="4096" width="2" height="1536" fill="blue"/></svg>"#).unwrap();
+        let source = crate::image_document::load_image(&path).unwrap();
+        assert_eq!((source.width, source.height), (2048, 384));
+        let paths = paths(dir.path());
+        save_in(&paths, &source, 1).unwrap();
+        let store = paths.theme_store();
+        let wallpaper = store
+            .display_appearance()
+            .unwrap()
+            .wallpaper_bytes(&store)
+            .unwrap()
+            .unwrap();
+        let (info, pixels) = wallpaper::decode(&wallpaper).unwrap();
+        assert_eq!((info.width, info.height), (768, 4096));
+        let line = 768 * 2048 * 4;
+        assert_eq!(&pixels[line..line + 4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[line - 4..line], &[255, 0, 0, 255]);
+        let held = Raster::photo(&source, 0, 1).unwrap();
+        let winner = Photo::Winner(&held).normalized(&Arc::default()).unwrap();
+        assert_eq!(winner.dimensions(), (info.width, info.height));
+        assert!(winner.as_raw() == &pixels);
+        assert!(Photo::Winner(&held).normalized(&Arc::new(true.into())).is_err());
     }
 
     #[test]
@@ -212,7 +274,7 @@ mod tests {
             native_format: None,
             animation: None,
         };
-        let output = normalized(&source, 0, 1).unwrap();
+        let output = Photo::Image(&source, 0, 1).normalized(&Arc::default()).unwrap();
         let file = tempfile::NamedTempFile::new().unwrap();
         {
             let mut encoder = image::codecs::gif::GifEncoder::new(file.as_file());
@@ -223,8 +285,22 @@ mod tests {
         }
         let first = std::sync::Arc::new(crate::image_document::load_image(file.path()).unwrap());
         let second = first.clone().at_frame(1, Default::default()).unwrap();
-        assert_eq!(normalized(&second, 1, 0).unwrap().get_pixel(0, 0).0, [0, 0, 255, 255]);
-        assert_eq!(normalized(&first, 0, 0).unwrap().get_pixel(1, 0).0, [255, 0, 0, 255]);
+        assert_eq!(
+            Photo::Image(&second, 1, 0)
+                .normalized(&Arc::default())
+                .unwrap()
+                .get_pixel(0, 0)
+                .0,
+            [0, 0, 255, 255]
+        );
+        assert_eq!(
+            Photo::Image(&first, 0, 0)
+                .normalized(&Arc::default())
+                .unwrap()
+                .get_pixel(1, 0)
+                .0,
+            [255, 0, 0, 255]
+        );
         assert!(output.width().max(output.height()) <= MAX_EDGE);
         assert!(u64::from(output.width()) * u64::from(output.height()) <= MAX_PIXELS);
     }
