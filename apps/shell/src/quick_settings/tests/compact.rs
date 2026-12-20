@@ -125,6 +125,8 @@ fn the_heading_stays_in_view_while_tab_visits_the_controls(cx: &mut TestAppConte
         (Role::Slider, "Volume"),
         (Role::Button, "Mute output"),
         (Role::Slider, "Brightness"),
+        (Role::Button, "Decrease text size"),
+        (Role::Button, "Increase text size"),
         (Role::Switch, "Microphone"),
         (Role::Switch, "Wi-Fi"),
         (Role::Switch, "Bluetooth"),
@@ -208,6 +210,8 @@ fn the_scroll_view_leaves_room_for_the_whole_focus_ring(cx: &mut TestAppContext)
             (Role::Slider, "Volume"),
             (Role::Button, "Mute output"),
             (Role::Slider, "Brightness"),
+            (Role::Button, "Decrease text size"),
+            (Role::Button, "Increase text size"),
             (Role::Switch, "Microphone"),
             (Role::Switch, "Wi-Fi"),
             (Role::Switch, "Bluetooth"),
@@ -250,7 +254,7 @@ fn opening_on_a_short_screen_does_not_show_half_an_unavailable_line() {
         note.hidden || note.bounds.is_none_or(|rect| rect.height() / scale >= 16.),
         "{note:?}"
     );
-    win.simulate_keystrokes("tab tab tab");
+    win.simulate_keystrokes("tab tab tab tab tab");
     focused(&mut win, Role::Button, "Studio Settings");
     let status = row(&mut win, Role::Status, "Microphone, Wi-Fi and Bluetooth unavailable");
     assert_eq!(status.size.height, px(16.));
@@ -402,7 +406,7 @@ fn switch_progress_fits_beside_the_device_name() {
     let panel = win.update(|w, _| w.root::<super::QuickSettingsPopover>().unwrap().unwrap());
     for (keys, change, name, progress, caption) in [
         (
-            "tab tab tab tab",
+            "tab tab tab tab tab tab",
             Change::Microphone,
             "Microphone",
             "Updating microphone…",

@@ -75,7 +75,7 @@ fn transfer_discoverability_is_named_and_keyboard_reachable(cx: &mut TestAppCont
     let report = crowbar_ui::assert_window_tree(&mut win);
     let transfer = report.find(Role::Switch, "Transfer").unwrap();
     assert_eq!(transfer.toggled, Some(gpui::Toggled::False));
-    for _ in 0..7 {
+    for _ in 0..9 {
         win.simulate_keystrokes("tab");
     }
     focused(&mut win, Role::Switch, "Transfer");
@@ -123,7 +123,11 @@ fn keyboard_users_can_reach_each_device_and_shortcut(cx: &mut TestAppContext) {
 fn escape_leaves_power_choices_before_dismissing_quick_settings(cx: &mut TestAppContext) {
     let (model, mut win) = open(QuickStatus::default(), cx);
     let report = crowbar_ui::assert_window_tree(&mut win);
-    assert_eq!(report.controls.iter().filter(|c| c.role == Role::Button).count(), 3);
+    let buttons = report.controls.iter().filter(|c| c.role == Role::Button);
+    assert_eq!(
+        buttons.map(|c| c.name.as_str()).collect::<std::collections::BTreeSet<_>>(),
+        ["Decrease text size", "Increase text size", "Lock", "Power", "Studio Settings"].into()
+    );
     assert!(report.find(Role::Slider, "Volume").is_none());
     assert!(report.find(Role::Button, "Power Off").is_none());
     win.simulate_keystrokes("shift-tab");
@@ -301,6 +305,8 @@ fn the_keyboard_sets_levels_and_updates_only_the_intended_device(cx: &mut TestAp
         win.simulate_keystrokes("end");
         win.run_until_parked();
         assert_eq!(level(win, "Brightness"), 100.);
+        win.simulate_keystrokes("tab tab");
+        focused(win, Role::Button, "Increase text size");
         for name in ["Microphone", "Wi-Fi", "Bluetooth"] {
             win.simulate_keystrokes("tab enter");
             win.run_until_parked();
@@ -351,6 +357,8 @@ fn short_panels_follow_keyboard_focus_on_both_pages(cx: &mut TestAppContext) {
         (Role::Slider, "Volume"),
         (Role::Button, "Mute output"),
         (Role::Slider, "Brightness"),
+        (Role::Button, "Decrease text size"),
+        (Role::Button, "Increase text size"),
         (Role::Switch, "Microphone"),
         (Role::Switch, "Wi-Fi"),
         (Role::Switch, "Bluetooth"),

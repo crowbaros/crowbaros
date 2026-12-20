@@ -552,14 +552,9 @@ fn text_size_lists_every_stop_marks_the_current_one_and_saves_the_choice(cx: &mu
             let view = w.root::<Launcher>().unwrap().unwrap();
             assert_eq!(view.read(cx).error.as_deref(), Some("Already set. No change needed."));
         });
-        win.simulate_keystrokes("down down enter");
+        win.simulate_keystrokes("enter down down enter");
         win.run_until_parked();
-        win.update(|w, cx| {
-            let view = w.root::<Launcher>().unwrap().unwrap();
-            let model = view.read(cx).model.clone();
-            assert_eq!(model.read(cx).quick_status.text_size, TextSize::new(15));
-            assert!(model.read(cx).popover::<Launcher>().is_none());
-        });
+        assert!(!win.update(|w, _| w.is_layer_mapped()));
     });
     assert_eq!(seen, [json!({"op":"set_text_size","px":15})]);
 }
