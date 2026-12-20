@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Launcher, opened};
+use crate::agent::{self, AgentEvent, AgentIntent, wire::parse_agent_event};
+use gpui::{Role, TestAppContext};
+
+#[gpui::test]
+fn only_an_unscoped_or_agent_query_with_no_strong_match_offers_to_send(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.apps[0].description = "Things to summarize in Downloads".into();
+        m.agent = agent::connected_controller();
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for (text, expected) in [
+        ("why is my fan loud", Some("crowbaros:ask")),
+        ("@ why is my fan loud", Some("crowbaros:ask")),
+        ("summarize downloads", Some("crowbaros:ask")),
+        ("App 04", Some("4.desktop")),
+        ("scrnsht", Some("crowbaros:screenshot")),
+        ("snip", Some("crowbaros:screenshot")),
+        ("> why is my fan loud", None),
+        (": why is my fan loud", None),
+        ("# why is my fan loud", None),
+        ("@", None),
+        ("7+8", None),
+    ] {
+        win.simulate_keystrokes("ctrl-a backspace");
+        win.simulate_input(text);
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                assert_eq!(v.selected_item().map(|item| item.id.as_str()), expected, "{text}");
+                assert!(!v.busy);
+            })
+            .unwrap();
+        model.read_with(cx, |m, _| assert!(!m.agent.state().sending()));
+    }
+}
+
+#[gpui::test]
+fn enter_sends_the_question_while_shortcuts_draft_even_when_an_app_matches(cx: &mut TestAppContext) {
+    for (text, key, send) in [
+        ("why is my fan loud", "enter", true),
+        ("App 04", "ctrl-enter", true),
+        ("1280 * 1.25", "ctrl-enter", true),
+        (":resolution", "ctrl-enter", true),
+        ("#workspace 2", "ctrl-shift-enter", false),
+        ("App 04", "tab ctrl-enter", true),
+        ("@why is my fan loud", "ctrl-shift-enter", false),
+        ("App 04", "ctrl-shift-enter", false),
+        ("why is my fan loud", "shift-enter", false),
+        ("why is my fan loud", "tab down enter", false),
+    ] {
+        let (model, _, mut win) = opened(cx);
+        model.update(cx, |m, _| m.agent = agent::connected_controller());
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input(text);
+        win.run_until_parked();
+        if text.starts_with("why") {
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert!(tree.find(Role::Status, "Enter send").is_some());
+            assert_eq!(
+                tree.find(Role::ListBoxOption, "Ask Agent: “why is my fan loud”")
+                    .unwrap()
+                    .selected,
+                Some(true)
+            );
+        }
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.popover::<Launcher>().is_none(), "{key}");
+            assert!(m.agent_window.is_some());
+            assert_eq!(
+                m.agent.current_draft(),
+                crate::launcher::Query::parse(text).text,
+                "{key}"
+            );
+            assert_eq!(m.agent.state().sending(), send, "{key}");
+            assert!(m.launcher_history.usage.entries().is_empty());
+        });
+    }
+}
+
+fn assert_ask_row(win: &mut gpui::VisualTestContext, detail: &str, hint: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let option = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Ask Agent: “why is my fan loud”"))
+        .unwrap();
+    assert_eq!(option.1.description(), Some(detail));
+    assert!(
+        crowbar_ui::assert_window_tree(win).find(Role::Status, hint).is_some(),
+        "{hint}"
+    );
+}
+
+#[gpui::test]
+fn the_ask_row_explains_setup_and_keeps_the_question_unsent(cx: &mut TestAppContext) {
+    for (online, harness, detail) in [
+        (false, false, "Lever is offline · Open a draft in the Agent’s surface"),
+        (true, false, "No harness is on · Open the Agent’s surface for setup"),
+        (true, true, "Finish Model setup in Lever Settings to send"),
+    ] {
+        let (model, _, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::AgentController::new(true);
+            if online {
+                m.agent = agent::connected_controller();
+                let harnesses: Vec<_> = harness
+                    .then(|| serde_json::json!({"id":"harness-1","name":"OpenCode"}))
+                    .into_iter()
+                    .collect();
+                m.agent.handle_event(
+                    parse_agent_event(&serde_json::json!({
+                        "reply":"status","version":"0.1.0","harness_started":false,"harnesses":harnesses,
+                        "free_hosted_models":false,"models_chosen":false
+                    }))
+                    .unwrap(),
+                );
+                assert_eq!(m.agent.state().no_harness(), !harness);
+            }
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input("why is my fan loud");
+        win.run_until_parked();
+        assert_ask_row(&mut win, detail, "Enter open");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.agent_window.is_some());
+            assert_eq!(m.agent.current_draft(), "why is my fan loud");
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn the_ask_hint_and_send_follow_the_new_threads_harness_even_when_another_thread_is_open(cx: &mut TestAppContext) {
+    for (default, current, send) in [("locked", "ready", false), ("ready", "locked", true)] {
+        let (model, _, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(AgentEvent::Instances(
+                serde_json::from_value(serde_json::json!({
+                    "instances": [
+                        {"id":"opencode","name":"OpenCode","enabled":true,"kind":"opencode","program":"opencode","state":default},
+                        {"id":"spare","name":"Spare","enabled":true,"kind":"opencode","program":"opencode","state":current}
+                    ],
+                    "new_thread":{"instance":"opencode"}
+                })).unwrap(),
+            ));
+            m.agent.handle_intent(AgentIntent::Action(agent::ThreadAction::Open("work".into())));
+            m.agent.handle_event(parse_agent_event(&serde_json::json!({
+                "reply":"resumed", "thread":"work", "instance":"spare", "turns":[]
+            })).unwrap());
+            assert_eq!(m.agent.state().active_instance(), Some("spare"));
+            assert_eq!(m.agent.state().can_send(), !send);
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input("why is my fan loud");
+        win.run_until_parked();
+        if send {
+            assert_ask_row(
+                &mut win,
+                "Start a new thread in the Agent’s surface · Ctrl+Enter",
+                "Enter send",
+            );
+        } else {
+            assert_ask_row(
+                &mut win,
+                "OpenCode (Locked) · Open a draft in the Agent’s surface",
+                "Enter open",
+            );
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.state().active_instance(), Some("opencode"));
+            assert_eq!(m.agent.state().sending(), send);
+            assert_eq!(m.agent.current_draft(), "why is my fan loud");
+        });
+    }
+}
+
+#[gpui::test]
+fn the_ask_shortcut_needs_text_after_the_scope(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    super::windows::install(&model, cx);
+    for (scope, term) in [
+        (">", "screenshot"),
+        (":", "sound"),
+        ("#", "workspace"),
+        ("#", "no such open window"),
+        ("@", "why is my fan loud"),
+        ("", "7+8"),
+    ] {
+        win.simulate_keystrokes("ctrl-a backspace");
+        win.simulate_input(scope);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, "Ctrl+Enter Ask Agent").is_none(), "{scope}");
+        win.simulate_keystrokes("ctrl-enter");
+        win.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.agent_window.is_none()));
+        win.simulate_input(term);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(
+            tree.find(Role::Status, "Ctrl+Enter Ask Agent").is_some(),
+            "{scope}{term}"
+        );
+    }
+}
+
+#[gpui::test]
+fn an_unavailable_drawer_leaves_the_launcher_query_ready_to_retry(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("why is my fan loud");
+    win.run_until_parked();
+    handle
+        .update(cx, |view, window, cx| {
+            view.finish_agent_action(false, None, window, cx);
+        })
+        .unwrap();
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(Role::Alert, "Could not open the Agent’s surface. Try again.")
+            .is_some()
+    );
+    model.read_with(cx, |m, _| {
+        assert!(m.popover::<Launcher>().is_some());
+        assert!(!m.agent.state().sending());
+        assert!(m.launcher_history.usage.entries().is_empty());
+    });
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.popover::<Launcher>().is_none());
+        assert!(m.agent.state().sending());
+        assert_eq!(m.agent.current_draft(), "why is my fan loud");
+    });
+}
+
+#[gpui::test]
+fn launcher_handoffs_preserve_an_unfinished_project_form_and_the_query(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        for event in [
+            serde_json::json!({"event":"threads","threads":[{"thread":"a","title":"Design review"}]}),
+            serde_json::json!({"event":"projects","projects":[{"id":"notes","name":"Notes","primary":"/work/Notes"}]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent
+            .handle_intent(AgentIntent::Action(agent::ThreadAction::AddProject));
+        m.agent
+            .handle_intent(AgentIntent::Action(agent::ThreadAction::PickProjectPlace(
+                "~/Projects".into(),
+            )));
+        m.agent
+            .handle_intent(AgentIntent::ProjectNameChanged("Manuscript".into()));
+        assert_eq!(m.agent.project().name, "Manuscript");
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    let blocked = "Finish the current action in the Agent’s surface first.";
+    for (query, keys, message) in [
+        ("why is my fan loud", "ctrl-enter", blocked),
+        ("@Notes", "tab down enter", blocked),
+        (
+            "@Design review",
+            "enter",
+            "Threads are unavailable. Check the Agent’s surface.",
+        ),
+        (
+            "@Notes",
+            "enter",
+            "Projects are unavailable. Check the Agent’s surface.",
+        ),
+    ] {
+        win.simulate_keystrokes("ctrl-a backspace");
+        win.simulate_input(query);
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.project().name, "Manuscript", "{query} {keys}");
+            assert!(m.popover::<Launcher>().is_some());
+            assert!(!m.agent.state().sending());
+        });
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Alert, message).is_some(), "{query} {keys}");
+        handle.read_with(cx, |v, _| assert_eq!(v.query, query)).unwrap();
+    }
+}
+
+#[gpui::test]
+fn an_agent_handoff_uses_the_launchers_display_when_it_is_not_first(cx: &mut TestAppContext) {
+    use crate::quick_status::OutputScale;
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.displays = vec!["Left".into(), "Here".into()];
+        m.quick_status.display_scale.outputs = [("Left", -1920), ("Here", 0)]
+            .map(|(name, x)| OutputScale {
+                name: name.into(),
+                x,
+                y: 0,
+                width: 3840,
+                height: 2160,
+                scale_120: 240,
+            })
+            .into();
+    });
+    win.simulate_input("what time is it");
+    win.simulate_keystrokes("ctrl-shift-enter");
+    win.run_until_parked();
+    let drawer = model.read_with(cx, |m, _| crate::drawer::agent_window(m)).unwrap();
+    drawer
+        .read_with(cx, |surface, _| assert_eq!(surface.output, "Here"))
+        .unwrap();
+}
+
+#[gpui::test]
+fn about_an_item_only_prefills_an_unsent_draft(cx: &mut TestAppContext) {
+    for (query, title) in [
+        ("App 04", "App 04"),
+        (":resolution", "Studio Settings › Displays"),
+        (":harnesses", "Lever Settings › Harnesses"),
+        ("#notes", "Work notes"),
+    ] {
+        let (model, _, mut win) = opened(cx);
+        if query == "#notes" {
+            super::windows::install(&model, cx);
+        } else {
+            model.update(cx, |m, _| m.agent = agent::connected_controller());
+        }
+        win.simulate_input(query);
+        win.simulate_keystrokes("tab a b o u t enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.current_draft(), format!("Tell me about {title}"), "{query}");
+            assert!(m.agent_window.is_some());
+            assert!(!m.agent.state().sending());
+            assert!(!m.agent.has_staged_quotes());
+            assert_eq!(m.agent.current_clipboard_share(), agent::ClipboardShareMode::Off);
+            assert_eq!(m.agent.current_visual_share(), agent::VisualShareMode::Off);
+            assert_eq!(m.agent.current_use_share(), agent::VisualShareMode::Off);
+        });
+    }
+}
+
+#[gpui::test]
+fn active_and_recent_threads_follow_live_activity_and_offer_no_archived_rows(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Design review","harness_name":"Example"},
+                {"thread":"b","title":"Meeting notes","archived":true}
+            ]}))
+            .unwrap(),
+        );
+    });
+    win.simulate_resize(gpui::size(gpui::px(213.), gpui::px(133.)));
+    for (working, waiting, ask, label) in [
+        (true, false, false, "Working"),
+        (true, true, false, "Waiting for you"),
+        (false, true, true, "Ask pending"),
+        (false, false, false, "Done"),
+    ] {
+        let ids = |included| if included { vec!["a".to_string()] } else { vec![] };
+        model.update(cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Activity {
+                working: ids(working),
+                waiting: ids(waiting),
+            });
+            m.agent.handle_intent(AgentIntent::AsksWaiting(ids(ask)));
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_keystrokes("ctrl-a backspace");
+        win.simulate_input("@example");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, label).is_some(), "{label}");
+        handle
+            .read_with(cx, |v, _| {
+                assert_eq!(v.matches.len(), 1);
+                let row = v.selected_item().unwrap();
+                assert_eq!(row.title, "Design review");
+                assert_eq!(row.subtitle, "Agent · Example");
+                assert!(row.aliases.contains(&label.to_lowercase()));
+                assert_eq!(row.kind.label(), label);
+                assert!(!v.items.iter().any(|i| i.title == "Meeting notes"));
+            })
+            .unwrap();
+    }
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(
+        model
+            .read_with(cx, |m, _| m.agent.state().thread().map(str::to_owned))
+            .as_deref(),
+        Some("a")
+    );
+}
+
+#[test]
+fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_run() {
+    use crowbar_protocol::lever::ProjectSummary;
+    let platform = gpui_platform::current_platform(true);
+    let cx = &mut TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let tmp = tempfile::tempdir().unwrap();
+    let (sender, service) = agent::transport::project_service(&tmp.path().join("lever"));
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent_tx = Some(sender);
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(AgentEvent::Projects(
+            ["one", "two"]
+                .map(|id| ProjectSummary {
+                    id: id.into(),
+                    name: "Book".into(),
+                    primary: "/work/book".into(),
+                    folders: vec!["/work/art".into()],
+                    folder_identities: Default::default(),
+                    pinned: false,
+                    icon: Default::default(),
+                    start: Default::default(),
+                })
+                .into(),
+            None,
+        ));
+    });
+    cx.update(|cx| crate::launcher::refresh_scripts(&model, true, cx));
+    win.run_until_parked();
+    win.simulate_input("@book build");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| {
+            assert_eq!(v.matches.len(), 2);
+            let first = v.selected_item().unwrap();
+            assert_eq!(first.title, "Build PDF");
+            assert_eq!(first.subtitle, "Book · /work/art");
+        })
+        .unwrap();
+    win.simulate_keystrokes("down enter");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for row in [
+        "Project · Book",
+        "Folder · /work/art",
+        "Command · make book",
+        "Run action",
+    ] {
+        assert!(tree.find(Role::MenuItem, row).is_some(), "{row}");
+    }
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    let original = model.read_with(cx, |m, _| m.scripts.saved[1].clone());
+    let command = format!("make {} --title 'résumé 第三版'", "long-target".repeat(20));
+    model.update(cx, |m, _| {
+        std::sync::Arc::make_mut(&mut m.scripts.saved[1]).command = command.clone();
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    win.simulate_resize(gpui::size(gpui::px(213.), gpui::px(133.)));
+    win.run_until_parked();
+    let lines = handle
+        .read_with(cx, |v, _| {
+            let menu = v.menu.as_ref().unwrap();
+            assert_eq!(menu.selected, 0);
+            (0..menu.matches.len())
+                .map(|i| menu.action(i).unwrap().label().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    let (run, details) = lines.split_last().unwrap();
+    assert_eq!(run, "Run action");
+    assert!(details.len() > 4);
+    assert_eq!(
+        details.concat(),
+        format!("Project · BookFolder · /work/artCommand · {command}")
+    );
+    win.simulate_keystrokes("up enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    win.simulate_keystrokes("pageup");
+    win.run_until_parked();
+    let previous = super::control_center(&mut win, Role::Button, "Previous action");
+    win.simulate_click(previous, Default::default());
+    win.run_until_parked();
+    let position = super::control_center(&mut win, Role::MenuItem, &details[0]);
+    win.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -1000.)),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItem, &details[2]).is_some());
+    assert!(tree.find(Role::MenuItem, run).is_none());
+    win.simulate_keystrokes("pageup pageup");
+    win.run_until_parked();
+    for label in details {
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::MenuItem, label).is_some(), "{label}");
+        let frame = win.debug_bounds("Launcher action label").unwrap();
+        let needed = win.update(|w, cx| {
+            let mono = model.read(cx).palette().mono;
+            let run = gpui::TextRun {
+                font: mono.font(),
+                len: label.len(),
+                ..Default::default()
+            };
+            w.text_system()
+                .shape_line(label.clone().into(), mono.px(12.5), &[run], None)
+                .width()
+        });
+        assert!(needed <= frame.size.width, "{label:?} needs {needed:?} in {frame:?}");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    }
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItem, run).is_some());
+    model.update(cx, |m, _| m.scripts.saved[1] = original);
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Action unavailable").is_some());
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    win.simulate_keystrokes("escape");
+    win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let actions = model.update(cx, |m, _| {
+        let actions = m.scripts.saved.clone();
+        assert!(m.scripts.refresh(true));
+        actions
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.run_until_parked();
+    let pending = crowbar_ui::assert_window_tree(&mut win);
+    win.simulate_keystrokes("down down down enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    model.update(cx, |m, _| assert!(m.scripts.receive(Some(actions))));
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.run_until_parked();
+    handle
+        .read_with(cx, |view, _| {
+            assert_eq!(view.selected_item().unwrap().id, "crowbaros:project-action/two/make");
+        })
+        .unwrap();
+    assert!(pending.find(Role::Status, "Checking action…").is_some());
+    let ready = crowbar_ui::assert_window_tree(&mut win);
+    assert!(ready.find(Role::Status, "Review before running").is_some());
+    let (events, replies) = crate::events::channel();
+    model.update(cx, |m, _| m.tx = events);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.running));
+    service.join().unwrap();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Running"));
+    });
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.simulate_input(">screenshot");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().title, "Screenshot"))
+        .unwrap();
+    let event = replies.recv_blocking().unwrap();
+    cx.update(|cx| crate::handle_events(&model, vec![event], cx));
+    model.read_with(cx, |m, _| {
+        assert!(!m.scripts.running);
+        assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Succeeded"));
+        assert_eq!(
+            m.launcher_history.usage.entries()[0].id,
+            "crowbaros:project-action/two/make"
+        );
+        assert!(!m.agent.state().sending());
+    });
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.simulate_input("@book build");
+    win.simulate_keystrokes("tab up");
+    win.run_until_parked();
+    let ready = crowbar_ui::assert_window_tree(&mut win);
+    assert!(!ready.find(Role::MenuItem, run).unwrap().disabled);
+    model.update(cx, |m, _| assert!(m.scripts.refresh(false)));
+    cx.update(|cx| {
+        let removed = crate::events::Event::Agent(Box::new(AgentEvent::Projects(Vec::new(), None)));
+        crate::handle_events(&model, vec![removed], cx);
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Action unavailable").is_some());
+    assert!(tree.find(Role::MenuItem, run).unwrap().disabled);
+    handle
+        .read_with(cx, |view, _| {
+            let menu = view.menu.as_ref().unwrap();
+            assert_eq!(menu.action(menu.selected).unwrap().label(), run);
+        })
+        .unwrap();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.scripts.loading && m.agent.project().saved.is_empty());
+        assert!(!m.scripts.running);
+        assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Succeeded"));
+    });
+}

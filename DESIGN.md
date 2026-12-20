@@ -227,6 +227,17 @@ For a Settings result, show the page name, its icon and a muted
 **Setting** label. The second line gives the app and page as a
 breadcrumb, then a few terms the person can search for.
 
+Give each Agent thread a status dot and a text label. Show the
+project and harness when known. For a named project action, show the
+target folder and let the person review the full command before
+choosing **Run action**. Keep each part readable in compact layouts.
+
+For a question with no strong local match, show the Agent mark and
+**Ask Agent** with the query. Explain when Lever is offline or needs
+setup. Keep Ctrl+Enter for sending and Shift+Ctrl+Enter for a draft.
+**Ask Agent about…** names the selected item in an unsent draft.
+Sharing its contents requires an explicit choice.
+
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on
 **Themes →** filters the list to installed themes. Preview the design

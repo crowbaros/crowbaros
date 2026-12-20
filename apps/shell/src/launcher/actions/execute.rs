@@ -2,6 +2,7 @@
 
 use super::Sheet;
 use crate::{
+    agent::ThreadAction,
     compositor::Kind,
     events::Event,
     launcher::{ActivePopover, Choice, Command, ItemKind, Launcher, Popover, Query, SearchLaunch},
@@ -86,17 +87,15 @@ impl Launcher {
                 launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
                 cx.notify();
             }
-            ItemKind::WaitingThread(id) => {
-                if !m.agent.can_open_desktop_target() || !m.agent.state().connected() {
+            ItemKind::Ask { send } => self.ask_agent(*send, window, cx),
+            ItemKind::ProjectAction(_) => self.show_menu(window, cx),
+            ItemKind::Thread { id, .. } => {
+                if !m.agent.can_open_from_launcher() || !m.agent.state().connected() {
                     self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
                     cx.notify();
                     return;
                 }
-                let id = id.clone();
-                let output = m.displays.first().cloned().unwrap_or_default();
-                let width = window.viewport_size().width.into();
-                self.close(window, cx);
-                crate::drawer::open_to_target(&self.model, Some(id), output, width, cx);
+                self.open_agent_action(ThreadAction::Open(id.clone()), window, cx);
             }
             ItemKind::Project { id, primary, .. } => {
                 if !m.agent.project().get(id).is_some_and(|p| p.primary == *primary) {
@@ -104,17 +103,12 @@ impl Launcher {
                     cx.notify();
                     return;
                 }
-                if !m.agent.can_open_project_panel() || !m.agent.can_open_desktop_target() {
+                if !m.agent.can_open_project_panel() || !m.agent.can_open_from_launcher() {
                     self.error = Some("Projects are unavailable. Check the Agent’s surface.".into());
                     cx.notify();
                     return;
                 }
-                let id = id.clone();
-                let output = m.displays.first().cloned().unwrap_or_default();
-                let width = window.viewport_size().width.into();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
-                self.close(window, cx);
-                crate::drawer::open_project(&self.model, id, output, width, cx);
+                self.open_agent_action(ThreadAction::InspectProject(id.clone()), window, cx);
             }
             ItemKind::Window { address, .. } => {
                 let address = address.clone();

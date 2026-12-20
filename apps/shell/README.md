@@ -295,13 +295,28 @@ historical behavior evidence, not a current Fedora workflow.
   skipped (`stset` finds Studio Settings) and words can be in any order.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
-- Start with `>` for commands or `@` for projects and waiting threads.
+- Start with `>` for commands or `@` for Agent threads, projects and
+  their named actions. Search by thread title, project, harness or
+  activity. **Ask pending**, **Waiting for you**, **Working** and
+  **Done** follow the thread. Enter opens it in the Agent's surface.
   Use `:` for Settings pages. For example, `:resolution` finds Displays
   in Studio Settings and `:harnesses` finds Harnesses in Lever Settings.
   Enter focuses the app's existing window or opens one directly on that
   page. Finish unsaved edits in that window before changing pages.
-  Use `#` for windows and workspaces. A filter with no matching entries
-  shows no results.
+  Use `#` for windows and workspaces.
+- When a plain search or an `@` search has no strong match, **Ask Agent**
+  comes first. Enter on it, or Ctrl+Enter with any query, sends the
+  text in a new thread with your usual starting choices. A leading
+  scope character stays in the launcher. In **Themes**, Ctrl+Enter sends
+  the filter text and closes the preview without saving it. Typing makes
+  no Model calls.
+- To edit before sending, press Shift+Ctrl+Enter. On **Ask Agent** you
+  can also press Shift+Enter or choose **Draft in Agent…** from Tab.
+  If Lever is offline or a harness needs setup, the text stays unsent.
+  Tab on an app, window or Settings page offers **Ask Agent about…**.
+  Its draft includes the name alone. Choose what to share in the
+  Agent's surface. The launcher saves neither prompts nor thread visits
+  in its search history.
 - Search for a window by its title, application name or window class.
   Enter switches to that window, restoring it if minimized. Search for
   **Workspace 1** through **Workspace 9** or an Agent's workspace by its
@@ -322,8 +337,12 @@ historical behavior evidence, not a current Fedora workflow.
   keeps the selected action in view as you move through the list.
 - Choose a window's actions to focus it, close it or move it to the
   current workspace. For a Settings result, open the page or copy its
-  URI to the clipboard. A project's actions open it in Agent or open
-  its primary folder in Files. Apps can offer extra actions such as
+  URI to the clipboard. A project's actions open the project or a new
+  thread in it, show its primary folder in Files, or open the project's
+  page in Lever Settings. Search for a named project action like
+  **Build PDF**, review the project, folder and command, then choose
+  **Run action**. On a small display, page through the entire command
+  to reach **Run action**. Apps can offer extra actions such as
   **New Incognito Window**. Search for these by name or choose them
   from the app's actions. Base reads the declared action from the app's
   desktop entry and runs it through GIO.

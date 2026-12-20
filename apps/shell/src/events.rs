@@ -44,6 +44,7 @@ pub(crate) enum Event {
     DisplayScale(crate::compositor::DisplayScale),
     Launch(Result<Option<crate::launcher_client::usage::Choice>, String>),
     LauncherUsage(crowbar_protocol::launcher::LauncherUsage),
+    ProjectActionFinished(Result<crowbar_protocol::lever::ProjectScriptStatus, String>),
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
     /// Launching the Agent's sign-in desktop entry through Base's launcher service.

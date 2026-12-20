@@ -262,6 +262,14 @@ impl AgentController {
             && !matches!(self.project.panel, ProjectPanel::Clone(_))
     }
 
+    pub(crate) fn can_open_from_launcher(&self) -> bool {
+        self.can_open_desktop_target()
+            && self.composer.pending_key().is_none()
+            && !self.confirm_delete()
+            && !self.confirm_promotion()
+            && matches!(self.project.panel, ProjectPanel::Closed | ProjectPanel::Inspect(_))
+    }
+
     pub(crate) fn can_open_project_panel(&self) -> bool {
         self.state.connected()
             && !self.state.is_busy()

@@ -3,16 +3,8 @@ use super::AgentState;
 use crate::agent::types::{CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, ThreadSummary, Turn, WaitWire};
 
 impl AgentState {
-    pub(crate) fn working_threads(&self) -> &[String] {
-        &self.working_threads
-    }
-
     pub(crate) fn waits(&self) -> &[WaitWire] {
         &self.waits
-    }
-
-    pub(crate) fn watching(&self) -> bool {
-        self.watching
     }
 
     pub(crate) fn lever_version(&self) -> Option<&str> {

@@ -3,9 +3,11 @@
 mod actions;
 mod home;
 mod items;
+mod scripts;
 mod search;
 mod settings;
 mod themes;
+pub(crate) use scripts::refresh_scripts;
 mod view;
 
 use crate::appearance::{
@@ -14,6 +16,7 @@ use crate::appearance::{
 };
 use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
+use crate::{agent::ThreadAction, drawer};
 use actions::Sheet;
 use crowbar_actions::power::PowerAct;
 use items::{Command, ItemKind, LauncherItem, entries};
@@ -339,7 +342,11 @@ impl Launcher {
         }
         if items != self.items {
             self.refresh_ranking(Some(items), cx);
-        } else if self.menu.as_ref().is_some_and(Sheet::is_scale) {
+        } else if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.is_scale() || menu.review().is_some())
+        {
             cx.notify();
         }
     }
@@ -432,6 +439,57 @@ impl Launcher {
         self.scroll_rows = move_by_page(self.offset()) as f32;
         self.reveal();
         cx.notify();
+    }
+
+    pub(super) fn ask_agent(&mut self, send: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirming = None;
+        let text = Query::parse(&self.query).text;
+        if text.is_empty() || !self.can_choose(cx) {
+            return;
+        }
+        self.open_agent_action(
+            ThreadAction::LauncherPrompt {
+                text: text.into(),
+                send,
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_agent_action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        if !m.agent.can_open_from_launcher() {
+            self.error = Some("Finish the current action in the Agent’s surface first.".into());
+            cx.notify();
+            return;
+        }
+        let visit = if matches!(action, ThreadAction::InspectProject(_)) {
+            self.selected_item()
+                .map(|item| Choice::new(&item.id, Query::parse(&self.query).text))
+        } else {
+            None
+        };
+        let opened = drawer::open_from_launcher(&self.model, action, window, cx);
+        self.finish_agent_action(opened, visit, window, cx);
+    }
+
+    fn finish_agent_action(
+        &mut self,
+        opened: bool,
+        visit: Option<Choice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !opened {
+            self.error = Some("Could not open the Agent’s surface. Try again.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(visit) = visit {
+            self.model.update(cx, |m, _| m.launcher_history.record(visit));
+        }
+        self.close(window, cx);
     }
 
     fn launch_new(&mut self, cx: &mut Context<Self>) {
@@ -603,6 +661,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
         )
     };
     catalog::refresh(client, tx);
+    refresh_scripts(&model, false, cx);
     if let Some(window) = kept
         && window.update(cx, |view, w, cx| view.prepare_open(apps, w, cx)).is_ok()
     {

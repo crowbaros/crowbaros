@@ -32,6 +32,24 @@ pub(crate) enum InstanceUnusable {
 }
 
 impl InstanceUnusable {
+    fn for_harness(inst: &HarnessInstanceStatus, has_models: impl FnOnce() -> bool) -> Option<Self> {
+        let name = || inst.config.name.clone();
+        if !inst.config.enabled {
+            return Some(Self::Off { name: name() });
+        }
+        match inst.state {
+            InstanceState::Off => Some(Self::Off { name: name() }),
+            InstanceState::NotInstalled => Some(Self::NotInstalled { name: name() }),
+            InstanceState::NotSignedIn => {
+                let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
+                (!free_hosted && !has_models()).then(|| Self::NotSignedIn { name: name() })
+            }
+            InstanceState::Locked => Some(Self::Locked { name: name() }),
+            InstanceState::UnsupportedVersion => Some(Self::UnsupportedVersion { name: name() }),
+            InstanceState::SignedIn | InstanceState::Ready => None,
+        }
+    }
+
     /// Whether the person can resolve this state in Lever Settings.
     pub(crate) fn fixable_in_settings(&self) -> bool {
         !matches!(self, Self::Removed { .. })
@@ -676,11 +694,19 @@ impl AgentState {
     /// First-run card: either no harness is ready (`needs_model_choice`) or no
     /// harness instance is switched on (`no_harness`) with no threads yet.
     pub(crate) fn needs_first_run_card(&self) -> bool {
-        !self.cwd.chosen
-            && self.connected
-            && self.turns.is_empty()
-            && self.threads.is_empty()
-            && (self.no_harness || !self.models_chosen)
+        !self.cwd.chosen && self.turns.is_empty() && self.new_thread_needs_setup()
+    }
+
+    pub(crate) fn new_thread_needs_setup(&self) -> bool {
+        self.connected && self.threads.is_empty() && (self.no_harness || !self.models_chosen)
+    }
+
+    pub(crate) fn new_thread_instance_unusable(&self) -> Option<InstanceUnusable> {
+        let target = self.inherited_instance(None)?;
+        let inst = self.instances.iter().find(|i| i.config.id == target)?;
+        InstanceUnusable::for_harness(inst, || {
+            self.cwd().is_none() && self.offer_models(target).is_some_and(|models| !models.is_empty())
+        })
     }
 
     /// Enabled harness instances in Lever's configured order.
@@ -716,25 +742,11 @@ impl AgentState {
         }
         let target_id = self.active_instance()?;
         if let Some(inst) = self.instances.iter().find(|i| i.config.id == target_id) {
-            let name = inst.config.name.clone();
-            if !inst.config.enabled || inst.state == InstanceState::Off {
-                return Some(InstanceUnusable::Off { name });
-            }
-            return match inst.state {
-                InstanceState::Off => Some(InstanceUnusable::Off { name }),
-                InstanceState::NotInstalled => Some(InstanceUnusable::NotInstalled { name }),
-                InstanceState::NotSignedIn => {
-                    let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
-                    let has_offer_models = self.confirmed_hidden_model().is_some()
-                        || self.offer_models(target_id).is_some_and(|m| !m.is_empty());
-                    let can_check_folder = self.new_thread.project.is_some() && !self.offer_known;
-                    (!free_hosted && !has_offer_models && !can_check_folder)
-                        .then_some(InstanceUnusable::NotSignedIn { name })
-                }
-                InstanceState::Locked => Some(InstanceUnusable::Locked { name }),
-                InstanceState::UnsupportedVersion => Some(InstanceUnusable::UnsupportedVersion { name }),
-                InstanceState::SignedIn | InstanceState::Ready => None,
-            };
+            return InstanceUnusable::for_harness(inst, || {
+                self.confirmed_hidden_model().is_some()
+                    || self.offer_models(target_id).is_some_and(|models| !models.is_empty())
+                    || self.new_thread.project.is_some() && !self.offer_known
+            });
         }
         if (self.thread.is_some()
             || self.cwd.chosen
@@ -1318,6 +1330,14 @@ impl AgentState {
                 && row.waiting
                 && row.pending.iter().any(|request| request.link == *link)
         })
+    }
+
+    pub(crate) fn working_threads(&self) -> &[String] {
+        &self.working_threads
+    }
+
+    pub(crate) fn watching(&self) -> bool {
+        self.watching
     }
 
     pub(crate) fn waiting_threads(&self) -> &[String] {

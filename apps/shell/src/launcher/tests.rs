@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod agent;
 mod commands;
 mod compact;
 mod windows;
@@ -329,14 +330,14 @@ fn enter_on_the_dock_menu_pins_without_launching(cx: &mut gpui::TestAppContext) 
     let (model, handle, mut win) = opened(cx);
     context_menu(&mut win);
     assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
-    win.simulate_keystrokes("up enter");
+    win.simulate_keystrokes("up up enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
     assert!(
         handle
             .read_with(cx, |v, _| v.menu.is_none() && !v.busy && v.selected == 0)
             .unwrap()
     );
-    win.simulate_keystrokes("shift-f10 ctrl-p");
+    win.simulate_keystrokes("shift-f10 ctrl-p ctrl-p");
     let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     assert_eq!(
@@ -500,7 +501,7 @@ fn repeating_a_pin_click_does_not_launch_the_result_under_it(cx: &mut gpui::Test
 #[gpui::test]
 fn pin_state_changes_do_not_reverse_an_open_action(cx: &mut gpui::TestAppContext) {
     let (model, handle, mut win) = opened(cx);
-    win.simulate_keystrokes("shift-f10 up");
+    win.simulate_keystrokes("shift-f10 up up");
     model.update(cx, |m, _| assert!(m.dock.pin("0.desktop")));
     win.simulate_keystrokes("enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
@@ -517,7 +518,7 @@ fn pin_state_changes_do_not_reverse_an_open_action(cx: &mut gpui::TestAppContext
 #[gpui::test]
 fn empty_search_and_math_errors_can_be_edited_and_only_a_result_copies(cx: &mut gpui::TestAppContext) {
     let (model, handle, mut win) = opened(cx);
-    win.simulate_input("missing");
+    win.simulate_input(">missing");
     win.simulate_keystrokes("enter pagedown shift-f10");
     let empty = crowbar_ui::assert_window_tree(&mut win);
     assert!(empty.find(gpui::Role::Status, "No results found").is_some());
@@ -758,6 +759,22 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
         model.read_with(cx, |m, _| m.agent.project().panel.clone()),
         ProjectPanel::Inspect("two".into())
     );
+
+    cx.update(|cx| toggle(model.clone(), cx));
+    win.simulate_input("@notes");
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(gpui::Role::MenuItem, "New thread in work/Books").is_some());
+    win.simulate_keystrokes("down enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.popover::<Launcher>().is_none());
+        assert!(m.agent_window.is_some());
+        assert_eq!(m.agent.state().draft_project().unwrap().id, "one");
+        assert_eq!(m.agent.current_draft(), "");
+        assert!(!m.agent.state().sending());
+    });
 }
 
 #[gpui::test]

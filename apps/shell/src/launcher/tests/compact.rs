@@ -83,7 +83,7 @@ fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppC
 #[gpui::test]
 fn a_small_calculator_and_an_empty_search_keep_their_actions_in_view(cx: &mut TestAppContext) {
     let (_, _, mut view) = opened(cx);
-    view.simulate_input("missing");
+    view.simulate_input(">missing");
     fits(&mut view, 213., 133.);
     let empty = crowbar_ui::assert_window_tree(&mut view);
     assert!(empty.find(Role::Status, "No results found").is_some());
@@ -142,7 +142,7 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
     second_click(&mut view, more);
     assert!(model.read_with(&cx, |m, _| m.dock.is_pinned(id)));
     assert!(handle.read_with(&cx, |v, _| v.menu.is_some() && !v.busy).unwrap());
-    view.simulate_keystrokes("up");
+    view.simulate_keystrokes("up up");
     for (w, h) in [(213., 133.), (320., 200.), (640., 400.), (213., 133.)] {
         fits(&mut view, w, h);
         let tree = crowbar_ui::assert_window_tree(&mut view);
@@ -265,7 +265,7 @@ fn actions_keep_the_name_above_the_list_on_later_rows(cx: &mut TestAppContext) {
                 .unwrap()
         );
     }
-    view.simulate_keystrokes("shift-f10 up enter");
+    view.simulate_keystrokes("shift-f10 up up enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("1.desktop")));
     assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
 }

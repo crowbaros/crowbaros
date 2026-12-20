@@ -130,6 +130,10 @@ fn agent_window_options() -> WindowOptions {
 /// person last gave it or a third of the display, or the window if the
 /// person popped the surface out.
 pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &mut App) {
+    show_on_display(model, summon, None, cx);
+}
+
+fn show_on_display(model: &Entity<Model>, summon: &compositor::Summon, display_id: Option<DisplayId>, cx: &mut App) {
     let place = model.read(cx).drawer_place;
     let surface = model.clone();
     let output = summon.output.clone();
@@ -157,18 +161,19 @@ pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Sum
         let width = drawer_place::drawer_width(display_width, place.fraction);
         log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
         let left = (display_width - width).max(0.);
-        cx.open_window(
-            layer(
-                AGENT_LAYER,
-                Layer::Overlay,
-                Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT,
-                width,
-                0.,
-                Some(-1.),
-                KeyboardInteractivity::OnDemand,
-            ),
-            move |_, cx| cx.new(|cx| super::AgentSurface::new(surface, output, left, display_width, false, cx)),
-        )
+        let mut options = layer(
+            AGENT_LAYER,
+            Layer::Overlay,
+            Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT,
+            width,
+            0.,
+            Some(-1.),
+            KeyboardInteractivity::OnDemand,
+        );
+        options.display_id = display_id;
+        cx.open_window(options, move |_, cx| {
+            cx.new(|cx| super::AgentSurface::new(surface, output, left, display_width, false, cx))
+        })
     };
     match result {
         Ok(w) => {
@@ -378,13 +383,26 @@ pub(crate) fn toggle_from_bar(model: &Entity<Model>, bar_width: f32, cx: &mut Ap
     open_to_target(model, target, output, width, cx);
 }
 
-pub(crate) fn open_project(model: &Entity<Model>, id: String, output: String, width: f32, cx: &mut App) {
-    open_to_target(model, None, output, width, cx);
-    if let Some(w) = agent_window(model.read(cx)) {
-        let _ = w.update(cx, |surface, window, cx| {
-            surface.action(agent::ThreadAction::InspectProject(id), window, cx);
-        });
+pub(crate) fn open_from_launcher(
+    model: &Entity<Model>,
+    action: agent::ThreadAction,
+    launcher: &Window,
+    cx: &mut App,
+) -> bool {
+    let m = model.read(cx);
+    let output = crate::quick_settings::target_output(&m.quick_status, None, launcher, cx)
+        .map(|o| o.name.clone())
+        .or_else(|| m.displays.first().cloned())
+        .unwrap_or_default();
+    let width = launcher.viewport_size().width.into();
+    let display = launcher.display(cx).map(|d| d.id());
+    if let agent::ThreadAction::Open(id) = action {
+        return open_on_display(model, Some(id), output, width, display, cx).is_some();
     }
+    open_on_display(model, None, output, width, display, cx).is_some_and(|w| {
+        w.update(cx, |surface, window, cx| surface.action(action, window, cx))
+            .is_ok()
+    })
 }
 
 /// Opens (or focuses) the Agent drawer directly onto `target_key` (thread ID or
@@ -397,6 +415,17 @@ pub(crate) fn open_to_target(
     cx: &mut App,
 ) {
     close_active_popover(model, cx);
+    let _ = open_on_display(model, target_key, output, display_width, None, cx);
+}
+
+fn open_on_display(
+    model: &Entity<Model>,
+    target_key: Option<String>,
+    output: String,
+    display_width: f32,
+    display_id: Option<DisplayId>,
+    cx: &mut App,
+) -> Option<WindowHandle<super::AgentSurface>> {
     if reconcile_drawer_window(model, cx) {
         cx.refresh_windows();
     }
@@ -407,14 +436,17 @@ pub(crate) fn open_to_target(
             width: if display_width > 0. { display_width } else { 1280. },
             keyboard: false,
         };
-        show_agent_surface(model, &summon, cx);
+        show_on_display(model, &summon, display_id, cx);
     } else {
         let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
         let _ = apply_effects_from_app(model, effects, cx);
     }
-    if let Some(key) = target_key
-        && model.read(cx).agent.can_open_desktop_target()
-    {
+    let w = agent_window(model.read(cx))?;
+    if let Some(key) = target_key {
+        if !model.read(cx).agent.can_open_desktop_target() {
+            cx.refresh_windows();
+            return None;
+        }
         let action = if key.starts_with("draft:") {
             Some(agent::ThreadAction::OpenDraft(key))
         } else {
@@ -428,18 +460,18 @@ pub(crate) fn open_to_target(
                 None
             }
         };
-        if let Some(w) = agent_window(model.read(cx)) {
-            let _ = w.update(cx, |surface, window, cx| {
-                if let Some(action) = action {
-                    surface.action(action, window, cx);
-                }
-                if model.read(cx).agent.has_staged_quotes() {
-                    surface.focus_composer(window, cx);
-                }
-            });
-        }
+        w.update(cx, |surface, window, cx| {
+            if let Some(action) = action {
+                surface.action(action, window, cx);
+            }
+            if model.read(cx).agent.has_staged_quotes() {
+                surface.focus_composer(window, cx);
+            }
+        })
+        .ok()?;
     }
     cx.refresh_windows();
+    Some(w)
 }
 
 /// Routes `Super+Q` pressed while the Agent's surface has focus into the

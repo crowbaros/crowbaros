@@ -1199,7 +1199,15 @@ impl AgentController {
                 }
             }
             AgentIntent::Action(action) => {
-                self.apply_action(action, &mut effects);
+                let send = matches!(action, ThreadAction::LauncherPrompt { send: true, .. });
+                if self.apply_action(action, &mut effects)
+                    && send
+                    && self.drawer_up
+                    && !self.state.needs_first_run_card()
+                    && self.state.can_send()
+                {
+                    self.send(&mut effects);
+                }
             }
             #[cfg(any(test, feature = "gallery"))]
             AgentIntent::SharesChanged(allowances) => {

@@ -86,7 +86,8 @@ Nothing else is installed.
 
 The launcher brings pending Agent requests and recent choices together.
 It searches installed apps and their actions, windows, workspaces,
-projects, waiting threads, Settings pages and shell commands locally.
+projects and their actions, active and recent threads, Settings pages
+and shell commands locally.
 The person can switch to an open window or workspace, start another
 window, or press Tab to choose an action for a result. A Settings
 result opens the page in its app's window and protects unsaved work.
@@ -102,6 +103,13 @@ display scale. Lock takes effect immediately. Sleep, restart and shut
 down go through the same power controls as Quick Settings. Restart and
 shut down always need a second choice in the launcher, even in YOLO
 mode. Fulcrum still decides when a power act needs an ask.
+
+When there is no strong match, the launcher offers **Ask Agent**.
+Typing stays local. Enter on that result or Ctrl+Enter on a query
+sends the text in a new thread. Shift+Ctrl+Enter opens a draft first.
+Asking about an app, window or Settings page prepares a draft with
+its name. Sharing the screen, clipboard or controls takes a separate
+choice in the Agent's surface.
 
 ## The Agent
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod review;
+
 use super::{
     Command, ItemKind, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT,
     actions::{Action, Sheet},
@@ -160,6 +162,13 @@ fn item_details(
     };
     let icon = if let Some(theme) = theme {
         super::themes::swatch(theme, p.line, size).into_any_element()
+    } else if matches!(item.kind, super::ItemKind::Thread { .. } | super::ItemKind::Ask { .. }) {
+        img(ImageSource::Resource(Resource::Embedded(
+            crate::drawer::bar_mark_asset(&m.preferences).into(),
+        )))
+        .size(px(size))
+        .object_fit(ObjectFit::Contain)
+        .into_any_element()
     } else if let Some((_, image)) = action_icon {
         img(image.clone()).size(px(size)).into_any_element()
     } else {
@@ -383,6 +392,8 @@ impl Launcher {
         };
         let name = if confirming {
             format!("{} now?", item.title)
+        } else if matches!(item.kind, ItemKind::Ask { .. }) {
+            format!("Ask Agent: “{}”", super::Query::parse(&self.query).text)
         } else {
             satisfied.unwrap_or(&item.title).to_owned()
         };
@@ -395,6 +406,9 @@ impl Launcher {
             .aria_selected(selected)
             .aria_description(match (pinned, item.subtitle.is_empty()) {
                 _ if confirming => "Press Enter to confirm or Escape to cancel".to_owned(),
+                _ if matches!(item.kind, super::ItemKind::Thread { .. }) => {
+                    format!("{} · {}", item.subtitle, item.kind.label())
+                }
                 (true, false) => format!("{} · In Dock", item.subtitle),
                 (true, true) => "In Dock".to_owned(),
                 (false, true) => item.kind.label().to_owned(),
@@ -436,6 +450,20 @@ impl Launcher {
                 let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
                 row.child(item_details(item, &name, spans, self, cx, ink, p))
             })
+            .when_some(
+                match item.kind {
+                    super::ItemKind::Thread { status, .. } => Some(status),
+                    _ => None,
+                },
+                |d, status| {
+                    let tint = match status {
+                        super::items::Status::Ask | super::items::Status::Waiting => p.accent,
+                        super::items::Status::Working => p.focus,
+                        super::items::Status::Done => p.muted,
+                    };
+                    d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tint)))
+                },
+            )
             .when(
                 (selected && pinned && self.layout.show_pin()) || self.layout.width >= 420.,
                 |d| {
@@ -508,10 +536,7 @@ impl Launcher {
     }
 
     fn waiting(&self, index: usize) -> bool {
-        matches!(
-            self.items[self.matches[index].index].kind,
-            super::ItemKind::WaitingThread(_)
-        )
+        self.items[self.matches[index].index].kind.waiting()
     }
 
     fn section_start(&self, index: usize) -> bool {
@@ -577,12 +602,22 @@ impl Launcher {
                 .rounded(px(8.))
                 .text_size(p.interface.px(13.5))
                 .font_weight(p.interface.emphasis())
+                .when(matches!(action, Action::Detail(_)), |d| {
+                    d.font(p.mono.font()).text_size(p.mono.px(12.5))
+                })
                 .when(selected, |d| {
                     d.track_focus(&self.menu_focus)
                         .bg(rgb(crowbar_theme::mix(p.canvas, color, 0.10)))
                 })
                 .when(!enabled, |d| d.text_color(rgb(p.muted)))
-                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                .child(
+                    div()
+                        .debug_selector(|| "Launcher action label".into())
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(label),
+                )
                 .when(matches!(action, Action::New) && layout.width >= 340., |d| {
                     d.child(keycap("Shift+Enter", p.ui))
                 })
@@ -663,7 +698,19 @@ impl Launcher {
             .text_size(p.interface.px(12.))
             .text_color(rgb(p.muted));
         if let Some(menu) = &self.menu {
-            let prompt = if !menu.filter.is_empty() {
+            let prompt = if let Some(action) = menu.review() {
+                let m = self.model.read(cx);
+                let current = menu.target(self).is_some();
+                if current && m.agent.state().connected() && m.scripts.loading {
+                    "Checking action…".to_owned()
+                } else if !current || !super::scripts::can_run(m, action) {
+                    "Action unavailable".to_owned()
+                } else if menu.matches.len() > self.layout.rows {
+                    format!("{} of {}", menu.selected + 1, menu.matches.len())
+                } else {
+                    "Review before running".to_owned()
+                }
+            } else if !menu.filter.is_empty() {
                 format!("Filter · {}", menu.filter)
             } else if menu.matches.len() > self.layout.rows {
                 format!("{} of {}", menu.selected + 1, menu.matches.len())
@@ -722,6 +769,15 @@ impl Launcher {
         if self.input.read(cx).is_composing() {
             return bar.child("Finish typing to choose");
         }
+        let show_ask = width >= 530. && !super::Query::parse(&self.query).text.is_empty();
+        let ask_hint = |d: Div| {
+            d.child(
+                shortcut("Ctrl+Enter", "Ask Agent", p.ui)
+                    .id("launcher-ask")
+                    .role(Role::Status)
+                    .aria_label("Ctrl+Enter Ask Agent"),
+            )
+        };
         if math.is_some() || total == 0 {
             let prompt = match math {
                 Some(true) => "Calculator",
@@ -731,10 +787,15 @@ impl Launcher {
             };
             return bar
                 .child(div().min_w_0().text_ellipsis().child(prompt))
+                .when(show_ask, ask_hint)
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if self.layout.rows == 1 && total > 1 {
+        let count = if width < 420.
+            && let Some(super::ItemKind::Thread { status, .. }) = self.selected_item().map(|item| &item.kind)
+        {
+            status.label().to_owned()
+        } else if self.layout.rows == 1 && total > 1 {
             format!("{} of {total}", offset + 1)
         } else if total > self.layout.rows {
             format!("{}–{} of {total}", offset + 1, offset + self.layout.rows)
@@ -762,6 +823,8 @@ impl Launcher {
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
             Some(ItemKind::Command(Command::Scale)) => "choose",
             Some(ItemKind::Command(_)) => "run",
+            Some(ItemKind::Ask { send: true }) => "send",
+            Some(super::ItemKind::ProjectAction(_)) => "review",
             _ => "open",
         };
         bar.child(
@@ -770,7 +833,10 @@ impl Launcher {
                 .flex_none()
                 .items_center()
                 .gap(px(12.))
-                .when(total > 1 && width >= 355., |d| d.child(shortcut("↑ ↓", "choose", p.ui)))
+                .when(show_ask, ask_hint)
+                .when(total > 1 && width >= 355. && !show_ask, |d| {
+                    d.child(shortcut("↑ ↓", "choose", p.ui))
+                })
                 .when(
                     width >= 440.
                         && !self
@@ -821,6 +887,11 @@ impl Render for Launcher {
             offset: self.offset(),
             layout,
         };
+        if let Some(menu) = &mut self.menu
+            && let Some(action) = menu.review()
+        {
+            menu.set_review(review::lines(action, layout, p, w).unwrap_or_default(), layout.rows);
+        }
         let calculation = self
             .themes
             .parent
