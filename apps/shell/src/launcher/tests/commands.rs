@@ -192,6 +192,61 @@ fn a_double_click_cannot_confirm_power_and_losing_focus_cancels_it(cx: &mut Test
 }
 
 #[gpui::test]
+fn moving_to_another_command_by_pointer_or_wheel_cancels_the_power_question(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point};
+    for act in [PowerAct::Restart, PowerAct::Off] {
+        for wheel in [true, false] {
+            let seen = requests(cx, json!({"ok":true}), |win| {
+                query(win, ">");
+                let index = win.update(|w, cx| {
+                    let view = w.root::<Launcher>().unwrap().unwrap();
+                    let v = view.read(cx);
+                    v.matches
+                        .iter()
+                        .position(|hit| v.items[hit.index].kind == ItemKind::Command(Command::Power(act)))
+                        .unwrap()
+                });
+                for _ in 0..index {
+                    win.simulate_keystrokes("down");
+                }
+                win.simulate_keystrokes("enter");
+                win.run_until_parked();
+                let (selected, other, delta) = win.update(|w, cx| {
+                    let view = w.root::<Launcher>().unwrap().unwrap();
+                    let v = view.read(cx);
+                    assert_eq!(v.confirming, Some(act));
+                    let other = v.offset() + usize::from(v.selected == v.offset());
+                    (
+                        format!("{} now?", v.selected_item().unwrap().title),
+                        v.items[v.matches[other].index].title.clone(),
+                        if v.offset() == 0 { -1. } else { 1. },
+                    )
+                });
+                if wheel {
+                    let position = super::control_center(win, Role::ListBoxOption, &selected);
+                    win.simulate_event(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Lines(point(0., delta)),
+                        ..Default::default()
+                    });
+                } else {
+                    super::control_center(win, Role::ListBoxOption, &other);
+                }
+                win.run_until_parked();
+                win.update(|w, cx| {
+                    let view = w.root::<Launcher>().unwrap().unwrap();
+                    let v = view.read(cx);
+                    assert!(v.confirming.is_none());
+                    assert_ne!(v.selected, index);
+                    assert!(w.is_layer_mapped());
+                });
+            });
+            assert!(seen.is_empty(), "{seen:?}");
+        }
+    }
+}
+
+#[gpui::test]
 fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     for text in [">wifi", ">bluetooth", ">volume", ">mic", ">localsend", ">dpi"] {
@@ -342,6 +397,30 @@ fn an_explicit_state_never_changes_the_device_the_other_way(cx: &mut TestAppCont
         }
     });
     assert!(seen.is_empty());
+}
+
+#[gpui::test]
+fn a_saved_wallpaper_reports_partial_failure_without_inviting_a_retry(cx: &mut TestAppContext) {
+    for notice in [None, Some("Check the theme in Terminal.")] {
+        let reply = json!({"ok":true,"theme_id":"nullkeel-dark","revision":4,"notice":notice});
+        let seen = requests(cx, reply, |win| {
+            query(win, "cycle wallpaper");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let view = w.root::<Launcher>().unwrap().unwrap();
+                let v = view.read(cx);
+                assert!(!v.busy);
+                assert_eq!(w.is_layer_mapped(), notice.is_some());
+                assert_eq!(v.error.as_deref(), notice);
+                assert_eq!(v.model.read(cx).launcher_history.usage.entries().len(), 1);
+            });
+            if let Some(message) = notice {
+                assert!(crowbar_ui::assert_window_tree(win).find(Role::Alert, message).is_some());
+            }
+        });
+        assert_eq!(seen, [json!({"op":"cycle_background"})]);
+    }
 }
 
 #[gpui::test]

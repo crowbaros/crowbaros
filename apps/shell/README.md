@@ -340,8 +340,10 @@ historical behavior evidence, not a current Fedora workflow.
   Search for `wifi off`, `bluetooth`, `mute`, `mic` or `transfer` to
   see the current state and change it. Controls appear only for
   available devices. A request for the current state leaves it alone.
-  **Cycle Wallpaper** chooses the next picture. **Display Scale →**
-  opens the current display's scale choices in five-point steps from
+  **Cycle Wallpaper** chooses the next picture. If the picture is saved
+  but an app could not update its settings, the launcher stays open and
+  names the app to check. **Display Scale →** opens the current
+  display's scale choices in five-point steps from
   100% to 300%. Type to filter, press Enter to apply or Escape to go
   back. A failed request leaves an explanation with the query.
 - Repeated choices rise in searches and in **Recent**. The shell asks

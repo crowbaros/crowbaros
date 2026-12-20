@@ -75,7 +75,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         if let Some(score) = score(item, phrase, &terms, &mut spans) {
             let score = match &item.kind {
                 super::ItemKind::Command(command) if command.matches_intent(phrase) => EXACT,
-                super::ItemKind::Setting(page) if phrase == "display" && page.slug == "displays" => EXACT,
+                super::ItemKind::Setting(page) if super::settings::matches_intent(page, phrase) => EXACT,
                 _ => score,
             };
             let boost = boosts.get(item.id.as_str()).copied().unwrap_or_default();

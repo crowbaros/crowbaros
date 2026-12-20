@@ -7,6 +7,10 @@ pub(super) fn pages() -> &'static [SettingsPageEntry] {
     &ALL_SETTINGS_PAGES
 }
 
+pub(super) fn matches_intent(page: &SettingsPageEntry, phrase: &str) -> bool {
+    page.slug == "displays" && phrase == "display"
+}
+
 pub(super) fn icon(name: &str) -> Icon {
     match name {
         "palette" => Icon::Palette,

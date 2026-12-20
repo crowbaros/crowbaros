@@ -216,7 +216,9 @@ impl Launcher {
                 let client = model.launcher_client.clone();
                 self.close(window, cx);
                 log::info!("SHELL launcher power={}", crowbar_protocol::launcher::power_word(act));
-                let task = cx.background_executor().spawn(async move { client.power_action(act) });
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { client.power_action(act).map(|()| None) });
                 self.command_result(choice, true, task, window, cx);
             }
             Command::Lock => {
@@ -225,6 +227,7 @@ impl Launcher {
                     client
                         .adapter()
                         .and_then(|compositor| compositor.lock(true))
+                        .map(|()| None)
                         .map_err(|e| e.to_string())
                 });
                 self.command_result(choice, false, task, window, cx);
@@ -233,7 +236,7 @@ impl Launcher {
                 let client = model.launcher_client.clone();
                 let task = cx
                     .background_executor()
-                    .spawn(async move { client.cycle_background().map(drop).map_err(|e| e.to_string()) });
+                    .spawn(async move { client.cycle_background().map_err(|e| e.to_string()) });
                 self.command_result(choice, false, task, window, cx);
             }
             _ => match command.change(&model.quick_status) {
@@ -278,6 +281,7 @@ impl Launcher {
                     .recv()
                     .await
                     .map_err(|_| "The device did not respond.".to_owned())?
+                    .map(|()| None)
             },
             window,
             cx,
@@ -288,7 +292,7 @@ impl Launcher {
         &mut self,
         choice: Choice,
         closed: bool,
-        result: impl Future<Output = Result<(), String>> + 'static,
+        result: impl Future<Output = Result<Option<String>, String>> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -314,8 +318,12 @@ impl Launcher {
                 }
                 this.busy = false;
                 match result {
-                    Ok(()) if !closed => this.close(w, cx),
-                    Ok(()) => {}
+                    Ok(None) if !closed => this.close(w, cx),
+                    Ok(None) => {}
+                    Ok(Some(notice)) => {
+                        this.error = Some(notice);
+                        cx.notify();
+                    }
                     Err(message) => {
                         if let Some((address, workspace, visit)) = origin {
                             let model = this.model.read(cx);
