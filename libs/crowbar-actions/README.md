@@ -709,14 +709,14 @@ and an acknowledged jump reports `jumped`.
 ([`src/windows/`](src/windows/mod.rs)) each make one request on Fulcrum's
 private Wayland protocol
 [`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
-with a small blocking client on `fulcrum-wire` that connects, reads the
-registry, binds `crowbar_windows_v1` at the highest version both speak (5
-today; `starting_app`, which [`apps start`](#apps) sends, needs 2;
-`windows close` answers need 3; `windows minimize` and `windows unminimize`
-need 4, while `windows list` also works on versions 1 to 3 and reads
-`window_minimized` from version 4), sends the request, and reads Fulcrum's
-answer, all within 4 seconds. Version 5 identifies the caller's own windows
-by peer process and thread. Viewer uses this to address jumps without
+with a small blocking client on `fulcrum-wire`. It connects, reads the registry,
+binds the highest version both speak, sends the request and reads Fulcrum's
+answer within 4 seconds. `windows list` works from version 1.
+[`apps start`](#apps) needs version 2 for `starting_app`, and `windows close`
+answers need version 3. Version 4 supports minimizing and restoring windows
+and reports `window_minimized`. Version 5 adds `inhibit_idle` for playback.
+Version 6 identifies the caller's own windows by peer process and thread.
+Viewer uses this to address jumps without
 guessing by title or focus. The public window list remains unchanged.
 A socket that does not offer the protocol is
 `unavailable`.
