@@ -396,12 +396,17 @@ fn shell_tools_dismiss_search_before_the_existing_surface_opens(cx: &mut TestApp
 #[gpui::test]
 fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_picker(cx: &mut TestAppContext) {
     let (model, _, mut win) = opened(cx);
+    let (tx, rx) = crate::events::channel();
+    model.update(cx, |m, _| m.tx = tx);
     query(&mut win, ">yolo");
     win.simulate_keystrokes("enter");
     win.run_until_parked();
+    cx.update(|cx| crate::handle_events(&model, vec![rx.try_recv().unwrap()], cx));
     assert!(model.read_with(cx, |m, _| m.popover::<crate::yolo::YoloPopover>().is_some()));
     for (text, op) in [("lock", r#"{"op":"lock"}"#), ("shield", r#"{"op":"yolo_mode_off"}"#)] {
         let (model, _, mut win) = opened(cx);
+        let (tx, rx) = crate::events::channel();
+        model.update(cx, |m, _| m.tx = tx);
         let (adapter, peer) = scripted(vec![(op, &[r#"{"reply":"ok"}"#])]);
         model.update(cx, |m, _| {
             m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
@@ -420,6 +425,10 @@ fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_pick
         query(&mut win, text);
         win.simulate_keystrokes("enter");
         win.run_until_parked();
+        if text == "shield" {
+            cx.update(|cx| crate::handle_events(&model, vec![rx.try_recv().unwrap()], cx));
+            win.run_until_parked();
+        }
         assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
         model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
         peer.join().unwrap();
@@ -448,4 +457,88 @@ fn scale_selection_cannot_follow_a_removed_output(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(model.read_with(cx, |m, _| m.quick_requests.pending().is_none()));
+}
+
+#[gpui::test]
+fn late_power_refusal_does_not_take_focus_from_another_window_or_workspace(cx: &mut TestAppContext) {
+    for change in ["window", "workspace", "visit"] {
+        let seen = requests(cx, json!({"ok":false,"error":"Refused"}), |win| {
+            query(win, "restart");
+            win.simulate_keystrokes("enter");
+            win.update(|w, cx| {
+                let view = w.root::<Launcher>().unwrap().unwrap();
+                view.update(cx, |launcher, cx| {
+                    assert_eq!(launcher.confirming, Some(PowerAct::Restart));
+                    launcher.open(w, cx);
+                    launcher.model.update(cx, |m, _| match change {
+                        "window" => m.snapshot.active.address = "another".into(),
+                        "workspace" => m.snapshot.workspace += 1,
+                        _ => m.snapshot.visiting = Some("another".into()),
+                    });
+                });
+            });
+            win.run_until_parked();
+            assert!(!win.update(|w, _| w.is_layer_mapped()), "{change}");
+        });
+        assert_eq!(seen, [json!({"op":"power","action":"reboot"})]);
+    }
+}
+
+#[gpui::test]
+fn changing_display_scale_refreshes_the_current_mark_without_moving_the_selection(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.quick_status = devices(true));
+    cx.update(|cx| refresh_entries(&model, cx));
+    query(&mut win, "display scale");
+    win.simulate_keystrokes("enter down");
+    model.update(cx, |m, _| m.quick_status.display_scale.outputs[0].scale_120 = 132);
+    cx.update(|cx| refresh_entries(&model, cx));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItem, "110% · Current").is_some());
+    assert!(tree.find(Role::MenuItem, "100% · Current").is_none());
+    handle
+        .read_with(cx, |v, _| {
+            let menu = v.menu.as_ref().unwrap();
+            assert_eq!(menu.action(menu.selected).unwrap().label(), "105%");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_failed_refresh_removes_stale_controls_and_explains_why(cx: &mut TestAppContext) {
+    let seen = requests(cx, json!({"ok":false, "error":"Service offline"}), |win| {
+        query(win, ">wifi");
+        assert!(win.update(|w, cx| {
+            w.root::<Launcher>()
+                .unwrap()
+                .unwrap()
+                .read(cx)
+                .selected_item()
+                .is_some()
+        }));
+        win.update(|w, cx| {
+            w.root::<Launcher>()
+                .unwrap()
+                .unwrap()
+                .update(cx, |this, cx| this.read_devices(cx));
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(Role::Alert, "Device controls unavailable").is_some());
+        assert!(win.update(|w, cx| {
+            w.root::<Launcher>()
+                .unwrap()
+                .unwrap()
+                .read(cx)
+                .selected_item()
+                .is_none()
+        }));
+        win.simulate_keystrokes("enter");
+        query(win, ">restart");
+        win.simulate_keystrokes("enter");
+        assert!(win.update(|w, cx| w.root::<Launcher>().unwrap().unwrap().read(cx).confirming.is_some()));
+        win.simulate_keystrokes("escape");
+    });
+    assert_eq!(seen, [json!({"op":"quick_status"})]);
 }

@@ -86,6 +86,17 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
+            Event::DevicesChanged => launcher::refresh_entries(model, cx),
+            Event::YoloSwitch(on) => {
+                let m = model.read(cx);
+                if m.agent.state().yolo_mode() == on
+                    && m.active_popover.is_none()
+                    && m.lock.is_none()
+                    && !m.snapshot.locked
+                {
+                    yolo::press_switch(model.clone(), chrome::Bar::shield_center, cx);
+                }
+            }
             Event::ThemeSwitcher => appearance::toggle_theme_switcher(model.clone(), cx),
             Event::BackgroundSwitcher => appearance::switcher::open_backgrounds(model.clone(), cx),
             Event::AppearanceSettings => {

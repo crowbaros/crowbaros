@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+mod commands;
 mod windows;
+
+pub(super) use commands::Command;
 
 use crate::{
     catalog::{self, AppEntry},
@@ -30,7 +33,7 @@ pub(super) enum ItemKind {
         icon: Icon,
         identity: Option<crowbar_protocol::lever::DirectoryIdentity>,
     },
-    Command(super::commands::Command),
+    Command(Command),
     Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
     WaitingThread(String),
     Window {
@@ -140,7 +143,7 @@ impl LauncherItem {
 }
 
 type Provider = fn(&Model, &mut Vec<LauncherItem>);
-const PROVIDERS: &[Provider] = &[projects, super::commands::provide, settings, waiting, windows::provide];
+const PROVIDERS: &[Provider] = &[projects, commands::provide, settings, waiting, windows::provide];
 
 pub(super) fn entries(apps: Vec<AppEntry>, model: &Model) -> Vec<LauncherItem> {
     let mut items = Vec::with_capacity(apps.len());

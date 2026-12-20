@@ -90,6 +90,14 @@ impl DeviceRequests {
     /// `done` how it ended once its turn comes. True if the queue was idle.
     pub(crate) fn enqueue_waiting(&mut self, request: DeviceRequest, done: Done) -> bool {
         let idle = self.queue.is_empty();
+        if request == DeviceRequest::Read
+            && self.queue.len() > 1
+            && let Some((DeviceRequest::Read, Some(previous))) = self.queue.back_mut()
+            && previous.is_closed()
+        {
+            *previous = done;
+            return false;
+        }
         self.queue.push_back((request, Some(done)));
         idle
     }
@@ -636,6 +644,22 @@ mod tests {
         assert_eq!(outcome.try_recv(), Ok(Err("No output".into())));
         assert_eq!(queue.advance(), None);
         assert!(!queue.reading() && queue.pending().is_none());
+    }
+
+    #[test]
+    fn reopening_search_never_piles_up_abandoned_device_reads() {
+        let mut queue = DeviceRequests::default();
+        assert!(queue.enqueue(DeviceRequest::Set(Change::Mute)));
+        for _ in 0..256 {
+            let (done, outcome) = async_channel::bounded(1);
+            assert!(!queue.enqueue_waiting(DeviceRequest::Read, done));
+            drop(outcome);
+        }
+        let (done, outcome) = async_channel::bounded(1);
+        assert!(!queue.enqueue_waiting(DeviceRequest::Read, done));
+        assert_eq!(queue.advance(), Some(DeviceRequest::Read));
+        assert_eq!(queue.finish(Err("Service offline".into())), None);
+        assert_eq!(outcome.try_recv(), Ok(Err("Service offline".into())));
     }
 
     #[test]

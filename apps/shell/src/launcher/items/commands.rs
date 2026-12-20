@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-mod execute;
-
 use super::{ItemKind, LauncherItem, Model};
 use crate::quick_status::{Change, QuickStatus};
 use crowbar_actions::power::PowerAct;
 use crowbar_ui::Icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Command {
+pub(in crate::launcher) enum Command {
     Lock,
     Power(PowerAct),
     Screenshot,
@@ -26,6 +24,18 @@ pub(super) enum Command {
 }
 
 impl Command {
+    pub(in crate::launcher) fn is_control(self) -> bool {
+        matches!(
+            self,
+            Self::Volume(_)
+                | Self::Microphone(_)
+                | Self::Wifi(_)
+                | Self::Bluetooth(_)
+                | Self::Transfer(_)
+                | Self::Scale
+        )
+    }
+
     fn details(self) -> (&'static str, &'static str, &'static str, Icon) {
         match self {
             Self::Lock => ("lock", "Lock Screen", "lock security session power", Icon::Lock),
@@ -101,11 +111,11 @@ impl Command {
         }
     }
 
-    pub(super) fn icon(self) -> Icon {
+    pub(in crate::launcher) fn icon(self) -> Icon {
         self.details().3
     }
 
-    pub(super) fn title(self) -> &'static str {
+    pub(in crate::launcher) fn title(self) -> &'static str {
         self.details().1
     }
 
@@ -120,7 +130,7 @@ impl Command {
         )
     }
 
-    pub(super) fn matches_intent(self, phrase: &str) -> bool {
+    pub(in crate::launcher) fn matches_intent(self, phrase: &str) -> bool {
         match self {
             Self::Volume(_) => matches!(
                 phrase,
@@ -177,7 +187,7 @@ impl Command {
         }
     }
 
-    pub(super) fn satisfied(self, text: &str) -> Option<&'static str> {
+    pub(in crate::launcher) fn satisfied(self, text: &str) -> Option<&'static str> {
         let muted = |on| {
             text.split_whitespace()
                 .any(|word| matches!((on, word), (true, "mute" | "silence") | (false, "unmute")))
@@ -206,7 +216,7 @@ impl Command {
         }
     }
 
-    fn change(self, status: &QuickStatus) -> Result<Change, &'static str> {
+    pub(in crate::launcher) fn change(self, status: &QuickStatus) -> Result<Change, &'static str> {
         match self {
             Self::Wifi(on) if status.wifi.available && status.wifi.powered == on => Ok(Change::Wifi(!on)),
             Self::Bluetooth(on) if status.bluetooth.available && status.bluetooth.powered == on => {

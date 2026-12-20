@@ -224,7 +224,7 @@ fn run(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
                     next
                 });
                 if !failed && request != DeviceRequest::Read {
-                    crate::launcher::refresh_entries(&model, cx);
+                    let _ = model.read(cx).tx.send(Event::DevicesChanged);
                 }
                 if let Some(handle) = model.read(cx).popover::<QuickSettingsPopover>() {
                     let _ = handle.update(cx, |panel, _, cx| {

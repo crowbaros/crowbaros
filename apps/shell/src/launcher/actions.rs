@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Command, ItemKind, Launcher, LauncherItem, Model, SearchLaunch, pinnable};
+mod execute;
+
+use super::{ItemKind, Launcher, LauncherItem, Model, SearchLaunch, pinnable};
 use crate::{
     agent_workspaces, drawer,
     model::{Popover, close_window, pin_app, unpin_app},
@@ -139,15 +141,10 @@ impl Sheet {
         let actions: Vec<_> = steps
             .map(|scale_120| {
                 let percent = scale_120_to_percent(scale_120);
-                let label = if scale_120 == output.scale_120 {
-                    format!("{percent}% · Current")
-                } else {
-                    format!("{percent}%")
-                };
                 Action::Scale {
                     output: output.name.clone(),
                     scale_120,
-                    label,
+                    label: format!("{percent}%"),
                 }
             })
             .collect();
@@ -160,6 +157,10 @@ impl Sheet {
             actions,
             selected,
         }
+    }
+
+    pub(super) fn is_scale(&self) -> bool {
+        matches!(self.actions.first(), Some(Action::Scale { .. }))
     }
 
     pub(super) fn heading(&self) -> String {
@@ -272,37 +273,6 @@ impl Launcher {
             _ => return,
         }
         cx.stop_propagation();
-    }
-
-    pub(super) fn show_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_choose(cx) {
-            return;
-        }
-        if let Some(ItemKind::Command(command)) = self.selected_item().map(|item| &item.kind)
-            && let Some(reason) = self.command_unavailable(*command, cx)
-        {
-            self.error = Some(reason.into());
-            cx.notify();
-            return;
-        }
-        if let Some(item) = self.selected_item() {
-            let model = self.model.read(cx);
-            self.menu = Some(if matches!(item.kind, ItemKind::Command(Command::Scale)) {
-                let Some(output) = crate::quick_settings::target_output(&model.quick_status, None, w, cx) else {
-                    self.error = Some("Display unavailable.".into());
-                    cx.notify();
-                    return;
-                };
-                Sheet::scales(item, output)
-            } else {
-                Sheet::new(item, model)
-            });
-            self.confirming = None;
-            self.navigated = true;
-            self.results_revision += 1;
-            w.focus(&self.menu_focus, cx);
-            cx.notify();
-        }
     }
 
     pub(super) fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {

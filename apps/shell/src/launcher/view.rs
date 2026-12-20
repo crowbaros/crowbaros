@@ -270,7 +270,11 @@ impl Launcher {
                         .text_ellipsis()
                         .text_size(p.interface.px(13.5))
                         .font_weight(p.interface.emphasis())
-                        .child(menu.heading()),
+                        .child(if menu.is_scale() && layout.width < 286. {
+                            "Scale".to_owned()
+                        } else {
+                            menu.heading()
+                        }),
                 )
                 .when(menu.matches.len() > layout.rows, |d| {
                     d.child(
@@ -498,18 +502,24 @@ impl Launcher {
             let enabled = menu.enabled(action, self, cx);
             let selected = menu.selected == index;
             let name = &menu.name;
+            let label = match action {
+                Action::Keep | Action::Remove if !enabled => "Unavailable".to_owned(),
+                Action::Scale {
+                    output,
+                    scale_120,
+                    label,
+                } if self.model.read(cx).quick_status.display_scale.scale_of(output) == Some(*scale_120) => {
+                    format!("{label} · Current")
+                }
+                _ => action.label().to_owned(),
+            };
             let spoken = match action {
                 Action::Keep | Action::Remove if !enabled => format!("Dock action for {name} unavailable"),
                 Action::Keep => format!("Keep {name} in Dock"),
                 Action::Remove => format!("Remove {name} from Dock"),
-                _ => action.label().to_owned(),
+                _ => label.clone(),
             };
             let color = signal(p.ui);
-            let label = if !enabled && matches!(action, Action::Keep | Action::Remove) {
-                "Unavailable"
-            } else {
-                action.label()
-            };
             let row = div()
                 .id(("launcher-action", index))
                 .role(Role::MenuItem)
@@ -527,7 +537,7 @@ impl Launcher {
                         .bg(rgb(crowbar_theme::mix(p.canvas, color, 0.10)))
                 })
                 .when(!enabled, |d| d.text_color(rgb(p.muted)))
-                .child(div().flex_1().min_w_0().text_ellipsis().child(label.to_owned()))
+                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
                 .when(matches!(action, Action::New) && layout.width >= 340., |d| {
                     d.child(keycap("Shift+Enter", p.ui))
                 })

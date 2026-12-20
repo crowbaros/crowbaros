@@ -1,29 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Command, ItemKind, PowerAct};
+use super::Sheet;
 use crate::{
-    chrome::Bar,
     compositor::Kind,
     events::Event,
-    launcher::{ActivePopover, Choice, Launcher, Popover, Query},
+    launcher::{ActivePopover, Choice, Command, ItemKind, Launcher, Popover, Query, SearchLaunch},
     quick_settings,
     quick_status::Change,
 };
+use crowbar_actions::power::PowerAct;
 use gpui::{Context, Focusable, Window};
 
 impl Command {
-    pub(in crate::launcher) fn is_control(self) -> bool {
-        matches!(
-            self,
-            Self::Volume(_)
-                | Self::Microphone(_)
-                | Self::Wifi(_)
-                | Self::Bluetooth(_)
-                | Self::Transfer(_)
-                | Self::Scale
-        )
-    }
-
     fn surface(self) -> Option<Event> {
         match self {
             Self::Screenshot => Some(Event::Screenshot),
@@ -36,27 +24,126 @@ impl Command {
 }
 
 impl Launcher {
-    pub(in crate::launcher) fn read_devices(&mut self, cx: &mut Context<Self>) {
-        if !self.model.read(cx).launcher_client.is_configured() {
+    pub(in crate::launcher) fn show_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_choose(cx) {
             return;
         }
-        let session = self.session;
-        let reply = quick_settings::read_devices(&self.model, cx);
-        cx.spawn(async move |this, cx| {
-            let ready = matches!(reply.recv().await, Ok(Ok(())));
-            let _ = this.update(cx, |this, cx| {
-                if this.session != session {
+        if let Some(ItemKind::Command(command)) = self.selected_item().map(|item| &item.kind)
+            && let Some(reason) = self.command_unavailable(*command, cx)
+        {
+            self.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
+        if let Some(item) = self.selected_item() {
+            let model = self.model.read(cx);
+            self.menu = Some(if matches!(item.kind, ItemKind::Command(Command::Scale)) {
+                let Some(output) = crate::quick_settings::target_output(&model.quick_status, None, w, cx) else {
+                    self.error = Some("Display unavailable.".into());
+                    cx.notify();
+                    return;
+                };
+                Sheet::scales(item, output)
+            } else {
+                Sheet::new(item, model)
+            });
+            self.confirming = None;
+            self.navigated = true;
+            self.results_revision += 1;
+            w.focus(&self.menu_focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::launcher) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_choose(cx) {
+            return;
+        }
+        if let Some(result) = crowbar_calc::launcher_result(&self.query) {
+            if let Ok(value) = result {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.to_string()));
+                self.close(window, cx);
+            }
+            return;
+        }
+        let Some(item) = self.selected_item() else { return };
+        let choice = || Choice::new(&item.id, Query::parse(&self.query).text);
+        let m = self.model.read(cx);
+        match &item.kind {
+            ItemKind::Command(command) => self.run_command(*command, choice(), window, cx),
+            ItemKind::Setting(entry) => {
+                let compositor = m.compositor.clone();
+                let launcher_client = m.launcher_client.clone();
+                let tx = m.tx.carrying();
+                let entry = *entry;
+                let choice = choice();
+                self.busy = true;
+                self.error = None;
+                launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
+                cx.notify();
+            }
+            ItemKind::WaitingThread(id) => {
+                if !m.agent.can_open_desktop_target() || !m.agent.state().connected() {
+                    self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
+                    cx.notify();
                     return;
                 }
-                this.devices_failed = !ready;
-                if ready {
-                    log::info!("SHELL launcher devices=ready");
+                let id = id.clone();
+                let output = m.displays.first().cloned().unwrap_or_default();
+                let width = window.viewport_size().width.into();
+                self.close(window, cx);
+                crate::drawer::open_to_target(&self.model, Some(id), output, width, cx);
+            }
+            ItemKind::Project { id, primary, .. } => {
+                if !m.agent.project().get(id).is_some_and(|p| p.primary == *primary) {
+                    self.error = Some("This project changed. Choose it again.".into());
+                    cx.notify();
+                    return;
                 }
-                this.set_apps(this.model.read(cx).apps.clone(), cx);
-                cx.notify();
-            });
-        })
-        .detach();
+                if !m.agent.can_open_project_panel() || !m.agent.can_open_desktop_target() {
+                    self.error = Some("Projects are unavailable. Check the Agent’s surface.".into());
+                    cx.notify();
+                    return;
+                }
+                let id = id.clone();
+                let output = m.displays.first().cloned().unwrap_or_default();
+                let width = window.viewport_size().width.into();
+                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
+                self.close(window, cx);
+                crate::drawer::open_project(&self.model, id, output, width, cx);
+            }
+            ItemKind::Window { address, .. } => {
+                let address = address.clone();
+                let compositor = m.compositor.clone();
+                self.close(window, cx);
+                compositor.focus_window(address);
+            }
+            ItemKind::Workspace(id) => {
+                let id = *id;
+                let compositor = m.compositor.clone();
+                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
+                self.close(window, cx);
+                compositor.focus_workspace(id);
+            }
+            ItemKind::AgentWorkspace(thread) => {
+                let thread = thread.clone();
+                let compositor = m.compositor.clone();
+                self.close(window, cx);
+                compositor.show_agent_workspace(thread);
+            }
+            ItemKind::DesktopAction { app, action } => self.launch_action(app.clone(), action.clone(), cx),
+            ItemKind::App(app) => {
+                if let Some(client) = m.recent_window(app) {
+                    let address = client.address.clone();
+                    let compositor = m.compositor.clone();
+                    self.model.update(cx, |m, _| m.launcher_history.record(choice()));
+                    self.close(window, cx);
+                    compositor.focus_window(address);
+                } else {
+                    self.launch(SearchLaunch::App(app.path.clone()), cx);
+                }
+            }
+        }
     }
 
     pub(in crate::launcher) fn satisfied(&self, command: Command) -> Option<&'static str> {
@@ -83,13 +170,7 @@ impl Launcher {
         None
     }
 
-    pub(in crate::launcher) fn run_command(
-        &mut self,
-        command: Command,
-        choice: Choice,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_command(&mut self, command: Command, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         if let Command::Power(act @ (PowerAct::Restart | PowerAct::Off)) = command
             && self.confirming != Some(act)
@@ -126,9 +207,10 @@ impl Launcher {
                     cx.notify();
                     return;
                 }
+                let tx = model.tx.clone();
                 self.model.update(cx, |m, _| m.launcher_history.record(choice));
                 self.close(window, cx);
-                crate::yolo::press_switch(self.model.clone(), Bar::shield_center, cx);
+                let _ = tx.send(Event::YoloSwitch(on));
             }
             Command::Power(act) => {
                 let client = model.launcher_client.clone();
@@ -211,6 +293,14 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) {
         let session = self.session;
+        let origin = closed.then(|| {
+            let snapshot = &self.model.read(cx).snapshot;
+            (
+                snapshot.active.address.clone(),
+                snapshot.workspace,
+                snapshot.visiting.clone(),
+            )
+        });
         self.busy = !closed;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -227,9 +317,15 @@ impl Launcher {
                     Ok(()) if !closed => this.close(w, cx),
                     Ok(()) => {}
                     Err(message) => {
-                        if closed {
+                        if let Some((address, workspace, visit)) = origin {
                             let model = this.model.read(cx);
-                            if model.active_popover.is_some() || model.snapshot.locked || model.lock.is_some() {
+                            if model.active_popover.is_some()
+                                || model.snapshot.locked
+                                || model.lock.is_some()
+                                || model.snapshot.active.address != address
+                                || model.snapshot.workspace != workspace
+                                || model.snapshot.visiting != visit
+                            {
                                 return;
                             }
                             let Some(handle) = model.launcher_window.and_then(|w| w.downcast::<Launcher>()) else {

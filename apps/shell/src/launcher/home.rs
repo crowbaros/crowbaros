@@ -62,7 +62,7 @@ mod tests {
                 id.into(),
                 String::new(),
                 "",
-                ItemKind::Command(crate::launcher::commands::Command::Screenshot),
+                ItemKind::Command(crate::launcher::Command::Screenshot),
             )
         });
         let time = 14 * 86400;

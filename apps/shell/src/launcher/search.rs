@@ -217,7 +217,7 @@ mod tests {
             title.into(),
             description.into(),
             aliases,
-            ItemKind::Command(crate::launcher::commands::Command::Screenshot),
+            ItemKind::Command(crate::launcher::Command::Screenshot),
         )
     }
 
