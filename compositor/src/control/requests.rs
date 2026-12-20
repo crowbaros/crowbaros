@@ -974,6 +974,34 @@ mod tests {
     }
 
     #[test]
+    fn reverting_preserves_an_independent_resize_on_either_side_of_the_trial() {
+        for left in [false, true] {
+            for width in [1280, 2560] {
+                let mut state = desk_with_two_displays();
+                let main = state.outputs()[0].number;
+                let side = state.outputs()[1].number;
+                if left {
+                    state.set_output_position(side, (0, 0));
+                    state.set_output_position(main, (1920, 0));
+                }
+                state.add_output("DP-3", (1280, 720), 60_000);
+                state.control_request(0, fixture!("trial_output.request"));
+                let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns;
+                let mode = (width, 1080, 60_000);
+                state.set_output_modes(side, vec![mode]);
+                state.retake_output_modes(&mut Headless::default(), side, [mode]);
+                assert_eq!(state.outputs()[2].position, (1920 + width, 0));
+                let revert = fixture!("revert_output.request").replace("15000000000", &deadline.to_string());
+                assert_eq!(state.control_request(0, &revert), ok_reply());
+                assert_eq!(state.outputs()[0].position, (if left { width } else { 0 }, 0));
+                assert_eq!(state.outputs()[1].position, (if left { 0 } else { 2560 }, 0));
+                assert_eq!(state.outputs()[2].position, (2560 + width, 0));
+                assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn a_replacement_after_rollback_withdrawal_places_the_neighbor_beside_the_new_mode() {
         for replacement in [(1600, 900, 60_000), (3840, 2160, 60_000)] {
             let mut state = desk_with_two_displays();

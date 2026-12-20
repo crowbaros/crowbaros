@@ -522,6 +522,19 @@ impl State {
                 changed.push(output.number);
             }
         }
+        if shift != 0
+            && let Some(trial) = self
+                .outputs
+                .iter_mut()
+                .filter(|output| output.number != number)
+                .find_map(|output| output.trial.as_mut())
+        {
+            for (other, position) in &mut trial.positions {
+                if changed[1..].contains(other) {
+                    position.0 += shift;
+                }
+            }
+        }
         for number in &changed {
             self.send_xdg_output_changes(*number);
             let bound: Vec<(ClientId, u32)> = self
