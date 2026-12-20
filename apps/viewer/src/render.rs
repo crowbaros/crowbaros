@@ -755,6 +755,8 @@ impl Render for Viewer {
             }
             row.into_any_element()
         } else if let Some(r) = &self.raster {
+            let width = r.width as f32 * self.view.zoom;
+            let height = r.height as f32 * self.view.zoom;
             div()
                 .id("image-scroll")
                 .size_full()
@@ -786,18 +788,16 @@ impl Render for Viewer {
                 }))
                 .child(
                     div()
+                        .w(px(width + 2. * CANVAS_PADDING))
+                        .h(px(height + 2. * CANVAS_PADDING))
                         .min_w_full()
                         .min_h_full()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
                         .p(px(CANVAS_PADDING))
-                        .child(
-                            img(r.image.clone())
-                                .w(px(r.width as f32 * self.view.zoom))
-                                .h(px(r.height as f32 * self.view.zoom))
-                                .flex_shrink_0(),
-                        ),
+                        .child(img(r.image.clone()).w(px(width)).h(px(height)).flex_shrink_0()),
                 )
                 .into_any_element()
         } else {

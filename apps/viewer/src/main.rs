@@ -312,6 +312,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn wheel_zoom_keeps_an_off_center_stripe_under_the_pointer_in_the_window(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Landscape.png");
+        image::RgbaImage::new(1500, 900).save(&path).unwrap();
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        win.simulate_resize(gpui::size(px(1000.), px(720.)));
+        win.run_until_parked();
+        let stripe = |win: &mut gpui::VisualTestContext| {
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                let scroll = &viewer.image_scroll;
+                let pane = scroll.bounds();
+                let width = 1500. * viewer.view.zoom;
+                let outset = ((f32::from(pane.size.width) - width) / 2.).max(app::CANVAS_PADDING);
+                let x = pane.origin.x + scroll.offset().x + px(outset + width * 0.65);
+                gpui::point(x, pane.center().y)
+            })
+        };
+        let at = stripe(win);
+        for _ in 0..3 {
+            win.simulate_event(ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(45.))),
+                ..Default::default()
+            });
+            win.run_until_parked();
+            let after = stripe(win);
+            assert!(
+                (f32::from(after.x) - f32::from(at.x)).abs() < 1.,
+                "{at:?} moved to {after:?}"
+            );
+        }
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(s.image_scroll.offset().x < px(-400.));
+            let actual = s.image_scroll.bounds_for_item(0).unwrap().size;
+            assert!((f32::from(actual.width) - (1500. * s.view.zoom + 2. * app::CANVAS_PADDING)).abs() < 1.);
+        });
+    }
+
+    #[gpui::test]
     fn hud_messages_expire_and_wheel_zoom_follows_the_pointer(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Wide.png");
