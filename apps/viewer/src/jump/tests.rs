@@ -149,6 +149,7 @@ fn jumps_use_the_selected_window_preserve_focus_and_reveal_accessible_pdf_highli
         viewer.read_with(win, |s, _| assert_eq!(s.citation.as_ref().unwrap().page, 1));
     }
     viewer.update(win, |s, cx| s.zoom_at(3., None, cx));
+    win.run_until_parked();
     exchange(win, root, "0x2", Some(3), Some("240,240,30,30"), None).unwrap();
     viewer.read_with(win, |s, _| {
         assert_eq!(s.page, 2);
