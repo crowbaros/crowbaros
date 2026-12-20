@@ -79,7 +79,10 @@ impl Frames {
         let (reply, rx) = std::sync::mpsc::sync_channel(1);
         self.captures
             .try_send(Capture { at, deadline, reply })
-            .map_err(|_| "Frame reader unavailable. Try again.")?;
+            .map_err(|error| match error {
+                async_channel::TrySendError::Closed(_) => "The video closed.",
+                async_channel::TrySendError::Full(_) => "Frame reader unavailable. Try again.",
+            })?;
         Ok(rx)
     }
 

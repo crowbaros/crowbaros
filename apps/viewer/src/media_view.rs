@@ -27,12 +27,18 @@ impl Frame {
     }
 
     pub(crate) fn quote_pixels(self) -> Result<image::RgbaImage, String> {
-        use std::time::{Duration, Instant};
+        use std::{
+            sync::mpsc::RecvTimeoutError,
+            time::{Duration, Instant},
+        };
         let end = Instant::now() + Duration::from_secs(4);
         let capture = self.reader.capture(self.at, Some(end))?;
         let png = capture
             .recv_timeout(end.saturating_duration_since(Instant::now()))
-            .map_err(|_| "Could not capture the frame in time.")??;
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => "Could not capture the frame in time.",
+                RecvTimeoutError::Disconnected => "The video closed.",
+            })??;
         decode(&png)
     }
 
@@ -484,7 +490,7 @@ mod tests {
             assert!(s.document.is_none() && s.path.is_none() && s.position().is_none());
             assert!(s.status.contains("Could not open this file"));
         });
-        assert!(frame.pixels().is_err());
+        assert_eq!(frame.quote_pixels().unwrap_err(), "The video closed.");
         win.simulate_keystrokes("left enter");
         wait(
             win,

@@ -180,7 +180,7 @@ fn a_quote_captures_a_frame_while_previews_are_waiting_and_skips_expired_work() 
 #[test]
 fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_saved_frames() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("large.mp4");
+    let path = dir.path().join("large.mkv");
     let status = Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -189,9 +189,9 @@ fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_save
             "-f",
             "lavfi",
             "-i",
-            "color=blue:s=2048x1024:r=1:d=1",
+            "color=blue:s=2048x1024:r=1:d=1,format=yuv420p10le",
             "-c:v",
-            "mpeg4",
+            "ffv1",
             "-threads",
             "1",
         ])
@@ -202,7 +202,9 @@ fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_save
     let stop = AtomicBool::new(false);
     let source = Source::open(&path, &stop).unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
-    let attachment = decode(&source.quote_frame(0., deadline, &stop).unwrap()).unwrap();
+    let png = source.quote_frame(0., deadline, &stop).unwrap();
+    assert_eq!(image::load_from_memory(&png).unwrap().color(), image::ColorType::Rgba8);
+    let attachment = decode(&png).unwrap();
     assert_eq!(attachment.dimensions(), (1920, 960));
     assert!(attachment[(0, 0)][2] > 200);
     let original = decode(&source.frame(0., &stop).unwrap()).unwrap();

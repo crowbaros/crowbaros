@@ -17,6 +17,12 @@ const MAX_INPUT: u64 = 256 << 30;
 const MAX_FRAME: u64 = 161 << 20;
 const QUOTE_EDGE: u32 = 1920;
 
+enum FrameOutput {
+    Original,
+    Quote,
+    Preview(u32, u32),
+}
+
 #[derive(Clone, Copy)]
 struct ReadLimits<'a> {
     cancelled: &'a AtomicBool,
@@ -232,17 +238,13 @@ impl Source {
     }
 
     pub(crate) fn frame(&self, at: f64, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
-        self.extract(at, None, ReadLimits::new(cancelled))
+        self.extract(at, FrameOutput::Original, ReadLimits::new(cancelled))
     }
 
     pub(crate) fn quote_frame(&self, at: f64, deadline: Instant, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
-        let bounds = self
-            .info
-            .video()
-            .and_then(|video| (video.width?.max(video.height?) > QUOTE_EDGE).then_some((QUOTE_EDGE, QUOTE_EDGE)));
         self.extract(
             at,
-            bounds,
+            FrameOutput::Quote,
             ReadLimits {
                 cancelled,
                 deadline: Some(deadline),
@@ -251,7 +253,7 @@ impl Source {
     }
 
     pub(crate) fn thumbnail(&self, edge: u32, cancelled: &AtomicBool) -> Result<image::RgbaImage, String> {
-        let png = self.extract(0., Some((edge, edge)), ReadLimits::new(cancelled))?;
+        let png = self.extract(0., FrameOutput::Preview(edge, edge), ReadLimits::new(cancelled))?;
         decode(&png)
     }
 
@@ -261,13 +263,17 @@ impl Source {
         (0..count)
             .map(|i| {
                 let at = i * duration / count;
-                let png = self.extract(at as f64 / 1000., Some((144, 90)), ReadLimits::new(cancelled))?;
+                let png = self.extract(
+                    at as f64 / 1000.,
+                    FrameOutput::Preview(144, 90),
+                    ReadLimits::new(cancelled),
+                )?;
                 Ok((at, decode(&png)?))
             })
             .collect()
     }
 
-    fn extract(&self, at: f64, bounds: Option<(u32, u32)>, read: ReadLimits<'_>) -> Result<Vec<u8>, String> {
+    fn extract(&self, at: f64, output: FrameOutput, read: ReadLimits<'_>) -> Result<Vec<u8>, String> {
         let video = self.info.video().ok_or("Choose a video to capture a frame.")?;
         milliseconds(at).ok_or("Invalid frame time.")?;
         let position = if at == 0. {
@@ -275,7 +281,7 @@ impl Source {
         } else {
             self.frame_time(video, at, read)?
         };
-        self.png_at(video, position, bounds, read)
+        self.png_at(video, position, output, read)
     }
 
     fn frame_time(&self, video: &Stream, at: f64, read: ReadLimits<'_>) -> Result<f64, String> {
@@ -311,13 +317,7 @@ impl Source {
             .ok_or_else(|| missing.into())
     }
 
-    fn png_at(
-        &self,
-        video: &Stream,
-        at: f64,
-        bounds: Option<(u32, u32)>,
-        read: ReadLimits<'_>,
-    ) -> Result<Vec<u8>, String> {
+    fn png_at(&self, video: &Stream, at: f64, output: FrameOutput, read: ReadLimits<'_>) -> Result<Vec<u8>, String> {
         let seek = format!("{at:.6}");
         let stream = format!("0:{}", video.index);
         let mut args = vec![
@@ -335,23 +335,22 @@ impl Source {
             "-threads",
             "1",
         ];
+        let (bounds, limit) = match output {
+            FrameOutput::Original => (None, MAX_FRAME),
+            FrameOutput::Preview(width, height) => (Some((width, height)), 512 << 10),
+            FrameOutput::Quote => {
+                args.extend(["-pix_fmt", "rgba"]);
+                let edge = video.width.max(video.height).unwrap_or_default();
+                ((edge > QUOTE_EDGE).then_some((QUOTE_EDGE, QUOTE_EDGE)), 16 << 20)
+            }
+        };
         let scale;
         if let Some((width, height)) = bounds {
             scale = format!("scale={width}:{height}:force_original_aspect_ratio=decrease");
             args.extend(["-vf", &scale]);
         }
         args.extend(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
-        let png = run_command(
-            "ffmpeg",
-            &args,
-            &self.file,
-            match bounds {
-                Some((QUOTE_EDGE, QUOTE_EDGE)) => 16 << 20,
-                Some(_) => 512 << 10,
-                None => MAX_FRAME,
-            },
-            read,
-        )?;
+        let png = run_command("ffmpeg", &args, &self.file, limit, read)?;
         if png.is_empty() {
             return Err("No video frame at this position.".into());
         }
