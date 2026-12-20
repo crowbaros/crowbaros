@@ -1585,6 +1585,9 @@ impl Viewer {
         if let Some(markup) = &self.markup {
             return Ok(markup.request.clone());
         }
+        if let Some(session) = &self.lightbox {
+            return session.request();
+        }
         let page = match self.document {
             Some(Document::Pdf(_)) => Some(u32::try_from(self.page + 1).map_err(|_| "Invalid page number.")?),
             Some(Document::Image(..)) => None,

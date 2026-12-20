@@ -105,24 +105,11 @@ impl Lightbox {
         )
     }
 
-    pub(crate) fn ask(&self, cx: &mut Context<Viewer>) {
-        let item = self.selected();
-        let kind = if matches!(item.position, Some(Position::Frame(_))) {
+    pub(crate) fn offer_kind(&self) -> QuoteOffer {
+        if matches!(self.selected().position, Some(Position::Frame(_))) {
             QuoteOffer::Frame
         } else {
             QuoteOffer::VisibleImage
-        };
-        let raster = item.raster.clone();
-        let failed = |s: &mut Viewer, e| s.status = e;
-        match self.request() {
-            Ok(request) => quote::offer(
-                request,
-                kind,
-                move || quote::png(&raster.pixels()?, "Compared image"),
-                cx,
-                failed,
-            ),
-            Err(e) => quote::open(Err(e), cx, failed),
         }
     }
 
@@ -238,7 +225,7 @@ impl Lightbox {
                 }
                 view.focus.focus(w, cx);
             }
-            Command::Ask => session.ask(cx),
+            Command::Ask => view.quote_visible(cx),
             Command::Redline(lasso) => view.begin_markup(lasso, w, cx),
             Command::Pin | Command::Theme if session.image_winner() => {
                 let item = session.selected().clone();

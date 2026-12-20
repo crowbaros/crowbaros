@@ -420,6 +420,37 @@ fn a_frame_offer_keeps_the_pixels_and_timestamp_frozen_at_markup_entry(cx: &mut 
     });
     assert_eq!(kind, QuoteOffer::Frame);
     assert_eq!(offer().unwrap().data_base64, frozen.data_base64);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        viewer.update(cx, |s, cx| {
+            let path = s.path.as_ref().unwrap().as_os_str();
+            let launch = lightbox::Launch::parse(
+                [
+                    path,
+                    "--at-ms".as_ref(),
+                    "0".as_ref(),
+                    path,
+                    "--at-ms".as_ref(),
+                    "1500".as_ref(),
+                ]
+                .into_iter()
+                .map(Into::into),
+            )
+            .unwrap();
+            lightbox::open(s, launch, cx);
+        });
+    });
+    wait(win, 1500);
+    let (kind, offer) = win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert!(s.lightbox.is_some());
+        let QuoteRequest::Submit { metadata, .. } = s.quote(cx).unwrap();
+        assert_eq!(metadata.timestamp_ms, Some(0));
+        s.quote_offer(cx).unwrap()
+    });
+    assert_eq!(kind, QuoteOffer::Frame);
+    assert_eq!(offer().unwrap().data_base64, frozen.data_base64);
 }
 
 #[gpui::test]
@@ -448,7 +479,28 @@ fn proofing_redlines_the_chosen_variant_and_quotes_only_the_edited_crop(cx: &mut
         v
     });
     win.run_until_parked();
-    win.simulate_keystrokes("right p ctrl-e");
+    win.simulate_keystrokes("right p");
+    win.run_until_parked();
+    let (kind, offer) = win.update(|_, cx| {
+        let view = viewer.read(cx);
+        let QuoteRequest::Submit {
+            destination,
+            text,
+            images,
+            metadata,
+        } = view.quote(cx).unwrap();
+        assert_eq!(destination.unwrap().thread, "review");
+        assert!(text.unwrap().contains("Picked variant 2"));
+        assert!(images.is_empty());
+        assert_eq!(metadata.file_path.as_deref(), second.to_str());
+        view.quote_offer(cx).unwrap()
+    });
+    assert_eq!(kind, QuoteOffer::VisibleImage);
+    assert_eq!(
+        offer().unwrap().data_base64,
+        quote::png(&source, "Compared image").unwrap().data_base64
+    );
+    win.simulate_keystrokes("ctrl-e");
     win.run_until_parked();
     win.simulate_keystrokes("a");
     let (start, end) = win.update(|w, cx| {

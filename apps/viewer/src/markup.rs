@@ -174,6 +174,13 @@ impl Viewer {
             };
             return Some((kind, Box::new(move || quote::png(&source, label))));
         }
+        if let Some(session) = &self.lightbox {
+            let raster = session.selected().raster.clone();
+            return Some((
+                session.offer_kind(),
+                Box::new(move || quote::png(&raster.pixels()?, "Compared image")),
+            ));
+        }
         if let Some(Document::Media(media)) = &self.document {
             let frame = media.frame()?;
             return Some((
@@ -191,7 +198,7 @@ impl Viewer {
         ))
     }
 
-    fn quote_visible(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn quote_visible(&mut self, cx: &mut Context<Self>) {
         let failed = |s: &mut Self, error| s.status = error;
         match (self.quote(cx), self.quote_offer(cx)) {
             (Ok(request), Some((kind, snapshot))) => quote::offer(request, kind, snapshot, cx, failed),
@@ -327,19 +334,7 @@ impl Viewer {
             cx.notify();
             return;
         } else if !m.edited() {
-            if let Some(session) = &self.lightbox {
-                session.ask(cx);
-            } else if matches!(self.document, Some(Document::Media(_))) {
-                quote::offer(
-                    m.request.clone(),
-                    QuoteOffer::Frame,
-                    move || quote::png(&picture.source, "Video frame"),
-                    cx,
-                    |s, error| s.status = error,
-                );
-            } else {
-                self.quote_visible(cx);
-            }
+            self.quote_visible(cx);
             return;
         }
         let request = m.request.clone();
