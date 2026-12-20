@@ -693,11 +693,13 @@ historical behavior evidence, not a current Fedora workflow.
   the highlighted row has scrolled out of sight, the first press brings it
   back into view. Escape closes the list and keeps what you typed.
   The drawer lists its own commands first, including `/model`, `/effort`,
-  `/mode`, `/default-mode`,
-  `/settings`, `/new`, `/threads` and, where they apply, `/free-models`,
-  `/sign-in`, `/project`, `/stop`, `/archive` and `/delete`. One
-  the thread cannot take now, as `/mode` while a turn works, is shown with
-  the reason, and taking it changes nothing.
+  `/mode`, `/default-mode`, `/settings`, `/new`, `/threads` and, where they
+  apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
+  `/delete`. An unavailable command shows why. If the turn finishes while
+  the list is open, `/stop` stays in place and cannot stop a later turn.
+  The choices under `/mode` and `/default-mode` keep their positions when
+  the harness refreshes them. A withdrawn choice stays disabled. Edit
+  the command or reopen the list to see the current order.
 - The message box (and the quote comment fields that share it) keeps plain
   Markdown in its buffer while assisting with multi-line prompts:
   - `Shift+Enter` continues ordered (`1. `, `1) `), bullet (`- `, `* `, `+ `),

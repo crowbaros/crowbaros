@@ -2259,6 +2259,77 @@ fn a_clipped_command_description_is_readable_on_hover(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn a_catalog_refresh_cannot_substitute_full_access_for_a_visible_mode(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, MouseButton, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let offer = |modes: &[&str]| {
+        parse_agent_event(&json!({
+            "reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"zen/big-pickle","name":"Big Pickle"}],
+            "modes":modes.iter().map(|id| json!({"id":id,"name":id})).collect::<Vec<_>>()
+        }))
+        .unwrap()
+    };
+    for input in ["enter", "tab", "click", "release", "repaint"] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(offer(&["ask-first", "plan", "full-access"]));
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(427.), px(780.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("/mode ");
+        win.run_until_parked();
+        win.simulate_keystrokes("down");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let position = projects::control_bounds(&view, win, "choice:plan").unwrap().center();
+        model.read_with(win, |m, _| {
+            let menu = m.agent.menu().unwrap();
+            assert_eq!(menu.items[m.agent.render_snapshot().highlight].id, "choice:plan");
+            assert!(m.agent.state().pending_mode().is_none());
+        });
+        if input == "release" {
+            win.simulate_mouse_down(position, MouseButton::Left, Default::default());
+            win.run_until_parked();
+        }
+        model.update(win, |m, _| {
+            m.agent.handle_event(offer(&["ask-first", "full-access"]));
+            assert_eq!(m.agent.state().modes()[1].id, "full-access");
+        });
+        if matches!(input, "repaint" | "release") {
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+        }
+        match input {
+            "click" => win.simulate_click(position, Default::default()),
+            "release" => win.simulate_mouse_up(position, MouseButton::Left, Default::default()),
+            "repaint" => win.simulate_keystrokes("enter"),
+            key => win.simulate_keystrokes(key),
+        }
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().pending_mode(), None, "{input}");
+            assert_eq!(m.agent.current_draft(), "/mode ", "{input}");
+            assert!(m.agent.state().error().is_none());
+            let menu = m.agent.menu().unwrap();
+            let row = &menu.items[m.agent.render_snapshot().highlight];
+            assert_eq!(row.id, "choice:plan");
+            assert_eq!(row.refusal.as_deref(), Some("No longer available"));
+        });
+        win.simulate_keystrokes("down enter");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().pending_mode(), Some("full-access"));
+            assert!(m.agent.current_draft().is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 fn a_finishing_turn_cannot_switch_stop_to_archive_under_a_command_gesture(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Focusable, MouseButton, px, size};

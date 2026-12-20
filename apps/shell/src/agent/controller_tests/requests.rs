@@ -556,6 +556,64 @@ fn stop_covers_a_question_before_the_list_catches_up_but_never_a_later_turn() {
 }
 
 #[test]
+fn refreshed_permission_choices_keep_their_identity_until_the_query_changes() {
+    let offer = |ids: &[&str]| {
+        let mut offer = sample_offer();
+        offer.modes = ids
+            .iter()
+            .map(|id| ModeInfo {
+                id: (*id).into(),
+                name: (*id).into(),
+            })
+            .collect();
+        AgentEvent::Offer(offer)
+    };
+    let mut orders = vec![Vec::new()];
+    for mode in ["ask-first", "full-access", "read-only"] {
+        for list in orders.clone() {
+            for at in 0..=list.len() {
+                let mut order = list.clone();
+                order.insert(at, mode);
+                orders.push(order);
+            }
+        }
+    }
+    for draft in ["/mode ", "/default-mode "] {
+        for order in &orders {
+            let mut ctrl = controller_with_two_threads();
+            ctrl.handle_event(offer(&["ask-first", "full-access"]));
+            ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+            assert_eq!(ctrl.menu().unwrap().items[0].id, "choice:ask-first");
+            ctrl.handle_event(offer(order));
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.items[0].id, "choice:ask-first");
+            assert_eq!(menu.items[1].id, "choice:full-access");
+            for item in menu.items {
+                let id = item.id.strip_prefix("choice:").unwrap();
+                assert_eq!(item.refusal.is_none(), order.contains(&id));
+            }
+            let effects = ctrl.handle_intent(AgentIntent::Enter);
+            let picked = effects.iter().find_map(|effect| match effect {
+                AgentEffect::SendLeverCommand(
+                    AgentCommand::SetMode { mode, .. } | AgentCommand::SetDefaultMode { mode },
+                ) => Some(mode.as_str()),
+                _ => None,
+            });
+            assert_eq!(picked, order.contains(&"ask-first").then_some("ask-first"));
+            assert_eq!(ctrl.current_draft().is_empty(), order.contains(&"ask-first"));
+            ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+            ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.items.len(), order.len());
+            for (item, id) in menu.items.iter().zip(order) {
+                assert_eq!(item.id, format!("choice:{id}"));
+                assert!(item.refusal.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn a_stop_command_stays_bound_to_the_listed_turn_until_the_person_edits_the_command() {
     let message = |turn| {
         parse_agent_event(&json!({
