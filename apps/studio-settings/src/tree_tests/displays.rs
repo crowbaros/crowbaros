@@ -460,7 +460,34 @@ fn refresh_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut Test
     assert!(tree.find(Role::Button, "Revert").is_some());
     assert!(tree.find(Role::Button, "Refresh").unwrap().disabled);
 
-    focused(cx, Role::Button, "Revert");
+    for (target, trial_invitation) in [
+        (Some("crowbar-studio-settings://sound".into()), None),
+        (None, Some("trial".into())),
+    ] {
+        use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
+        let reply = cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target,
+                        trial_invitation,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            reply,
+            ControlReply::Ok {
+                outcome: NavigateOutcome::BlockedByDraft
+            }
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).page), crate::PageId::Displays);
+        assert_eq!(monitors.fetch_outputs().unwrap()[0].refresh, 59_940);
+        focused(cx, Role::Button, "Revert");
+    }
     keypress(cx, "enter");
     assert_eq!(monitors.fetch_outputs().unwrap()[0].refresh, 60_000);
     let reverted = assert_window_tree(cx);

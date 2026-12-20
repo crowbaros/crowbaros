@@ -373,6 +373,24 @@ mod tests {
     }
 
     #[test]
+    fn a_different_peer_uid_stops_navigation_in_both_directions() {
+        let uid = current_euid();
+        let other = uid.wrapping_add(1);
+        let (mut client, server) = UnixStream::pair().unwrap();
+        write_json_line(&mut client, &nav(None)).unwrap();
+        assert!(!serve_stream(server, other, |_| panic!("forwarded to the window")));
+
+        let (_dir, sock) = temp_socket();
+        fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        let _listener = UnixListener::bind(&sock).unwrap();
+        assert!(matches!(
+            forward_once(&sock, &nav(None), other),
+            Err(ForwardError::Other(SingleInstanceError::PeerUidMismatch { expected, actual }))
+                if expected == other && actual == uid
+        ));
+    }
+
+    #[test]
     fn primary_accepts_forwarded_navigation_and_cleans_up_on_drop() {
         let (_dir, sock) = temp_socket();
         let AcquireOutcome::Primary(listener) = acquire_or_forward(&sock, &nav(None)).unwrap() else {

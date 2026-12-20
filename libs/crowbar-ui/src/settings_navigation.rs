@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 mod single_instance;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 use crowbar_protocol::settings::{ControlReply, ControlRequest};
 use gpui::{App, Context, Entity, Window};

@@ -148,7 +148,7 @@ fn main() -> std::process::ExitCode {
                     ControlReply::Ok { .. } => std::process::ExitCode::SUCCESS,
                     ControlReply::Error { message } => {
                         eprintln!("Lever Settings: {message}");
-                        std::process::ExitCode::from(2)
+                        std::process::ExitCode::FAILURE
                     }
                 };
             }

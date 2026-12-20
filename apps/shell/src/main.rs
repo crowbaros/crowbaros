@@ -358,8 +358,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 Err(error) => log::warn!("SHELL terminal launched=false error={error}"),
             },
             Event::SettingsLaunch(result) => match result {
-                Ok(()) => log::info!("SHELL lever-settings launched=true"),
-                Err(error) => log::warn!("SHELL lever-settings launched=false error={error}"),
+                Ok(()) => log::info!("SHELL settings launched=true"),
+                Err(error) => log::warn!("SHELL settings launched=false error={error}"),
             },
             Event::Apps(catalog) => {
                 let gone = model.update(cx, |m, _| {
