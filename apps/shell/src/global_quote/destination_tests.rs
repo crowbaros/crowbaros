@@ -511,6 +511,14 @@ fn a_thread_hint_only_selects_an_available_destination_and_never_stages(cx: &mut
                 .is_some(),
             id == "b"
         );
+        assert_eq!(
+            tree.find(
+                Role::Status,
+                "The requested thread is unavailable. Check the destination."
+            )
+            .is_some(),
+            id != "b"
+        );
         win.simulate_keystrokes("escape");
         win.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
