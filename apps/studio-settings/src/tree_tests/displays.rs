@@ -3,16 +3,51 @@ use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
 use crate::displays::{DisplayError, PartialApply};
 use crate::fulcrum::FulcrumControl;
-use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
+use crowbar_actions::displays::{DisplayMode, OutputDecision, OutputDraft, OutputInfo, OutputTrial};
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, Toggled, VisualTestContext};
 use std::sync::{Arc, Mutex};
 
-struct Monitors(Mutex<Vec<OutputInfo>>);
+use std::time::Duration;
+
+struct Monitors(Mutex<Vec<OutputInfo>>, Mutex<Option<(OutputTrial, Vec<OutputInfo>)>>);
+
+impl Monitors {
+    fn new(outputs: Vec<OutputInfo>) -> Self {
+        Self(Mutex::new(outputs), Mutex::new(None))
+    }
+}
 
 impl FulcrumControl for Monitors {
     fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
         Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn trial_output(&self, name: &str, mode: DisplayMode) -> Result<(OutputTrial, Duration), DisplayError> {
+        let mut outputs = self.0.lock().unwrap();
+        let trial = OutputTrial {
+            name: name.into(),
+            deadline_ns: 15_000_000_000,
+        };
+        assert!(
+            self.1
+                .lock()
+                .unwrap()
+                .replace((trial.clone(), outputs.clone()))
+                .is_none()
+        );
+        let output = outputs.iter_mut().find(|output| output.name == name).unwrap();
+        (output.width, output.height, output.refresh) = (mode.width, mode.height, mode.refresh);
+        Ok((trial, Duration::from_secs(15)))
+    }
+
+    fn decide_output(&self, trial: &OutputTrial, decision: OutputDecision) -> Result<(), DisplayError> {
+        let (pending, previous) = self.1.lock().unwrap().take().unwrap();
+        assert_eq!(trial, &pending);
+        if decision == OutputDecision::Revert {
+            *self.0.lock().unwrap() = previous;
+        }
+        Ok(())
     }
 
     fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
@@ -33,9 +68,7 @@ impl FulcrumControl for Monitors {
                 crate::displays::logical_size(outputs[index].width, outputs[index].height, outputs[index].scale).0;
             let old_right = outputs[index].x + old_width;
             applied.push(outputs[index].name.clone());
-            outputs[index].width = draft.width;
-            outputs[index].height = draft.height;
-            outputs[index].refresh = draft.refresh;
+            assert_eq!(draft.mode(), OutputDraft::from_output(&live[index]).mode());
             outputs[index].scale = draft.scale;
             outputs[index].x = draft.x;
             outputs[index].y = draft.y;
@@ -79,7 +112,7 @@ fn assert_scale(cx: &mut VisualTestContext, percent: u16) {
 fn scale_and_position_apply_immediately_in_five_percent_steps_with_refresh_footer(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&dir);
-    let monitors = Arc::new(Monitors(Mutex::new(backends.fulcrum.fetch_outputs().unwrap())));
+    let monitors = Arc::new(Monitors::new(backends.fulcrum.fetch_outputs().unwrap()));
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -185,7 +218,7 @@ fn identical_monitor_names_lead_the_summary_and_both_selectors_with_distinct_con
     let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
     outputs[0].identity = "CRB Studio 27 SN0042".into();
     outputs[1].identity = "CRB Studio 27 SN0042 HDMI-A-1".into();
-    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
+    backends.fulcrum = Arc::new(Monitors::new(outputs));
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
@@ -224,7 +257,7 @@ fn resolution_chooses_the_fastest_exact_mode_and_refresh_lists_only_the_selected
         mode(2560, 1440, 59_951),
         mode(2560, 1440, 119_991),
     ];
-    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    let monitors = Arc::new(Monitors::new(outputs));
     let live = || OutputDraft::from_output(&monitors.fetch_outputs().unwrap()[0]).mode();
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
@@ -366,7 +399,7 @@ fn refresh_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut Test
         height: 1080,
         refresh: 59_940,
     });
-    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    let monitors = Arc::new(Monitors::new(outputs));
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -417,6 +450,7 @@ fn refresh_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut Test
     click_control(cx, Role::RadioButton, slower);
     assert_eq!(monitors.fetch_outputs().unwrap()[0].refresh, 59_940);
     click_control(cx, Role::Button, "Keep");
+    assert!(monitors.1.lock().unwrap().is_none());
     cx.executor().advance_clock(std::time::Duration::from_secs(20));
     cx.run_until_parked();
     assert_eq!(monitors.fetch_outputs().unwrap()[0].refresh, 59_940);
@@ -437,7 +471,7 @@ fn closely_spaced_rates_are_distinct_and_the_active_mode_is_still_available(cx: 
         height: 1080,
         refresh: 59_949,
     }];
-    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    let monitors = Arc::new(Monitors::new(outputs));
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -471,7 +505,7 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
     outputs[0].refresh = 119_880;
     outputs[0].scale = 360;
     outputs[1].x = 640;
-    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
+    backends.fulcrum = Arc::new(Monitors::new(outputs));
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
@@ -620,7 +654,7 @@ fn a_single_mode_can_be_chosen_when_the_current_resolution_is_missing(cx: &mut T
     outputs[0].height = 0;
     outputs[0].refresh = 0;
     outputs[0].modes.truncate(1);
-    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    let monitors = Arc::new(Monitors::new(outputs));
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -655,7 +689,7 @@ fn fractional_scale_keeps_adjacent_displays_checked_without_moving_them(cx: &mut
     outputs[0].height = 1440;
     outputs[0].scale = 180;
     outputs[1].x = 1707;
-    let monitors = Arc::new(Monitors(Mutex::new(outputs.clone())));
+    let monitors = Arc::new(Monitors::new(outputs.clone()));
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -685,7 +719,7 @@ fn disconnecting_the_leftmost_screen_keeps_the_other_two_adjacent(cx: &mut TestA
     third.identity = "Right Display".into();
     third.x = 3840;
     outputs.push(third);
-    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    let monitors = Arc::new(Monitors::new(outputs));
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -722,7 +756,7 @@ fn disconnecting_the_leftmost_screen_keeps_the_other_two_adjacent(cx: &mut TestA
 fn external_scale_changes_refresh_on_reentry_and_reselecting_stale_scale_applies_to_fulcrum(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&dir);
-    let monitors = Arc::new(Monitors(Mutex::new(backends.fulcrum.fetch_outputs().unwrap())));
+    let monitors = Arc::new(Monitors::new(backends.fulcrum.fetch_outputs().unwrap()));
     backends.fulcrum = monitors.clone();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -758,7 +792,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct FlakyModes {
-        outputs: Mutex<Vec<OutputInfo>>,
+        monitors: Monitors,
         fail_next_reread: AtomicBool,
         reject_revert: AtomicBool,
         saw_slower_applied: AtomicBool,
@@ -766,7 +800,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
 
     impl FulcrumControl for FlakyModes {
         fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
-            let outputs = self.outputs.lock().unwrap();
+            let outputs = self.monitors.0.lock().unwrap();
             if outputs[0].refresh == 59_940 && self.fail_next_reread.swap(false, Ordering::SeqCst) {
                 return Err(DisplayError::Failed("Reread unavailable".into()));
             }
@@ -774,28 +808,20 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
         }
 
         fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
-            let mut outputs = self.outputs.lock().unwrap();
-            let mut applied = Vec::new();
-            for index in 0..outputs.len().min(drafts.len()).min(live.len()) {
-                let draft = &drafts[index];
-                if draft.matches_output(&live[index]) {
-                    continue;
-                }
-                if self.reject_revert.load(Ordering::SeqCst) && draft.refresh == 60_000 {
-                    return Err(PartialApply {
-                        applied: Vec::new(),
-                        error: DisplayError::Failed("Revert refused".into()),
-                    });
-                }
-                if draft.refresh == 59_940 {
-                    self.saw_slower_applied.store(true, Ordering::SeqCst);
-                }
-                applied.push(outputs[index].name.clone());
-                outputs[index].width = draft.width;
-                outputs[index].height = draft.height;
-                outputs[index].refresh = draft.refresh;
+            self.monitors.apply_outputs(live, drafts)
+        }
+
+        fn trial_output(&self, name: &str, mode: DisplayMode) -> Result<(OutputTrial, Duration), DisplayError> {
+            assert_eq!(mode.refresh, 59_940);
+            self.saw_slower_applied.store(true, Ordering::SeqCst);
+            self.monitors.trial_output(name, mode)
+        }
+
+        fn decide_output(&self, trial: &OutputTrial, decision: OutputDecision) -> Result<(), DisplayError> {
+            if self.reject_revert.load(Ordering::SeqCst) && decision == OutputDecision::Revert {
+                return Err(DisplayError::Failed("Revert refused".into()));
             }
-            Ok(applied)
+            self.monitors.decide_output(trial, decision)
         }
     }
 
@@ -809,7 +835,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
         refresh: 59_940,
     });
     let flaky = Arc::new(FlakyModes {
-        outputs: Mutex::new(outputs),
+        monitors: Monitors::new(outputs),
         fail_next_reread: AtomicBool::new(false),
         reject_revert: AtomicBool::new(false),
         saw_slower_applied: AtomicBool::new(false),
@@ -826,7 +852,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     click_control(cx, Role::Button, initial);
     flaky.fail_next_reread.store(true, Ordering::SeqCst);
     click_control(cx, Role::RadioButton, slower);
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 59_940);
     visible(cx, Role::Button, "Keep");
     focused(cx, Role::Button, "Revert");
     cx.read(|cx| {
@@ -837,15 +863,15 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     });
     cx.executor().advance_clock(std::time::Duration::from_secs(16));
     cx.run_until_parked();
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 60_000);
     assert!(assert_window_tree(cx).find(Role::Button, "Keep").is_none());
 
     click_control(cx, Role::Button, initial);
     flaky.reject_revert.store(true, Ordering::SeqCst);
     click_control(cx, Role::RadioButton, slower);
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 59_940);
     click_control(cx, Role::Button, "Revert");
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 59_940);
     visible(cx, Role::Button, "Revert");
     let closed_on_failed_revert =
         cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
@@ -855,7 +881,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     flaky.reject_revert.store(false, Ordering::SeqCst);
     let closed_after_revert = cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
     assert!(closed_after_revert);
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 60_000);
     keypress(cx, "f5");
 
     flaky.saw_slower_applied.store(false, Ordering::SeqCst);
@@ -878,7 +904,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     });
     cx.run_until_parked();
     assert!(flaky.saw_slower_applied.load(Ordering::SeqCst));
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 60_000);
     assert!(assert_window_tree(cx).find(Role::Button, "Keep").is_none());
 
     click_control(cx, Role::Tab, "Appearance");
@@ -887,13 +913,13 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     flaky.reject_revert.store(true, Ordering::SeqCst);
     click_control(cx, Role::Button, initial);
     click_control(cx, Role::RadioButton, slower);
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 59_940);
     let prompted = cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)));
     assert!(!prompted);
     cx.run_until_parked();
     visible(cx, Role::Button, "Discard & close");
     click_control(cx, Role::Button, "Discard & close");
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 59_940);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 59_940);
     visible(cx, Role::Button, "Revert");
     focused(cx, Role::Button, "Revert");
     flaky.reject_revert.store(false, Ordering::SeqCst);
@@ -902,5 +928,5 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     cx.run_until_parked();
     let discarded = cx.update(|window, cx| view.update(cx, |this, cx| this.discard_and_close(window, cx)));
     assert!(discarded);
-    assert_eq!(flaky.outputs.lock().unwrap()[0].refresh, 60_000);
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 60_000);
 }
