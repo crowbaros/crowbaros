@@ -400,6 +400,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/viewer"],
     },
     OutsideInterface {
+        name: "pdftocairo",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
         name: "pdftoppm",
         spelled_by: &[],
         started_by: &["apps/viewer"],
