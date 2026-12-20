@@ -292,8 +292,6 @@ impl Render for TextInput {
 
         let inner = div()
             .w_full()
-            .flex()
-            .items_center()
             .when_some(self.inner_height_px, |d, h| d.h(p.grow(h)))
             .when_some(self.inner_padding_px, |d, pad| d.p(px(pad)))
             .overflow_hidden()
