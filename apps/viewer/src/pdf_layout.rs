@@ -790,6 +790,23 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #[test]
+        fn search_returns_original_byte_spans_across_case_expansion_and_word_separators(
+            prefix in "[^#]{0,48}",
+            gap in "[ \t\n\r\u{2003}]{1,16}",
+            repeats in 1usize..16,
+        ) {
+            let unit = format!("{prefix}#İnK{gap}café#");
+            let text = unit.repeat(repeats);
+            let expected: Vec<_> = (0..repeats)
+                .map(|i| i * unit.len() + prefix.len()..(i + 1) * unit.len())
+                .collect();
+            let actual = search_spans(&text, "  #i\u{307}nk CAFÉ#\n");
+            proptest::prop_assert_eq!(actual, expected);
+        }
+    }
+
     #[test]
     fn search_highlights_handle_case_folding_substrings_and_multiline_matches() {
         let layout = parse_bbox_layout(SAMPLE_XHTML).unwrap();

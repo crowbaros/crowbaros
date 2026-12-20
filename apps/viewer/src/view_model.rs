@@ -119,29 +119,12 @@ impl<T> PageCache<T> {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct TileRequest<K> {
     generation: u64,
     serial: u64,
     pub(crate) keys: Vec<K>,
 }
-
-impl<K: Clone> Clone for TileRequest<K> {
-    fn clone(&self) -> Self {
-        Self {
-            generation: self.generation,
-            serial: self.serial,
-            keys: self.keys.clone(),
-        }
-    }
-}
-
-impl<K: PartialEq> PartialEq for TileRequest<K> {
-    fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation && self.serial == other.serial && self.keys == other.keys
-    }
-}
-
-impl<K: Eq> Eq for TileRequest<K> {}
 
 pub(crate) struct TileCache<K, T> {
     generation: u64,
