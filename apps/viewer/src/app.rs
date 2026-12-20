@@ -30,6 +30,7 @@ pub(crate) enum ImageScale {
 
 pub(crate) const INSPECTOR_WIDTH: f32 = 240.;
 pub(crate) const FOOTER_HEIGHT: f32 = 32.;
+pub(crate) const PDF_SCROLLBAR_HEIGHT: f32 = 14.;
 
 pub(crate) struct Viewer {
     pub(crate) focus: FocusHandle,
@@ -45,10 +46,18 @@ pub(crate) struct Viewer {
     pub(crate) markup: Option<markup::Markup>,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
+    pub(crate) page_sizes: BTreeMap<usize, (f32, f32)>,
+    pub(crate) page_render_widths: BTreeMap<usize, u32>,
+    pub(crate) page_layouts: BTreeMap<usize, Arc<pdf_layout::PageTextLayout>>,
+    pub(crate) page_layout_failures: BTreeSet<usize>,
+    pub(crate) page_selection: Option<pdf_layout::PageSelection>,
     pub(crate) page_failures: BTreeMap<usize, String>,
+    pub(crate) tile_cache: view_model::TileCache<pdf_document::PdfTileSpec, Raster>,
     pub(crate) thumbnail_cache: view_model::PageCache<Raster>,
     pub(crate) thumbnail_scroll: UniformListScrollHandle,
     pub(crate) thumbnail_top: usize,
+    pub(crate) outline: pdf_outline::Rail,
+    pub(crate) outline_open: bool,
     pub(crate) view: ViewState,
     pub(crate) scale: ImageScale,
     pub(crate) page: usize,
@@ -58,16 +67,22 @@ pub(crate) struct Viewer {
     pub(crate) page_text: String,
     pub(crate) text_page: Option<usize>,
     pub(crate) text_focus_pending: bool,
-    pub(crate) matches: Vec<SearchHit>,
+    pub(crate) search_query: String,
+    pub(crate) matches: Arc<[SearchHit]>,
     pub(crate) match_index: usize,
+    search_skipped_pages: usize,
+    reveal_match: bool,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) status: String,
     pub(crate) busy: bool,
     generation: u64,
     pdf_busy: bool,
     viewport: Size<Pixels>,
+    pub(crate) window_scale_factor: f32,
     _bounds: Subscription,
     pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) pdf_scroll_x: f32,
+    pub(crate) pdf_hscroll_drag: Option<(Pixels, f32)>,
     pub(crate) image_scroll: ScrollHandle,
     pub(crate) drag: Option<(Point<Pixels>, Point<Pixels>)>,
 }
@@ -95,10 +110,18 @@ impl Viewer {
             markup: None,
             retired: Vec::new(),
             pages: BTreeMap::new(),
+            page_sizes: BTreeMap::new(),
+            page_render_widths: BTreeMap::new(),
+            page_layouts: BTreeMap::new(),
+            page_layout_failures: BTreeSet::new(),
+            page_selection: None,
             page_failures: BTreeMap::new(),
+            tile_cache: view_model::TileCache::new(pdf_document::MAX_CACHED_TILES),
             thumbnail_cache: view_model::PageCache::new(),
             thumbnail_scroll: UniformListScrollHandle::new(),
             thumbnail_top: 0,
+            outline: pdf_outline::Rail::new(cx.focus_handle()),
+            outline_open: false,
             view: ViewState::default(),
             scale: ImageScale::ShrinkToFit,
             page: 0,
@@ -108,21 +131,32 @@ impl Viewer {
             page_text: String::new(),
             text_page: None,
             text_focus_pending: false,
-            matches: Vec::new(),
+            search_query: String::new(),
+            matches: Default::default(),
             match_index: 0,
+            search_skipped_pages: 0,
+            reveal_match: false,
             prompt: None,
             status: String::new(),
             busy: false,
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
+            window_scale_factor: w.scale_factor(),
             _bounds: cx.observe_window_bounds(w, |s, w, cx| {
+                let (old_pane_w, _) = s.pdf_pane_size();
+                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.viewport = w.viewport_size();
+                s.window_scale_factor = w.scale_factor();
+                s.fit_pdf_panels(s.outline.focus.is_focused(w));
                 s.fit_image();
+                s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
                 cx.notify();
             }),
             scroll: UniformListScrollHandle::new(),
+            pdf_scroll_x: 0.0,
+            pdf_hscroll_drag: None,
             image_scroll: ScrollHandle::new(),
             drag: None,
         };
@@ -130,6 +164,13 @@ impl Viewer {
         w.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |viewer, cx| viewer.may_close(w, cx)).unwrap_or(true)
         });
+        let panel = gpui::Focusable::focus_handle(s.text_field.read(cx), cx);
+        cx.on_focus_in(&panel, w, |s, _, cx| {
+            if s.page_selection.take().is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         s.focus.focus(w, cx);
         if let Some(path) = path {
             s.open(path, cx);
@@ -153,20 +194,34 @@ impl Viewer {
         self.busy = true;
         self.status = "Opening…".into();
         let opening = path.clone();
+        let (display_width, _) = view_model::pdf_layout(
+            f32::from(self.viewport.width),
+            1.0,
+            self.thumbnails,
+            self.outline_open,
+            self.text,
+        );
+        let scale_factor = self.window_scale_factor;
+        let initial_width = pdf_document::base_render_width(display_width, scale_factor);
         let task = cx.background_executor().spawn(async move {
             if is_pdf(&path) {
                 let doc = Arc::new(PdfDocument::open(&path)?);
-                let page = doc.render_page(0, 1000)?;
-                let text = readable_pdf_text(doc.page_text(0));
+                let size = doc.page_size(0)?;
+                let page = doc.render_page_viewport(0, display_width, scale_factor)?;
+                let layout = doc.page_text_layout(0).map(Arc::new);
+                let text = layout.as_ref().map_or_else(
+                    |_| readable_pdf_text(doc.unpositioned_text(0)),
+                    |layout| layout.plain_text.clone(),
+                );
                 let raster = Raster::new(page.width, page.height, page.rgba)
                     .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((Document::Pdf(doc), raster, text))
+                Ok::<_, String>((Document::Pdf(doc), raster, text, Some((size, initial_width, layout))))
             } else {
                 let loaded = image_document::load_image(&path)?;
                 let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
                     .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
                 let siblings = image_document::sibling_images(&path).unwrap_or_default();
-                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new()))
+                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new(), None))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -174,15 +229,28 @@ impl Viewer {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok((doc, raster, text)) => {
+                    Ok((doc, raster, text, pdf_page0)) => {
                         s.replace_document(opening);
                         let pdf = matches!(doc, Document::Pdf(_));
                         if pdf {
                             s.pages.insert(0, raster);
+                            if let Some((size, width, layout)) = pdf_page0 {
+                                s.page_sizes.insert(0, size);
+                                s.page_render_widths.insert(0, width);
+                                match layout {
+                                    Ok(layout) => {
+                                        s.page_layouts.insert(0, layout);
+                                    }
+                                    Err(_) => {
+                                        s.page_layout_failures.insert(0);
+                                    }
+                                }
+                            }
                         } else {
                             s.raster = Some(raster);
                         }
                         s.document = Some(doc);
+                        s.fetch_outline(cx);
                         s.fit_image();
                         s.page_text = text;
                         s.text_page = Some(s.page);
@@ -190,6 +258,7 @@ impl Viewer {
                         s.status = String::new();
                         eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
                         s.fetch_pages(cx);
+                        s.fetch_tiles(cx);
                         s.fetch_thumbnails(cx);
                     }
                     Err(e) => s.status = format!("Could not open this file. {e}"),
@@ -205,17 +274,31 @@ impl Viewer {
         self.path = Some(path);
         self.drag = None;
         self.match_index = 0;
+        self.search_skipped_pages = 0;
+        self.reveal_match = false;
         self.text_page = None;
         self.text_focus_pending = false;
-        self.matches.clear();
+        self.search_query.clear();
+        self.matches = Default::default();
         self.scroll = UniformListScrollHandle::new();
+        self.pdf_scroll_x = 0.0;
+        self.pdf_hscroll_drag = None;
         self.image_scroll = ScrollHandle::new();
         self.thumbnail_scroll = UniformListScrollHandle::new();
         self.thumbnail_top = 0;
+        self.outline = pdf_outline::Rail::new(self.outline.focus.clone());
         for raster in self.thumbnail_cache.reset() {
             self.retired.push(raster.image);
         }
+        for raster in self.tile_cache.reset() {
+            self.retired.push(raster.image);
+        }
         self.document = None;
+        self.page_sizes.clear();
+        self.page_render_widths.clear();
+        self.page_layouts.clear();
+        self.page_layout_failures.clear();
+        self.page_selection = None;
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
             self.retired.push(raster.image);
@@ -254,6 +337,25 @@ impl Viewer {
         .detach();
     }
 
+    fn fetch_outline(&self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let doc = doc.clone();
+        let generation = self.generation;
+        let task = cx.background_executor().spawn(async move { doc.outline() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.generation == generation {
+                    s.outline.install(result, s.page);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn fetch_pages(&mut self, cx: &mut Context<Self>) {
         let Some(Document::Pdf(doc)) = &self.document else {
             return;
@@ -261,36 +363,84 @@ impl Viewer {
         if self.pdf_busy {
             return;
         }
-        let (_, height) = self.pdf_layout();
-        let missing: Vec<_> =
-            view_model::visible_pdf_pages(self.page, doc.page_count(), f32::from(self.viewport.height), height)
-                .filter(|i| !self.pages.contains_key(i) && !self.page_failures.contains_key(i))
-                .collect();
-        if missing.is_empty() && self.text_page == Some(self.page) {
+        let (width, height) = self.pdf_layout();
+        let target_width = pdf_document::base_render_width(width, self.window_scale_factor);
+        let top = self.first_visible_page(doc.page_count());
+        let visible: Vec<_> =
+            view_model::visible_pdf_pages(top, doc.page_count(), f32::from(self.viewport.height), height).collect();
+        let missing: Vec<_> = visible
+            .iter()
+            .copied()
+            .filter(|i| {
+                !self.page_failures.contains_key(i)
+                    && (!self.pages.contains_key(i)
+                        || self.page_render_widths.get(i).copied().unwrap_or(0) < target_width
+                        || !self.page_sizes.contains_key(i))
+            })
+            .collect();
+        let missing_layouts: Vec<_> = visible
+            .iter()
+            .copied()
+            .filter(|i| {
+                !self.page_failures.contains_key(i)
+                    && !self.page_layouts.contains_key(i)
+                    && !self.page_layout_failures.contains(i)
+            })
+            .collect();
+        if missing.is_empty() && missing_layouts.is_empty() && self.text_page == Some(self.page) {
+            self.fetch_tiles(cx);
             return;
         }
         self.pdf_busy = true;
         let doc = doc.clone();
         let generation = self.generation;
         let page = self.page;
+        let scale_factor = self.window_scale_factor;
         let needs_text = self.text_page != Some(page);
+        let cached_layout = self.page_layouts.get(&page).cloned();
+        let failed_layout = self.page_layout_failures.contains(&page);
         let task = cx.background_executor().spawn(async move {
-            let pages = doc.render_pages(&missing, 1000);
-            let text = needs_text.then(|| readable_pdf_text(doc.page_text(page)));
-            (pages, text)
+            let pages: Vec<_> = missing
+                .into_iter()
+                .map(|index| {
+                    let size = doc.page_size(index).ok();
+                    let rendered = doc.render_page_viewport(index, width, scale_factor);
+                    (index, size, rendered)
+                })
+                .collect();
+            let layouts: Vec<_> = missing_layouts
+                .into_iter()
+                .map(|index| (index, doc.page_text_layout(index).map(Arc::new)))
+                .collect();
+            let text = needs_text.then(|| {
+                if let Some(layout) = cached_layout {
+                    return layout.plain_text.clone();
+                }
+                match layouts.iter().find(|(i, _)| *i == page) {
+                    Some((_, Ok(layout))) => layout.plain_text.clone(),
+                    Some((_, Err(_))) => readable_pdf_text(doc.unpositioned_text(page)),
+                    None if failed_layout => readable_pdf_text(doc.unpositioned_text(page)),
+                    None => readable_pdf_text(doc.page_text(page)),
+                }
+            });
+            (pages, layouts, text)
         });
         cx.spawn(async move |this, cx| {
-            let (pages, text) = task.await;
+            let (pages, layouts, text) = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.pdf_busy = false;
                 if generation != s.generation {
                     s.fetch_pages(cx);
                     return;
                 }
-                for (i, result) in pages {
+                for (i, size, result) in pages {
+                    if let Some(size) = size {
+                        s.page_sizes.insert(i, size);
+                    }
                     match result {
                         Ok(raster) => {
                             if let Some(raster) = Raster::new(raster.width, raster.height, raster.rgba) {
+                                s.page_render_widths.insert(i, target_width);
                                 if let Some(old) = s.pages.insert(i, raster) {
                                     cx.drop_image(old.image, None);
                                 }
@@ -300,6 +450,16 @@ impl Viewer {
                         }
                         Err(error) => {
                             s.page_failures.insert(i, error);
+                        }
+                    }
+                }
+                for (i, result) in layouts {
+                    match result {
+                        Ok(layout) => {
+                            s.page_layouts.insert(i, layout);
+                        }
+                        Err(_) => {
+                            s.page_layout_failures.insert(i);
                         }
                     }
                 }
@@ -313,8 +473,12 @@ impl Viewer {
                 if let Some(Document::Pdf(doc)) = &s.document {
                     let (_, height) = s.pdf_layout();
                     let span = ((f32::from(s.viewport.height) / height).ceil() as usize + 2).clamp(4, 21);
-                    let keep = s.page.saturating_sub(2)..s.page.saturating_add(span).min(doc.page_count());
+                    let top = s.first_visible_page(doc.page_count());
+                    let keep = top.saturating_sub(2)..top.saturating_add(span).min(doc.page_count());
                     s.page_failures.retain(|i, _| keep.contains(i));
+                    s.page_render_widths.retain(|i, _| keep.contains(i));
+                    s.page_layouts.retain(|i, _| keep.contains(i));
+                    s.page_layout_failures.retain(|i| keep.contains(i));
                     s.pages.retain(|i, r| {
                         if keep.contains(i) {
                             true
@@ -324,8 +488,105 @@ impl Viewer {
                         }
                     });
                 }
+                s.clamp_pdf_scroll_x();
+                s.reveal_search_hit(cx);
                 eprintln!("VIEWER page={}", page + 1);
                 s.fetch_pages(cx);
+                s.fetch_tiles(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn pdf_viewport(&self) -> view_model::PdfViewport {
+        let (layout_width, row_height) = self.pdf_layout();
+        let (pane_width, pane_height) = self.pdf_pane_size();
+        let scroll_offset_y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        view_model::PdfViewport {
+            scroll_offset_x: self.pdf_scroll_x,
+            scroll_offset_y,
+            pane_width,
+            pane_height,
+            layout_width,
+            row_height,
+        }
+    }
+
+    pub(crate) fn fetch_tiles(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let viewport = self.pdf_viewport();
+        let view_model::PdfViewport {
+            pane_height,
+            pane_width,
+            layout_width,
+            row_height,
+            ..
+        } = viewport;
+        let top = self.first_visible_page(doc.page_count());
+        let visible = view_model::visible_pdf_pages(top, doc.page_count(), pane_height, row_height);
+        let mut wanted = Vec::new();
+        for index in visible {
+            let Some(&size) = self.page_sizes.get(&index) else {
+                continue;
+            };
+            let aspect = size.0 / size.1.max(1.0);
+            let placement =
+                view_model::compute_page_placement(aspect, layout_width, row_height, pane_width, self.pdf_scroll_x);
+            let dpi = pdf_document::viewport_dpi(size, placement.page_w, self.window_scale_factor);
+            if !pdf_document::needs_tiling(size, dpi) {
+                continue;
+            }
+            let Some(rect) = view_model::visible_page_norm_rect(index, aspect, viewport) else {
+                continue;
+            };
+            wanted.extend(pdf_document::visible_pdf_tiles(index, size, dpi, rect));
+        }
+        for raster in self.tile_cache.set_wanted(&wanted) {
+            self.retired.push(raster.image);
+        }
+        let Some(request) = self.tile_cache.request(4) else {
+            return;
+        };
+        let doc = doc.clone();
+        let specs = request.keys.clone();
+        let task = cx.background_executor().spawn(async move {
+            doc.render_tiles(&specs)
+                .into_iter()
+                .map(|(spec, result)| {
+                    let raster = result.and_then(|page| {
+                        Raster::new(page.width, page.height, page.rgba)
+                            .ok_or_else(|| "Invalid PDF tile raster dimensions.".to_string())
+                    });
+                    (spec, raster)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.tile_cache.finish(&request) {
+                    for (spec, result) in results {
+                        match result {
+                            Ok(raster) => {
+                                if let Some(old) = s.tile_cache.insert(spec, raster) {
+                                    s.retired.push(old.image);
+                                } else {
+                                    eprintln!(
+                                        "VIEWER tile page={} dpi={} zoom={:.0}",
+                                        spec.page + 1,
+                                        spec.dpi,
+                                        s.view.zoom * 100.
+                                    );
+                                }
+                            }
+                            Err(_) => s.tile_cache.fail(spec),
+                        }
+                    }
+                }
+                s.fetch_tiles(cx);
                 cx.notify();
             });
         })
@@ -349,10 +610,10 @@ impl Viewer {
         let doc = doc.clone();
         let pages = request.pages.clone();
         let task = cx.background_executor().spawn(async move {
-            pages
+            doc.render_pages(&pages, 120)
                 .into_iter()
-                .map(|page| {
-                    let raster = doc.render_page(page, 120).and_then(|r| {
+                .map(|(page, result)| {
+                    let raster = result.and_then(|r| {
                         Raster::new(r.width, r.height, r.rgba).ok_or_else(|| "Invalid thumbnail raster.".into())
                     });
                     (page, raster)
@@ -392,7 +653,7 @@ impl Viewer {
             .then(|| self.matches.get(self.match_index))
             .flatten()
             .filter(|hit| hit.page == self.page)
-            .map(|hit| hit.offset);
+            .map(|hit| hit.highlight.byte_start);
         let focus = self.text_focus_pending && self.text;
         self.text_focus_pending = false;
         // Async completions run with the window unborrowed in App, so window.update succeeds cleanly.
@@ -410,6 +671,9 @@ impl Viewer {
     }
 
     fn focus_search_hit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.text {
+            return;
+        }
         let Some(hit) = self
             .matches
             .get(self.match_index)
@@ -417,7 +681,7 @@ impl Viewer {
         else {
             return;
         };
-        let offset = hit.offset;
+        let offset = hit.highlight.byte_start;
         self.text_field.update(cx, |field, cx| {
             let position = field.text().offset_to_position(offset.min(field.text().len()));
             field.set_cursor_position(position, w, cx);
@@ -431,21 +695,71 @@ impl Viewer {
         };
         let page = hit.page;
         self.match_index = index;
-        self.text = true;
-        self.text_focus_pending = true;
-        self.status = format!(
-            "Match {} / {} · F3 next · Shift+F3 previous",
-            index + 1,
-            self.matches.len()
-        );
+        self.page_selection = None;
+        self.text_focus_pending = self.text;
+        let total = self.matches.len();
+        let hint = match (self.search_skipped_pages > 0, total == pdf_document::MAX_SEARCH_HITS) {
+            (true, true) => "Some pages skipped · Limit reached",
+            (true, false) => "Some pages skipped · F3 next",
+            (false, true) => "Limit reached · F3 next",
+            (false, false) => "F3 next · Shift+F3 previous",
+        };
+        self.status = format!("Match {} / {total} · {hint}", index + 1);
         eprintln!(
             "VIEWER search match={} page={} offset={}",
             index + 1,
             page + 1,
-            hit.offset
+            hit.highlight.byte_start
         );
-        self.select_page(page, cx);
-        self.refresh_pdf_layout(cx);
+        self.navigate_to_page(page, true, cx);
+    }
+
+    fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
+        if !self.reveal_match {
+            return;
+        }
+        let page = self.page;
+        let Some(hit) = self.matches.get(self.match_index).filter(|hit| hit.page == page) else {
+            self.reveal_match = false;
+            return;
+        };
+        let Some(layout) = self.page_layouts.get(&page) else {
+            return;
+        };
+        self.reveal_match = false;
+        if let Some(first) = hit.highlight.rects.first()
+            && let Some(rect) = first.normalized(layout.width, layout.height)
+        {
+            self.reveal_pdf_rect(page, rect, cx);
+        }
+    }
+
+    pub(crate) fn reveal_pdf_rect(
+        &mut self,
+        page: usize,
+        (x, y, width, height): (f32, f32, f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let viewport = self.pdf_viewport();
+        let placement = self.pdf_page_placement(page);
+        let top = page as f32 * viewport.row_height;
+        let y_start = placement.top + y * placement.page_h;
+        let y_end = y_start + height * placement.page_h;
+        let offset = -viewport.scroll_offset_y - top;
+        if y_start < offset || y_end > offset + viewport.pane_height {
+            let center = f32::midpoint(y_start, y_end);
+            let max = (viewport.row_height - viewport.pane_height).max(0.);
+            let target = top + (center - viewport.pane_height / 2.).clamp(0., max);
+            let mut scroll = self.scroll.0.borrow_mut();
+            scroll.deferred_scroll_to_item = None;
+            scroll.base_handle.set_offset(Point::new(px(0.), px(-target)));
+        }
+        if placement.left + x * placement.page_w < 0.
+            || placement.left + (x + width) * placement.page_w > viewport.pane_width
+        {
+            self.reanchor_pdf_horizontal(x + width / 2.);
+        }
+        self.fetch_tiles(cx);
     }
 
     pub(crate) fn move_match(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -459,6 +773,8 @@ impl Viewer {
         if self.busy || !matches!(self.document, Some(Document::Pdf(_))) {
             return;
         }
+        self.page_selection = None;
+        self.clear_panel_selection(cx);
         self.prompt = Some(prompt);
         self.field.update(cx, |f, cx| {
             f.set_value("", w, cx);
@@ -492,6 +808,7 @@ impl Viewer {
                 self.status = "Searching…".into();
                 let doc = doc.clone();
                 let generation = self.generation;
+                let query = value.trim().to_string();
                 let task = cx.background_executor().spawn(async move { doc.search(&value) });
                 cx.spawn(async move |this, cx| {
                     let result = task.await;
@@ -501,19 +818,7 @@ impl Viewer {
                         }
                         s.busy = false;
                         match result {
-                            Ok(hits) => {
-                                eprintln!("VIEWER search matches={}", hits.len());
-                                s.matches = hits;
-                                s.match_index = 0;
-                                if s.matches.is_empty() {
-                                    s.status = "No matches in this document.".into();
-                                } else {
-                                    s.show_match(0, cx);
-                                    if s.text_page == Some(s.page) {
-                                        s.update_text_field(cx);
-                                    }
-                                }
-                            }
+                            Ok(results) => s.apply_search(query, results, cx),
                             Err(e) => s.status = e,
                         }
                         cx.notify();
@@ -524,15 +829,53 @@ impl Viewer {
         }
         cx.notify();
     }
-    pub(crate) fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        if let Some(Document::Pdf(doc)) = &self.document {
-            let page = page.min(doc.page_count() - 1);
-            if self.page != page {
-                self.text_page = None;
-                self.page_text.clear();
+    pub(crate) fn apply_search(&mut self, query: String, results: pdf_document::SearchResults, cx: &mut Context<Self>) {
+        eprintln!("VIEWER search matches={}", results.hits.len());
+        self.search_query = query;
+        self.matches = results.hits.into();
+        self.search_skipped_pages = results.skipped_pages;
+        self.match_index = 0;
+        if self.matches.is_empty() {
+            self.status = if self.search_skipped_pages > 0 {
+                "No matches found · Some pages skipped"
+            } else {
+                "No matches in this document."
             }
+            .into();
+        } else {
+            self.show_match(0, cx);
+            if self.text_page == Some(self.page) {
+                self.update_text_field(cx);
+            }
+        }
+    }
+
+    fn first_visible_page(&self, count: usize) -> usize {
+        let offset = f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        view_model::page_from_scroll(offset, self.pdf_layout().1, count)
+    }
+
+    fn set_current_page(&mut self, page: usize) {
+        if self.page != page {
             self.page = page;
-            self.scroll.scroll_to_item_strict(self.page, ScrollStrategy::Top);
+            self.text_page = None;
+            self.page_text.clear();
+            self.page_selection = None;
+            self.reveal_match = false;
+            self.clamp_pdf_scroll_x();
+        }
+    }
+
+    pub(crate) fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.navigate_to_page(page, false, cx);
+    }
+
+    fn navigate_to_page(&mut self, page: usize, reveal_match: bool, cx: &mut Context<Self>) {
+        if let Some(Document::Pdf(doc)) = &self.document {
+            self.set_current_page(page.min(doc.page_count() - 1));
+            self.scroll_pdf_to_page();
+            self.reveal_match = reveal_match;
+            self.reveal_search_hit(cx);
             self.thumbnail_scroll
                 .scroll_to_item_strict(self.page, ScrollStrategy::Top);
             self.thumbnail_top = self.page;
@@ -558,16 +901,32 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        match &self.document {
-            Some(Document::Pdf(_)) => self.select_page(
+    pub(crate) fn step_page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if matches!(self.document, Some(Document::Pdf(_))) {
+            self.select_page(
                 if forward {
                     self.page + 1
                 } else {
                     self.page.saturating_sub(1)
                 },
                 cx,
-            ),
+            );
+        } else {
+            self.step(forward, cx);
+        }
+    }
+
+    pub(crate) fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match &self.document {
+            Some(Document::Pdf(_)) => {
+                if self.pdf_max_scroll_x() > 0.0 {
+                    let (pane_w, _) = self.pdf_pane_size();
+                    let delta = (pane_w * 0.25).max(48.0);
+                    self.pan_pdf_horizontal(if forward { delta } else { -delta }, cx);
+                } else {
+                    self.step_page(forward, cx);
+                }
+            }
             Some(Document::Image(_, siblings)) => {
                 if let Some((i, _)) = self.position()
                     && let Some(next) = if forward { i.checked_add(1) } else { i.checked_sub(1) }
@@ -609,6 +968,185 @@ impl Viewer {
         })
         .detach();
     }
+    pub(crate) fn selected_page_text(&self) -> Option<String> {
+        let sel = self.page_selection.filter(|sel| sel.page == self.page)?;
+        let layout = self.page_layouts.get(&sel.page)?;
+        let text = layout.selected_text(sel.word_range());
+        (!text.is_empty()).then_some(text)
+    }
+
+    pub(crate) fn is_current_page_scanned(&self) -> bool {
+        matches!(self.document, Some(Document::Pdf(_)))
+            && self
+                .page_layouts
+                .get(&self.page)
+                .is_some_and(|layout| layout.is_empty())
+    }
+
+    pub(crate) fn start_page_selection(
+        &mut self,
+        page: usize,
+        x_pts: f32,
+        y_pts: f32,
+        click_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_panel_selection(cx);
+        let Some(layout) = self.page_layouts.get(&page) else {
+            return;
+        };
+        if layout.is_empty() {
+            self.page_selection = None;
+            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            cx.notify();
+            return;
+        }
+        let Some(word) = layout.hit_test(x_pts, y_pts) else {
+            if self.page_selection.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        let selection = if click_count >= 3
+            && let Some(line) = layout.line_word_range(word)
+            && !line.is_empty()
+        {
+            Some(pdf_layout::PageSelection {
+                page,
+                anchor: line.start,
+                focus: line.end - 1,
+                dragging: false,
+            })
+        } else {
+            Some(pdf_layout::PageSelection {
+                page,
+                anchor: word,
+                focus: word,
+                dragging: click_count < 2,
+            })
+        };
+        self.set_current_page(page);
+        self.page_selection = selection;
+        self.reveal_match = false;
+        self.text_focus_pending = false;
+        self.fetch_pages(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn drag_page_selection(&mut self, page: usize, x_pts: f32, y_pts: f32, cx: &mut Context<Self>) {
+        let Some(mut sel) = self.page_selection else {
+            return;
+        };
+        if !sel.dragging || sel.page != page {
+            return;
+        }
+        let Some(layout) = self.page_layouts.get(&page) else {
+            return;
+        };
+        if let Some(word) = layout.hit_test_drag(x_pts, y_pts)
+            && sel.focus != word
+        {
+            sel.focus = word;
+            self.page_selection = Some(sel);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn end_page_selection(&mut self) {
+        if let Some(sel) = &mut self.page_selection {
+            sel.dragging = false;
+        }
+    }
+
+    pub(crate) fn select_all_page_text(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.document, Some(Document::Pdf(_))) {
+            return;
+        }
+        self.clear_panel_selection(cx);
+        let Some(layout) = self.page_layouts.get(&self.page) else {
+            return;
+        };
+        if layout.is_empty() {
+            self.page_selection = None;
+            self.status = "No selectable text on this page — scanned or image-only page.".into();
+        } else {
+            self.page_selection = Some(pdf_layout::PageSelection {
+                page: self.page,
+                anchor: 0,
+                focus: layout.words.len() - 1,
+                dragging: false,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn extend_page_selection(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
+        if !matches!(self.document, Some(Document::Pdf(_))) {
+            return;
+        }
+        self.clear_panel_selection(cx);
+        let Some(layout) = self.page_layouts.get(&self.page) else {
+            return;
+        };
+        if layout.is_empty() {
+            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            cx.notify();
+            return;
+        }
+        let last = layout.words.len() - 1;
+        let sel = match self.page_selection.filter(|s| s.page == self.page) {
+            Some(mut existing) => {
+                let next = if dy != 0 {
+                    layout.move_word_vertical(existing.focus, dy > 0)
+                } else if dx > 0 {
+                    existing.focus.saturating_add(1).min(last)
+                } else {
+                    existing.focus.saturating_sub(1)
+                };
+                existing.focus = next;
+                existing.dragging = false;
+                existing
+            }
+            None => pdf_layout::PageSelection {
+                page: self.page,
+                anchor: 0,
+                focus: 0,
+                dragging: false,
+            },
+        };
+        self.page_selection = Some(sel);
+        if let Some(rect) = layout.words[sel.focus].bounds.normalized(layout.width, layout.height) {
+            self.reveal_pdf_rect(self.page, rect, cx);
+        }
+        cx.notify();
+    }
+
+    fn clear_panel_selection(&self, cx: &mut Context<Self>) {
+        let range = self.text_field.read(cx).selected_range();
+        if !range.is_empty() {
+            self.text_field
+                .update(cx, |field, cx| field.set_selected_range(range.end..range.end, cx));
+        }
+    }
+
+    pub(crate) fn page_text_range(&self) -> Option<(&str, std::ops::Range<usize>)> {
+        let selection = self.page_selection.filter(|sel| sel.page == self.page)?;
+        let layout = self.page_layouts.get(&self.page)?;
+        Some((&layout.plain_text, layout.selected_byte_range(selection.word_range())?))
+    }
+
+    pub(crate) fn panel_selection<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> Option<(&'a gpui_component::Rope, std::ops::Range<usize>)> {
+        if !self.text || self.text_page != Some(self.page) {
+            return None;
+        }
+        let input = self.text_field.read(cx);
+        let range = input.selected_range();
+        (!range.is_empty()).then(|| (input.text(), range))
+    }
+
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
         if let Some(markup) = &self.markup {
             return Ok(markup.request.clone());
@@ -618,14 +1156,27 @@ impl Viewer {
             Some(Document::Image(..)) => None,
             None => return Err("Open a document to quote it.".into()),
         };
-        let selection = (page.is_some() && self.text && self.text_page == Some(self.page)).then(|| {
-            let input = self.text_field.read(cx);
-            (input.text(), input.selected_range())
-        });
+        let rope;
+        let selection = if page.is_none() {
+            None
+        } else if let Some((text, range)) = self.page_text_range() {
+            rope = gpui_component::Rope::from(text);
+            Some((&rope, range))
+        } else {
+            self.panel_selection(cx)
+        };
         crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.document, Some(Document::Pdf(_))) {
+            if let Some(selected) = self.selected_page_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                self.status = "Selection copied.".into();
+                cx.notify();
+            }
+            return;
+        }
         let Some(Document::Image(loaded, _)) = &self.document else {
             return;
         };
@@ -670,19 +1221,200 @@ impl Viewer {
             f32::from(self.viewport.width),
             self.view.zoom,
             self.thumbnails,
+            self.outline_open,
             self.text,
         )
     }
+
+    fn pdf_pane_width(&self) -> f32 {
+        view_model::pdf_pane_width(
+            f32::from(self.viewport.width),
+            self.thumbnails,
+            self.outline_open,
+            self.text,
+        )
+    }
+
+    pub(crate) fn pdf_pane_size(&self) -> (f32, f32) {
+        let scrollbar = if self.pdf_max_scroll_x() > 0. {
+            PDF_SCROLLBAR_HEIGHT
+        } else {
+            0.
+        };
+        let pane_h = view_model::pdf_pane_height(
+            f32::from(self.viewport.height),
+            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT + scrollbar,
+            !self.matches.is_empty(),
+            self.prompt.is_some(),
+        );
+        (self.pdf_pane_width(), pane_h)
+    }
+
+    pub(crate) fn pdf_page_aspect(&self, page: usize) -> f32 {
+        if let Some(&(w, h)) = self.page_sizes.get(&page)
+            && w.is_finite()
+            && h.is_finite()
+            && w > 0.0
+            && h > 0.0
+        {
+            return w / h;
+        }
+        if let Some(raster) = self.pages.get(&page)
+            && raster.width > 0
+            && raster.height > 0
+        {
+            return raster.width as f32 / raster.height as f32;
+        }
+        1.0 / 1.414
+    }
+
+    pub(crate) fn pdf_page_placement(&self, page: usize) -> view_model::PagePlacement {
+        let (layout_width, row_height) = self.pdf_layout();
+        view_model::compute_page_placement(
+            self.pdf_page_aspect(page),
+            layout_width,
+            row_height,
+            self.pdf_pane_width(),
+            self.pdf_scroll_x,
+        )
+    }
+
+    pub(crate) fn pdf_max_scroll_x(&self) -> f32 {
+        if !matches!(self.document, Some(Document::Pdf(_))) {
+            return 0.0;
+        }
+        self.pdf_page_placement(self.page).max_scroll_x
+    }
+
+    pub(crate) fn clamp_pdf_scroll_x(&mut self) {
+        let max_x = self.pdf_max_scroll_x();
+        if max_x == 0. {
+            self.pdf_hscroll_drag = None;
+        }
+        self.pdf_scroll_x = if self.pdf_scroll_x.is_finite() {
+            self.pdf_scroll_x.clamp(0.0, max_x)
+        } else {
+            0.0
+        };
+    }
+
+    pub(crate) fn reanchor_pdf_horizontal(&mut self, center_norm: f32) {
+        if !matches!(self.document, Some(Document::Pdf(_))) {
+            self.pdf_scroll_x = 0.0;
+            return;
+        }
+        let (pane_width, _) = self.pdf_pane_size();
+        let placement = self.pdf_page_placement(self.page);
+        self.pdf_scroll_x = view_model::scroll_x_for_center_norm(placement.page_w, pane_width, center_norm);
+    }
+
+    pub(crate) fn set_pdf_scroll_x(&mut self, value: f32, cx: &mut Context<Self>) {
+        if !matches!(self.document, Some(Document::Pdf(_))) {
+            return;
+        }
+        let max_x = self.pdf_max_scroll_x();
+        let next = if value.is_finite() {
+            value.clamp(0.0, max_x)
+        } else {
+            0.0
+        };
+        if (next - self.pdf_scroll_x).abs() > 0.25 {
+            self.pdf_scroll_x = next;
+            self.fetch_tiles(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn pan_pdf_horizontal(&mut self, delta_px: f32, cx: &mut Context<Self>) {
+        if !delta_px.is_finite() || delta_px == 0.0 {
+            return;
+        }
+        self.set_pdf_scroll_x(self.pdf_scroll_x + delta_px, cx);
+    }
+
+    pub(crate) fn pan_pdf_vertical(&mut self, delta_px: f32, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        if !delta_px.is_finite() || delta_px == 0.0 {
+            return;
+        }
+        let (_, row_height) = self.pdf_layout();
+        let (_, pane_height) = self.pdf_pane_size();
+        let count = doc.page_count();
+        let total_height = count as f32 * row_height;
+        let max_scroll_y = (total_height - pane_height).max(0.0);
+        let current_y = f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let next_y = (current_y - delta_px).clamp(-max_scroll_y, 0.0);
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(Point::new(px(0.), px(next_y)));
+        self.follow_pdf_scroll(cx);
+    }
+
+    pub(crate) fn follow_pdf_scroll(&mut self, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let top = self.first_visible_page(doc.page_count());
+        if top != self.page
+            && !self.page_selection.is_some_and(|selection| {
+                view_model::visible_page_norm_rect(
+                    selection.page,
+                    self.pdf_page_aspect(selection.page),
+                    self.pdf_viewport(),
+                )
+                .is_some()
+            })
+        {
+            self.set_current_page(top);
+        }
+        self.fetch_pages(cx);
+        self.fetch_tiles(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn fit_pdf_panels(&mut self, prefer_outline: bool) {
+        if self.pdf_pane_width() < 200. && self.text && self.outline_open {
+            self.outline_open = prefer_outline;
+            self.text = !prefer_outline;
+            self.text_focus_pending &= self.text;
+        }
+    }
+
+    fn scroll_pdf_to_page(&self) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let (_, height) = self.pdf_layout();
+        let max = (doc.page_count() as f32 * height - self.pdf_pane_size().1).max(0.);
+        let top = (self.page as f32 * height).min(max);
+        let mut scroll = self.scroll.0.borrow_mut();
+        scroll.deferred_scroll_to_item = None;
+        scroll.base_handle.set_offset(Point::new(px(0.), px(-top)));
+    }
+
     pub(crate) fn refresh_pdf_layout(&mut self, cx: &mut Context<Self>) {
         if matches!(self.document, Some(Document::Pdf(_))) {
-            self.scroll.scroll_to_item_strict(self.page, ScrollStrategy::Top);
+            self.clamp_pdf_scroll_x();
+            self.scroll_pdf_to_page();
             self.fetch_pages(cx);
+            self.fetch_tiles(cx);
             self.fetch_thumbnails(cx);
         }
     }
-    pub(crate) fn zoom(&mut self, factor: f32, cx: &mut Context<Self>) {
+    pub(crate) fn step_zoom(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
+        let (old_pane_w, _) = self.pdf_pane_size();
+        let center_norm = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), old_pane_w);
         self.scale = ImageScale::Manual;
-        self.view.zoom_by(factor);
+        if matches!(self.document, Some(Document::Pdf(_))) {
+            self.view.zoom = view_model::step_pdf_zoom(self.view.zoom, zoom_in);
+        } else {
+            self.view.zoom_by(if zoom_in { 1.2 } else { 1. / 1.2 });
+        }
+        self.reanchor_pdf_horizontal(center_norm);
         self.refresh_pdf_layout(cx);
         cx.notify();
     }

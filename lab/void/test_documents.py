@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import desktop_check
-from desktop_session import CANVAS
+from desktop_session import CANVAS, DesktopSession
 import guest
 from scenarios import documents
 
@@ -138,10 +138,49 @@ class DocumentChecks(unittest.TestCase):
         png = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('!2I', *size)
         text = f'CrowbarOS Viewer - page {page}\nCrowbarOS makes room to read.'.encode()
         self.session.clipboard.side_effect = [png, text]
-        with patch.object(documents, 'viewer_quotes') as quotes:
+        with (patch.object(documents, 'viewer_quotes') as quotes,
+              patch.object(documents, 'viewer_reading') as reading,
+              patch.object(documents, 'match_highlights', return_value=True)):
             checks = self.run_check('viewer')
         quotes.assert_called_once_with(self.session, '/tmp/with space')
+        reading.assert_called_once_with(self.session, '/tmp/with space')
         return checks
+
+    def test_pdf_highlights_must_move_in_the_page_not_just_the_controls(self):
+        plain = bytes(876 * 3)
+        panel = bytes(540 * 3) + bytes([255]) * 336 * 3
+        updated = bytes(204 * 3) + bytes([255]) * 65 * 3 + bytes(607 * 3)
+        before = [plain] * 590
+        after = [updated] * 70 + [panel] * 520
+        self.assertFalse(documents.match_highlights(before, after))
+        active = bytes(204 * 3) + bytes((175, 237, 245)) * 65 + bytes(607 * 3)
+        inactive = bytes(204 * 3) + bytes((215, 246, 250)) * 65 + bytes(607 * 3)
+        before[340:352], before[386:398] = [active] * 12, [inactive] * 12
+        after[340:352], after[386:398] = [inactive] * 12, [inactive] * 12
+        self.assertFalse(documents.match_highlights(before, after))
+        after[386:398] = [active] * 12
+        self.assertTrue(documents.match_highlights(before, after))
+        self.assertFalse(documents.match_highlights(after, before))
+
+    def test_heading_selection_requires_subtle_tint_on_exactly_the_first_three_words(self):
+        blue = bytes((38, 64, 97))
+        tint = bytes((51, 104, 128))
+        base = [blue * 876] * 590
+
+        def selected(start, end):
+            return [blue * (220 + start) + tint * (end - start) + blue * (656 - end)] * 590
+
+        for start, end in ((0, 0), (18, 80), (18, 153), (45, 126)):
+            self.assertFalse(documents.heading_selected(base, selected(start, end), (284, 190, 1)))
+        self.assertTrue(documents.heading_selected(base, selected(16, 130), (284, 190, 1)))
+
+    def test_pdf_drag_tracks_the_large_heading_and_ignores_the_rail(self):
+        blue = bytes((38, 64, 97))
+        background = blue * 90 + bytes((876 - 90) * 3)
+        heading = bytes(218 * 3) + blue * 624 + bytes(34 * 3)
+        self.assertEqual(documents.heading_bounds([background] * 110 + [heading] * 180), (282, 190, 1.8))
+        with self.assertRaises(AssertionError):
+            documents.heading_bounds([background] * 200)
 
     def test_viewer_opens_both_formats_and_copies_the_rotation_and_last_page(self):
         self.assertEqual(self.viewer(), ['01-image', '02-rotated', '03-sibling', '04-pdf', '05-first-match',
@@ -150,9 +189,9 @@ class DocumentChecks(unittest.TestCase):
                          ["xdg-open '/tmp/with space/sample.png'", "xdg-open '/tmp/with space/sample.pdf'"])
         self.assertEqual(self.session.key.call_args_list, [
             call('ctrl', 'r'), call('ctrl', 'i'), call('ctrl', 'c'), call('ctrl', 'i'), call('ctrl', 'q'),
-            call('ctrl', 'f'), call('ctrl', 'g'), call('ctrl', 'shift', 'c'), call('ctrl', 'q')])
+            call('ctrl', 't'), call('ctrl', 'f'), call('ctrl', 'g'), call('ctrl', 'shift', 'c'), call('ctrl', 'q')])
         self.assertEqual(self.session.tap.call_args_list,
-                         [call('right'), call('ret'), call('esc'), call('f3'), call('ret')])
+                         [call('right'), call('esc'), call('ret'), call('esc'), call('f3'), call('ret')])
         self.assertEqual(self.session.type.call_args_list, [call('CrowbarOS'), call('12')])
         self.assertEqual(self.session.clipboard.call_args_list, [call('image/png'), call('text/plain;charset=utf-8')])
 
@@ -165,6 +204,14 @@ class DocumentChecks(unittest.TestCase):
         self.assertTrue(documents.visual_quote.whole_picture(preview(78), gold))
         self.assertFalse(documents.visual_quote.whole_picture(preview(134), gold))
         self.assertFalse(documents.visual_quote.whole_picture(preview(0), gold))
+
+    def test_reading_the_clipboard_can_refocus_outside_the_selected_page(self):
+        self.session.python.return_value = base64.b64encode(b'A quiet place').decode('ascii')
+        self.session.snapshot.return_value = {'active': {'class': 'com.crowbaros.Viewer'}}
+        focus = (380, 96)
+        value = DesktopSession.clipboard(self.session, 'text/plain;charset=utf-8', refocus=focus)
+        self.assertEqual(value, b'A quiet place')
+        self.session.click.assert_called_once_with(*focus)
 
     def test_viewer_requires_the_rotated_dimensions_on_the_clipboard(self):
         with self.assertRaisesRegex(AssertionError, 'rotated PNG'):

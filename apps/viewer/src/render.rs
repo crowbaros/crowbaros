@@ -2,6 +2,23 @@
 use super::app::{Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
 use crowbar_ui::{ButtonLabel, Icon};
+use std::{cell::Cell, rc::Rc};
+
+fn pointer_to_pdf_points(
+    position: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    page_width_pts: f32,
+    page_height_pts: f32,
+) -> Option<(f32, f32)> {
+    let bw = f32::from(bounds.size.width);
+    let bh = f32::from(bounds.size.height);
+    if bw <= 0.0 || bh <= 0.0 || page_width_pts <= 0.0 || page_height_pts <= 0.0 {
+        return None;
+    }
+    let nx = ((f32::from(position.x) - f32::from(bounds.origin.x)) / bw).clamp(0.0, 1.0);
+    let ny = ((f32::from(position.y) - f32::from(bounds.origin.y)) / bh).clamp(0.0, 1.0);
+    Some((nx * page_width_pts, ny * page_height_pts))
+}
 
 impl Viewer {
     fn symbol(
@@ -32,8 +49,15 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .mr_2()
-                        .child(self.symbol("prev", Icon::ArrowLeft, "Previous", Previous, ready && index > 0, w))
-                        .child(self.symbol("next", Icon::ArrowRight, "Next", Next, ready && index + 1 < count, w)),
+                        .child(self.symbol("prev", Icon::ArrowLeft, "Previous", PreviousPage, ready && index > 0, w))
+                        .child(self.symbol(
+                            "next",
+                            Icon::ArrowRight,
+                            "Next",
+                            NextPage,
+                            ready && index + 1 < count,
+                            w,
+                        )),
                 )
             })
             .child(
@@ -46,9 +70,21 @@ impl Viewer {
                     .child(self.symbol("plus", Icon::Plus, "Zoom in", ZoomIn, true, w)),
             )
             .when(pdf, |d| {
-                d.child(self.button("thumbs", "Pages", Thumbnails, true, w))
-                    .child(self.button("find", "Find", Find, ready, w))
-                    .child(self.button("text", "Select text", Text, true, w))
+                d.child(
+                    self.button("thumbs", "Pages", Thumbnails, true, w)
+                        .when(self.thumbnails, |button| button.bg(rgb(self.palette.surface_elevated))),
+                )
+                .child(
+                    self.button("outline", "Outline", Outline, true, w)
+                        .when(self.outline_open, |button| {
+                            button.bg(rgb(self.palette.surface_elevated))
+                        }),
+                )
+                .child(self.button("find", "Find", Find, ready, w))
+                .child(
+                    self.button("text", "Select text", Text, true, w)
+                        .when(self.text, |button| button.bg(rgb(self.palette.surface_elevated))),
+                )
             })
             .when(!pdf, |d| {
                 d.child(self.button("rotate", "Rotate", Rotate, ready, w)).child(
@@ -67,6 +103,14 @@ impl Render for Viewer {
         if let Some(markup) = &self.markup {
             return self.render_markup(markup, w, cx);
         }
+        let scale_factor = w.scale_factor();
+        if (scale_factor - self.window_scale_factor).abs() > 0.01 {
+            self.window_scale_factor = scale_factor;
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, Viewer::refresh_pdf_layout);
+            });
+        }
         let p = self.palette;
         let has = self.document.is_some();
         let pdf = matches!(self.document, Some(Document::Pdf(_)));
@@ -83,37 +127,207 @@ impl Render for Viewer {
         let content: AnyElement = if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
             let (width, height) = self.pdf_layout();
+            let (pane_width, _) = self.pdf_pane_size();
+            let pdf_scroll_x = self.pdf_scroll_x;
+            let page_sizes = self.page_sizes.clone();
             let pages = self
                 .pages
                 .iter()
                 .map(|(i, r)| (*i, (r.image.clone(), r.width, r.height)))
                 .collect::<BTreeMap<_, _>>();
+            let mut page_tiles: BTreeMap<usize, Vec<(pdf_document::PdfTileSpec, Arc<RenderImage>)>> = BTreeMap::new();
+            for (spec, raster) in self.tile_cache.entries() {
+                page_tiles
+                    .entry(spec.page)
+                    .or_default()
+                    .push((*spec, raster.image.clone()));
+            }
+            let page_layouts = self.page_layouts.clone();
+            let matches = self.matches.clone();
+            let match_index = self.match_index;
+            let page_selection = self.page_selection.and_then(|sel| {
+                let layout = self.page_layouts.get(&sel.page)?;
+                let rects = layout.selection_rects(sel.word_range());
+                (!rects.is_empty()).then_some((sel.page, rects))
+            });
+            let page_entity = cx.entity();
             let failures = self.page_failures.clone();
+            let match_bg = rgba((p.accent << 8) | 0x38);
+            let active_match_bg = rgba((p.accent << 8) | 0x70);
+            let active_match_border = rgb(p.focus);
+            let selection_bg = rgba((p.accent << 8) | 0x4c);
             let list = uniform_list("pages", count, move |range, _, _| {
                 range
                     .map(|i| {
-                        div().h(px(height)).w_full().flex().justify_center().p_4().child(
-                            if let Some((image, iw, ih)) = pages.get(&i) {
-                                img(image.clone())
-                                    .w(px(width))
-                                    .h(px((width * (*ih as f32) / (*iw as f32)).min(height - 32.)))
-                                    .object_fit(ObjectFit::Contain)
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .w(px(width))
-                                    .h(px(height - 32.))
-                                    .bg(rgb(0xffffff))
-                                    .text_color(rgb(0x364957))
-                                    .p_4()
-                                    .child(format!(
-                                        "Page {} · {}",
-                                        i + 1,
-                                        failures.get(&i).map_or("Loading…", String::as_str)
-                                    ))
-                                    .into_any_element()
-                            },
-                        )
+                        let row_child: AnyElement = if let Some((image, iw, ih)) = pages.get(&i) {
+                            let aspect = page_sizes
+                                .get(&i)
+                                .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+                                .map_or_else(|| (*iw as f32) / (*ih as f32).max(1.0), |(w, h)| w / h);
+                            let placement =
+                                view_model::compute_page_placement(aspect, width, height, pane_width, pdf_scroll_x);
+                            let page_w = placement.page_w;
+                            let page_h = placement.page_h;
+                            let layout = page_layouts.get(&i).cloned();
+                            let selectable = layout.as_ref().is_some_and(|l| !l.is_empty());
+                            let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+                            let paint_bounds = bounds.clone();
+                            let mut surface = div()
+                                .id(("pdf-page", i))
+                                .relative()
+                                .w(px(page_w))
+                                .h(px(page_h))
+                                .overflow_hidden()
+                                .when(selectable, |d| d.cursor(CursorStyle::IBeam))
+                                .child(img(image.clone()).size_full());
+                            if let Some(tiles) = page_tiles.get(&i) {
+                                for (spec, tile_image) in tiles {
+                                    let (nx, ny, nw, nh) = spec.normalized_rect();
+                                    surface = surface.child(
+                                        img(tile_image.clone())
+                                            .absolute()
+                                            .left(px(nx * page_w))
+                                            .top(px(ny * page_h))
+                                            .w(px(nw * page_w))
+                                            .h(px(nh * page_h)),
+                                    );
+                                }
+                            }
+                            if let Some(layout_ref) = layout.as_ref() {
+                                let start = matches.partition_point(|hit| hit.page < i);
+                                for (index, hit) in matches
+                                    .iter()
+                                    .enumerate()
+                                    .skip(start)
+                                    .take_while(|(_, hit)| hit.page == i)
+                                {
+                                    let is_active = match_index == index;
+                                    for rect in &hit.highlight.rects {
+                                        if let Some((nx, ny, nw, nh)) =
+                                            rect.normalized(layout_ref.width, layout_ref.height)
+                                        {
+                                            surface = surface.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(nx * page_w))
+                                                    .top(px(ny * page_h))
+                                                    .w(px((nw * page_w).max(2.)))
+                                                    .h(px((nh * page_h).max(2.)))
+                                                    .rounded(px(2.))
+                                                    .bg(if is_active { active_match_bg } else { match_bg })
+                                                    .when(is_active, |d| {
+                                                        d.border_1().border_color(active_match_border)
+                                                    }),
+                                            );
+                                        }
+                                    }
+                                }
+                                if let Some((sel_page, rects)) = &page_selection
+                                    && *sel_page == i
+                                {
+                                    for rect in rects {
+                                        if let Some((nx, ny, nw, nh)) =
+                                            rect.normalized(layout_ref.width, layout_ref.height)
+                                        {
+                                            surface = surface.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(nx * page_w))
+                                                    .top(px(ny * page_h))
+                                                    .w(px((nw * page_w).max(2.)))
+                                                    .h(px((nh * page_h).max(2.)))
+                                                    .rounded(px(2.))
+                                                    .bg(selection_bg),
+                                            );
+                                        }
+                                    }
+                                }
+                                let down_bounds = bounds.clone();
+                                let down_entity = page_entity.clone();
+                                let down_dims = (layout_ref.width, layout_ref.height);
+                                let move_bounds = bounds.clone();
+                                let move_entity = page_entity.clone();
+                                let move_dims = (layout_ref.width, layout_ref.height);
+                                let up_entity = page_entity.clone();
+                                let out_entity = page_entity.clone();
+                                surface = surface
+                                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, cx| {
+                                        let Some(rect) = down_bounds.get() else {
+                                            return;
+                                        };
+                                        let Some((x_pts, y_pts)) =
+                                            pointer_to_pdf_points(e.position, rect, down_dims.0, down_dims.1)
+                                        else {
+                                            return;
+                                        };
+                                        down_entity.update(cx, |s, cx| {
+                                            s.focus.focus(w, cx);
+                                            s.start_page_selection(i, x_pts, y_pts, e.click_count, cx);
+                                        });
+                                    })
+                                    .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
+                                        if e.pressed_button != Some(MouseButton::Left) {
+                                            return;
+                                        }
+                                        let Some(rect) = move_bounds.get() else {
+                                            return;
+                                        };
+                                        let Some((x_pts, y_pts)) =
+                                            pointer_to_pdf_points(e.position, rect, move_dims.0, move_dims.1)
+                                        else {
+                                            return;
+                                        };
+                                        move_entity.update(cx, |s, cx| {
+                                            s.drag_page_selection(i, x_pts, y_pts, cx);
+                                        });
+                                    })
+                                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                                        up_entity.update(cx, |s, _| s.end_page_selection());
+                                    })
+                                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                                        out_entity.update(cx, |s, _| s.end_page_selection());
+                                    });
+                            }
+                            surface = surface.child(
+                                canvas(move |b, _, _| paint_bounds.set(Some(b)), |_, (), _, _| ())
+                                    .absolute()
+                                    .inset_0(),
+                            );
+                            div()
+                                .absolute()
+                                .top(px(placement.top))
+                                .left(px(placement.left))
+                                .child(surface)
+                                .into_any_element()
+                        } else {
+                            let aspect = page_sizes
+                                .get(&i)
+                                .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+                                .map_or(1.0 / 1.414, |(w, h)| w / h);
+                            let placement =
+                                view_model::compute_page_placement(aspect, width, height, pane_width, pdf_scroll_x);
+                            div()
+                                .absolute()
+                                .top(px(placement.top))
+                                .left(px(placement.left))
+                                .w(px(placement.page_w))
+                                .h(px(placement.page_h))
+                                .bg(rgb(0xffffff))
+                                .text_color(rgb(0x364957))
+                                .p_4()
+                                .child(format!(
+                                    "Page {} · {}",
+                                    i + 1,
+                                    failures.get(&i).map_or("Loading…", String::as_str)
+                                ))
+                                .into_any_element()
+                        };
+                        div()
+                            .relative()
+                            .h(px(height))
+                            .w_full()
+                            .overflow_hidden()
+                            .child(row_child)
                     })
                     .collect::<Vec<_>>()
             })
@@ -136,7 +350,7 @@ impl Render for Viewer {
                 row = row.child(
                     div()
                         .id("thumbnail-scroll")
-                        .w(px(144.))
+                        .w(px(view_model::PDF_THUMBNAIL_RAIL_WIDTH))
                         .h_full()
                         .flex_shrink_0()
                         .bg(rgb(p.surface))
@@ -205,52 +419,262 @@ impl Render for Viewer {
                                     .collect::<Vec<_>>()
                             })
                             .track_scroll(&self.thumbnail_scroll)
-                            .w(px(144.))
+                            .w(px(view_model::PDF_THUMBNAIL_RAIL_WIDTH))
                             .h_full()
                             .flex_shrink_0()
                             .bg(rgb(p.surface)),
                         ),
                 );
             }
-            row = row.child(
+            if self.outline_open {
+                let outline_items = self.outline.items.clone();
+                let cursor = self.outline.cursor.filter(|_| self.outline.focus.is_focused(w));
+                let active_outline = pdf_outline::active_outline_index(&outline_items, self.page);
+                let entity = cx.entity();
+                row = row.child(
+                    div()
+                        .id("outline-rail")
+                        .role(gpui::Role::ListBox)
+                        .aria_label("PDF outline")
+                        .key_context("ViewerOutline")
+                        .track_focus(&self.outline.focus)
+                        .on_action(cx.listener(|s, _: &PanUp, _, cx| {
+                            s.outline.step(false);
+                            cx.notify();
+                        }))
+                        .on_action(cx.listener(|s, _: &PanDown, _, cx| {
+                            s.outline.step(true);
+                            cx.notify();
+                        }))
+                        .on_action(cx.listener(|s, _: &Confirm, w, cx| {
+                            if let Some(page) = s.outline.target() {
+                                s.select_page(page, cx);
+                                s.focus.focus(w, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
+                            s.focus.focus(w, cx);
+                            cx.notify();
+                        }))
+                        .w(px(view_model::PDF_OUTLINE_RAIL_WIDTH))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(rgb(p.surface))
+                        .border_r_1()
+                        .border_color(rgb(p.line))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(rgb(p.line))
+                                .text_size(p.interface.px(12.))
+                                .font_weight(p.interface.emphasis())
+                                .text_color(rgb(p.muted))
+                                .child("Outline"),
+                        )
+                        .child(if outline_items.is_empty() {
+                            div()
+                                .p_3()
+                                .text_size(p.interface.px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(self.outline.notice)
+                                .into_any_element()
+                        } else {
+                            uniform_list("outline-list", outline_items.len(), move |range, _, _| {
+                                range
+                                    .map(|idx| {
+                                        let item = &outline_items[idx];
+                                        let is_active = active_outline == Some(idx);
+                                        let indent = 10.0 + (item.depth.min(6) as f32) * 12.0;
+                                        let target_page = item.page;
+                                        let entity = entity.clone();
+                                        let title = item.title.clone();
+                                        let page_badge = target_page.map(|pg| format!("{}", pg + 1));
+                                        div()
+                                            .id(("outline-item", idx))
+                                            .relative()
+                                            .when_some(target_page, |d, page| {
+                                                d.role(gpui::Role::ListBoxOption)
+                                                    .aria_label(format!("{title} · Page {}", page + 1))
+                                                    .aria_selected(is_active)
+                                            })
+                                            .when(cursor == Some(idx), |d| {
+                                                d.aria_active_descendant().child(
+                                                    div()
+                                                        .absolute()
+                                                        .inset_0()
+                                                        .border_2()
+                                                        .border_dashed()
+                                                        .border_color(rgb(p.focus)),
+                                                )
+                                            })
+                                            .h(px(30.))
+                                            .w_full()
+                                            .pl(px(indent))
+                                            .pr_2()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .border_l_2()
+                                            .border_color(rgb(if is_active { p.focus } else { p.surface }))
+                                            .when(is_active, |d| d.bg(rgba(p.selection_bg())))
+                                            .when(target_page.is_some(), gpui::Styled::cursor_pointer)
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_size(p.interface.px(12.))
+                                                    .text_color(rgb(if target_page.is_some() {
+                                                        p.text
+                                                    } else {
+                                                        p.muted
+                                                    }))
+                                                    .when(is_active, |d| d.font_weight(p.interface.emphasis()))
+                                                    .child(title),
+                                            )
+                                            .when_some(page_badge, |d, badge| {
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .font(p.mono.font())
+                                                        .text_size(p.mono.px(11.))
+                                                        .text_color(rgb(p.muted))
+                                                        .child(badge),
+                                                )
+                                            })
+                                            .when_some(target_page, move |d, pg| {
+                                                d.on_click(move |_, w, cx| {
+                                                    entity.update(cx, |s, cx| {
+                                                        s.select_page(pg, cx);
+                                                        s.focus.focus(w, cx);
+                                                    });
+                                                })
+                                            })
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .track_scroll(&self.outline.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .into_any_element()
+                        }),
+                );
+            }
+            let active_placement = self.pdf_page_placement(self.page);
+            let max_scroll_x = active_placement.max_scroll_x;
+            let mut page_column = div().flex_1().min_w_0().h_full().flex().flex_col().child(
                 div()
                     .id("page-scroll")
                     .flex_1()
                     .min_w_0()
-                    .h_full()
-                    .on_scroll(cx.listener(|_, _, _, cx| {
+                    .min_h_0()
+                    .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                        let delta = e.delta.pixel_delta(px(32.));
+                        let horizontal = if f32::from(delta.x).abs() > f32::EPSILON {
+                            -f32::from(delta.x)
+                        } else if e.modifiers.shift {
+                            -f32::from(delta.y)
+                        } else {
+                            0.0
+                        };
+                        if horizontal.abs() > f32::EPSILON {
+                            s.pan_pdf_horizontal(horizontal, cx);
+                        }
                         let entity = cx.entity();
                         cx.defer(move |cx| {
-                            entity.update(cx, |s, cx| {
-                                let page = {
-                                    let scroll = s.scroll.0.borrow();
-                                    let count = match &s.document {
-                                        Some(Document::Pdf(doc)) => doc.page_count(),
-                                        _ => 0,
-                                    };
-                                    // Use pdf_layout().1 rather than GPUI's last_item_size, which stores the viewport height.
-                                    view_model::page_from_scroll(
-                                        f32::from(scroll.base_handle.offset().y),
-                                        s.pdf_layout().1,
-                                        count,
-                                    )
-                                };
-                                if page != s.page {
-                                    s.page = page;
-                                    s.text_page = None;
-                                    s.page_text.clear();
-                                    s.fetch_pages(cx);
-                                    cx.notify();
-                                }
-                            });
+                            entity.update(cx, Viewer::follow_pdf_scroll);
                         });
                     }))
                     .child(list),
             );
+            if max_scroll_x > 0.0 {
+                let content_w = active_placement.page_w + view_model::PDF_PAGE_PADDING * 2.0;
+                let thumb_w = (pane_width * (pane_width / content_w).clamp(0.08, 1.0))
+                    .max(32.0)
+                    .min(pane_width);
+                let travel = (pane_width - thumb_w).max(1.0);
+                let thumb_left = (active_placement.scroll_x / max_scroll_x).clamp(0.0, 1.0) * travel;
+                let track_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+                let paint_track = track_bounds.clone();
+                let down_track = track_bounds.clone();
+                let move_track = track_bounds.clone();
+                page_column = page_column.child(
+                    div()
+                        .id("pdf-hscroll")
+                        .relative()
+                        .h(px(app::PDF_SCROLLBAR_HEIGHT))
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(rgb(p.surface))
+                        .border_t_1()
+                        .border_color(rgb(p.line))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                                let Some(rect) = down_track.get() else {
+                                    return;
+                                };
+                                let track_w = f32::from(rect.size.width).max(1.0);
+                                let thumb_w = (track_w * (pane_width / content_w).clamp(0.08, 1.0))
+                                    .max(32.0)
+                                    .min(track_w);
+                                let travel = (track_w - thumb_w).max(1.0);
+                                let rel_x = f32::from(e.position.x) - f32::from(rect.origin.x);
+                                let next = ((rel_x - thumb_w * 0.5) / travel).clamp(0.0, 1.0) * max_scroll_x;
+                                s.pdf_hscroll_drag = Some((e.position.x, next));
+                                s.set_pdf_scroll_x(next, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                            if e.pressed_button != Some(MouseButton::Left) {
+                                return;
+                            }
+                            let Some((start_x, start_scroll)) = s.pdf_hscroll_drag else {
+                                return;
+                            };
+                            let Some(rect) = move_track.get() else {
+                                return;
+                            };
+                            let track_w = f32::from(rect.size.width).max(1.0);
+                            let thumb_w = (track_w * (pane_width / content_w).clamp(0.08, 1.0))
+                                .max(32.0)
+                                .min(track_w);
+                            let travel = (track_w - thumb_w).max(1.0);
+                            let dx = f32::from(e.position.x) - f32::from(start_x);
+                            s.set_pdf_scroll_x(start_scroll + (dx / travel) * max_scroll_x, cx);
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.pdf_hscroll_drag = None))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.pdf_hscroll_drag = None))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(3.))
+                                .left(px(thumb_left))
+                                .w(px(thumb_w))
+                                .h(px(8.))
+                                .rounded(px(4.))
+                                .bg(rgb(p.muted)),
+                        )
+                        .child(
+                            canvas(move |b, _, _| paint_track.set(Some(b)), |_, (), _, _| ())
+                                .absolute()
+                                .inset_0(),
+                        ),
+                );
+            }
+            row = row.child(page_column);
             if self.text {
                 row = row.child(
                     div()
-                        .w(px(320.))
+                        .w(px(view_model::PDF_TEXT_PANEL_WIDTH))
                         .flex_shrink_0()
                         .h_full()
                         .p_4()
@@ -283,7 +707,7 @@ impl Render for Viewer {
                         } else if self.page_text.trim().is_empty() {
                             div()
                                 .pt_3()
-                                .child("No selectable text on this page.")
+                                .child("No selectable text on this page — scanned or image-only page.")
                                 .into_any_element()
                         } else {
                             div()
@@ -460,11 +884,12 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SaveCopy, w, cx| s.save_copy(w, cx)))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
-            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(1.2, cx)))
-            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(1. / 1.2, cx)))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.step_zoom(true, cx)))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.step_zoom(false, cx)))
             .on_action(cx.listener(|s, _: &Fit, _, cx| {
                 s.scale = ImageScale::Fit;
                 s.view.actual_size();
+                s.pdf_scroll_x = 0.0;
                 s.fit_image();
                 s.refresh_pdf_layout(cx);
                 cx.notify();
@@ -472,6 +897,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &Actual, _, cx| {
                 s.scale = ImageScale::Manual;
                 s.view.actual_size();
+                s.pdf_scroll_x = 0.0;
                 s.refresh_pdf_layout(cx);
                 cx.notify();
             }))
@@ -481,16 +907,53 @@ impl Render for Viewer {
                 s.fit_image();
                 cx.notify();
             }))
-            .on_action(cx.listener(|s, _: &Thumbnails, _, cx| {
+            .on_action(cx.listener(|s, _: &Thumbnails, w, cx| {
+                let (old_pane_w, _) = s.pdf_pane_size();
+                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.thumbnails = !s.thumbnails;
+                s.fit_pdf_panels(s.outline.focus.is_focused(w));
+                s.reanchor_pdf_horizontal(center_norm);
+                s.refresh_pdf_layout(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &Outline, w, cx| {
+                if !matches!(s.document, Some(Document::Pdf(_))) || s.prompt.is_some() {
+                    return;
+                }
+                let (old_pane_w, _) = s.pdf_pane_size();
+                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
+                s.outline_open = !s.outline_open;
+                s.fit_pdf_panels(true);
+                if s.outline_open {
+                    s.outline.locate(s.page);
+                    s.outline.focus.focus(w, cx);
+                } else {
+                    s.focus.focus(w, cx);
+                }
+                s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Previous, _, cx| s.step(false, cx)))
             .on_action(cx.listener(|s, _: &Next, _, cx| s.step(true, cx)))
+            .on_action(cx.listener(|s, _: &PreviousPage, _, cx| s.step_page(false, cx)))
+            .on_action(cx.listener(|s, _: &NextPage, _, cx| s.step_page(true, cx)))
+            .on_action(cx.listener(|s, _: &PanUp, _, cx| {
+                let (_, pane_h) = s.pdf_pane_size();
+                s.pan_pdf_vertical(-(pane_h * 0.25).max(48.0), cx);
+            }))
+            .on_action(cx.listener(|s, _: &PanDown, _, cx| {
+                let (_, pane_h) = s.pdf_pane_size();
+                s.pan_pdf_vertical((pane_h * 0.25).max(48.0), cx);
+            }))
             .on_action(cx.listener(|s, _: &Find, w, cx| s.ask(Prompt::Find, w, cx)))
             .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Page, w, cx)))
             .on_action(cx.listener(|s, _: &CopyImage, _, cx| s.copy(cx)))
+            .on_action(cx.listener(|s, _: &SelectAll, _, cx| s.select_all_page_text(cx)))
+            .on_action(cx.listener(|s, _: &SelectLeft, _, cx| s.extend_page_selection(-1, 0, cx)))
+            .on_action(cx.listener(|s, _: &SelectRight, _, cx| s.extend_page_selection(1, 0, cx)))
+            .on_action(cx.listener(|s, _: &SelectUp, _, cx| s.extend_page_selection(0, -1, cx)))
+            .on_action(cx.listener(|s, _: &SelectDown, _, cx| s.extend_page_selection(0, 1, cx)))
             .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
             .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
             .on_action(cx.listener(|s, _: &CopyPageText, _, cx| {
@@ -501,7 +964,11 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|s, _: &Text, w, cx| {
+                let (old_pane_w, _) = s.pdf_pane_size();
+                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.text = !s.text;
+                s.fit_pdf_panels(false);
+                s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
                 if s.text {
                     s.text_field.update(cx, |field, cx| field.focus(w, cx));
@@ -515,7 +982,9 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &PreviousMatch, w, cx| s.move_match(true, w, cx)))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
-                s.prompt = None;
+                if s.prompt.take().is_none() {
+                    s.page_selection = None;
+                }
                 s.focus.focus(w, cx);
                 cx.notify();
             }))
@@ -578,8 +1047,15 @@ impl Render for Viewer {
                     .child(self.button("cancel", "Cancel", Dismiss, true, w)),
             );
         }
+        let footer_status = if !self.status.is_empty() {
+            self.status.clone()
+        } else if self.is_current_page_scanned() {
+            "Scanned page · No selectable text".into()
+        } else {
+            String::new()
+        };
         root.child(body)
-            .when(has || !self.status.is_empty(), |root| {
+            .when(has || !footer_status.is_empty(), |root| {
                 root.child(
                     div()
                         .h(px(FOOTER_HEIGHT))
@@ -591,7 +1067,7 @@ impl Render for Viewer {
                         .bg(rgb(p.surface))
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(12.))
-                        .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().child(footer_status))
                         .when(has, |footer| {
                             let ready = self.visible_raster().is_some() && !self.busy && self.prompt.is_none();
                             footer

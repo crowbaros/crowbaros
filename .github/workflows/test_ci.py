@@ -836,6 +836,11 @@ class Changes(unittest.TestCase):
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())
 
+    def test_interface_installs_the_pdf_readers_for_viewer(self):
+        packages = step_script('Install libraries').split()
+        for name in ('poppler-utils', 'qpdf'):
+            self.assertIn(name, packages)
+
     def test_rust_and_interface_jobs_lint_with_all_features_and_cache(self):
         text = WORKFLOW.read_text()
         self.assertEqual(text.count('--component clippy'), 2)

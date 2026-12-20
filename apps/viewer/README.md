@@ -9,13 +9,19 @@ Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
 to browse images in the same folder. **Image tools** groups Actual size,
-Copy image, wallpaper actions and image metadata. PDF pages
-use Poppler's `pdfinfo`, `pdftoppm`, and `pdftotext` utilities, supplied by
-Void's `poppler` package.
-Rendering and file reads run away from the UI thread. PDFs offer page
-navigation, independently rendered thumbnails, text search, and a selectable
-text panel. Search moves through individual occurrences, including several
-on the same page, and shows the current result with surrounding text.
+Copy image, wallpaper actions and image metadata. PDF pages use Poppler's
+`pdfinfo`, `pdftoppm`, and `pdftotext` utilities and `qpdf` for outlines.
+Void supplies these in the `poppler` and `qpdf` packages.
+Rendering and file reads run away from the UI thread. PDFs offer viewport-DPI
+tiled rendering, page navigation, independently rendered thumbnails, a
+toggleable outline rail, text search with inline on-page match highlights,
+on-page text selection, and a selectable text panel. Search moves through
+individual occurrences, including several on the same page, and shows the
+current result with surrounding text. The page, text panel and search results
+follow the same reading order. A match inside a word highlights the entire
+word. Use the text panel to copy individual characters. Find checks up to
+32 pages at a time and stops at 1,000 matches. If a page has unreadable
+text coordinates, Viewer reports that it skipped part of the document.
 
 Use **Ask Agent** to quote selected text from the current PDF page.
 Without a visible selection Viewer offers the file path and, for PDFs,
@@ -53,24 +59,27 @@ discarding unsaved edits.
 | Ctrl+= / Ctrl+- | Zoom in / out |
 | Ctrl+0 / Ctrl+1 | Fit / actual size |
 | Ctrl+R | Rotate an image clockwise |
-| Left / Right | Previous / next sibling image |
+| Left / Right | Browse sibling images or turn PDF pages. Pan sideways when a PDF is wider than the window |
+| Up / Down | Scroll a PDF up or down |
 | Ctrl+I | Show or hide Image tools |
 | Ctrl+C | Copy the image or selected text |
 | Ctrl+Shift+W | Pin the image as wallpaper across themes |
 | Ctrl+Alt+W | Follow theme wallpaper again |
-| Page Up / Page Down | Previous / next PDF page |
+| Page Up / Page Down | Previous / next sibling image or PDF page at any zoom |
 | Ctrl+G | Go to a PDF page |
 | Ctrl+F | Find text in a PDF |
 | F3 / Shift+F3 | Next / previous text match |
 | Ctrl+B | Toggle PDF thumbnails |
+| Ctrl+Shift+O | Toggle the PDF outline. Move between bookmarks with Up and Down, then press Enter to jump or Escape to return to the page |
 | Ctrl+T | Toggle PDF text; opening it focuses keyboard selection |
+| Ctrl+A / Shift+Arrows | Select text on the current PDF page |
 | Ctrl+Shift+C | Copy the current PDF page's text |
 | Escape | Dismiss a prompt |
 | Ctrl+Q | Quit |
 
 ## Build and run on Void
 
-With Base's GPUI build dependencies and `poppler` installed, from this
+With Base's GPUI build dependencies, `poppler` and `qpdf` installed, from this
 directory:
 
 ```sh
@@ -132,9 +141,12 @@ design's last picture. If the selected artwork is missing or invalid, the
 picture stays pinned. A change made in another app while Viewer is saving
 cannot silently replace the newer picture.
 
-PDF text selection is in the **Select text** panel; it does not overlay text
-on the page image. Click or open that panel to select with the mouse, Shift
-and the arrow keys, or Ctrl+A; Ctrl+C copies the selection. **Copy page** copies
-all available text from that page. Scanned pages without text say so. The
-thumbnail rail renders its own visible pages and neighbors, without requiring
-the document to visit those pages first.
+Drag over the words on a PDF page, triple-click a line or use Shift and
+the arrow keys to extend the selection. Ctrl+A selects the current page and
+Ctrl+C copies the selection. **Select text** opens a separate text panel
+with character-level selection and **Copy page**. Selecting in either place
+clears the other selection. Ask Agent quotes the highlighted text and page.
+Scanned pages without text say so. Find highlights each match on the page.
+Use **Outline** to jump to a bookmark or **Pages** to browse thumbnails.
+The thumbnail rail renders visible pages and their neighbors independently
+of the reading position.

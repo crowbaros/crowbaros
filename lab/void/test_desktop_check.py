@@ -573,6 +573,8 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
         self.assertIn(b'/Count 12', pdf)
         self.assertEqual(len(re.findall(rb'/Type /Page\b', pdf)), 12)
         self.assertEqual(pdf.count(b'CrowbarOS'), 24)
+        self.assertRegex(pdf, rb'/Title \(Opening\)[^>]+/Dest \[3 0 R /Fit\]')
+        self.assertRegex(pdf, rb'/Title \(Final chapter\)[^>]+/Dest \[14 0 R /Fit\]')
         xref = int(re.search(rb'startxref\n(\d+)', pdf)[1])
         lines = pdf[xref:].splitlines()
         self.assertEqual(lines[0], b'xref')

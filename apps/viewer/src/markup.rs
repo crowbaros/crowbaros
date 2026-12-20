@@ -154,8 +154,7 @@ impl Viewer {
 
     fn quote_visible(&mut self, cx: &mut Context<Self>) {
         let request = self.quote(cx);
-        let selected_text =
-            self.text && self.text_page == Some(self.page) && !self.text_field.read(cx).selected_range().is_empty();
+        let selected_text = self.page_text_range().is_some() || self.panel_selection(cx).is_some();
         let failed = |s: &mut Self, error| s.status = error;
         match (request, self.markup.as_ref(), self.visible_raster().cloned()) {
             (Ok(request), Some(markup), _) => {

@@ -3,6 +3,8 @@ mod app;
 mod image_document;
 mod markup;
 mod pdf_document;
+mod pdf_layout;
+mod pdf_outline;
 mod render;
 mod view_model;
 mod wallpaper;
@@ -10,10 +12,10 @@ mod wallpaper;
 use app::{Viewer, is_pdf};
 use crowbar_ui::{UiPalette, bootstrap_component_app, watch_component_theme};
 use gpui::{
-    Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, ScrollHandle,
-    ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, div,
-    img, prelude::*, px, rgb, size, uniform_list,
+    Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Image,
+    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage,
+    ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds,
+    WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -22,7 +24,7 @@ use gpui_component::{
 use image_document::{LoadedImage, ViewState};
 use pdf_document::{PdfDocument, SearchHit};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Cursor,
     path::{Path, PathBuf},
     sync::Arc,
@@ -45,14 +47,24 @@ actions!(
         Inspector,
         Previous,
         Next,
+        PreviousPage,
+        NextPage,
+        PanUp,
+        PanDown,
         Find,
         GoTo,
         Thumbnails,
+        Outline,
         Text,
         CopyImage,
         SetWallpaper,
         FollowThemeWallpaper,
         CopyPageText,
+        SelectAll,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
         NextMatch,
         PreviousMatch,
         Confirm,
@@ -80,11 +92,14 @@ fn init(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("Viewer && !Input")),
         KeyBinding::new("ctrl-i", Inspector, Some("Viewer")),
         KeyBinding::new("ctrl-b", Thumbnails, Some("Viewer")),
+        KeyBinding::new("ctrl-shift-o", Outline, Some("Viewer")),
         KeyBinding::new("ctrl-t", Text, Some("Viewer")),
         KeyBinding::new("left", Previous, Some("Viewer && !Input")),
         KeyBinding::new("right", Next, Some("Viewer && !Input")),
-        KeyBinding::new("pageup", Previous, Some("Viewer && !Input")),
-        KeyBinding::new("pagedown", Next, Some("Viewer && !Input")),
+        KeyBinding::new("up", PanUp, Some("Viewer && !Input")),
+        KeyBinding::new("down", PanDown, Some("Viewer && !Input")),
+        KeyBinding::new("pageup", PreviousPage, Some("Viewer && !Input")),
+        KeyBinding::new("pagedown", NextPage, Some("Viewer && !Input")),
         KeyBinding::new("f3", NextMatch, Some("Viewer")),
         KeyBinding::new("shift-f3", PreviousMatch, Some("Viewer")),
         KeyBinding::new("ctrl-shift-c", CopyPageText, Some("Viewer")),
@@ -92,7 +107,13 @@ fn init(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-f", Find, Some("Viewer > Input")),
         KeyBinding::new("ctrl-g", GoTo, Some("Viewer")),
         KeyBinding::new("ctrl-c", CopyImage, Some("Viewer && !Input")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("Viewer && !Input")),
+        KeyBinding::new("shift-left", SelectLeft, Some("Viewer && !Input")),
+        KeyBinding::new("shift-right", SelectRight, Some("Viewer && !Input")),
+        KeyBinding::new("shift-up", SelectUp, Some("Viewer && !Input")),
+        KeyBinding::new("shift-down", SelectDown, Some("Viewer && !Input")),
         KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
+        KeyBinding::new("enter", Confirm, Some("ViewerOutline")),
         KeyBinding::new("escape", Dismiss, Some("Viewer")),
     ]);
 }
@@ -182,6 +203,24 @@ mod tests {
         cx.simulate_keystrokes("ctrl-1 ctrl-r");
         cx.run_until_parked();
         cx.update(|_, cx| assert!((view.read(cx).view.zoom - 1.).abs() < f32::EPSILON));
+    }
+
+    #[gpui::test]
+    fn page_keys_still_browse_pictures(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("A.png");
+        let second = dir.path().join("B.png");
+        for path in [&first, &second] {
+            image::RgbaImage::new(4, 3).save(path).unwrap();
+        }
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
+        win.run_until_parked();
+        for (key, expected) in [("pagedown", second), ("pageup", first)] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            win.update(|_, cx| assert_eq!(view.read(cx).path.as_ref(), Some(&expected)));
+        }
     }
 
     #[gpui::test]

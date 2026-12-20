@@ -365,6 +365,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/viewer"],
     },
     OutsideInterface {
+        name: "qpdf",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
         name: "rm",
         spelled_by: &[],
         started_by: &["base/helpers"],
