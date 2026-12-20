@@ -350,9 +350,12 @@ fn the_boost_is_bounded_and_an_unavailable_output_does_not_stop_playback() {
     player.send(Control::SetVolume(170.)).unwrap();
     until(&rx, |u| u.state.gain == Some(150.));
     player.send(Control::SetVolume(65.)).unwrap();
-    until(&rx, |u| u.state.gain == Some(100.));
+    let lower = until(&rx, |u| u.state.gain != Some(150.));
+    assert_eq!(lower.state.volume, 65.);
+    assert_eq!(lower.state.gain, Some(65.));
     player.send(Control::Pause(false)).unwrap();
-    until(&rx, |u| !u.state.paused && u.state.position.unwrap() > 0.15);
+    let playing = until(&rx, |u| !u.state.paused && u.state.position.unwrap() > 0.15);
+    assert_eq!(playing.state.volume, 65.);
 }
 
 pub(crate) fn captioned_movie(root: &Path, video: &Path) -> PathBuf {

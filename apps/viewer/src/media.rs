@@ -216,7 +216,7 @@ fn run(
 }
 
 fn play(
-    player: Player,
+    mut player: Player,
     source: &Arc<Source>,
     commands: Receiver<Control>,
     tx: &ResultChannel<Update>,
@@ -224,6 +224,8 @@ fn play(
 ) -> Result<(), String> {
     let mut state = State {
         paused: true,
+        volume: 100.,
+        speed: 1.,
         ..Default::default()
     };
     let mut image = None;
@@ -235,7 +237,7 @@ fn play(
                 Control::Seek(ms) => player.seek(ms)?,
                 Control::Relative(ms) => player.seek_relative(ms)?,
                 Control::FrameStep(forward) => player.frame_step(forward)?,
-                Control::SetVolume(value) => player.volume(value)?,
+                Control::SetVolume(value) => player.volume(value, &state)?,
                 Control::ToggleMute => player.toggle_mute()?,
                 Control::SetSpeed(value) => player.speed(value)?,
                 Control::SetLoop(enabled) => player.loop_file(enabled)?,

@@ -30,9 +30,13 @@ const ADD_SUBTITLE: u64 = 10;
 const AUDIO: u64 = 11;
 const INT64: c_int = 4;
 
-fn stream_levels(value: f64) -> (f64, f64) {
+fn stream_levels(value: f64, channel_available: bool) -> (f64, f64) {
     let level = if value.is_finite() { value.clamp(0., 150.) } else { 0. };
-    (level.min(100.), level.max(100.))
+    if channel_available {
+        (level.min(100.), level.max(100.))
+    } else {
+        (100., level)
+    }
 }
 
 #[repr(C)]
@@ -100,6 +104,7 @@ pub(crate) struct Player {
     context: Handle,
     size: Option<(u32, u32)>,
     owner: Arc<Thread>,
+    requested_volume: Option<f64>,
 }
 
 extern "C" fn wake(owner: Handle) {
@@ -131,6 +136,10 @@ pub(crate) struct State {
 }
 
 impl State {
+    fn update_volume(&mut self) {
+        self.volume = (self.channel_volume.unwrap_or(100.) * self.gain.unwrap_or(100.) / 100.).clamp(0., 150.);
+    }
+
     pub(crate) fn observe_position(&mut self, time: f64) {
         if time.is_finite() && crate::media_worker::milliseconds(time.max(0.)).is_some() {
             self.position = Some(time.max(0.));
@@ -155,6 +164,7 @@ impl Player {
             context: null_mut(),
             size: source.info.render_size(),
             owner: Arc::new(thread::current()),
+            requested_volume: None,
         };
         let option = |key: &CStr, value: &CStr| checked(unsafe { (api.option)(handle, key.as_ptr(), value.as_ptr()) });
         for (key, value) in [
@@ -256,9 +266,19 @@ impl Player {
     pub(crate) fn frame_step(&self, forward: bool) -> Result<(), String> {
         self.command(&[if forward { "frame-step" } else { "frame-back-step" }])
     }
-    pub(crate) fn volume(&self, value: f64) -> Result<(), String> {
-        let (channel, gain) = stream_levels(value);
-        self.command_with_reply(&["set", "ao-volume", &channel.to_string()], OUTPUT_CHANGE)?;
+    pub(crate) fn volume(&mut self, value: f64, state: &State) -> Result<(), String> {
+        self.requested_volume = Some(value);
+        self.apply_volume(state)
+    }
+
+    fn apply_volume(&self, state: &State) -> Result<(), String> {
+        let Some(value) = self.requested_volume else {
+            return Ok(());
+        };
+        let (channel, gain) = stream_levels(value, state.channel_volume.is_some());
+        if state.channel_volume.is_some() {
+            self.command_with_reply(&["set", "ao-volume", &channel.to_string()], OUTPUT_CHANGE)?;
+        }
         self.command(&["set", "volume", &gain.to_string()])
     }
     pub(crate) fn toggle_mute(&self) -> Result<(), String> {
@@ -289,7 +309,14 @@ impl Player {
                 0 => return Ok(()),
                 1 | 7 | 24 => return Err("Media playback stopped unexpectedly.".into()),
                 5 if event.key == ADD_SUBTITLE => state.subtitle_failed = event.error < 0,
-                5 if event.key != OUTPUT_CHANGE => checked(event.error)?,
+                5 if event.key == OUTPUT_CHANGE => {
+                    if event.error < 0 && state.channel_volume.take().is_some() {
+                        state.update_volume();
+                        self.apply_volume(state)?;
+                    }
+                }
+                5 => checked(event.error)?,
+                18 => self.apply_volume(state)?,
                 21 => state.ready = true,
                 22 if !event.data.is_null() => {
                     let prop = unsafe { &*event.data.cast::<Property>() };
@@ -303,6 +330,16 @@ impl Player {
                             (prop.format == INT64 && !prop.data.is_null()).then(|| unsafe { *prop.data.cast::<i64>() });
                         continue;
                     }
+                    if event.key == VOLUME {
+                        let available = state.channel_volume.is_some();
+                        state.channel_volume = (prop.format == DOUBLE && !prop.data.is_null())
+                            .then(|| unsafe { *prop.data.cast::<f64>() });
+                        state.update_volume();
+                        if state.channel_volume.is_some() != available {
+                            self.apply_volume(state)?;
+                        }
+                        continue;
+                    }
                     if prop.data.is_null() {
                         continue;
                     }
@@ -313,15 +350,9 @@ impl Player {
                         }
                         (PAUSED, FLAG) => state.paused = unsafe { *prop.data.cast::<c_int>() != 0 },
                         (END, FLAG) => state.ended = unsafe { *prop.data.cast::<c_int>() != 0 },
-                        (VOLUME | GAIN, DOUBLE) => {
-                            let value = unsafe { *prop.data.cast::<f64>() };
-                            if event.key == VOLUME {
-                                state.channel_volume = Some(value);
-                            } else {
-                                state.gain = Some(value);
-                            }
-                            state.volume = (state.channel_volume.unwrap_or(100.) * state.gain.unwrap_or(100.) / 100.)
-                                .clamp(0., 150.);
+                        (GAIN, DOUBLE) => {
+                            state.gain = Some(unsafe { *prop.data.cast::<f64>() });
+                            state.update_volume();
                         }
                         (MUTED, FLAG) => state.muted = unsafe { *prop.data.cast::<c_int>() != 0 },
                         (SPEED, DOUBLE) => state.speed = unsafe { *prop.data.cast::<f64>() }.clamp(0.25, 4.),
@@ -376,10 +407,13 @@ mod tests {
     proptest::proptest! {
         #[test]
         fn only_one_stage_changes_gain_at_any_volume(value in -200_f64..400.) {
-            let (channel, gain) = stream_levels(value);
+            let (channel, gain) = stream_levels(value, true);
             proptest::prop_assert!((0.0..=100.).contains(&channel));
             proptest::prop_assert!((100.0..=150.).contains(&gain));
             proptest::prop_assert!(channel >= 100. || gain <= 100.);
+            let (absent, fallback) = stream_levels(value, false);
+            proptest::prop_assert_eq!(absent, 100.);
+            proptest::prop_assert_eq!(fallback, value.clamp(0., 150.));
             proptest::prop_assert!((channel * gain / 100. - value.clamp(0., 150.)).abs() < 1e-10);
         }
     }

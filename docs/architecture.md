@@ -857,7 +857,10 @@ minutes or less. Volume and language preferences survive completion.
 The playback worker selects libmpv's PipeWire output in channel mode.
 Up to 100%, `ao-volume` sets the stream level and software gain stays at
 unity. Above 100%, the stream stays at unity and only the player boosts the
-signal, up to 150%. No control selects a system sink or another stream.
+signal, up to 150%. Until the audio output offers a stream level, the
+player applies the requested level in software. It assigns the two levels
+again when the output becomes available or changes. No control selects
+a system sink or another stream.
 
 ## Inside Fulcrum and inside Lever
 
