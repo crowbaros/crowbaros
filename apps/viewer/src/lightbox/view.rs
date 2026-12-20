@@ -38,8 +38,8 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
             "w" if m.shift => Command::Pin,
             "d" if m.shift => Command::Close,
             "0" => Command::Fit,
-            "=" | "+" => Command::Zoom(1.25),
-            "-" => Command::Zoom(0.8),
+            "=" | "+" => Command::Zoom(1.25, Point::default()),
+            "-" => Command::Zoom(0.8, Point::default()),
             _ => return,
         }
     } else {
@@ -77,7 +77,7 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
     if !event.is_held
         || matches!(
             command,
-            Command::Pan(..) | Command::Adjust(_) | Command::Zoom(_) | Command::Select(_)
+            Command::Pan(..) | Command::Adjust(_) | Command::Zoom(..) | Command::Select(_)
         )
     {
         Lightbox::run(view, command, w, cx);
@@ -85,21 +85,66 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
     cx.stop_propagation();
 }
 
-fn release(view: &mut Viewer, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Viewer>) {
+fn release(view: &mut Viewer, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Viewer>) {
     if let Some(session) = &mut view.lightbox
         && session.drag.is_some()
     {
-        session.motion(e.position);
+        session.motion(e.position, w.viewport_size());
         session.drag = None;
         cx.notify();
     }
 }
 
+fn stage_size(size: Size<Pixels>) -> (f32, f32) {
+    let width = (f32::from(size.width) - 2. * GAP).max(1.);
+    let height = (f32::from(size.height) - crowbar_ui::TITLEBAR_HEIGHT - TOOLS - FOOT - STATUS - 2. * GAP).max(80.);
+    (width, height)
+}
+
 impl Lightbox {
-    fn picture(&self, index: usize, width: f32, height: f32) -> Div {
+    pub(super) fn panes(&self, viewport: Size<Pixels>) -> (usize, f32, f32) {
+        let (width, height) = stage_size(viewport);
+        let count = match self.mode {
+            Mode::Grid => self.items.len(),
+            Mode::Side => 2,
+            Mode::Swipe | Mode::Onion => 1,
+        };
+        let columns = (count as f32).sqrt().ceil() as usize;
+        let rows = count.div_ceil(columns);
+        let width = (width + GAP) / columns as f32 - GAP;
+        let slider = if self.mode == Mode::Onion { 32. } else { 0. };
+        let height = (height + GAP) / rows as f32 - GAP - CAPTION - slider;
+        (columns, width.max(1.), height.max(1.))
+    }
+
+    fn picture_size(&self, index: usize, width: f32, height: f32) -> (f32, f32) {
         let raster = &self.items[index].raster;
         let scale = (width / raster.width as f32).min(height / raster.height as f32) * self.zoom;
-        let (iw, ih) = (scale * raster.width as f32, scale * raster.height as f32);
+        (scale * raster.width as f32, scale * raster.height as f32)
+    }
+
+    pub(crate) fn clamp_pan(&mut self, viewport: Size<Pixels>) {
+        if self.zoom <= 1. {
+            self.pan = Point::default();
+            return;
+        }
+        let (_, width, height) = self.panes(viewport);
+        let mut x = 0_f32;
+        let mut y = 0_f32;
+        for index in 0..self.items.len() {
+            if self.mode == Mode::Grid || index == 0 || index == self.peer {
+                let (iw, ih) = self.picture_size(index, width, height);
+                x = x.max((iw - width) / 2.);
+                y = y.max((ih - height) / 2.);
+            }
+        }
+        self.pan.x = self.pan.x.clamp(px(-x), px(x));
+        self.pan.y = self.pan.y.clamp(px(-y), px(y));
+    }
+
+    fn picture(&self, index: usize, width: f32, height: f32) -> Div {
+        let raster = &self.items[index].raster;
+        let (iw, ih) = self.picture_size(index, width, height);
         let offset = |size: f32, outer: f32, pan: Pixels| {
             let limit = ((size - outer) / 2.).max(0.);
             (outer - size) / 2. + f32::from(pan).clamp(-limit, limit)
@@ -199,7 +244,7 @@ impl Lightbox {
                 {
                     view.slider_focus.focus(w, cx);
                     session.drag = Some(Drag::Slider { left: GAP, width });
-                    session.motion(e.position);
+                    session.motion(e.position, w.viewport_size());
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -209,16 +254,24 @@ impl Lightbox {
 
     fn stage(&self, width: f32, height: f32, view: &Viewer, w: &Window, cx: &Context<Viewer>) -> Div {
         let p = view.palette;
+        let (cols, iw, ih) = self.panes(w.viewport_size());
+        let cell = iw + GAP;
+        let row = ih + GAP + CAPTION;
         let mut stage = div()
             .relative()
             .w(px(width))
             .h(px(height))
             .flex_none()
             .overflow_hidden()
-            .on_scroll(cx.listener(|v, e: &ScrollEvent, w, cx| {
+            .on_scroll(cx.listener(move |v, e: &ScrollEvent, w, cx| {
                 let delta = f32::from(e.delta.pixel_delta(px(32.)).y);
-                if delta != 0. {
-                    Self::run(v, Command::Zoom(if delta > 0. { 1.15 } else { 1. / 1.15 }), w, cx);
+                let factor = quiet::wheel_factor(delta, e.delta.precise());
+                let x = (f32::from(e.position.x) - GAP).rem_euclid(cell);
+                let top = crowbar_ui::TITLEBAR_HEIGHT + TOOLS + GAP + CAPTION;
+                let y = (f32::from(e.position.y) - top).rem_euclid(row);
+                if x <= iw && y <= ih && (factor - 1.).abs() > f32::EPSILON {
+                    let anchor = gpui::point(px(x - iw / 2.), px(y - ih / 2.));
+                    Self::run(v, Command::Zoom(factor, anchor), w, cx);
                 }
             }));
         let pair = [0, self.peer];
@@ -228,12 +281,6 @@ impl Lightbox {
             } else {
                 pair.to_vec()
             };
-            let cols = (indices.len() as f32).sqrt().ceil() as usize;
-            let rows = indices.len().div_ceil(cols);
-            let cell = (width + GAP) / cols as f32;
-            let row = (height + GAP) / rows as f32;
-            let iw = cell - GAP;
-            let ih = (row - GAP - CAPTION).max(1.);
             for (n, index) in indices.into_iter().enumerate() {
                 let tile = rect((n % cols) as f32 * cell, (n / cols) as f32 * row, iw, row - GAP)
                     .flex()
@@ -267,7 +314,7 @@ impl Lightbox {
             return stage;
         }
         let swipe = self.mode == Mode::Swipe;
-        let h = height - CAPTION - if swipe { 0. } else { 32. };
+        let h = ih;
         stage = stage.child(
             rect(0., 0., width, CAPTION)
                 .flex()
@@ -311,9 +358,7 @@ impl Lightbox {
         let p = view.palette;
         let weak = cx.weak_entity();
         w.set_window_title("Compare — Viewer");
-        let size = w.viewport_size();
-        let width = (f32::from(size.width) - 2. * GAP).max(1.);
-        let height = (f32::from(size.height) - crowbar_ui::TITLEBAR_HEIGHT - TOOLS - FOOT - STATUS - 2. * GAP).max(80.);
+        let (width, height) = stage_size(w.viewport_size());
         let button = |label: &'static str, shortcut: &'static str, cmd: Command| {
             let enabled = !view.busy && (!matches!(cmd, Command::Pin) || view.wallpaper_source.is_some());
             let active = matches!(cmd, Command::Mode(mode) if mode == self.mode);
@@ -362,12 +407,12 @@ impl Lightbox {
             .key_context("ViewerLightbox")
             .track_focus(&view.focus)
             .on_key_down(cx.listener(key))
-            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, w, cx| {
                 if e.dragging()
                     && let Some(session) = &mut v.lightbox
                     && session.drag.is_some()
                 {
-                    session.motion(e.position);
+                    session.motion(e.position, w.viewport_size());
                     cx.notify();
                 }
             }))
@@ -400,9 +445,9 @@ impl Lightbox {
                     .when(self.mode == Mode::Onion, |d| {
                         d.child(button("Blink", "Space", Command::Blink))
                     })
-                    .child(button("−", "Control+-", Command::Zoom(0.8)).aria_label("Zoom out"))
+                    .child(button("−", "Control+-", Command::Zoom(0.8, Point::default())).aria_label("Zoom out"))
                     .child(button("Fit", "Control+0", Command::Fit))
-                    .child(button("+", "Control+=", Command::Zoom(1.25)).aria_label("Zoom in"))
+                    .child(button("+", "Control+=", Command::Zoom(1.25, Point::default())).aria_label("Zoom in"))
                     .child(format!("{:.0}%", 100. * self.zoom)),
             )
             .child(div().p(px(GAP)).child(self.stage(width, height, view, w, cx)))
@@ -437,8 +482,9 @@ impl Lightbox {
                 row().h(px(STATUS)).bg(rgb(p.surface)).text_color(rgb(p.muted)).child(
                     div()
                         .id("proof-status")
-                        .role(Role::Status)
-                        .aria_label(status.clone())
+                        .when(!view.status.is_empty(), |d| {
+                            d.role(Role::Status).aria_label(status.clone())
+                        })
                         .truncate()
                         .child(status),
                 ),

@@ -62,7 +62,7 @@ fn comparison_options_preserve_order_and_bound_inputs() {
 proptest! {
     #[test]
     fn every_review_keeps_one_valid_pair_and_never_rejects_the_winner(
-        count in 2usize..=source::LIMIT, actions in prop::collection::vec((0u8..10,0usize..128),1..200)
+        count in 2usize..=source::LIMIT, actions in prop::collection::vec((0u8..15,0usize..128),1..200)
     ) {
         let item = Item {
             path: "/work/one".into(),
@@ -72,6 +72,7 @@ proptest! {
             rejected: false,
         };
         let mut state = Lightbox::new(vec![item; count], Mode::Side, None);
+        let viewport = size(px(720.), px(480.));
         for (op, n) in actions {
             state.apply(match op {
                 0 => Command::Pick,
@@ -80,9 +81,17 @@ proptest! {
                 3 => Command::Mode(Mode::Swipe),
                 4 => Command::Blink,
                 5 => Command::Adjust(n as f32 - 64.),
-                6 => Command::Zoom(n as f32 / 10.),
+                6 => Command::Zoom(n as f32 / 10., point(px(n as f32), px(-10.))),
+                7 => Command::Pan(n as f32 * 10. - 640., 320. - n as f32 * 5.),
+                8 => Command::Mode(Mode::Grid),
+                9 => Command::Mode(Mode::Side),
+                10 => Command::Fit,
                 _ => Command::Select(n)
-            });
+            }, viewport);
+            let (_, width, height) = state.panes(viewport);
+            let edge = width.min(height) * state.zoom;
+            prop_assert!(f32::from(state.pan.x).abs() <= ((edge - width) / 2.).max(0.));
+            prop_assert!(f32::from(state.pan.y).abs() <= ((edge - height) / 2.).max(0.));
             prop_assert!(state.selected < count && (1..count).contains(&state.peer));
             prop_assert!(state.selected == 0 || state.selected == state.peer);
             prop_assert!(state.winner.is_none_or(|i| !state.items[i].rejected));
@@ -108,15 +117,22 @@ fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut Te
     for (key, label) in [("2", "Swipe divider"), ("3", "Overlay opacity")] {
         win.simulate_keystrokes(key);
         win.run_until_parked();
-        let expected = if key == "2" {
-            "Divider 50% · Drag the divider or press ↑ / ↓"
-        } else {
-            "Opacity 50% · ↑ / ↓ to adjust · Space to blink"
-        };
+        for shortcut in ["ctrl-shift-w", "ctrl-shift-p"] {
+            win.simulate_keystrokes(shortcut);
+            win.run_until_parked();
+            assert!(
+                crowbar_ui::assert_window_tree(win)
+                    .find(Role::Status, "Pick an image first.")
+                    .is_some()
+            );
+        }
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
         assert!(
-            crowbar_ui::assert_window_tree(win)
-                .find(Role::Status, expected)
-                .is_some()
+            !crowbar_ui::assert_window_tree(win)
+                .controls
+                .iter()
+                .any(|c| c.role == Role::Status)
         );
         let slider = crowbar_ui::assert_window_tree(win)
             .find(Role::Slider, label)
@@ -167,6 +183,41 @@ fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut Te
 }
 
 #[gpui::test]
+fn precise_wheel_zoom_stays_under_the_pointer_in_either_pane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = photo(dir.path(), "a.png", 10);
+    let second = photo(dir.path(), "b.png", 20);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first), w, cx));
+    win.simulate_resize(size(px(720.), px(480.)));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|_| Some(vec![second]));
+    win.run_until_parked();
+    for name in ["1 · a.png", "2 · b.png"] {
+        win.simulate_keystrokes("ctrl-0");
+        win.run_until_parked();
+        let at = center(win, Role::Image, name) + point(px(75.), px(0.));
+        for delta in [5., 40.] {
+            win.simulate_event(gpui::ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+                ..Default::default()
+            });
+            win.run_until_parked();
+            viewer.read_with(win, |v, _| {
+                let proof = v.lightbox.as_ref().unwrap();
+                assert!(proof.zoom > 1. && proof.zoom <= 1.201);
+                assert!((75. * proof.zoom + f32::from(proof.pan.x) - 75.).abs() < 0.5);
+            });
+        }
+        viewer.read_with(win, |v, _| {
+            assert!((v.lightbox.as_ref().unwrap().zoom - quiet::ZOOM_STEP).abs() < 0.001);
+        });
+    }
+}
+
+#[gpui::test]
 fn files_picker_zoom_drag_blink_and_grid_work_in_both_palettes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let first = photo(dir.path(), "a.png", 10);
@@ -190,8 +241,24 @@ fn files_picker_zoom_drag_blink_and_grid_work_in_both_palettes(cx: &mut TestAppC
     win.simulate_keystrokes("ctrl-=");
     win.run_until_parked();
     viewer.read_with(win, |v, _| {
-        assert_eq!(v.lightbox.as_ref().unwrap().pan, Point::default())
+        assert_eq!(v.lightbox.as_ref().unwrap().pan, Point::default());
     });
+    let pan = |win: &mut VisualTestContext| viewer.read_with(win, |v, _| v.lightbox.as_ref().unwrap().pan);
+    win.simulate_keystrokes("shift-left shift-left shift-left shift-left");
+    win.run_until_parked();
+    let edge = pan(win);
+    assert!(edge.x >= px(-45.) && edge.x < px(-32.), "{edge:?}");
+    win.simulate_keystrokes("shift-right");
+    win.run_until_parked();
+    assert_eq!(pan(win).x, edge.x + px(32.));
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(start + point(px(220.), px(0.)), MouseButton::Left, Default::default());
+    win.simulate_mouse_up(start + point(px(220.), px(0.)), MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert_eq!(pan(win).x, -edge.x);
+    win.simulate_keystrokes("shift-left");
+    win.run_until_parked();
+    assert_eq!(pan(win).x, -edge.x - px(32.));
     for theme in [
         crowbar_theme::builtin::nullkeel_light(),
         crowbar_theme::builtin::nullkeel_dark(),

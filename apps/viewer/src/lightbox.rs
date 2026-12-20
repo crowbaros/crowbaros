@@ -25,7 +25,7 @@ enum Command {
     Pick,
     Reject,
     Close,
-    Zoom(f32),
+    Zoom(f32, Point<Pixels>),
     Fit,
     Pan(f32, f32),
     Adjust(f32),
@@ -145,13 +145,12 @@ impl Lightbox {
         }
     }
 
-    fn motion(&mut self, at: Point<Pixels>) {
+    fn motion(&mut self, at: Point<Pixels>, viewport: Size<Pixels>) {
         match self.drag {
             Some(Drag::Slider { left, width }) => self.set_fraction((f32::from(at.x) - left) / width.max(1.)),
             Some(Drag::Pan(start)) => {
-                if self.zoom > 1. {
-                    self.pan += at - start;
-                }
+                self.pan += at - start;
+                self.clamp_pan(viewport);
                 self.drag = Some(Drag::Pan(at));
             }
             None => {}
@@ -162,7 +161,7 @@ impl Lightbox {
         self.winner == Some(self.selected) && self.selected().position.is_none()
     }
 
-    fn apply(&mut self, command: Command) {
+    fn apply(&mut self, command: Command, viewport: Size<Pixels>) {
         match command {
             Command::Mode(mode) => {
                 self.mode = mode;
@@ -180,19 +179,13 @@ impl Lightbox {
                     self.winner = None;
                 }
             }
-            Command::Fit => {
-                self.zoom = 1.;
-                self.pan = Point::default();
-            }
-            Command::Zoom(factor) => {
+            Command::Fit => self.zoom = 1.,
+            Command::Zoom(factor, anchor) => {
                 let next = (self.zoom * factor).clamp(1., 16.);
-                self.pan *= next / self.zoom;
+                self.pan = anchor + (self.pan - anchor) * (next / self.zoom);
                 self.zoom = next;
-                if next <= 1. {
-                    self.pan = Point::default();
-                }
             }
-            Command::Pan(x, y) if self.zoom > 1. => self.pan += gpui::point(px(x), px(y)),
+            Command::Pan(x, y) => self.pan += gpui::point(px(x), px(y)),
             Command::Adjust(step) => self.set_fraction(self.fraction() + step),
             Command::Blink if self.mode == Mode::Onion => {
                 let index = if self.blink.unwrap_or(self.selected) == 0 {
@@ -205,6 +198,7 @@ impl Lightbox {
             }
             _ => {}
         }
+        self.clamp_pan(viewport);
     }
 
     fn run(view: &mut Viewer, command: Command, w: &mut Window, cx: &mut Context<Viewer>) {
@@ -274,11 +268,13 @@ impl Lightbox {
                 })
                 .detach();
             }
-            Command::Mode(_) => {
-                session.apply(command);
-                view.focus.focus(w, cx);
+            Command::Pin | Command::Theme => view.status = "Pick an image first.".into(),
+            _ => {
+                session.apply(command, w.viewport_size());
+                if matches!(command, Command::Mode(_)) {
+                    view.focus.focus(w, cx);
+                }
             }
-            _ => session.apply(command),
         }
         cx.notify();
     }
