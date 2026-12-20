@@ -29,6 +29,7 @@ pub struct Output {
     pub scale_120: u32,
     pub(crate) physical_mm: (u32, u32),
     pub(crate) scale_explicit: bool,
+    pub(crate) mode_unconfirmed: bool,
     pub(crate) trial: Option<ModeTrial>,
     /// The scale rounded up, as `wl_output.scale` says it.
     pub scale: i32,

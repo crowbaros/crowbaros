@@ -61,6 +61,7 @@ impl State {
             scale_120: SCALE_ONE,
             physical_mm: (0, 0),
             scale_explicit: false,
+            mode_unconfirmed: false,
             trial: None,
             scale: 1,
             global,
@@ -91,7 +92,7 @@ impl State {
         for id in pending {
             if id == number {
                 let output = &self.outputs[index];
-                self.layout.stage(&output.identity, output.into());
+                self.layout.stage(&output.identity, self.layout.placement(output));
                 flushed_removed = true;
             } else {
                 self.layout.mark_pending(id);
@@ -270,6 +271,7 @@ impl State {
             return;
         };
         if !output.modes.contains(&trial.previous) {
+            output.mode_unconfirmed = true;
             self.finish_output_trial(number, false);
         } else if !trial.reverting && !output.modes.contains(&output.mode()) {
             self.schedule_output_revert(number, Duration::ZERO);
@@ -403,7 +405,7 @@ impl State {
             else {
                 continue;
             };
-            self.layout.stage(&output.identity, output.into());
+            self.layout.stage(&output.identity, self.layout.placement(output));
             staged = true;
         }
         if staged {

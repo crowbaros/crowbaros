@@ -63,11 +63,14 @@ impl State {
         if let Some(position) = wanted.position {
             self.set_output_position(number, position);
         }
-        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
             return Err("display disconnected".into());
         };
+        if wanted.mode.is_some() {
+            output.mode_unconfirmed = false;
+        }
         self.layout.clear_pending(number);
-        self.layout.set(&output.identity, output.into());
+        self.layout.set(&output.identity, self.layout.placement(output));
         Ok(())
     }
 
@@ -153,6 +156,9 @@ impl State {
         self.layout
             .confirm(output, shifted)
             .map_err(|error| format!("could not save the display mode: {error}"))?;
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
+            output.mode_unconfirmed = false;
+        }
         self.finish_output_trial(number, false);
         Ok(())
     }

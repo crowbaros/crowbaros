@@ -105,6 +105,14 @@ impl Layout {
         self.monitors.get(identity)
     }
 
+    pub(crate) fn placement(&self, output: &Output) -> Placement {
+        let mut placement = Placement::from(output);
+        if output.mode_unconfirmed {
+            placement.mode = self.get(&output.identity).and_then(|saved| saved.mode);
+        }
+        placement
+    }
+
     /// Keeps what was chosen for a monitor in memory without writing disk yet.
     pub(crate) fn stage(&mut self, identity: &str, placement: Placement) {
         if !self.monitors.contains_key(identity) && self.monitors.len() >= MAX_MONITORS {

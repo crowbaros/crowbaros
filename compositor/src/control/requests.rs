@@ -999,6 +999,36 @@ mod tests {
     }
 
     #[test]
+    fn a_scale_change_after_rollback_withdrawal_never_saves_the_trial_mode() {
+        for saved in [false, true] {
+            let mut state = desk_with_two_displays();
+            let output = &state.outputs()[0];
+            let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+            if saved {
+                let save = r#"{"op":"configure_output","name":"DP-1","width":2560,"height":1440}"#;
+                assert_eq!(state.control_request(0, save), ok_reply());
+            }
+            state.control_request(0, fixture!("trial_output.request"));
+            let applied = state.outputs()[0].mode();
+            state.set_output_modes(number, vec![applied]);
+            assert!(!state.output_trial_active());
+            state.set_output_scale(number, 126).unwrap();
+            state.schedule_output_layout_persist(number);
+            state.flush_pending_layout_persist();
+            assert_eq!(state.saved_mode(&identity), saved.then_some(before));
+            let scale = r#"{"op":"configure_output","name":"DP-1","scale":150}"#;
+            assert_eq!(state.control_request(0, scale), ok_reply());
+            assert_eq!(state.saved_mode(&identity), saved.then_some(before));
+            assert_eq!(state.layout.get(&identity).unwrap().scale_120, Some(150));
+            assert_eq!(
+                state.control_request(0, fixture!("configure_output.request")),
+                ok_reply()
+            );
+            assert_eq!(state.saved_mode(&identity), Some(applied));
+        }
+    }
+
+    #[test]
     fn failed_reverts_remain_protected_and_retry_until_the_backend_can_restore_the_mode() {
         let mut state = desk_with_two_displays();
         let number = state.outputs()[0].number;
