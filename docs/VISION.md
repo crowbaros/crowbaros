@@ -88,8 +88,8 @@ The launcher brings pending Agent requests and recent choices together.
 It searches installed apps, projects, waiting threads, Settings pages
 and shell commands locally. A Settings result opens the page in its
 app's window and protects unsaved work. The person can type a
-calculation and copy its answer. The
-launcher learns from choices on this account without calling a Model.
+calculation and copy its answer. The launcher learns from choices on
+this account without calling a Model.
 
 ## The Agent
 

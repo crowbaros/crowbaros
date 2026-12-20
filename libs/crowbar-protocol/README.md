@@ -165,14 +165,11 @@ links none of what is here (`xtask` checks it,
   `finish`). Its tests hold `PATH` and `MAX_BYTES` to the publisher's script.
   Past the state word each reader reads a line by its own rules.
 
-- **`settings`**: Shared typed Settings page registry (`SettingsApp`,
-  `StudioSettingsPage`, `LeverSettingsPage`, `SettingsPageEntry`,
-  `STUDIO_SETTINGS_PAGES`, `LEVER_SETTINGS_PAGES`, `ALL_SETTINGS_PAGES`),
-  deep-link URI and CLI parsers (`parse_studio_settings_uri`,
-  `parse_studio_settings_arg`, `parse_lever_settings_uri`,
-  `parse_lever_settings_arg`, `lever_project_uri`, `parse_settings_uri`), and
-  the per-user single-instance navigation control socket contract
-  (`ControlRequest`, `ControlReply` and `NavigateOutcome`).
+- **`settings`** lists every Studio Settings and Lever Settings page in
+  `ALL_SETTINGS_PAGES`. The launcher searches those entries and the apps
+  parse the same page names and URIs. A second invocation sends a
+  `ControlRequest` to the open window and gets a `ControlReply` with
+  the navigation outcome.
   [The shared UI library](../crowbar-ui/README.md#settings-navigation)
   verifies both peers with `SO_PEERCRED` and uses `crowbar_ipc::line` for framing.
 
