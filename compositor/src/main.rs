@@ -54,8 +54,8 @@ required:
                          unless a shown surface inhibits idle. Without it,
                          the shell and idle timer lock it.
 
-  --idle-art-socket PATH Offer an idle display to the launcher once per
-                         idle period. Without it no art is requested.
+  --idle-art-socket PATH Offer an idle display to the launcher when eligible.
+                         Without it no art is requested.
   --idle-art-after SECONDS
                          Time to wait before the offer (default 120).
 

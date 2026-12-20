@@ -57,6 +57,9 @@ impl State {
         !self.locked()
             && !self.outputs.is_empty()
             && !self.ask_or_cover_active()
+            && !self
+                .screenshot_output
+                .is_some_and(crate::model::layer::ScreenshotOutput::preparing)
             && !self.capturing_desktop()
             && self
                 .lock
