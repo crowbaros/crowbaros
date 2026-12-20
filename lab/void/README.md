@@ -616,12 +616,19 @@ In Light, frames 10–12 show a save on page 12. The heading turns green,
 the clipboard includes the new title and Ctrl+Shift+D compares the pages.
 
 Check that the picture and PDF windows have no playback library loaded.
+In `viewer-player-01` through `03`, move across the first tile. Red turns
+blue and then green without registering a player on MPRIS. In 04–08,
+hover over the timeline for a blue preview, then press Page Down to reach
+the blue chapter. English captions appear over the French track. C hides
+them. Check the forward and backward frame steps and the change in volume
+from 150% to 145% in the log.
+
 In `viewer-media-01` through `08`, start a red clip, seek five seconds
 to blue, inspect the tracks and previews, copy and save the same frame,
 then pin it as wallpaper. Check the time and blue pixels in Quote for
 both a frame and a selected region. In Light, check the red frame
 in Theme Studio and the separate audio window in frames 09–11.
-In 12–14, Space starts the track, the clock advances and Space pauses it.
+In 12–13, Space starts the track, the clock advances and MPRIS pauses it.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

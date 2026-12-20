@@ -177,6 +177,15 @@ class DocumentChecks(unittest.TestCase):
                 self.assertEqual(documents.frame_color(data, target), len(data) if target == channel else 0)
         self.assertEqual(documents.frame_color(bytes((255, 255, 255)) * 320, 2), 0)
 
+    def test_subtitle_check_requires_the_blue_chapter_and_distinguishes_lettering_from_noise(self):
+        blue = bytes((0, 0, 254)) * 5000
+        lettering = bytes((149, 151, 157)) * 500
+        for pixels, shown, hidden in ((blue + lettering, True, False), (blue, False, True),
+                                      (blue + lettering[:30], False, False), (b'', False, False),
+                                      (lettering, False, False), (bytes(len(blue)), False, False)):
+            self.assertEqual(documents.blue_chapter(pixels, captioned=True), shown)
+            self.assertEqual(documents.blue_chapter(pixels, captioned=False), hidden)
+
     def test_media_probe_requires_one_player_and_no_playback_library_for_pictures(self):
         for expected in (False, True):
             for actual in ([expected], [not expected], [], [expected, expected]):

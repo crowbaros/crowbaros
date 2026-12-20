@@ -163,7 +163,7 @@ def playback(session):
             with local.open('rb') as stream:
                 subprocess.run(session.guest.ssh_args() + [f'chpst -u {person} tee {shlex.quote(path)} >/dev/null'],
                                stdin=stream, check=True)
-            session.as_app('crowbaros-files ' + shlex.quote(folder), '/tmp/files-playback.log')
+            session.as_app('crowbar-launcher as-app crowbaros-files ' + shlex.quote(folder), '/tmp/files-playback.log')
             # Files shortens paths under HOME in its title.
             session.wait('Files opens the media folder',
                          lambda: session.snapshot()['active'].get('title', '').endswith('/' + kind))
@@ -174,7 +174,7 @@ def playback(session):
             session.wait('No Viewer player before opening ' + name, lambda: player_absent(session))
             # Move pointer off-window first so pointer focus enters the tiled window before double-clicking row 1.
             session.qmp.pointer(0.75, 0.5)
-            session.qmp.pointer(290 / 1280, 94 / 960)
+            session.qmp.pointer(290 / 1280, 132 / 960)
             for down in (True, False, True, False):
                 session.qmp.command('input-send-event', events=[
                     {'type': 'btn', 'data': {'down': down, 'button': 'left'}}])

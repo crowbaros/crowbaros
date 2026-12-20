@@ -685,6 +685,13 @@ def frame_color(data, channel):
     return count * 48
 
 
+def blue_chapter(pixels, *, captioned):
+    if not pixels or frame_color(pixels, 2) < len(pixels) * 0.8:
+        return False
+    light = sum(min(rgb) > 115 for rgb in zip(pixels[::3], pixels[1::3], pixels[2::3]))
+    return light > 400 if captioned else light == 0
+
+
 def viewer_playback(session, directory):
     clips = directory + '/Clips'
 
@@ -704,6 +711,15 @@ def viewer_playback(session, directory):
     def position():
         return int(property_value('Position')) // 1000
 
+    def set_volume(volume):
+        default_apps.bus_call(session, default_apps.MPRIS, '/org/mpris/MediaPlayer2',
+                              'org.freedesktop.DBus.Properties.Set', 'string:org.mpris.MediaPlayer2.Player',
+                              'string:Volume', f'variant:double:{volume}')
+        session.wait(f'Viewer accepts {volume:.0%} volume', lambda: abs(float(property_value('Volume')) - volume) < 0.01)
+
+    for mime in ('video/mp4', 'audio/mpeg', 'audio/vnd.wave'):
+        handler = session.run(f"su -s /bin/sh {session.person()[0]} -c 'xdg-mime query default {mime}'").strip()
+        session.check('Viewer handles ' + mime, handler == 'com.crowbaros.Viewer.desktop', handler)
     session.wait('The last player closed', lambda: default_apps.player_absent(session))
     window = show(clips, 'Clips')
     tile = (72, 132, 155, 112)
@@ -725,21 +741,20 @@ def viewer_playback(session, directory):
     session.wait('Page Down reaches the second chapter', lambda: 2900 <= position() <= 3200, timeout=8)
     sample('05-chapter', (245, 250, 540, 200), 2, 240000)
     caption = (280, 533, 520, 149)
-    subtitles = session.region('viewer-player-06-subtitles', *caption)
+    session.wait('English sibling subtitles appear on French audio', lambda: blue_chapter(
+        session.region('viewer-player-06-subtitles', *caption), captioned=True), timeout=8)
     session.tap('c')
-    session.wait('C hides the English sibling subtitles on French audio', lambda: frames_differ(
-        [subtitles], [session.region('viewer-player-07-hidden', *caption)], channels=1200), timeout=8)
+    session.wait('C hides the subtitles without changing chapters', lambda: blue_chapter(
+        session.region('viewer-player-07-hidden', *caption), captioned=False), timeout=8)
     session.tap('dot')
     session.wait('A frame step advances the paused video', lambda: 3050 < position() < 3300, timeout=8)
     session.tap('comma')
     session.wait('The previous frame returns to the chapter', lambda: 2900 <= position() <= 3050, timeout=8)
-    default_apps.bus_call(session, default_apps.MPRIS, '/org/mpris/MediaPlayer2',
-                          'org.freedesktop.DBus.Properties.Set', 'string:org.mpris.MediaPlayer2.Player',
-                          'string:Volume', 'variant:double:1.5')
-    session.wait('Viewer accepts 150 percent volume', lambda: abs(float(property_value('Volume')) - 1.5) < 0.01)
+    set_volume(1.5)
     session.capture('viewer-player-08-volume')
     session.tap('down')
     session.wait('Down lowers the playing stream', lambda: abs(float(property_value('Volume')) - 1.45) < 0.01)
+    set_volume(1.0)
     session.check('Playback controls keep focus on the clip', focused(session, 'Viewer', 'Chapters.mkv') == window)
     close_document(session, 'Viewer', 'q')
     session.wait('Closing the video releases MPRIS', lambda: default_apps.player_absent(session))
@@ -747,6 +762,7 @@ def viewer_playback(session, directory):
 
 def viewer_media(session, directory):
     apps.write_media_fixtures(session, directory)
+    viewer_playback(session, directory)
 
     def show(name):
         session.as_app('crowbar-launcher as-app crowbaros-viewer ' + shlex.quote(directory + '/' + name),
@@ -849,4 +865,3 @@ def viewer_media(session, directory):
     session.check('Audio playback keeps keyboard focus', focused(session, 'Viewer', 'Tone.wav') == window)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
-    viewer_playback(session, directory)

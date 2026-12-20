@@ -903,9 +903,12 @@ class Desktop(BuildFixture):
         for mime in ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff',
                      'image/svg+xml', 'image/heif', 'image/heic', 'image/avif', 'image/jxl',
                      'application/pdf', 'video/mp4', 'video/x-matroska', 'video/webm',
-                     'video/quicktime', 'video/x-msvideo', 'video/mpeg', 'video/ogg',
-                     'audio/mpeg', 'audio/flac', 'audio/ogg', 'audio/opus', 'audio/wav',
-                     'audio/x-wav', 'audio/mp4', 'audio/aac', 'audio/webm'):
+                     'video/quicktime', 'video/vnd.avi', 'video/x-msvideo', 'video/mpeg', 'video/ogg',
+                     'video/x-theora+ogg', 'video/3gpp', 'video/mp2t', 'video/x-ms-wmv',
+                     'audio/mpeg', 'audio/flac', 'audio/ogg', 'audio/opus', 'audio/x-opus+ogg',
+                     'audio/x-vorbis+ogg', 'audio/x-flac+ogg', 'audio/x-speex+ogg',
+                     'audio/vnd.wave', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/aac',
+                     'audio/webm', 'audio/x-aiff', 'audio/x-ms-wma', 'audio/x-matroska'):
             self.assertIn(mime + ';', entry)
             self.assertIn(mime + '=com.crowbaros.Viewer.desktop', defaults)
         self.assertIn('apps/viewer/packaging/com.crowbaros.Viewer.desktop',
