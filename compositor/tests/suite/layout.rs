@@ -296,3 +296,46 @@ fn a_monitor_already_shown_keeps_its_key_and_another_on_its_connector_does_not()
         "the second keeps its key once the first is gone, a different monitor on its connector has its own, and the first comes back to its own"
     );
 }
+
+#[test]
+fn only_a_chosen_scale_survives_mode_changes_and_a_restart() {
+    let path = layout_file("auto-mode");
+    let open = || {
+        let file = path.clone();
+        Compositor::start_with(own_uid(), own_uid(), move |state| {
+            state.keep_layout_in(&file);
+            let output = plug(state, "DP-1", DENSE, FOUR_K, DENSE_MM);
+            state.set_output_modes(output, vec![FOUR_K, (1920, 1080, 60_000)]);
+            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+        })
+    };
+    let low = r#"{"op":"configure_output","name":"DP-1","width":1920,"height":1080}"#;
+    let high = r#"{"op":"configure_output","name":"DP-1","width":3840,"height":2160}"#;
+    {
+        let compositor = open();
+        let mut control = Control::connect(&compositor);
+        assert_eq!(scales(&compositor), [180]);
+        assert_eq!(control.ask(low), OK);
+        assert_eq!(scales(&compositor), [120]);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("scale"));
+    }
+    {
+        let compositor = open();
+        let mut control = Control::connect(&compositor);
+        assert_eq!(scales(&compositor), [120]);
+        assert_eq!(control.ask(high), OK);
+        assert_eq!(scales(&compositor), [180]);
+        assert_eq!(
+            control.ask(r#"{"op":"configure_output","name":"DP-1","scale":180}"#),
+            OK
+        );
+        assert_eq!(control.ask(low), OK);
+        assert_eq!(scales(&compositor), [180]);
+    }
+    let compositor = open();
+    let mut control = Control::connect(&compositor);
+    assert_eq!(scales(&compositor), [180]);
+    assert_eq!(control.ask(high), OK);
+    assert_eq!(control.ask(low), OK);
+    assert_eq!(scales(&compositor), [180]);
+}

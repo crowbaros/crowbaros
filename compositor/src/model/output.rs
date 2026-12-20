@@ -18,6 +18,8 @@ pub struct Output {
     pub position: (i32, i32),
     /// Its scale in 120ths: from 120 to 360, in steps of 6.
     pub scale_120: u32,
+    pub(crate) physical_mm: (u32, u32),
+    pub(crate) scale_explicit: bool,
     /// The scale rounded up, as `wl_output.scale` says it.
     pub scale: i32,
     pub global: u32,
@@ -48,6 +50,16 @@ pub(crate) fn valid_scale_120(scale_120: u32) -> bool {
 }
 
 impl Output {
+    pub(crate) fn set_scale(&mut self, scale_120: u32, explicit: bool) {
+        self.scale_120 = scale_120;
+        self.scale = scale_120.div_ceil(SCALE_ONE) as i32;
+        self.scale_explicit = explicit;
+    }
+
+    pub(crate) fn mode(&self) -> (i32, i32, i32) {
+        (self.size.0, self.size.1, self.refresh)
+    }
+
     /// Its size on the desktop: its pixels over its scale.
     pub fn logical_size(&self) -> (i32, i32) {
         let scale = i64::from(self.scale_120.max(1));

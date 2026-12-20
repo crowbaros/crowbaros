@@ -458,18 +458,11 @@ impl State {
         if let Some(position) = wanted.position {
             self.set_output_position(number, position);
         }
-        // Persist the output's resulting placement rather than only the requested fields.
         let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
             return Ok(());
         };
-        let identity = output.identity.clone();
-        let placement = crate::layout::Placement {
-            mode: Some((output.size.0, output.size.1, output.refresh)),
-            position: Some(output.position),
-            scale_120: Some(output.scale_120),
-        };
         self.layout.clear_pending(number);
-        self.layout.set(&identity, placement);
+        self.layout.set(&output.identity, output.into());
         Ok(())
     }
 
@@ -638,6 +631,7 @@ mod tests {
     use crate::{
         State,
         backend::headless::Headless,
+        control::ok_reply,
         json::{Value, parse_object},
         model::seat::InputConfig,
     };
@@ -833,6 +827,27 @@ mod tests {
             ),
             ("DP-1", (1920, 1080), 59_951, (2560, 1080), 180)
         );
+    }
+
+    #[test]
+    fn a_native_mode_recovers_density_scaling_after_a_compatibility_mode() {
+        let mut state = State::new().unwrap();
+        let number = state.add_output("DP-1", (3840, 2160), 60_000);
+        state.identify_output(
+            number,
+            "CRB Wide",
+            vec![(3840, 2160, 60_000), (6144, 2560, 119_991)],
+            (1210, 500),
+        );
+        state.set_backend(Headless::default());
+        assert_eq!(state.outputs()[0].scale_120, 120);
+        let native = r#"{"op":"configure_output","name":"DP-1","width":6144,"height":2560,"refresh":119991}"#;
+        assert_eq!(state.control_request(0, native), ok_reply());
+        assert_eq!(state.outputs()[0].scale_120, 150);
+        let chosen = r#"{"op":"configure_output","name":"DP-1","width":3840,"height":2160,"scale":168}"#;
+        assert_eq!(state.control_request(0, chosen), ok_reply());
+        assert_eq!(state.control_request(0, native), ok_reply());
+        assert_eq!(state.outputs()[0].scale_120, 168);
     }
 
     #[test]

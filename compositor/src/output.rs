@@ -59,6 +59,8 @@ impl State {
             refresh,
             position: (x, 0),
             scale_120: SCALE_ONE,
+            physical_mm: (0, 0),
+            scale_explicit: false,
             scale: 1,
             global,
             redraw: crate::model::redraw::Redraw::Idle,
@@ -84,13 +86,7 @@ impl State {
         for id in pending {
             if id == number {
                 let output = &self.outputs[index];
-                let identity = output.identity.clone();
-                let placement = crate::layout::Placement {
-                    mode: Some((output.size.0, output.size.1, output.refresh)),
-                    position: Some(output.position),
-                    scale_120: Some(output.scale_120),
-                };
-                self.layout.stage(&identity, placement);
+                self.layout.stage(&output.identity, output.into());
                 flushed_removed = true;
             } else {
                 self.layout.mark_pending(id);
@@ -190,10 +186,21 @@ impl State {
     /// An output now shows another mode: width, height, and refresh in
     /// millihertz.
     pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
+        let automatic = self
+            .outputs
+            .iter()
+            .find(|output| output.number == number && !output.scale_explicit)
+            .map(|output| crate::default_scale::default_scale_120((mode.0, mode.1), output.physical_mm));
+        if let Some(scale) = automatic {
+            self.load_cursors_for_scale(scale);
+        }
         self.reset_output_pacing(number);
         self.reshape_output(number, |output| {
             output.size = (mode.0, mode.1);
             output.refresh = mode.2;
+            if let Some(scale) = automatic {
+                output.set_scale(scale, false);
+            }
         });
     }
 
@@ -231,6 +238,7 @@ impl State {
             return;
         };
         output.identity.clone_from(&key);
+        output.physical_mm = physical_mm;
         if !modes.is_empty() {
             output.modes = modes;
         }
@@ -244,7 +252,7 @@ impl State {
             }
         }
         if !kept {
-            match self.set_output_scale(number, default) {
+            match self.apply_output_scale(number, default, false) {
                 Ok(()) => crate::log::info!(
                     "output scale from its density name={name} scale={default} physical={}x{}mm",
                     physical_mm.0,
@@ -327,13 +335,7 @@ impl State {
             let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
                 continue;
             };
-            let identity = output.identity.clone();
-            let placement = crate::layout::Placement {
-                mode: Some((output.size.0, output.size.1, output.refresh)),
-                position: Some(output.position),
-                scale_120: Some(output.scale_120),
-            };
-            self.layout.stage(&identity, placement);
+            self.layout.stage(&output.identity, output.into());
             staged = true;
         }
         if staged {
@@ -374,6 +376,10 @@ impl State {
     /// Sets an output's scale, in 120ths: from 120 to 360 in steps of 6 (5%).
     /// The desktop it covers changes as a resize's does.
     pub fn set_output_scale(&mut self, number: u64, scale_120: u32) -> Result<(), String> {
+        self.apply_output_scale(number, scale_120, true)
+    }
+
+    fn apply_output_scale(&mut self, number: u64, scale_120: u32, explicit: bool) -> Result<(), String> {
         if !valid_scale_120(scale_120) {
             return Err(format!(
                 "a scale is from 1 to 3 in steps of 0.05, not {}",
@@ -381,10 +387,7 @@ impl State {
             ));
         }
         self.load_cursors_for_scale(scale_120);
-        self.reshape_output(number, |output| {
-            output.scale_120 = scale_120;
-            output.scale = scale_120.div_ceil(SCALE_ONE) as i32;
-        });
+        self.reshape_output(number, |output| output.set_scale(scale_120, explicit));
         self.prune_cursors_to_active_scales();
         Ok(())
     }

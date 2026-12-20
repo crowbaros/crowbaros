@@ -34,6 +34,7 @@ use crate::{
     event_loop::TimerId,
     json::{Value, parse_object, quote},
     log,
+    model::output::Output,
 };
 
 /// The most monitors the file keeps.
@@ -50,6 +51,16 @@ pub(crate) struct Placement {
     pub position: Option<(i32, i32)>,
     /// In 120ths.
     pub scale_120: Option<u32>,
+}
+
+impl From<&Output> for Placement {
+    fn from(output: &Output) -> Self {
+        Self {
+            mode: Some(output.mode()),
+            position: Some(output.position),
+            scale_120: output.scale_explicit.then_some(output.scale_120),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
