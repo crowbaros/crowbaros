@@ -41,19 +41,10 @@ pub(crate) struct PowerState {
     pending_external_snapshot: Option<PowerSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct IdleArtData {
     enabled: bool,
     settings: IdleArtSettings,
-}
-
-impl Default for IdleArtData {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            settings: IdleArtSettings::default(),
-        }
-    }
 }
 
 struct IdleArtState {
