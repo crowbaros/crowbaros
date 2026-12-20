@@ -23,6 +23,7 @@ fn fields() -> Value {
         json!("studio"),
         json!("reduced-motion"),
         json!("high-contrast"),
+        json!("text-size"),
     ];
     fields.extend(crowbar_theme::applications::Application::ALL.map(|app| json!(app)));
     fields.extend(crowbar_theme::style::StyleField::ALL.map(|field| json!(field)));
@@ -97,7 +98,7 @@ fn choices() -> Value {
         "additionalProperties": false,
         "required": [
             "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "background", "background_revision",
-            "wallpaper", "picture", "studio", "reduced_motion", "high_contrast"
+            "wallpaper", "picture", "studio", "reduced_motion", "high_contrast", "text_size"
         ],
         "properties": {
             "theme_id": { "type": "string" },
@@ -125,7 +126,8 @@ fn choices() -> Value {
             },
             "studio": { "type": "boolean" },
             "reduced_motion": { "type": "boolean" },
-            "high_contrast": { "type": "boolean" }
+            "high_contrast": { "type": "boolean" },
+            "text_size": super::typography::text_size("Body text size in pixels.")
         }
     })
 }

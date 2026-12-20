@@ -4,6 +4,7 @@ use crate::error::ActionError;
 use crate::settings_store;
 use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
+pub use crowbar_theme::typography::TextSize;
 use crowbar_theme::{
     ThemeStore,
     applications::{AppChoice, AppChoices, AppDesign, Application},
@@ -294,6 +295,7 @@ pub struct Appearance {
     pub studio: bool,
     pub reduced_motion: bool,
     pub high_contrast: bool,
+    pub text_size: TextSize,
     pub contrast_adjusted: bool,
     pub custom_wallpaper: bool,
     pub automation_paused: bool,
@@ -333,6 +335,7 @@ impl Appearance {
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
             high_contrast: prefs.high_contrast,
+            text_size: prefs.text_size,
             contrast_adjusted: display.contrast == crowbar_theme::accessibility::ContrastMode::Adjusted,
             custom_wallpaper: pixels.is_some(),
             automation_paused: saved.automation_paused(),
@@ -566,6 +569,12 @@ pub struct AppearanceSetArgs {
         deserialize_with = "settings_store::deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
+    pub text_size: Option<TextSize>,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub accent: Option<AccentEdit>,
     #[serde(
         default,
@@ -593,6 +602,7 @@ impl AppearanceSetArgs {
             && self.studio.is_none()
             && self.reduced_motion.is_none()
             && self.high_contrast.is_none()
+            && self.text_size.is_none()
             && self.accent.is_none()
             && self.lock_accent.is_none()
     }
@@ -721,6 +731,7 @@ pub struct AppearanceEdits {
     pub studio: bool,
     pub reduced_motion: bool,
     pub high_contrast: bool,
+    pub text_size: bool,
 }
 
 impl AppearanceEdits {
@@ -732,5 +743,6 @@ impl AppearanceEdits {
             || self.studio
             || self.reduced_motion
             || self.high_contrast
+            || self.text_size
     }
 }

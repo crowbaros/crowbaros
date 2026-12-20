@@ -63,7 +63,7 @@ pub use trials::{
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, AccentEdit, AppAppearance, Appearance, AppearanceEdits, AppearanceGetArgs,
     AppearancePaths, AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, CursorChoices, DraftApplyArgs,
-    DraftPreviewArgs, FontChoice, FontChoices, IconChoices, Motion, NoAnimations, PersonalPicture, PhotoEdit, Theme,
-    ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper,
+    DraftPreviewArgs, FontChoice, FontChoices, IconChoices, Motion, NoAnimations, PersonalPicture, PhotoEdit, TextSize,
+    Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper,
     WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };

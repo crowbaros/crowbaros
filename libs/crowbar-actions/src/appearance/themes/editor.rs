@@ -9,6 +9,7 @@ use crate::{
     appearance::{BackgroundPreview, Motion, store::with_motion},
 };
 use crowbar_theme::preferences::Theme as Preset;
+use crowbar_theme::typography::TextSize;
 
 /// Catalog entries for the desktop and installed designs still selectable by origin for individual apps.
 pub struct ThemeCatalog {
@@ -79,6 +80,7 @@ pub struct CatalogEdit<'a> {
     pub studio: Option<bool>,
     pub reduced_motion: Option<bool>,
     pub high_contrast: Option<bool>,
+    pub text_size: Option<TextSize>,
 }
 
 /// Check the draft and the previewed bundle, then publish the entire edit once.
@@ -136,6 +138,9 @@ pub fn save_catalog_checked(
     if edit.high_contrast.is_some() {
         fields.push(AppearanceField::HighContrast);
     }
+    if edit.text_size.is_some() {
+        fields.push(AppearanceField::TextSize);
+    }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, edit.personalization)?;
     if preset {
@@ -144,6 +149,7 @@ pub fn save_catalog_checked(
         saved.studio = edit.studio.unwrap_or(saved.studio);
         saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
         saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
+        saved.text_size = edit.text_size.unwrap_or(saved.text_size);
         if let Some(pin) = pin {
             with_motion(motion, saved.skip_transitions(), || {
                 lock.commit_builtin_pinned(&saved, edit.background, &pin.0)
@@ -166,6 +172,7 @@ pub fn save_catalog_checked(
         && edit.studio.is_none()
         && edit.reduced_motion.is_none()
         && edit.high_contrast.is_none()
+        && edit.text_size.is_none()
     {
         lock.commit_background(&bg.name, &bg.pixels)
             .map_err(revision::store_error)?;
@@ -180,6 +187,7 @@ pub fn save_catalog_checked(
     };
     saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
     saved.high_contrast = edit.high_contrast.unwrap_or(saved.high_contrast);
+    saved.text_size = edit.text_size.unwrap_or(saved.text_size);
     with_motion(motion, saved.skip_transitions(), || {
         let picture = pin.map_or_else(
             || prepared.picture(),

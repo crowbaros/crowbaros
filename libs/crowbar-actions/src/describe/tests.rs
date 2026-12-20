@@ -527,7 +527,7 @@ fn typography_documents_each_control_and_the_history_of_both_roles() {
     assert_eq!(input["minProperties"], 1);
     assert_eq!(input["additionalProperties"], false);
     let props = input["properties"].as_object().unwrap();
-    assert_eq!(props.len(), 10);
+    assert_eq!(props.len(), 8);
     for (name, option) in props {
         let values = option["enum"]
             .as_array()

@@ -55,7 +55,7 @@ pub struct HistoryValues {
     pub reduced_motion: bool,
     #[serde(default)]
     pub high_contrast: bool,
-    #[serde(default, skip_serializing_if = "TextSize::is_default")]
+    #[serde(default)]
     pub text_size: TextSize,
 }
 

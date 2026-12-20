@@ -172,6 +172,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Prefer less motion."
             },
             "high_contrast": { "type": "boolean", "description": "High contrast with opaque surfaces and instant transitions." },
+            "text_size": super::typography::text_size("Body text size in pixels. Other text keeps its proportion to it. Independent of display scale and theme."),
             "contrast_adjusted": { "type": "boolean", "description": "True when readability fixes change the palette outside Studio Mode and high contrast. Saved colors stay intact." },
             "automation_paused": { "type": "boolean", "description": "Recovery paused automatic changes." },
             "custom_wallpaper": {
@@ -179,7 +180,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Separate saved wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "icons", "cursor", "apps", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "high_contrast", "contrast_adjusted", "custom_wallpaper", "automation_paused"],
+        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "icons", "cursor", "apps", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "high_contrast", "text_size", "contrast_adjusted", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -405,7 +406,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "reduced_motion": {
                         "type": "boolean",
                         "description": "Enable or disable the reduced motion preference."
-                    }
+                    },
+                    "text_size": super::typography::text_size("Body text size in pixels for every theme and display. Other text keeps its proportion to it. Display scale is separate.")
                 },
                 "minProperties": 1,
                 "additionalProperties": false
