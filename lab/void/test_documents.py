@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import desktop_check
-from desktop_session import CANVAS
+from desktop_session import CANVAS, DesktopSession
 import guest
 from scenarios import documents
 
@@ -204,6 +204,14 @@ class DocumentChecks(unittest.TestCase):
         self.assertTrue(documents.visual_quote.whole_picture(preview(78), gold))
         self.assertFalse(documents.visual_quote.whole_picture(preview(134), gold))
         self.assertFalse(documents.visual_quote.whole_picture(preview(0), gold))
+
+    def test_reading_the_clipboard_can_refocus_outside_the_selected_page(self):
+        self.session.python.return_value = base64.b64encode(b'A quiet place').decode('ascii')
+        self.session.snapshot.return_value = {'active': {'class': 'com.crowbaros.Viewer'}}
+        focus = (380, 96)
+        value = DesktopSession.clipboard(self.session, 'text/plain;charset=utf-8', refocus=focus)
+        self.assertEqual(value, b'A quiet place')
+        self.session.click.assert_called_once_with(*focus)
 
     def test_viewer_requires_the_rotated_dimensions_on_the_clipboard(self):
         with self.assertRaisesRegex(AssertionError, 'rotated PNG'):

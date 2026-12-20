@@ -497,7 +497,7 @@ print(json.dumps({{'revision': choice['revision'], 'theme_id': design['theme_id'
                 "print(s.makefile('rb').readline().decode())")
         return json.loads(self.python(code, self.person()[0]))
 
-    def clipboard(self, mime, app_class='com.crowbaros.Viewer'):
+    def clipboard(self, mime, app_class='com.crowbaros.Viewer', *, refocus=(640, 480)):
         """Read the compositor's actual selection as another ordinary client."""
         person, home = self.person()
         encoded = self.python(f'''
@@ -509,7 +509,7 @@ result = subprocess.run(['wl-paste', '--no-newline', '--type', {mime!r}],
 print(base64.b64encode(result.stdout).decode('ascii'))
 ''', person)
         # wl-paste maps a temporary surface to read the selection; click to return keyboard focus.
-        self.click(640, 480)
+        self.click(*refocus)
         self.wait('the app regains focus after the clipboard reader',
                   lambda: self.snapshot()['active'].get('class') == app_class)
         return base64.b64decode(encoded.strip())

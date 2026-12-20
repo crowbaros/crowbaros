@@ -300,13 +300,15 @@ def viewer_reading(session, directory):
     frame(session, 'Viewer', 'sample.pdf', window, '18-selection',
           lambda candidate: heading_selected(body, candidate, (left, top, scale)))
     session.key('ctrl', 'c')
-    copied = session.wait('Viewer copies the selected words',
-                          lambda: session.clipboard('text/plain;charset=utf-8'))
+
+    def read_selection():
+        return session.clipboard('text/plain;charset=utf-8', refocus=(380, 96))
+
+    copied = session.wait('Viewer copies the selected words', read_selection)
     session.check('Dragging on the page copies just three words', copied == b'A quiet place')
     session.key('shift', 'right')
     session.key('ctrl', 'c')
-    session.wait('Shift+Right extends the selection by one word',
-                 lambda: session.clipboard('text/plain;charset=utf-8') == b'A quiet place to')
+    session.wait('Shift+Right extends the selection by one word', lambda: read_selection() == b'A quiet place to')
     visual_quote.review_capture(session, 'viewer-18-text-quote', lambda: session.key('ctrl', 'shift', 'a'))
     session.tap('esc')
     for _ in range(7):
