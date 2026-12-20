@@ -46,6 +46,8 @@ enum Discard {
     CloseWindow,
 }
 
+type Snapshot = Box<dyn FnOnce() -> Result<quote::QuoteImage, String> + Send>;
+
 pub(crate) struct Markup {
     editor: Editor<Entity<TextInput>>,
     preview: Arc<RenderImage>,
@@ -155,37 +157,39 @@ impl Viewer {
         self.quote_visible(cx);
     }
 
-    fn quote_visible(&mut self, cx: &mut Context<Self>) {
-        let request = self.quote(cx);
-        if let Some(Document::Media(media)) = &self.document
-            && let Ok(request) = request
-        {
-            media.offer(request, cx);
-            return;
+    fn quote_offer(&self, cx: &gpui::App) -> Option<(QuoteOffer, Snapshot)> {
+        if let Some(markup) = &self.markup {
+            let source = markup.editor.document.picture.source.clone();
+            let QuoteRequest::Submit { metadata, .. } = &markup.request;
+            let (kind, label) = if metadata.timestamp_ms.is_some() {
+                (QuoteOffer::Frame, "Video frame")
+            } else {
+                (QuoteOffer::VisibleImage, "Visible image")
+            };
+            return Some((kind, Box::new(move || quote::png(&source, label))));
         }
-        let selected_text = self.page_text_range().is_some() || self.panel_selection(cx).is_some();
+        if let Some(Document::Media(media)) = &self.document {
+            let frame = media.frame()?;
+            return Some((
+                QuoteOffer::Frame,
+                Box::new(move || quote::png(&frame.pixels()?, "Video frame")),
+            ));
+        }
+        if self.page_text_range().is_some() || self.panel_selection(cx).is_some() {
+            return None;
+        }
+        let raster = self.visible_raster()?.clone();
+        Some((
+            QuoteOffer::VisibleImage,
+            Box::new(move || quote::png(&raster.pixels()?, "Visible image")),
+        ))
+    }
+
+    fn quote_visible(&mut self, cx: &mut Context<Self>) {
         let failed = |s: &mut Self, error| s.status = error;
-        match (request, self.markup.as_ref(), self.visible_raster().cloned()) {
-            (Ok(request), Some(markup), _) => {
-                let source = markup.editor.document.picture.source.clone();
-                quote::offer(
-                    request,
-                    QuoteOffer::VisibleImage,
-                    move || quote::png(&source, "Visible image"),
-                    cx,
-                    failed,
-                );
-            }
-            (Ok(request), None, Some(raster)) if !selected_text => {
-                quote::offer(
-                    request,
-                    QuoteOffer::VisibleImage,
-                    move || quote::png(&raster.pixels()?, "Visible image"),
-                    cx,
-                    failed,
-                );
-            }
-            (request, _, _) => quote::open(request, cx, failed),
+        match (self.quote(cx), self.quote_offer(cx)) {
+            (Ok(request), Some((kind, snapshot))) => quote::offer(request, kind, snapshot, cx, failed),
+            (request, _) => quote::open(request, cx, failed),
         }
     }
 

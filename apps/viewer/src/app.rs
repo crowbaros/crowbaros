@@ -365,33 +365,21 @@ impl Viewer {
                         s.show_grid();
                     }
                     Ok(Outcome::Media(collection, path, status)) => {
-                        media_view::open(s, path, cx, move |view| {
+                        media_view::open(s, path, cx, move |view, result, cx| {
+                            if let Err(error) = result {
+                                view.open_failed(collection, error, &status, reload, fresh, cx);
+                                return;
+                            }
                             if fresh {
                                 view.trash.clear();
                             }
                             view.hide_grid();
                             view.collection = collection;
-                            view.status = status;
+                            view.report(status, cx);
                         });
                     }
-                    Ok(Outcome::Document(collection, Err(e), status)) => {
-                        let message = if reload {
-                            format!("Could not reload. {e}")
-                        } else {
-                            format!("{status} Could not open this file. {e}").trim().into()
-                        };
-                        s.report(message, cx);
-                        if s.document.is_none() && !s.grid.visible {
-                            if !fresh || !s.has_collection() {
-                                s.collection = collection;
-                                s.collection.current = None;
-                            }
-                            s.show_grid();
-                        } else if !reload && !fresh && !s.grid.visible {
-                            s.show_grid();
-                            s.collection.selected = collection.selected;
-                            s.reveal_tile();
-                        }
+                    Ok(Outcome::Document(collection, Err(error), status)) => {
+                        s.open_failed(collection, error, &status, reload, fresh, cx);
                     }
                     Ok(Outcome::Document(_, Ok(_), _))
                         if reload && (requested_page != s.page || !s.can_change_file()) =>
@@ -419,6 +407,34 @@ impl Viewer {
         })
         .detach();
         cx.notify();
+    }
+
+    fn open_failed(
+        &mut self,
+        collection: Collection,
+        error: String,
+        status: &str,
+        reload: bool,
+        fresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let message = if reload {
+            format!("Could not reload. {error}")
+        } else {
+            format!("{status} Could not open this file. {error}").trim().into()
+        };
+        self.report(message, cx);
+        if self.document.is_none() && !self.grid.visible {
+            if !fresh || !self.has_collection() {
+                self.collection = collection;
+                self.collection.current = None;
+            }
+            self.show_grid();
+        } else if !reload && !fresh && !self.grid.visible {
+            self.show_grid();
+            self.collection.selected = collection.selected;
+            self.reveal_tile();
+        }
     }
 
     fn install(&mut self, loaded: Loaded, reload: bool, cx: &mut Context<Self>) {

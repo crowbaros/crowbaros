@@ -5,7 +5,7 @@ use crate::{
     media_worker::{decode, milliseconds},
     *,
 };
-use crowbar_ui::quote::{self, QuoteOffer, QuoteRequest};
+use crowbar_ui::quote::{self, QuoteRequest};
 
 pub(crate) struct Media {
     playback: Playback,
@@ -56,21 +56,6 @@ impl Media {
         Ok(request)
     }
 
-    pub(crate) fn offer(&self, request: QuoteRequest, cx: &mut Context<Viewer>) {
-        let failed = |s: &mut Viewer, error| s.status = error;
-        if let Some(frame) = self.frame() {
-            quote::offer(
-                request,
-                QuoteOffer::Frame,
-                move || quote::png(&frame.pixels()?, "Video frame"),
-                cx,
-                failed,
-            );
-        } else {
-            quote::open(Ok(request), cx, failed);
-        }
-    }
-
     pub(crate) fn boundary(&self, last: bool) -> Option<Control> {
         Some(Control::Seek(if last {
             self.latest.source.info.duration()?.saturating_sub(1)
@@ -98,12 +83,12 @@ pub(crate) fn open(
     view: &mut Viewer,
     path: PathBuf,
     cx: &mut Context<Viewer>,
-    install: impl FnOnce(&mut Viewer) + 'static,
+    finish: impl FnOnce(&mut Viewer, Result<(), String>, &mut Context<Viewer>) + 'static,
 ) {
     let (player, updates) = match Playback::start(path.clone()) {
         Ok(pair) => pair,
         Err(error) => {
-            view.status = error;
+            finish(view, Err(error), cx);
             return;
         }
     };
@@ -117,13 +102,13 @@ pub(crate) fn open(
             cx.notify();
             let latest = match first {
                 Err(error) => {
-                    view.status = error;
+                    finish(view, Err(error), cx);
                     return None;
                 }
                 Ok(update) => update,
             };
             view.replace_document(path, latest.source.target.clone());
-            install(view);
+            finish(view, Ok(()), cx);
             view.document = Some(Document::Media(Box::new(Media {
                 playback,
                 latest,
@@ -354,12 +339,12 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .min_w_0()
         .h_full()
         .child(center)
-        .child(controls);
+        .when(view.layers().chrome_shown(), |stage| stage.child(controls));
     div()
         .flex()
         .size_full()
         .child(stage)
-        .when(view.inspector, |row| {
+        .when(view.inspector && view.layers().chrome_shown(), |row| {
             let mut panel = div()
                 .id("media-tools")
                 .w(px(264.))

@@ -164,6 +164,37 @@ mod tests {
     use std::fs;
 
     #[gpui::test]
+    fn a_broken_first_clip_keeps_the_rest_of_the_playlist_reachable(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.mp4");
+        let picture = dir.path().join("poster.png");
+        fs::write(&broken, b"corrupt").unwrap();
+        image::RgbaImage::new(4, 4).save(&picture).unwrap();
+        cx.update(init);
+        let paths = [broken, picture.clone()];
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(paths.clone(), w, cx));
+        let start = std::time::Instant::now();
+        loop {
+            win.run_until_parked();
+            if win.update(|_, cx| !viewer.read(cx).busy) {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(15));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.grid.visible, "{}", s.status);
+            assert_eq!(s.collection.paths.as_slice(), paths);
+            assert!(s.collection.current.is_none() && s.target.is_none());
+        });
+        win.simulate_keystrokes("right enter");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&picture)));
+    }
+
+    #[gpui::test]
     fn a_failed_media_open_leaves_the_displayed_file_selected_and_a_playable_clip_can_be_trashed(
         cx: &mut gpui::TestAppContext,
     ) {
