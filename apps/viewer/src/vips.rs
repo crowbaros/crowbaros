@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: MIT
-use crate::child::{self, Failure, Limits};
+use crate::{
+    child::{self, Failure, Limits},
+    render_queue::reserve,
+};
 use crowbar_markup::PixelRect;
 use image::{ImageDecoder, RgbaImage, metadata::Orientation};
-use std::{
-    ffi::OsString,
-    fs::File,
-    io::Cursor,
-    sync::{
-        Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
+use std::{ffi::OsString, fs::File, io::Cursor, sync::atomic::AtomicBool, time::Duration};
 
 const INPUT: &str = "/proc/self/fd/0";
 const SEQUENTIAL: &str = "/proc/self/fd/0[access=sequential,fail-on=error]";
@@ -27,19 +21,6 @@ const EXPORT: Limits = Limits {
     ..DECODE
 };
 const OPTIONS: [&str; 2] = ["--vips-concurrency=1", "--vips-cache-max=0"];
-
-fn reserve(cancelled: &AtomicBool) -> Result<MutexGuard<'static, ()>, String> {
-    static READER: Mutex<()> = Mutex::new(());
-    let deadline = Instant::now() + DECODE.wall;
-    while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
-        match READER.try_lock() {
-            Ok(permit) => return Ok(permit),
-            Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-        }
-    }
-    Err("The picture reader was stopped or is busy. Try again.".into())
-}
 
 fn failure(error: Failure) -> String {
     match error {

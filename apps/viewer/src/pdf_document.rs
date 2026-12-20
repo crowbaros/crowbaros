@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-mod renderer;
 mod source;
 
 pub(crate) use source::PdfSource;
@@ -468,7 +467,7 @@ impl PdfDocument {
         max_edge: u32,
         max_pixels: u64,
     ) -> Result<RenderedPage, String> {
-        let permit = renderer::reserve(&self.source.cancelled)?;
+        let permit = crate::render_queue::reserve(&self.source.cancelled)?;
         let bytes = self.source.run_pdf_tool(program, args, max_pixels * 4 + 1024 * 1024)?;
         drop(permit);
         let raster = decode_bounded_png(&bytes, max_edge, max_pixels)?;

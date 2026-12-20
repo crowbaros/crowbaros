@@ -23,6 +23,7 @@ mod pdf_outline;
 mod playback_state;
 mod quiet;
 mod render;
+mod render_queue;
 mod shortcuts;
 mod view_model;
 mod vips;
