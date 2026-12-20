@@ -43,6 +43,7 @@ def run(session):
             scan(session, root, phase)
             motion(session, root, phase)
             sharing(session, root, phase)
+            markup(session, root, phase)
         finally:
             phase('done')
         peaks = session.wait('The memory sampler finishes', lambda: json.loads(
@@ -55,7 +56,7 @@ def run(session):
 
 
 def within_budget(peaks):
-    expected = {'opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing'}
+    expected = {'opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing', 'marking'}
     return peaks.keys() == expected and all(0 < p <= PEAK_KIB for p in peaks.values())
 
 
@@ -250,7 +251,7 @@ def sharing(session, root, phase):
         session.wait('Markup shows the lasso', lambda: frames_differ(
             [toolbar], [session.region('viewer-originals-18-lasso', 70, 82, 810, 34)], channels=2000))
         crop = visual_quote.opening(session, 'viewer-originals-19-crop',
-                                    lambda: drag(session, (870, 375), (931, 420)))
+                                    lambda: drag(session, (870, 398), (931, 445)))
         session.check('Only the gold end of the picture appears in the preview',
                       crop.count(GOLD) > 1500 and crop.count(BLUE) < 10)
         sent = confirm(stub, tid, 'check this crop', '20')
@@ -269,5 +270,51 @@ def sharing(session, root, phase):
                       b''.join(rows).count(GOLD) >= w * h * 0.98
                       and project_desktop.turns(stub)[-1]['forbidden_found'])
         project_desktop.close_drawer(stub)
+    session.tap('esc')
+    documents.close_document(session, 'Viewer', 'q')
+
+
+def redacted_poster(card):
+    stride = 400 * 3
+    covered = 0
+    for offset in range(0, len(card), stride):
+        row = card[offset:offset + stride]
+        left = row.find(BLUE * 10)
+        black = row.find(bytes(40 * 3), left + 30)
+        if left >= 0 and black >= 0 and row.find(GOLD * 10, black + 120) >= 0:
+            covered += 1
+    return covered >= 30
+
+
+def markup(session, root, phase):
+    phase('marking')
+    path = root + '/Photos/poster.png'
+    address = documents.open_document(session, 'Viewer', path, '/tmp/marked-poster.log')
+    documents.frame(session, 'Viewer', 'poster.png', address, 'originals-22-poster',
+                    lambda rows: b''.join(rows).count(GOLD) > 20000)
+    card = visual_quote.opening(session, 'viewer-originals-23-offer', lambda: session.key('ctrl', 'shift', 'a'))
+    session.key('ctrl', 'i')
+    preview = session.wait('The whole poster fits the attachment budget', lambda: (frame := session.region(
+        'viewer-originals-24-preview', 440, 244, 400, 330)) and frame.count(BLUE) > 1000
+        and frame.count(GOLD) > 1000 and frames_differ([frame], [card], channels=1000) and frame)
+    session.check('The poster preview has no redaction', not redacted_poster(preview))
+    visual_quote.dismiss(session, 'viewer-originals-24-preview', preview)
+    session.wait('The poster regains focus', lambda: documents.focused(session, 'Viewer', 'poster.png') == address)
+    toolbar = session.region('viewer-originals-25-source', 70, 82, 810, 34)
+    session.key('ctrl', 'e')
+    session.wait('Markup opens on the poster', lambda: frames_differ(
+        [toolbar], [session.region('viewer-originals-26-tools', 70, 82, 810, 34)], channels=2000))
+    session.tap('d')
+    drag(session, (385, 317), (620, 529))
+    session.wait('The redaction covers the pattern', lambda: session.region(
+        'viewer-originals-27-drawn', 466, 386, 91, 91) == bytes(91 * 91 * 3))
+    marked = visual_quote.opening(session, 'viewer-originals-28-marked', lambda: session.key('ctrl', 'shift', 'a'))
+    session.check('The black redaction separates blue and gold in the full poster preview', redacted_poster(marked))
+    visual_quote.dismiss(session, 'viewer-originals-28-marked', marked)
+    session.wait('The redaction remains editable', lambda: session.region(
+        'viewer-originals-29-return', 466, 386, 91, 91) == bytes(91 * 91 * 3))
+    session.key('ctrl', 'z')
+    session.wait('Undo restores the original pixels', lambda: session.region(
+        'viewer-originals-30-undo', 466, 386, 91, 91).count(BLUE) > 3000)
     session.tap('esc')
     documents.close_document(session, 'Viewer', 'q')

@@ -669,9 +669,11 @@ Open `viewer-originals-*.png` in order.
 | 11–14 | Ask Agent offers the strip. Attach the picture and dismiss Quote. The original view stays in place. |
 | 15–16 | Review and send a path alone. Neither Lever nor the scripted Model receives an image. |
 | 17–21 | Select the far end. Only gold appears in Quote and in the sent thumbnail. The location is in source pixels. Check the thread and confirm before Send. |
+| 22–24 | Attach the full poster and dismiss its preview without sending it. |
+| 25–30 | Redact the pattern in Markup. The black rectangle lies between blue and gold in Quote. Dismiss the preview and undo the mark. |
 
 Check `desktop.log` for the peak resident memory in KiB for opening,
-zooming, panning, switching, the scan, animation, seeking and sharing.
+zooming, panning, switching, the scan, animation, seeking, sharing and marking.
 The lab budget is 1 GiB in each phase. The sampler totals Viewer and
 its descendants from `/proc`, waiting 40 ms between reads. This counts
 shared pages in each process and can miss short peaks. The check also

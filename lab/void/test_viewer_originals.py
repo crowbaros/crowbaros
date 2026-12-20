@@ -20,7 +20,7 @@ class ViewerOriginals(unittest.TestCase):
         self.assertEqual(viewer_sources.tree_rss({}), 0)
 
     def test_a_missing_phase_or_a_single_peak_over_budget_fails_the_check(self):
-        names = ['opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing']
+        names = ['opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing', 'marking']
         peaks = dict.fromkeys(names, viewer_originals.PEAK_KIB)
         self.assertTrue(viewer_originals.within_budget(peaks))
         for phase in names:
@@ -29,6 +29,13 @@ class ViewerOriginals(unittest.TestCase):
             self.assertFalse(viewer_originals.within_budget(absent))
             for invalid in (0, viewer_originals.PEAK_KIB + 1):
                 self.assertFalse(viewer_originals.within_budget({**peaks, phase: invalid}))
+
+    def test_black_redaction_must_be_inside_the_poster_preview(self):
+        blue, gold = viewer_originals.BLUE, viewer_originals.GOLD
+        for pixel, expected in [(bytes(3), True), (blue, False), (bytes((1, 1, 1)), False)]:
+            line = bytes(130 * 3) + blue * 50 + pixel * 40 + gold * 50 + bytes(130 * 3)
+            self.assertEqual(viewer_originals.redacted_poster(line * 30), expected)
+            self.assertFalse(viewer_originals.redacted_poster(line * 29))
 
     def test_sparse_movie_fingerprint_accounts_for_the_padding_and_the_video(self):
         with tempfile.TemporaryDirectory() as root:
