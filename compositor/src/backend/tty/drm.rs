@@ -671,7 +671,7 @@ enum CommitRecovery {
 fn commit_recovery(error: io::ErrorKind, needs_modeset: bool, can_switch: bool, has_cursor: bool) -> CommitRecovery {
     if error == io::ErrorKind::PermissionDenied {
         CommitRecovery::WaitForSession
-    } else if needs_modeset && can_switch {
+    } else if needs_modeset && (can_switch || !has_cursor) {
         CommitRecovery::RecoverMode
     } else if has_cursor {
         CommitRecovery::DrawCursor
@@ -767,7 +767,7 @@ mod tests {
                         CommitRecovery::WaitForSession
                     );
                     let action = commit_recovery(io::ErrorKind::InvalidInput, needs_modeset, can_switch, has_cursor);
-                    if needs_modeset && can_switch {
+                    if needs_modeset && (can_switch || !has_cursor) {
                         assert_eq!(action, CommitRecovery::RecoverMode);
                     } else if has_cursor {
                         assert_eq!(action, CommitRecovery::DrawCursor);

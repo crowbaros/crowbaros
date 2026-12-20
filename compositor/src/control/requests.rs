@@ -1159,6 +1159,39 @@ mod tests {
     }
 
     #[test]
+    fn the_last_mode_gets_one_delayed_redraw_and_a_new_mode_cancels_it() {
+        use crate::model::redraw::Redraw;
+        let mut state = desk_with_two_displays();
+        state.set_backend(DeferredDisplay::default());
+        let number = state.outputs()[0].number;
+        let current = state.outputs()[0].mode();
+        state.turn(Some(Duration::ZERO)).unwrap();
+        state.recover_failed_modeset(number, current, None, &[]);
+        let retry = state.outputs()[0].modeset_retry.unwrap();
+        assert!(state.timer_is_set(retry));
+        state.retry_modeset(number);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+        state.recover_failed_modeset(number, current, None, &[]);
+        assert_eq!(state.outputs()[0].modeset_retry, Some(retry));
+        state.cancel_timer(retry);
+        state.retry_modeset(number);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.turn(Some(Duration::ZERO)).unwrap();
+        state.recover_failed_modeset(number, current, None, &[]);
+        assert_eq!(state.outputs()[0].modeset_retry, Some(retry));
+        assert!(!state.timer_is_set(retry));
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+        state.output_mode_shown(number);
+        assert!(state.outputs()[0].modeset_retry.is_none());
+        state.recover_failed_modeset(number, current, None, &[]);
+        let next = state.outputs()[0].modeset_retry.unwrap();
+        assert!(state.timer_is_set(next));
+        state.set_output_mode(number, (1920, 1080, 59_951), None);
+        assert!(!state.timer_is_set(next));
+        assert!(state.outputs()[0].modeset_retry.is_none());
+    }
+
+    #[test]
     fn a_failed_initial_modeset_falls_back_once_without_saving_a_choice() {
         let mut state = desk_with_two_displays();
         let number = state.outputs()[0].number;

@@ -241,9 +241,10 @@ impl State {
         attempt: Option<TimerId>,
         fallbacks: &[(i32, i32, i32)],
     ) {
-        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+        let Some(index) = self.outputs.iter().position(|output| output.number == number) else {
             return;
         };
+        let output = &self.outputs[index];
         if output.mode() != failed
             || output.trial.as_ref().map(|trial| trial.timer) != attempt
             || self.backend.as_ref().is_none_or(|backend| backend.mode_ready(number))
@@ -261,6 +262,10 @@ impl State {
             return;
         }
         if fallbacks.is_empty() {
+            if output.modeset_retry.is_none() {
+                let at = Instant::now() + Duration::from_millis(100);
+                self.outputs[index].modeset_retry = Some(self.set_timer(at, TimerKey::RetryModeset(number)));
+            }
             return;
         }
         self.preserve_saved_mode(number);
