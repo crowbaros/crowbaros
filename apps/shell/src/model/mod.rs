@@ -143,6 +143,7 @@ pub(crate) struct Model {
     pub(crate) active_popover: Option<ActivePopover>,
     /// The launcher's layer window, kept across closes so opening it again maps it without making a new one.
     pub(crate) launcher_window: Option<AnyWindowHandle>,
+    pub(crate) launcher_history: launcher_client::usage::History,
     pub(crate) osd: Option<AnyWindowHandle>,
     pub(crate) quick_status: quick_status::QuickStatus,
     pub(crate) quick_requests: quick_status::DeviceRequests,
@@ -236,6 +237,7 @@ impl Model {
             pending_screenshot: None,
             active_popover: None,
             launcher_window: None,
+            launcher_history: Default::default(),
             osd: None,
             quick_status: quick_status::QuickStatus::default(),
             quick_requests: quick_status::DeviceRequests::default(),

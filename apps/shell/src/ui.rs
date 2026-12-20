@@ -232,6 +232,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("GlobalQuote")),
         KeyBinding::new("down", Next, Some("Launcher")),
         KeyBinding::new("up", Previous, Some("Launcher")),
+        KeyBinding::new("ctrl-n", Next, Some("Launcher")),
+        KeyBinding::new("ctrl-p", Previous, Some("Launcher")),
         KeyBinding::new("tab", Next, Some("Launcher")),
         KeyBinding::new("shift-tab", Previous, Some("Launcher")),
         KeyBinding::new("escape", Close, Some("Launcher")),

@@ -40,7 +40,8 @@ pub(crate) enum Event {
     Displays(Vec<String>),
     /// Interactive display scale change reported by the compositor.
     DisplayScale(crate::compositor::DisplayScale),
-    Launch(Result<(), String>),
+    Launch(Result<Option<crate::launcher_client::usage::Choice>, String>),
+    LauncherUsage(crowbar_protocol::launcher::LauncherUsage),
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
     /// Launching the Agent's sign-in desktop entry through Base's launcher service.
@@ -129,6 +130,12 @@ impl From<crate::compositor::Event> for Event {
             Told::RootState(root) => Event::RootState(root),
             Told::ShareTake(take) => Event::ShareTake(take),
         }
+    }
+}
+
+impl From<crowbar_protocol::launcher::LauncherUsage> for Event {
+    fn from(usage: crowbar_protocol::launcher::LauncherUsage) -> Self {
+        Self::LauncherUsage(usage)
     }
 }
 

@@ -22,11 +22,12 @@ pub(super) struct Layout {
     footer: f32,
     row: f32,
     compact: bool,
+    heading: f32,
     pub(super) rows: usize,
 }
 
 impl Layout {
-    pub(super) fn fit(size: Size<Pixels>) -> Self {
+    pub(super) fn fit(size: Size<Pixels>, sections: usize) -> Self {
         let area = LayerArea::new(size);
         let compact = area.height < 224. || area.width < 360.;
         let (header, footer, row, margin, room) = if compact {
@@ -34,10 +35,17 @@ impl Layout {
         } else {
             (52., 38., ROW_HEIGHT, 12., 16.)
         };
-        let width = area.width_inside(margin, 520.);
+        let width = area.width_inside(margin, 600.);
         let stride = row + ROW_GAP;
-        let rows = area.rows(header + footer + room, stride, PAGE_SIZE);
-        let panel_height = header + footer + rows as f32 * stride;
+        let heading =
+            if sections > 0 && area.usable_height() >= header + footer + room + stride * 2. + 20. * sections as f32 {
+                20.
+            } else {
+                0.
+            };
+        let fixed = header + footer + heading * sections as f32;
+        let rows = area.rows(fixed + room, stride, PAGE_SIZE);
+        let panel_height = fixed + rows as f32 * stride;
         let top = if compact {
             area.centered_top(panel_height)
         } else {
@@ -51,6 +59,7 @@ impl Layout {
             footer,
             row,
             compact,
+            heading,
             rows,
         }
     }
@@ -262,7 +271,11 @@ impl Launcher {
             .role(Role::ListBoxOption)
             .aria_label(name.clone())
             .aria_selected(selected)
-            .when(!item.subtitle.is_empty(), |d| d.aria_description(item.subtitle.clone()))
+            .aria_description(if item.subtitle.is_empty() {
+                item.kind.label().to_owned()
+            } else {
+                item.subtitle.clone()
+            })
             .when(pinned, |d| d.aria_description("In Dock"))
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
@@ -283,8 +296,12 @@ impl Launcher {
                     d.child(
                         div()
                             .flex_none()
+                            .px(px(8.))
+                            .rounded(px(10.))
+                            .bg(rgb(p.surface))
+                            .line_height(px(20.))
                             .text_size(p.interface.px(11.5))
-                            .text_color(rgb(ink))
+                            .text_color(rgb(p.muted))
                             .child(if pinned { "In Dock" } else { item.kind.label() }),
                     )
                 },
@@ -337,8 +354,22 @@ impl Launcher {
             })
     }
 
+    fn waiting(&self, index: usize) -> bool {
+        matches!(
+            self.items[self.matches[index].index].kind,
+            super::ItemKind::WaitingThread(_)
+        )
+    }
+
+    fn section_start(&self, index: usize) -> bool {
+        self.layout.heading > 0. && (index == self.offset() || self.waiting(index) != self.waiting(index - 1))
+    }
+
     fn selected_top(&self) -> f32 {
-        (self.selected - self.offset()) as f32 * self.layout.stride()
+        let headings = (self.offset()..=self.selected)
+            .filter(|&i| self.section_start(i))
+            .count();
+        (self.selected - self.offset()) as f32 * self.layout.stride() + headings as f32 * self.layout.heading
     }
 
     fn render_menu(&self, menu: &DockMenu, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -584,7 +615,12 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::fit(w.viewport_size());
+        let sections = if self.query.trim().is_empty() && !self.matches.is_empty() {
+            1 + usize::from(self.waiting(0) != self.waiting(self.matches.len() - 1))
+        } else {
+            0
+        };
+        let layout = Layout::fit(w.viewport_size(), sections);
         let p = self.model.read(cx).palette();
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
@@ -632,12 +668,28 @@ impl Render for Launcher {
                     .child("No results found"),
             );
         } else {
-            body = body.role(Role::ListBox).aria_label("Apps and projects");
-            body = body.children(
-                (page.offset..self.matches.len())
-                    .take(layout.rows)
-                    .map(|i| self.row(i, page, p, cx)),
-            );
+            body = body
+                .role(Role::ListBox)
+                .aria_label(if sections > 0 { "Home" } else { "Search results" });
+            for i in (page.offset..self.matches.len()).take(layout.rows) {
+                if self.section_start(i) {
+                    let label = if self.waiting(i) { "Waiting for you" } else { "Recent" };
+                    body = body.child(
+                        div()
+                            .id(label)
+                            .role(Role::Heading)
+                            .aria_label(label)
+                            .h(px(layout.heading - ROW_GAP))
+                            .pl(px(layout.row_start()))
+                            .text_color(rgb(p.muted))
+                            .text_size(p.interface.px(12.))
+                            .line_height(px(18.))
+                            .font_weight(p.interface.emphasis())
+                            .child(label),
+                    );
+                }
+                body = body.child(self.row(i, page, p, cx));
+            }
         }
         let panel = div()
             .id("launcher-panel")

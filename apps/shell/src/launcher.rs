@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+mod home;
 mod items;
 mod search;
 mod view;
 
+use crate::launcher_client::usage::{self, Choice, History};
 use items::{ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
 
@@ -16,7 +18,7 @@ use crate::{
     ui::layer,
 };
 
-const PAGE_SIZE: usize = 6;
+const PAGE_SIZE: usize = 8;
 const ROW_HEIGHT: f32 = 44.;
 const ROW_GAP: f32 = 2.;
 
@@ -77,7 +79,7 @@ impl Launcher {
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
         self.items = entries(apps, self.model.read(cx));
         self.query.clear();
-        self.rank();
+        self.rank(cx);
         self.selected = 0;
         self.scroll_rows = 0.;
         self.error = None;
@@ -89,12 +91,16 @@ impl Launcher {
         cx.notify();
     }
 
-    fn rank(&mut self) {
+    fn rank(&mut self, cx: &App) {
+        let model = self.model.read(cx);
+        let history = &model.launcher_history;
         self.results_revision += 1;
         self.matches = if crowbar_calc::launcher_expression(&self.query) {
             Vec::new()
+        } else if self.query.trim().is_empty() {
+            home::home(&history.usage, &self.items, &model.dock.pins, usage::now())
         } else {
-            search::ranked(&self.items, &Query::parse(&self.query))
+            search::ranked(&self.items, &Query::parse(&self.query), &history.usage, usage::now())
         };
     }
 
@@ -113,17 +119,27 @@ impl Launcher {
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
         let items = entries(apps, self.model.read(cx));
         if items != self.items {
-            let selected = self.selected_item().map(|item| item.id.clone());
-            self.items = items;
-            self.rank();
-            if let Some(id) = selected
-                && let Some(index) = self.matches.iter().position(|hit| self.items[hit.index].id == id)
-            {
-                self.selected = index;
-            }
-            self.reveal();
-            cx.notify();
+            self.refresh_ranking(Some(items), cx);
         }
+    }
+
+    fn refresh_ranking(&mut self, items: Option<Vec<LauncherItem>>, cx: &mut Context<Self>) {
+        let selected = self.selected_item().map(|item| item.id.clone());
+        if let Some(items) = items {
+            self.items = items;
+        }
+        self.rank(cx);
+        if let Some(id) = selected
+            && let Some(index) = self.matches.iter().position(|hit| self.items[hit.index].id == id)
+        {
+            self.selected = index;
+        }
+        self.reveal();
+        cx.notify();
+    }
+
+    pub(crate) fn history_loaded(&mut self, cx: &mut Context<Self>) {
+        self.refresh_ranking(None, cx);
     }
 
     fn offset(&self) -> usize {
@@ -270,10 +286,12 @@ impl Launcher {
             return;
         }
         let Some(item) = self.selected_item() else { return };
+        let choice = Choice::new(&item.id, Query::parse(&self.query).text);
         let m = self.model.read(cx);
         match &item.kind {
             ItemKind::Screenshot => {
                 let tx = m.tx.clone();
+                self.model.update(cx, |m, _| m.launcher_history.record(choice));
                 self.close(window, cx);
                 let _ = tx.send(crate::events::Event::Screenshot);
             }
@@ -286,6 +304,7 @@ impl Launcher {
                 let id = id.clone();
                 let output = m.displays.first().cloned().unwrap_or_default();
                 let width = window.viewport_size().width.into();
+                self.model.update(cx, |m, _| m.launcher_history.record(choice));
                 self.close(window, cx);
                 crate::drawer::open_to_target(&self.model, Some(id), output, width, cx);
             }
@@ -303,6 +322,7 @@ impl Launcher {
                 let id = id.clone();
                 let output = m.displays.first().cloned().unwrap_or_default();
                 let width = window.viewport_size().width.into();
+                self.model.update(cx, |m, _| m.launcher_history.record(choice));
                 self.close(window, cx);
                 crate::drawer::open_project(&self.model, id, output, width, cx);
             }
@@ -310,6 +330,7 @@ impl Launcher {
                 if let Some(client) = m.snapshot.clients.iter().find(|c| app.matches_class(&c.class)) {
                     let address = client.address.clone();
                     let compositor = m.compositor.clone();
+                    self.model.update(cx, |m, _| m.launcher_history.record(choice));
                     self.close(window, cx);
                     compositor.focus_window(address);
                 } else {
@@ -319,7 +340,7 @@ impl Launcher {
                     let path = app.path.clone();
                     self.busy = true;
                     self.error = None;
-                    launcher_client.launch(path, compositor, tx);
+                    launcher_client.launch_from_search(path, compositor, tx, choice);
                     cx.notify();
                 }
             }
@@ -354,7 +375,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
-            let layout = view::Layout::fit(w.viewport_size());
+            let layout = view::Layout::fit(w.viewport_size(), 0);
             let input = cx.new(|cx| {
                 TextInput::new(layout.placeholder(), 1024, cx)
                     .with_aria_label("Search apps and projects")
@@ -375,7 +396,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     let query = input.read(cx).text().to_string();
                     if query != this.query {
                         this.query = query;
-                        this.rank();
+                        this.rank(cx);
                         this.selected = 0;
                         this.scroll_rows = 0.;
                         this.error = None;
@@ -398,7 +419,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     menu: None,
                     _subscription: subscription,
                 };
-                launcher.rank();
+                launcher.rank(cx);
                 launcher
             })
         },
@@ -412,6 +433,9 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
 /// Creates the launcher's layer window at startup, unmapped, so opening it maps
 /// the kept surface instead of creating a new window and GPU swapchain.
 pub(crate) fn preload(model: Entity<Model>, cx: &mut App) {
+    model.update(cx, |m, _| {
+        m.launcher_history = History::start(m.launcher_client.clone(), m.tx.carrying())
+    });
     if let Err(e) = open_kept_window(model, false, cx) {
         log::error!("Preloading launcher: {e}");
     }

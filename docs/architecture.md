@@ -367,6 +367,12 @@ that takes no other program's word for who is asking.
   saves settings for the shell, opens files in their default app, clones
   repositories, runs the file chooser portal and inspects private attachment
   paths (metadata only for documents, magic-verified bytes for real images).
+  The shell ranks launcher items in memory. Only Base's launcher service
+  reads and updates the person's bounded launcher history, through
+  `LauncherUsage` and `RecordLauncherUse` on the shell socket. The shell
+  reads it on a worker and keeps session choices while that read is pending
+  or the service is unavailable. The worker writes only selected item IDs
+  and optional single search terms.
   The root helper refuses the shell's account, so the shell reaches power
   acts through the launcher service.
 - **Command Launcher search stays local.** The shell ranks its catalog in

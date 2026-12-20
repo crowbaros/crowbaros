@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: MIT
 
 use super::items::{Domain, LauncherItem};
-use std::ops::Range;
+use crowbar_protocol::launcher::{LauncherUsage, usage_token};
+use std::{collections::HashMap, ops::Range};
+
+const EXACT: usize = 700;
+const PREFIX: usize = 600;
+const WORD: usize = 500;
+const SUBSTRING: usize = 440;
+const SUBSEQUENCE: usize = 400;
+const TRANSPOSITION: usize = 310;
+const ALIAS: usize = 300;
+const ALIAS_PREFIX: usize = 200;
+const METADATA: usize = 100;
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Query<'a> {
@@ -36,7 +47,20 @@ pub(super) struct Hit {
     pub(super) spans: Vec<Range<usize>>,
 }
 
-pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>) -> Vec<Hit> {
+pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &LauncherUsage, now: u64) -> Vec<Hit> {
+    let token = usage_token(query.text);
+    let mut boosts = HashMap::new();
+    for entry in usage.entries() {
+        let weight = entry.weight(now);
+        let boost = if entry.query.is_none() {
+            (weight * 5.).min(24.)
+        } else if entry.query == token {
+            (weight * 80.).min(360.)
+        } else {
+            continue;
+        };
+        *boosts.entry(entry.id.as_str()).or_insert(0usize) += boost.round() as usize;
+    }
     let text = query.text.to_lowercase();
     let terms: Vec<_> = text.split_whitespace().collect();
     let mut matches = Vec::new();
@@ -47,6 +71,12 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>) -> Vec<Hit> {
         }
         spans.clear();
         if let Some(score) = score(item, &text, &terms, &mut spans) {
+            let boost = boosts.get(item.id.as_str()).copied().unwrap_or_default();
+            let score = if score == EXACT {
+                EXACT + boost
+            } else {
+                (score + boost).min(EXACT - 1)
+            };
             title_ranges(item, &mut spans);
             matches.push((
                 score,
@@ -69,9 +99,9 @@ fn score(item: &LauncherItem, text: &str, terms: &[&str], spans: &mut Vec<Range<
     }
     if item.folded.starts_with(text) {
         spans.push(0..text.len());
-        return Some(if item.folded == text { 700 } else { 600 });
+        return Some(if item.folded == text { EXACT } else { PREFIX });
     }
-    let mut weakest = 500;
+    let mut weakest = WORD;
     for &term in terms {
         let value = term_score(item, term, spans)?;
         weakest = weakest.min(value);
@@ -84,7 +114,7 @@ fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) ->
     if let Some(start) = name.find(term) {
         spans.push(start..start + term.len());
         let boundary = name[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        return Some(if boundary { 500 } else { 440 });
+        return Some(if boundary { WORD } else { SUBSTRING });
     }
     let before = spans.len();
     let mut at = 0;
@@ -99,27 +129,33 @@ fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) ->
     }
     if spans.len() > before {
         let gaps = at - spans[before].start - term.len();
-        return Some(400 - gaps.min(80));
+        return Some(SUBSEQUENCE - gaps.min(80));
     }
     if term.len() >= 5
         && term.is_ascii()
         && let Some(range) = transposed(name, term)
     {
         spans.push(range);
-        return Some(310);
+        return Some(TRANSPOSITION);
     }
-    if item.aliases.contains(term) {
-        return Some(if item.aliases.split_whitespace().any(|alias| alias == term) {
-            300
-        } else {
-            200
-        });
+    let mut partial = false;
+    for alias in item.aliases.split_whitespace() {
+        if alias == term {
+            return Some(ALIAS);
+        }
+        partial |= term.len() > 1 && alias.starts_with(term);
     }
-    item.metadata.contains(term).then_some(100)
+    if partial {
+        return Some(ALIAS_PREFIX);
+    }
+    item.metadata.contains(term).then_some(METADATA)
 }
 
 fn transposed(name: &str, term: &str) -> Option<Range<usize>> {
-    for (start, _) in name.match_indices(term.chars().next()?) {
+    for (start, _) in name
+        .char_indices()
+        .filter(|(i, _)| name[..*i].chars().next_back().is_none_or(|c| !c.is_alphanumeric()))
+    {
         let Some(word) = name.get(start..start + term.len()) else {
             continue;
         };
@@ -139,7 +175,7 @@ fn transposed(name: &str, term: &str) -> Option<Range<usize>> {
 
 fn title_ranges(item: &LauncherItem, spans: &mut Vec<Range<usize>>) {
     spans.sort_unstable_by_key(|span| span.start);
-    if !item.title.is_ascii() {
+    if !spans.is_empty() && !item.title.is_ascii() {
         let mut offsets = Vec::with_capacity(item.folded.len());
         for (start, c) in item.title.char_indices() {
             let len = c.to_lowercase().map(char::len_utf8).sum::<usize>();
@@ -187,7 +223,7 @@ mod tests {
         ];
         for _ in 0..items.len() {
             let order = |text| {
-                ranked(&items, &Query::parse(text))
+                ranked(&items, &Query::parse(text), &LauncherUsage::default(), 0)
                     .into_iter()
                     .map(|hit| items[hit.index].id.as_str())
                     .collect::<Vec<_>>()
@@ -211,13 +247,33 @@ mod tests {
             ("📁 仕事場", "場 仕", "仕場"),
         ] {
             let items = [command("one", title, "", "")];
-            let hits = ranked(&items, &Query::parse(query));
+            let hits = ranked(&items, &Query::parse(query), &LauncherUsage::default(), 0);
             let spans = &hits[0].spans;
             assert!(spans.windows(2).all(|pair| pair[0].end < pair[1].start));
             assert_eq!(
                 spans.iter().map(|range| &title[range.clone()]).collect::<String>(),
                 marked
             );
+        }
+    }
+
+    #[test]
+    fn every_nonempty_subsequence_has_ordered_character_aligned_highlights() {
+        for title in ["Éditeur", "İstanbul", "文書📄閲覧", "Displays", "FİLES"] {
+            let items = [command("one", title, "", "")];
+            for mask in 1..(1usize << title.chars().count()) {
+                let query: String = title
+                    .chars()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, c)| c)
+                    .collect();
+                let hits = ranked(&items, &Query::parse(&query), &LauncherUsage::default(), 0);
+                let spans = &hits[0].spans;
+                assert!(spans.windows(2).all(|pair| pair[0].end < pair[1].start));
+                let marked: String = spans.iter().map(|range| &title[range.clone()]).collect();
+                assert_eq!(marked.to_lowercase(), query.to_lowercase());
+            }
         }
     }
 
@@ -240,11 +296,106 @@ mod tests {
                 );
                 let items = [command("one", "name", "", "")];
                 assert_eq!(
-                    ranked(&items, &Query::parse(&input)).len(),
+                    ranked(&items, &Query::parse(&input), &LauncherUsage::default(), 0).len(),
                     usize::from(domain == Domain::Command)
                 );
             }
             assert_eq!(Query::parse(&format!("a{prefix}b")).domain, None);
         }
+    }
+
+    #[test]
+    fn repeated_choices_promote_only_matching_items_and_never_displace_an_exact_title() {
+        let items = [
+            command("one", "Terminal", "", ""),
+            command("two", "Foot", "", "term terminal"),
+            command("three", "Unrelated", "", ""),
+        ];
+        let mut usage = LauncherUsage::default();
+        for _ in 0..6 {
+            for id in ["two", "three"] {
+                for query in ["term", "terminal"] {
+                    usage.record(id, Some(query), 100).unwrap();
+                }
+            }
+        }
+        let order = |text, now| {
+            ranked(&items, &Query::parse(text), &usage, now)
+                .into_iter()
+                .map(|hit| hit.index)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order("term", 100), [1, 0]);
+        assert_eq!(order("> TERM", 100), [1, 0]);
+        assert_eq!(order("terminal", 100), [0, 1]);
+        assert_eq!(order("ter", 100), [0, 1]);
+        assert_eq!(order("term", 100 + 365 * 86400), [0, 1]);
+    }
+
+    #[test]
+    #[ignore = "Run in release mode to measure ranking without a CI timing threshold"]
+    fn measure_ranked() {
+        use std::{hint::black_box, time::Instant};
+        let names = [
+            "Studio Settings",
+            "Chromium",
+            "Editor",
+            "Files",
+            "Terminal",
+            "Calculator",
+            "Video Player",
+            "Task Manager",
+            "Photo Album",
+            "Music",
+            "LibreOffice Writer",
+            "Displays",
+            "Document Viewer",
+            "Archive Manager",
+            "Réglages",
+            "Project Atlas",
+        ];
+        let mut usage = LauncherUsage::default();
+        let items: Vec<_> = (0..512)
+            .map(|i| {
+                let id = format!("app-{i}.desktop");
+                if i < 48 {
+                    usage.record(&id, Some("term"), i).unwrap();
+                }
+                command(
+                    &id,
+                    &format!("{} {i}", names[i as usize % names.len()]),
+                    "Browse, create and edit files and documents",
+                    "preferences configuration",
+                )
+            })
+            .collect();
+        let queries = [
+            "s",
+            "stset",
+            "term",
+            "dsply",
+            "album",
+            "réglages",
+            "edit files",
+            "dispalys",
+            "absent",
+            "preferences",
+        ];
+        let mut samples = Vec::new();
+        for _ in 0..100 {
+            for text in queries {
+                let start = Instant::now();
+                black_box(ranked(black_box(&items), &Query::parse(black_box(text)), &usage, 48));
+                samples.push(start.elapsed());
+            }
+        }
+        samples.sort();
+        println!(
+            "{} items, {} searches, median {:?}, p95 {:?}",
+            items.len(),
+            samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100]
+        );
     }
 }

@@ -8,6 +8,7 @@
 pub(crate) mod git;
 pub(crate) mod spelling;
 pub(crate) mod switcher;
+pub(crate) mod usage;
 pub(crate) mod watch;
 
 use anyhow::{Context, Result, bail};
@@ -43,7 +44,7 @@ use crate::theme::Appearance;
 /// What became of a launch the shell asked for.
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
-    Launch(Result<(), String>),
+    Launch(Result<Option<usage::Choice>, String>),
     /// Launching the Agent's sign-in desktop entry.
     AgentLaunch(Result<(), String>),
     /// Launching Lever Settings.
@@ -313,6 +314,14 @@ impl LauncherClient {
             .map(person_entries)
     }
 
+    pub(crate) fn launcher_usage(&self) -> Result<wire::LauncherUsage> {
+        self.request(&Request::LauncherUsage {})
+    }
+
+    pub(crate) fn record_launcher_use(&self, id: String, query: Option<String>) -> Result<()> {
+        self.done(&Request::RecordLauncherUse { id, query })
+    }
+
     pub(crate) fn wallpaper_pixels(&self, revision: &str) -> Result<UnixStream> {
         let mut socket = UnixStream::connect(self.socket.as_deref().context("No launcher service")?)?;
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -540,7 +549,7 @@ impl LauncherClient {
         args: Vec<String>,
         compositor: CompositorClient,
         tx: Sender<Event>,
-        wrap: fn(Result<(), String>) -> Event,
+        wrap: impl FnOnce(Result<(), String>) -> Event + Send + 'static,
     ) {
         let client = self.clone();
         std::thread::spawn(move || {
@@ -593,7 +602,21 @@ impl LauncherClient {
     }
 
     pub(crate) fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender<Event>) {
-        self.launch_desktop_async(path, Vec::new(), compositor, tx, Event::Launch);
+        self.launch_desktop_async(path, Vec::new(), compositor, tx, |result| {
+            Event::Launch(result.map(|()| None))
+        });
+    }
+
+    pub(crate) fn launch_from_search(
+        &self,
+        path: PathBuf,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+        choice: usage::Choice,
+    ) {
+        self.launch_desktop_async(path, Vec::new(), compositor, tx, move |result| {
+            Event::Launch(result.map(|()| Some(choice)))
+        });
     }
 
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
@@ -988,6 +1011,29 @@ mod tests {
 
     fn told<T>(result: Result<T>) -> std::result::Result<T, String> {
         result.map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn launcher_usage_loads_and_records_only_the_selected_key() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok":true, "entries":[]})),
+            line(json!({"ok":true})),
+            line(json!({"ok":true})),
+            line(json!({"ok":true, "entries":[{"id":"invalid"}]})),
+        ]);
+        assert!(client.launcher_usage().unwrap().entries().is_empty());
+        client
+            .record_launcher_use("foot.desktop".into(), Some("term".into()))
+            .unwrap();
+        client.record_launcher_use("foot.desktop".into(), None).unwrap();
+        assert!(client.launcher_usage().is_err());
+        let asked = asked.join().unwrap();
+        assert_eq!(asked[0].0, json!({"op":"launcher_usage"}));
+        assert_eq!(
+            asked[1].0,
+            json!({"op":"record_launcher_use","id":"foot.desktop","query":"term"})
+        );
+        assert_eq!(asked[2].0, json!({"op":"record_launcher_use","id":"foot.desktop"}));
     }
 
     #[test]

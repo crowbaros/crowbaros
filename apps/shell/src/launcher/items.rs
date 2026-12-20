@@ -65,6 +65,10 @@ pub(super) struct LauncherItem {
 impl LauncherItem {
     pub(super) fn new(id: String, title: String, subtitle: String, aliases: &str, kind: ItemKind) -> Self {
         let mut metadata = subtitle.to_lowercase();
+        if matches!(kind, ItemKind::Project { .. }) {
+            metadata.push(' ');
+            metadata.push_str(&aliases.to_lowercase());
+        }
         if let ItemKind::App(app) = &kind {
             metadata.push(' ');
             metadata.push_str(&app.keywords.to_lowercase());

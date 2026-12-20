@@ -50,6 +50,7 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
 #[gpui::test]
 fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppContext) {
     let (_, handle, mut view) = opened(cx);
+    view.simulate_input("App");
     view.simulate_keystrokes("pagedown down");
     for (w, h) in [
         (213., 133.),
@@ -65,7 +66,7 @@ fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppC
     ] {
         fits(&mut view, w, h);
         let tree = crowbar_ui::assert_window_tree(&mut view);
-        let selected = tree.find(Role::ListBoxOption, "App 07").unwrap();
+        let selected = tree.find(Role::ListBoxOption, "App 09").unwrap();
         let input = tree.find(Role::TextInput, "Search apps and projects").unwrap();
         let footer = view.debug_bounds("Applications footer").unwrap();
         let scale = f64::from(view.update(|w, _| w.scale_factor()));
@@ -73,7 +74,7 @@ fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppC
         assert_eq!(selected.selected, Some(true));
         assert!(input.bounds.unwrap().y1 <= row.y0 && row.y1 / scale <= f64::from(f32::from(footer.top())));
         assert!((row.y1 - row.y0) / scale >= 28.);
-        assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 7);
+        assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 9);
     }
 }
 
@@ -176,10 +177,10 @@ fn a_single_row_counts_choices_one_at_a_time(cx: &mut TestAppContext) {
     resize(&mut view, 213., 133.);
     view.simulate_keystrokes("pagedown");
     let tree = crowbar_ui::assert_window_tree(&mut view);
-    assert!(tree.find(Role::Status, "2 of 13").is_some());
+    assert!(tree.find(Role::Status, "2 of 6").is_some());
     resize(&mut view, 320., 200.);
     let tree = crowbar_ui::assert_window_tree(&mut view);
-    assert!(tree.find(Role::Status, "2–3 of 13").is_some());
+    assert!(tree.find(Role::Status, "2–3 of 6").is_some());
 }
 
 #[test]

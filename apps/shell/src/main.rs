@@ -367,7 +367,18 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 launcher::refresh_entries(model, cx);
                 refresh = true;
             }
+            Event::LauncherUsage(usage) => {
+                model.update(cx, |m, _| m.launcher_history.restore(usage));
+                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
+                    let _ = w.update(cx, |v, _, cx| v.history_loaded(cx));
+                }
+            }
             Event::Launch(result) => {
+                let result = result.map(|choice| {
+                    if let Some(choice) = choice {
+                        model.update(cx, |m, _| m.launcher_history.record(choice));
+                    }
+                });
                 if result.is_err() {
                     model.update(cx, |m, _| m.dock_launching.clear());
                 }
