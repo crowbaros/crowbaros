@@ -7,7 +7,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) const RESUME_THRESHOLD_MS: u64 = 5 * 60 * 1000;
@@ -222,16 +222,14 @@ fn resumable(duration_ms: u64, position_ms: u64) -> bool {
 }
 
 fn with_state_lock(directory: fs::File, update: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    for attempt in 0..=20 {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
         match directory.try_lock() {
-            Err(fs::TryLockError::WouldBlock) if attempt < 20 => thread::sleep(std::time::Duration::from_millis(5)),
-            result => {
-                result?;
-                break;
-            }
+            Ok(()) => return update().and(directory.unlock()),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Err(error) => return Err(error.into()),
         }
     }
-    update().and(directory.unlock())
 }
 
 fn now_ms() -> u64 {
@@ -439,6 +437,23 @@ mod tests {
         assert_eq!(state.resume_ms(600_000), Some(123_000));
         state.save(600_000, 0, Preferences::default()).unwrap();
         assert!(read_state(&state.state_path).positions.is_empty());
+    }
+
+    #[test]
+    fn a_slow_checkpoint_in_another_window_does_not_lose_the_final_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("positions.json");
+        let media = dir.path().join("movie.mp4");
+        fs::write(&media, b"fixture").unwrap();
+        let open = || PlaybackState::open_at(&media, path.clone());
+        let directory = fs::File::open(dir.path()).unwrap();
+        directory.try_lock().unwrap();
+        let writer = open().writer();
+        writer.save(600_000, 456_000, Preferences::default());
+        thread::sleep(Duration::from_millis(160));
+        directory.unlock().unwrap();
+        drop(writer);
+        assert_eq!(open().resume_ms(600_000), Some(456_000));
     }
 
     #[test]
