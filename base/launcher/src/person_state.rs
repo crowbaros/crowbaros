@@ -8,7 +8,7 @@ pub(super) use browse::{browse_themes, favorite_theme, theme_thumbnail};
 use crate::sys::Account;
 use crowbar_actions::{
     ErrorKind,
-    appearance::{AppearanceError, AppearancePaths, SaveResult, ThemeTrial},
+    appearance::{AppearanceError, AppearancePaths, AppearanceSetArgs, NoAnimations, SaveResult, ThemeTrial},
 };
 use crowbar_fs::{
     PERSON_CONFIG_DIR, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, person_config_dir,
@@ -19,7 +19,11 @@ use crowbar_protocol::launcher::{
 };
 use crowbar_protocol::lever::{DrawerColumns, DrawerPlace};
 use crowbar_theme::{
-    ActiveTheme, Theme, ThemeStore, preferences::AppearancePreferences, store::SavedAppearance, wallpaper,
+    ActiveTheme, Theme, ThemeStore,
+    preferences::AppearancePreferences,
+    store::SavedAppearance,
+    typography::{InvalidTextSize, TextSize},
+    wallpaper,
 };
 use serde_json::{Value, json};
 use std::fs::File;
@@ -275,6 +279,7 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result
         let mut active = choice.active(preferences.studio);
         if let Some(edit) = choice.edit() {
             preferences.reduced_motion = edit.reduced_motion;
+            preferences.text_size = active.text_size;
             preferences.high_contrast = active.contrast == crowbar_theme::accessibility::ContrastMode::High;
         } else {
             active.follow_saved(&saved.active_without_path());
@@ -413,6 +418,18 @@ pub(super) fn follow_theme_wallpaper(
         return Err("The picture or theme changed. Check the current pin and try again.".into());
     }
     theme_applied(crowbar_actions::appearance::follow_theme_wallpaper(&paths, &shown))
+}
+
+pub(super) fn set_text_size(person: &Account, px: u8) -> Result<Value, String> {
+    let size = TextSize::new(px).ok_or_else(|| InvalidTextSize.to_string())?;
+    let changes = AppearanceSetArgs {
+        text_size: Some(size),
+        ..Default::default()
+    };
+    theme_applied(
+        crowbar_actions::appearance::set_with_motion(&appearance_paths(person), &changes, &NoAnimations)
+            .map_err(AppearanceError::from),
+    )
 }
 
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {

@@ -350,6 +350,11 @@ pub enum Request {
     },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
+    /// Set the person's text size for every theme and display. Replies with [`ThemeApplied`].
+    SetTextSize {
+        /// The body text size in pixels, one of the appearance's stops.
+        px: u8,
+    },
     /// Restore the embedded appearance. A save returns [`ThemeApplied`], a failed write [`ResetRefusal`].
     ResetAppearance {},
     /// Follow commits, catalog edits and trials. Send [`TrialLock`] on the same
@@ -1152,7 +1157,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 48;
+    const REQUEST_VARIANTS: usize = 49;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1204,6 +1209,7 @@ mod tests {
             Request::RecordLauncherUse { .. } => 45,
             Request::InspectViewer { .. } => 46,
             Request::LaunchAction { .. } => 47,
+            Request::SetTextSize { .. } => 48,
         }
     }
 
@@ -1299,6 +1305,10 @@ mod tests {
                 json!({"op":"favorite_theme","id":"nord","design":vec![19;32],"favorite":true}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
+            (
+                Request::SetTextSize { px: 16 },
+                json!({"op": "set_text_size", "px": 16}),
+            ),
             (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),
             (Request::Appearance {}, json!({"op": "appearance"})),
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
@@ -1773,6 +1783,10 @@ mod tests {
             json!({"op": "appearance", "path": "/etc/shadow"}),
             json!({"op": "set_volume", "percent": -5}),
             json!({"op": "set_brightness", "percent": "50"}),
+            json!({"op": "set_text_size"}),
+            json!({"op": "set_text_size", "px": "16"}),
+            json!({"op": "set_text_size", "px": 256}),
+            json!({"op": "set_text_size", "px": 16, "display": "DP-1"}),
             json!({"op": "set_wifi_power", "powered": "yes"}),
             json!({"op": "power", "action": "rm -rf /"}),
             json!({"op": "power", "action": "Suspend"}),

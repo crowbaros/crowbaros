@@ -289,6 +289,12 @@ fn dispatch(
                 .trials
                 .shell_edit(person, || person_state::cycle_background(person))
         }
+        Request::SetTextSize { px } => {
+            let _guard = WriteLocks::lock(&writes.theme);
+            writes
+                .trials
+                .shell_edit(person, || person_state::set_text_size(person, px))
+        }
         Request::ResetAppearance {} => {
             let _guard = WriteLocks::lock(&writes.theme);
             writes.trials.discard();
@@ -2913,6 +2919,39 @@ mod tests {
         assert_eq!(plain["active"]["background"], Value::Null);
         assert_eq!(plain["active"]["background_path"], Value::Null);
         assert_eq!(plain["active"].as_object().unwrap().len(), 10);
+
+        assert_eq!(
+            ask_with(
+                json!({"op": "set_text_size", "px": 18}),
+                &alex,
+                backlight.path(),
+                &mut runner
+            ),
+            json!({"ok": true, "theme_id":"plain", "revision":5})
+        );
+        let larger = ask_with(json!({"op": "appearance"}), &alex, backlight.path(), &mut runner);
+        assert_eq!(larger["preferences"]["text_size"], 18);
+        assert_eq!(larger["active"]["text_size"], 18);
+        assert_eq!(larger["active"]["theme_id"], "plain");
+        assert_eq!(
+            ask_with(
+                json!({"op": "set_text_size", "px": 17}),
+                &alex,
+                backlight.path(),
+                &mut runner
+            ),
+            json!({"ok": false, "error": "Text size must be 11, 12, 13, 14, 15, 16, 18 or 20."})
+        );
+        assert_eq!(
+            ask_with(
+                json!({"op": "set_text_size", "px": 13}),
+                &alex,
+                backlight.path(),
+                &mut runner
+            ),
+            json!({"ok": true, "theme_id":"plain", "revision":6})
+        );
+        assert_eq!(store.display_appearance().unwrap().revision(), 6);
 
         let mut prefs = store.display_appearance().unwrap().preferences();
         prefs.high_contrast = true;
