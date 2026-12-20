@@ -405,6 +405,10 @@ impl Viewer {
     }
 
     fn install(&mut self, loaded: Loaded, reload: bool, cx: &mut Context<Self>) {
+        if reload && loaded.target.is_some() && self.target == loaded.target {
+            return;
+        }
+        let pending_reload = reload && self.pending_reload;
         let view = self.view;
         let scale = self.scale;
         let image_scroll = self.image_scroll.clone();
@@ -417,6 +421,7 @@ impl Viewer {
             None
         };
         self.clear_document();
+        self.pending_reload = pending_reload;
         self.previous = previous;
         self.target = loaded.target;
         self.path = self.collection.current.map(|i| self.collection.paths[i].clone());
@@ -454,9 +459,8 @@ impl Viewer {
                     .scroll_to_item_strict(self.page, ScrollStrategy::Top);
             }
             self.reset_tiles();
-        } else {
-            self.fit_image();
         }
+        self.fit_image();
         self.page_text = loaded.text;
         self.text_page = Some(self.page);
         self.update_text_field(cx);

@@ -175,8 +175,12 @@ impl Viewer {
         .detach();
     }
 
+    pub(crate) fn has_collection(&self) -> bool {
+        self.collection.folder.is_some() || !self.collection.paths.is_empty() || self.trash.can_undo()
+    }
+
     pub(crate) fn toggle_grid(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_change_file() || self.document.is_none() {
+        if !self.can_change_file() || (!self.grid.visible && !self.has_collection()) {
             return;
         }
         if self.grid.visible {
@@ -372,7 +376,7 @@ impl Viewer {
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
             .on_action(cx.listener(|s, _: &Quit, w, cx| {
                 if s.may_close(w, cx) {
-                    cx.quit();
+                    w.remove_window();
                 }
             }))
             .on_action(cx.listener(|s, _: &ToggleGrid, w, cx| s.toggle_grid(w, cx)))
@@ -397,9 +401,13 @@ impl Viewer {
                         .gap_1()
                         .child(self.button("smaller", "Smaller", ZoomOut, self.grid.size > 0, w))
                         .child(self.button("larger", "Larger", ZoomIn, self.grid.size + 1 < SIZES.len(), w))
-                        .when(self.document.is_some(), |d| {
-                            d.child(self.button("return", "Back", ToggleGrid, !self.busy, w))
-                        }),
+                        .child(self.button(
+                            "return",
+                            if self.document.is_some() { "Back" } else { "Close grid" },
+                            ToggleGrid,
+                            !self.busy,
+                            w,
+                        )),
                 ),
             )
             .child(
@@ -415,6 +423,7 @@ impl Viewer {
                 div()
                     .flex()
                     .items_center()
+                    .gap_1()
                     .px_3()
                     .h(px(40.))
                     .bg(rgb(p.surface))
@@ -455,6 +464,23 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[gpui::test]
+    fn an_empty_folder_can_be_dismissed_and_reopened(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
+        win.run_until_parked();
+        for (key, visible) in [("escape", false), ("ctrl-m", true), ("ctrl-m", false)] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert_eq!(s.grid.visible, visible, "{key}");
+                assert!(s.focus.is_focused(w));
+            });
         }
     }
 

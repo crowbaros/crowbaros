@@ -38,7 +38,7 @@ fn move_file(path: &Path, expected: FileTarget, root: &Path) -> Result<FileTarge
     if !target.exists() || expected != target {
         return Err("The file changed. Reopen it before moving it to Trash.".into());
     }
-    let trashed = crowbar_fs::move_to_trash_in(target.path(), root)?;
+    let trashed = crowbar_fs::trash::move_file_to_trash_in(&target, root)?;
     FileTarget::inspect(&trashed).map_err(|e| format!("Moved to Trash. Restore it in Files. {e}"))
 }
 
@@ -125,12 +125,9 @@ impl Viewer {
         let root = self.trash.root.clone();
         self.busy = true;
         self.status = "Restoring…".into();
-        let task = cx.background_executor().spawn(async move {
-            entry
-                .verify()
-                .map_err(|_| "The Trash item changed. Check Trash in Files.".to_string())?;
-            crowbar_fs::trash::undo_move_in(entry.path(), &root?, &original)
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { crowbar_fs::trash::undo_move_in(&entry, &root?, &original) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -226,6 +223,9 @@ mod tests {
         cx.simulate_keystrokes("delete");
         cx.run_until_parked();
         cx.update(|_, cx| assert!(viewer.read(cx).document.is_none()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!viewer.read(cx).grid.visible));
         let info = trash.join("info/one.png.trashinfo");
         let backup = fs::read(&info).unwrap();
         fs::remove_file(&info).unwrap();

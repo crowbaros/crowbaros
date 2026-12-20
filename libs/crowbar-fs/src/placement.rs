@@ -192,7 +192,7 @@ fn copy_node(src: &Path, dst: &Path, rel: &Path, read: &mut Snapshot, started: &
 
 fn not_a_file(path: &Path) -> io::Error {
     io::Error::other(format!(
-        "{} is a pipe, socket, or device, which Files does not copy",
+        "{} is a pipe, socket, or device and cannot be copied",
         path.display()
     ))
 }
@@ -356,16 +356,25 @@ pub(super) fn remove_original(src: &Path, was: &Snapshot) -> io::Result<()> {
 /// a name fails: the Trash uses them for its `.trashinfo`.
 pub(super) fn move_into(
     src: &Path,
+    expected: Option<&crate::FileTarget>,
     dir: &Path,
     name: &OsStr,
     mut reserve: impl FnMut(&Path) -> io::Result<()>,
     mut release: impl FnMut(&Path),
 ) -> io::Result<(PathBuf, Option<Snapshot>)> {
+    let verify = || {
+        if let Some(file) = expected
+            && (!file.exists() || src != file.path() || file.verify().is_err())
+        {
+            return Err(io::Error::other("The file changed. Open it again before moving it."));
+        }
+        Ok(())
+    };
     let is_folder = is_real_folder(src);
     let mut cross_device = false;
     let renamed = place_new(dir, name, is_folder, |dst| {
         reserve(dst)?;
-        let moved = rename_noreplace(src, dst);
+        let moved = verify().and_then(|()| rename_noreplace(src, dst));
         if let Err(e) = &moved {
             cross_device = is_cross_device(e);
             release(dst);
@@ -378,10 +387,13 @@ pub(super) fn move_into(
     if !cross_device {
         return renamed.map(|dst| (dst, None));
     }
+    verify()?;
     let (staging, was) = stage_copy(src, dir)?;
     let published = place_new(dir, name, is_folder, |dst| {
         reserve(dst)?;
-        rename_noreplace(&staging, dst).inspect_err(|_| release(dst))
+        verify()
+            .and_then(|()| rename_noreplace(&staging, dst))
+            .inspect_err(|_| release(dst))
     });
     if published.is_err() {
         let _ = remove_staging(&staging);
@@ -435,7 +447,7 @@ pub fn move_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, MoveFailure> {
     if src.parent().is_some_and(|parent| same_folder(parent, dst_dir)) {
         return Ok(src.to_path_buf());
     }
-    let (dst, copied) = move_into(src, dst_dir, name, |_| Ok(()), |_| {})
+    let (dst, copied) = move_into(src, None, dst_dir, name, |_| Ok(()), |_| {})
         .map_err(|e| format!("Could not move “{}”: {e}", name.to_string_lossy()))?;
     if let Some(was) = copied {
         remove_original(src, &was).map_err(|e| MoveFailure {
@@ -484,6 +496,42 @@ mod tests {
         assert!(changed_since(&before, &fs::metadata(&file).unwrap()));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replacing_a_chosen_file_while_reserving_its_name_cancels_the_move() {
+        use std::os::unix::fs::MetadataExt;
+        let local = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir_in("/dev/shm")
+            .ok()
+            .filter(|dir| dir.path().metadata().unwrap().dev() != local.path().metadata().unwrap().dev());
+        for (index, dest) in std::iter::once(&local).chain(other.as_ref()).enumerate() {
+            let src = local.path().join("picture");
+            let replacement = local.path().join("new");
+            fs::write(&src, b"original").unwrap();
+            let expected = crate::FileTarget::inspect(&src).unwrap();
+            let mut reservations = 0;
+            let mut releases = 0;
+            let result = move_into(
+                &src,
+                Some(&expected),
+                dest.path(),
+                OsStr::new("moved"),
+                |_| {
+                    reservations += 1;
+                    if reservations == index + 1 {
+                        fs::write(&replacement, b"replacement")?;
+                        fs::rename(&replacement, &src)?;
+                    }
+                    Ok(())
+                },
+                |_| releases += 1,
+            );
+            assert!(result.is_err());
+            assert_eq!(reservations, releases);
+            assert_eq!(fs::read(&src).unwrap(), b"replacement");
+            assert!(!dest.path().join("moved").exists());
+        }
     }
 
     #[test]

@@ -172,6 +172,86 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_reload_refits_new_dimensions_but_respects_manual_zoom(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picture.png");
+        image::RgbaImage::new(40, 30).save(&path).unwrap();
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        win.simulate_resize(size(px(840.), px(620.)));
+        win.run_until_parked();
+        for (scale, width) in [
+            (ImageScale::ShrinkToFit, 1200),
+            (ImageScale::Fit, 500),
+            (ImageScale::Manual, 80),
+        ] {
+            let expected = win.update(|_, cx| {
+                viewer.update(cx, |s, _| {
+                    s.scale = scale;
+                    s.view.zoom = 2.;
+                    s.fit_image();
+                    let mut view = s.view;
+                    if scale != ImageScale::Manual {
+                        view.fit(
+                            (width, 30),
+                            (
+                                840. - 2. * CANVAS_PADDING,
+                                620. - crowbar_ui::TITLEBAR_HEIGHT - FOOTER_HEIGHT - 2. * CANVAS_PADDING,
+                            ),
+                        );
+                    }
+                    view
+                })
+            });
+            image::RgbaImage::new(width, 30).save(&path).unwrap();
+            win.update(|_, cx| viewer.update(cx, Viewer::reload_current));
+            win.run_until_parked();
+            win.update(|_, cx| assert_eq!(viewer.read(cx).view, expected));
+        }
+    }
+
+    #[gpui::test]
+    fn a_save_during_reload_is_replayed_without_replacing_the_last_distinct_snapshot(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("picture.png");
+        let save = |width| image::RgbaImage::new(width, 5).save(&path).unwrap();
+        save(11);
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        win.run_until_parked();
+        save(22);
+        let collection = win.update(|_, cx| viewer.read(cx).collection.clone());
+        let first = Request::Reload(collection, 0, 0)
+            .run(840., 1., || false)
+            .unwrap()
+            .1
+            .unwrap()
+            .unwrap();
+        save(33);
+        win.update(|_, cx| {
+            viewer.update(cx, |s, cx| {
+                s.busy = true;
+                s.reload_current(cx);
+                assert!(s.pending_reload);
+                s.busy = false;
+                s.install(first, true, cx);
+                cx.notify();
+            });
+        });
+        win.run_until_parked();
+        for _ in 0..2 {
+            win.update(|_, cx| {
+                let s = viewer.read(cx);
+                assert_eq!(s.raster.as_ref().unwrap().width, 33);
+                assert_eq!(s.previous.as_ref().unwrap().width, 22);
+                assert!(!s.pending_reload && !s.busy);
+            });
+            win.update(|_, cx| viewer.update(cx, Viewer::reload_current));
+            win.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
     fn reload_is_transactional_and_compare_tracks_only_the_last_success(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.png");

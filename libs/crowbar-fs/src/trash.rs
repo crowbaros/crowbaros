@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use crate::FileTarget;
 use crate::placement::{file_name_of, is_ancestor, is_real_folder, move_into, remove_original};
 use chrono::{DateTime, Local};
 use std::{
@@ -71,6 +72,15 @@ pub fn original_path(name: &OsStr, trash: &Path) -> Option<PathBuf> {
 }
 
 pub fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
+    move_in(src, trash, None)
+}
+
+/// Recheck the chosen regular file after reserving each candidate name in the Trash.
+pub fn move_file_to_trash_in(file: &FileTarget, trash: &Path) -> Result<PathBuf, String> {
+    move_in(file.path(), trash, Some(file))
+}
+
+fn move_in(src: &Path, trash: &Path, expected: Option<&FileTarget>) -> Result<PathBuf, String> {
     let files_dir = trash.join("files");
     let info_dir = trash.join("info");
     for dir in [&files_dir, &info_dir] {
@@ -101,6 +111,7 @@ pub fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
 
     let (dst, copied) = move_into(
         src,
+        expected,
         &files_dir,
         name,
         |dst| write_new(&info_for(dst)?, info_body.as_bytes(), std::io::Write::write_all),
@@ -143,20 +154,23 @@ pub fn restore_from_trash_in(trash_file: &Path, trash: &Path) -> Result<PathBuf,
 }
 
 /// Restore a move only if the recorded location still matches the file the caller moved.
-pub fn undo_move_in(trash_file: &Path, trash: &Path, expected: &Path) -> Result<PathBuf, String> {
-    restore(trash_file, trash, Some(expected))
+pub fn undo_move_in(entry: &FileTarget, trash: &Path, original: &Path) -> Result<PathBuf, String> {
+    restore(entry.path(), trash, Some((entry, original)))
 }
 
-fn restore(trash_file: &Path, trash: &Path, expected: Option<&Path>) -> Result<PathBuf, String> {
-    if trash_file.parent() != Some(trash.join("files").as_path()) {
+fn restore(trash_file: &Path, trash: &Path, expected: Option<(&FileTarget, &Path)>) -> Result<PathBuf, String> {
+    crate::open_dir_beneath_nofollow(trash, Path::new("files")).map_err(|e| e.to_string())?;
+    let files = trash.join("files");
+    if trash_file.parent() != Some(&files)
+        && trash_file.parent() != Some(&files.canonicalize().map_err(|e| e.to_string())?)
+    {
         return Err("Choose an item in the Trash.".into());
     }
-    crate::open_dir_beneath_nofollow(trash, Path::new("files")).map_err(|e| e.to_string())?;
     let name = file_name_of(trash_file)?;
     let info_path = trash.join("info").join(trashinfo_name(name));
     let original =
         original_path(name, trash).ok_or_else(|| "Original location is unknown for this Trash item.".to_string())?;
-    if expected.is_some_and(|path| path != original) {
+    if expected.is_some_and(|(_, path)| path != original) {
         return Err("The recorded location changed. Check Trash in Files.".into());
     }
     let parent = original
@@ -171,8 +185,15 @@ fn restore(trash_file: &Path, trash: &Path, expected: Option<&Path>) -> Result<P
         return Err("Cannot restore into the Trash.".into());
     }
     let orig_name = file_name_of(&original)?;
-    let (dst, copied) = move_into(trash_file, parent, orig_name, |_| Ok(()), |_| {})
-        .map_err(|e| format!("Could not restore “{}”: {e}", orig_name.to_string_lossy()))?;
+    let (dst, copied) = move_into(
+        trash_file,
+        expected.map(|(entry, _)| entry),
+        parent,
+        orig_name,
+        |_| Ok(()),
+        |_| {},
+    )
+    .map_err(|e| format!("Could not restore “{}”: {e}", orig_name.to_string_lossy()))?;
     if let Some(was) = copied {
         remove_original(trash_file, &was).map_err(|e| {
             format!(
@@ -230,6 +251,19 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_accepts_a_canonical_item_under_a_noncanonical_trash_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("photo");
+        let data = dir.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let trash = data.join("../data/Trash");
+        fs::write(&original, b"picture").unwrap();
+        let entry = move_to_trash_in(&original, &trash).unwrap().canonicalize().unwrap();
+        let restored = undo_move_in(&FileTarget::inspect(&entry).unwrap(), &trash, &original).unwrap();
+        assert_eq!(fs::read(restored).unwrap(), b"picture");
+    }
+
+    #[test]
     fn malformed_or_redirected_metadata_keeps_the_item_in_trash() {
         let dir = tempfile::tempdir().unwrap();
         let trash = dir.path().join("Trash");
@@ -248,7 +282,7 @@ mod tests {
             format!("[Trash Info]\nPath={}\n", crate::percent_encode_path(&different)),
         )
         .unwrap();
-        assert!(undo_move_in(&entry, &trash, &original).is_err());
+        assert!(undo_move_in(&FileTarget::inspect(&entry).unwrap(), &trash, &original).is_err());
         assert!(entry.exists() && !different.exists());
         fs::rename(&info, dir.path().join("redirect")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("redirect"), &info).unwrap();

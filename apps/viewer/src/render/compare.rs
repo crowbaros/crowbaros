@@ -62,6 +62,7 @@ impl Viewer {
                 .flex()
                 .gap_4()
                 .p_4()
+                .pb_12()
                 .children([("Previous", old), ("Current", current)].into_iter().map(|(label, r)| {
                     div()
                         .flex()

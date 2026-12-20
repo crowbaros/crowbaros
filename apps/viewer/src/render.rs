@@ -1217,14 +1217,16 @@ impl Render for Viewer {
                                     .mr_2(),
                             )
                         })
+                        .when(self.has_collection() && !self.fill.active, |footer| {
+                            footer.child(
+                                self.button("grid", "Grid", ToggleGrid, self.can_change_file(), w)
+                                    .aria_keyshortcuts("Control+M")
+                                    .mr_2(),
+                            )
+                        })
                         .when(has && !self.fill.active, |footer| {
                             let ready = self.visible_raster().is_some() && !self.busy && self.prompt.is_none();
                             footer
-                                .child(
-                                    self.button("grid", "Grid", ToggleGrid, self.can_change_file(), w)
-                                        .aria_keyshortcuts("Control+M")
-                                        .mr_2(),
-                                )
                                 .child(
                                     self.button("mark-up", "Mark up", MarkUp, ready, w)
                                         .aria_keyshortcuts("Control+E"),
