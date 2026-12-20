@@ -21,8 +21,8 @@ use crate::{
 /// bindings are all that crate is.
 const UNSAFE_FILES: &[(&str, &str)] = &[
     (
-        "apps/viewer/src/pdf_document.rs",
-        "the limits on the program that reads a PDF are set in that child before it runs, which only `pre_exec` can do",
+        "apps/viewer/src/child.rs",
+        "the limits on a program that reads an untrusted PDF or picture are set in that child before it runs, which only `pre_exec` can do",
     ),
     (
         "base/helpers/src/crypt.rs",
@@ -308,6 +308,26 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         name: "df",
         spelled_by: &[],
         started_by: &["apps/studio-settings"],
+    },
+    OutsideInterface {
+        name: "djxl",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "ffmpeg",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "heif-convert",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "heif-dec",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
     },
     OutsideInterface {
         name: "findmnt",

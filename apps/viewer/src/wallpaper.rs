@@ -5,8 +5,8 @@ use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_theme::wallpaper::{MAX_EDGE, MAX_PIXELS, Status};
 
 /// Reduce before rotating so even a large source needs only one bounded output.
-fn normalized(image: &LoadedImage, turns: u8) -> Result<image::RgbaImage, String> {
-    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(image.width, image.height, image.rgba.as_slice())
+fn normalized(image: &LoadedImage, frame: usize, turns: u8) -> Result<image::RgbaImage, String> {
+    let source = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(image.width, image.height, image.frame(frame))
         .ok_or("The image has invalid dimensions")?;
     if image.width == 0 || image.height == 0 {
         return Err("The image is empty".into());
@@ -25,15 +25,17 @@ fn normalized(image: &LoadedImage, turns: u8) -> Result<image::RgbaImage, String
     })
 }
 
-pub(crate) fn change(shown: Status, photo: Option<(&LoadedImage, u8)>) -> Result<(), String> {
+pub(crate) type Photo<'a> = (&'a LoadedImage, usize, u8);
+
+pub(crate) fn change(shown: Status, photo: Option<Photo<'_>>) -> Result<(), String> {
     let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
     change_in(&paths, shown, photo)
 }
 
-fn change_in(paths: &AppearancePaths, shown: Status, photo: Option<(&LoadedImage, u8)>) -> Result<(), String> {
+fn change_in(paths: &AppearancePaths, shown: Status, photo: Option<Photo<'_>>) -> Result<(), String> {
     let expected = appearance::load_wallpaper_for_edit(paths, shown).map_err(|e| e.message)?;
-    if let Some((image, turns)) = photo {
-        let pixels = normalized(image, turns)?;
+    if let Some((image, frame, turns)) = photo {
+        let pixels = normalized(image, frame, turns)?;
         appearance::set_personal_wallpaper(paths, &expected, pixels.width(), pixels.height(), pixels.as_raw())
             .map_err(|e| e.to_string())
     } else {
@@ -59,7 +61,7 @@ mod tests {
             .display_appearance()
             .map_err(|e| e.to_string())?
             .wallpaper_status();
-        change_in(paths, shown, Some((image, turns)))
+        change_in(paths, shown, Some((image, 0, turns)))
     }
 
     fn example() -> LoadedImage {
@@ -68,8 +70,56 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            native_format: None,
+            animation: None,
         }
     }
+    #[gpui::test]
+    fn pin_and_copy_export_the_frame_on_screen_while_another_is_rendering(cx: &mut gpui::TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("spinner.webp");
+        fs::write(&input, include_bytes!("testdata/two-frames.webp")).unwrap();
+        let paths = paths(tmp.path());
+        let store = paths.theme_store();
+        cx.update(crate::init);
+        let (viewer, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(input.clone()), w, cx));
+        win.run_until_parked();
+        for visible in [0, 1] {
+            let shown = store.display_appearance().unwrap().wallpaper_status();
+            let expected = win.update(|_, cx| {
+                viewer.update(cx, |view, cx| {
+                    view.step_frame(true, cx);
+                    let (image, frame, turns) = view.displayed_photo().unwrap();
+                    assert_ne!(image.frame(0), image.frame(1));
+                    change_in(&paths, shown, Some((&image, frame, turns))).unwrap();
+                    view.copy(cx);
+                    image.frame(visible).to_vec()
+                })
+            });
+            win.run_until_parked();
+            let saved = store
+                .display_appearance()
+                .unwrap()
+                .wallpaper_bytes(&store)
+                .unwrap()
+                .unwrap();
+            assert!(
+                wallpaper::decode(&saved).unwrap().1 == expected,
+                "Pinned the wrong frame"
+            );
+            win.update(|_, cx| {
+                let item = cx.read_from_clipboard().unwrap();
+                let [gpui::ClipboardEntry::Image(png)] = item.entries() else {
+                    panic!("Expected an image")
+                };
+                assert!(
+                    image::load_from_memory(&png.bytes).unwrap().into_rgba8().into_raw() == expected,
+                    "Copied the wrong frame"
+                );
+            });
+        }
+    }
+
     #[test]
     fn saves_rotation_and_changes_revision_on_replacement() {
         let tmp = tempfile::tempdir().unwrap();
@@ -156,8 +206,26 @@ mod tests {
             height: 600,
             rgba: vec![128; 8192 * 600 * 4],
             metadata: vec![],
+            native_format: None,
+            animation: None,
         };
-        let output = normalized(&source, 1).unwrap();
+        let output = normalized(&source, 0, 1).unwrap();
+        let animated = LoadedImage {
+            animation: Some(crate::animation::Animation {
+                width: 2,
+                height: 1,
+                repeats: None,
+                frames: [[255, 0, 0, 255], [0, 0, 255, 255]]
+                    .map(|pixel| crate::animation::Frame {
+                        rgba: pixel.repeat(2),
+                        delay: std::time::Duration::from_millis(100),
+                    })
+                    .into(),
+            }),
+            ..example()
+        };
+        assert_eq!(normalized(&animated, 1, 0).unwrap().get_pixel(0, 0).0, [0, 0, 255, 255]);
+        assert_eq!(normalized(&animated, 0, 0).unwrap().get_pixel(1, 0).0, [255, 0, 0, 255]);
         assert!(output.width().max(output.height()) <= MAX_EDGE);
         assert!(u64::from(output.width()) * u64::from(output.height()) <= MAX_PIXELS);
     }

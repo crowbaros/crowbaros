@@ -36,6 +36,13 @@ fn saving_a_rotation_or_crop_uses_the_picker_and_preserves_the_source(cx: &mut T
     win.simulate_mouse_move(b, MouseButton::Left, Default::default());
     win.simulate_mouse_up(b, MouseButton::Left, Default::default());
     win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-p");
+    win.run_until_parked();
+    assert!(win.did_prompt_for_new_path());
+    win.simulate_new_path_selection(|_| None);
+    win.run_until_parked();
+    win.update(|_, cx| assert!(viewer.read(cx).markup.as_ref().unwrap().edited()));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
     win.simulate_keystrokes("ctrl-s");
     win.run_until_parked();
     win.simulate_new_path_selection(|_| Some(copy.clone()));
@@ -44,6 +51,16 @@ fn saving_a_rotation_or_crop_uses_the_picker_and_preserves_the_source(cx: &mut T
     let rotated = image::imageops::rotate90(&source);
     let expected = image::imageops::crop_imm(&rotated, 10, 10, 90, 110).to_image();
     assert_eq!(image::open(&copy).unwrap().into_rgba8(), expected);
+}
+
+#[test]
+fn the_theme_handoff_refuses_a_replacement_for_the_saved_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("edit.png");
+    let saved = save_copy(&copy, &image::RgbaImage::new(2, 2)).unwrap();
+    saved.verify().unwrap();
+    std::fs::write(&copy, b"different picture").unwrap();
+    assert!(handoff::open_saved_picture(&saved).unwrap_err().contains("changed"));
 }
 
 #[test]

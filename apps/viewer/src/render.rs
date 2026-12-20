@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::app::{Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
+use super::app::{CANVAS_PADDING, Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
 use crowbar_ui::{ButtonLabel, Icon};
 use std::{cell::Cell, rc::Rc};
@@ -85,12 +85,22 @@ impl Viewer {
                     self.button("text", "Select text", Text, !self.fill.active, w)
                         .when(self.text, |button| button.bg(rgb(self.palette.surface_elevated))),
                 )
+                .child(self.symbol(
+                    "shortcuts",
+                    Icon::Keyboard,
+                    "Keyboard shortcuts",
+                    Shortcuts,
+                    true,
+                    w,
+                ))
             })
             .when(!pdf, |d| {
-                d.child(self.button("rotate", "Rotate", Rotate, ready, w)).child(
-                    self.button("info", "Image tools", Inspector, true, w)
-                        .when(self.inspector, |button| button.bg(rgb(self.palette.surface_elevated))),
-                )
+                d.child(self.button("rotate", "Rotate", Rotate, ready, w))
+                    .child(self.symbol("shortcuts", Icon::Keyboard, "Keyboard shortcuts", Shortcuts, true, w))
+                    .child(
+                        self.button("info", "Image tools", Inspector, true, w)
+                            .when(self.inspector, |button| button.bg(rgb(self.palette.surface_elevated))),
+                    )
             })
     }
 }
@@ -346,8 +356,9 @@ impl Render for Viewer {
             .track_scroll(&self.scroll)
             .h_full()
             .w_full();
+            let chrome = self.layers().chrome_shown();
             let mut row = div().flex().size_full().min_h_0();
-            if self.thumbnails {
+            if self.thumbnails && chrome {
                 let active = self.page;
                 let thumbs = self
                     .thumbnail_cache
@@ -438,7 +449,7 @@ impl Render for Viewer {
                         ),
                 );
             }
-            if self.outline_open {
+            if self.outline_open && chrome {
                 let outline_items = self.outline.items.clone();
                 let cursor = self.outline.cursor.filter(|_| self.outline.focus.is_focused(w));
                 let active_outline = pdf_outline::active_outline_index(&outline_items, self.page);
@@ -584,10 +595,22 @@ impl Render for Viewer {
             let mut page_column = div().flex_1().min_w_0().h_full().flex().flex_col().child(
                 div()
                     .id("page-scroll")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                            if e.click_count == 2 && !s.fill.active && s.page_selection.is_none() {
+                                s.toggle_fullscreen(w, cx);
+                            }
+                        }),
+                    )
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .on_pinch(cx.listener(Self::pinch))
                     .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                        if s.wheel(e, false, cx) {
+                            return;
+                        }
                         let delta = e.delta.pixel_delta(px(32.));
                         let horizontal = if f32::from(delta.x).abs() > f32::EPSILON {
                             -f32::from(delta.x)
@@ -683,7 +706,7 @@ impl Render for Viewer {
                 );
             }
             row = row.child(page_column);
-            if self.text {
+            if self.text && chrome {
                 row = row.child(
                     div()
                         .w(px(view_model::PDF_TEXT_PANEL_WIDTH))
@@ -740,16 +763,31 @@ impl Render for Viewer {
             }
             row.into_any_element()
         } else if let Some(r) = &self.raster {
+            let width = r.width as f32 * self.view.zoom;
+            let height = r.height as f32 * self.view.zoom;
             div()
                 .id("image-scroll")
                 .size_full()
                 .overflow_scroll()
                 .track_scroll(&self.image_scroll)
+                .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                    s.wheel(e, true, cx);
+                }))
+                .on_pinch(cx.listener(Self::pinch))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|s, e: &MouseDownEvent, _, _| s.drag = Some((e.position, s.image_scroll.offset()))),
+                    cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                        s.focus.focus(w, cx);
+                        if e.click_count == 2 {
+                            s.drag = None;
+                            s.toggle_fullscreen(w, cx);
+                        } else {
+                            s.drag = Some((e.position, s.image_scroll.offset()));
+                        }
+                    }),
                 )
                 .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.drag = None))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.drag = None))
                 .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                     if e.pressed_button == Some(MouseButton::Left)
                         && let Some((start, offset)) = s.drag
@@ -760,18 +798,16 @@ impl Render for Viewer {
                 }))
                 .child(
                     div()
+                        .w(px(width + 2. * CANVAS_PADDING))
+                        .h(px(height + 2. * CANVAS_PADDING))
                         .min_w_full()
                         .min_h_full()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .p_4()
-                        .child(
-                            img(r.image.clone())
-                                .w(px(r.width as f32 * self.view.zoom))
-                                .h(px(r.height as f32 * self.view.zoom))
-                                .flex_shrink_0(),
-                        ),
+                        .p(px(CANVAS_PADDING))
+                        .child(img(r.image.clone()).w(px(width)).h(px(height)).flex_shrink_0()),
                 )
                 .into_any_element()
         } else {
@@ -812,14 +848,22 @@ impl Render for Viewer {
                 )
                 .into_any_element()
         };
-        let mut body = div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(div().flex_1().min_w_0().h_full().child(content));
+        let chrome = self.layers().chrome_shown();
+        let mut body = div().flex().flex_1().min_h_0().overflow_hidden().child(
+            div()
+                .id("canvas")
+                .key_context(shortcuts::CANVAS)
+                .track_focus(&self.focus)
+                .role(Role::Group)
+                .aria_label(if has { "Picture or page" } else { "No file open" })
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(content),
+        );
         if self.inspector
-            && let Some(Document::Image(image, _)) = &self.document
+            && chrome
+            && let Some(Document::Image(image, _, _)) = &self.document
         {
             body = body.child(
                 div()
@@ -842,13 +886,26 @@ impl Render for Viewer {
                             .gap_1()
                             .child(self.button("actual", "Actual size", Actual, true, w))
                             .child(self.button("copy", "Copy image", CopyImage, !self.busy, w))
-                            .child(self.button(
-                                "wallpaper",
-                                "Pin as wallpaper",
-                                SetWallpaper,
-                                !self.busy && self.wallpaper_source.is_some(),
-                                w,
-                            ))
+                            .child(
+                                self.button(
+                                    "wallpaper",
+                                    "Pin as wallpaper",
+                                    SetWallpaper,
+                                    !self.busy && self.wallpaper_source.is_some(),
+                                    w,
+                                )
+                                .aria_keyshortcuts("Control+Shift+W"),
+                            )
+                            .child(
+                                self.button(
+                                    "create-theme",
+                                    "Create theme in Theme Studio",
+                                    CreateTheme,
+                                    !self.busy && self.raster.is_some(),
+                                    w,
+                                )
+                                .aria_keyshortcuts("Control+Shift+P"),
+                            )
                             .when(
                                 self.wallpaper_source
                                     .is_some_and(crowbar_theme::wallpaper::Status::pinned),
@@ -889,13 +946,29 @@ impl Render for Viewer {
             .text_color(rgb(p.text))
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
-            .key_context(if self.fill.active { "Viewer Signing" } else { "Viewer" })
+            .relative()
+            .key_context(if self.sheet {
+                "ViewerShortcuts"
+            } else if self.fill.active {
+                "Viewer Signing"
+            } else {
+                "Viewer"
+            })
             .on_action(cx.listener(Self::toggle_fill))
-            .capture_key_down(cx.listener(Self::fill_key))
-            .on_mouse_move(cx.listener(Self::fill_move))
+            .when(!self.sheet, |root| root.capture_key_down(cx.listener(Self::fill_key)))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                s.fill_move(e, w, cx);
+                if !s.layers().chrome_shown() && !s.sheet && s.prompt.is_none() {
+                    let show =
+                        e.pressed_button.is_none() && e.position.y <= px(if s.edge_controls { 56. } else { 12. });
+                    if s.edge_controls != show {
+                        s.edge_controls = show;
+                        cx.notify();
+                    }
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
-            .track_focus(&self.focus)
             .on_action(cx.listener(Self::ask_agent))
             .on_action(cx.listener(|s, _: &MarkUp, w, cx| s.begin_markup(false, w, cx)))
             .on_action(cx.listener(|s, _: &AskArea, w, cx| s.begin_markup(true, w, cx)))
@@ -914,6 +987,7 @@ impl Render for Viewer {
                 s.pdf_scroll_x = 0.0;
                 s.fit_image();
                 s.refresh_pdf_layout(cx);
+                s.flash(format!("{:.0}%", s.view.zoom * 100.), cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Actual, _, cx| {
@@ -921,41 +995,15 @@ impl Render for Viewer {
                 s.view.actual_size();
                 s.pdf_scroll_x = 0.0;
                 s.refresh_pdf_layout(cx);
+                s.flash(format!("{:.0}%", s.view.zoom * 100.), cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|s, _: &Rotate, _, cx| s.rotate(cx)))
-            .on_action(cx.listener(|s, _: &Inspector, _, cx| {
-                s.inspector = !s.inspector;
-                s.fit_image();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|s, _: &Thumbnails, w, cx| {
-                let (old_pane_w, _) = s.pdf_pane_size();
-                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
-                s.thumbnails = !s.thumbnails;
-                s.fit_pdf_panels(s.outline.focus.is_focused(w));
-                s.reanchor_pdf_horizontal(center_norm);
-                s.refresh_pdf_layout(cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|s, _: &Outline, w, cx| {
-                if !matches!(s.document, Some(Document::Pdf(_))) || s.prompt.is_some() {
-                    return;
-                }
-                let (old_pane_w, _) = s.pdf_pane_size();
-                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
-                s.outline_open = !s.outline_open;
-                s.fit_pdf_panels(true);
-                if s.outline_open {
-                    s.outline.locate(s.page);
-                    s.outline.focus.focus(w, cx);
-                } else {
-                    s.focus.focus(w, cx);
-                }
-                s.reanchor_pdf_horizontal(center_norm);
-                s.refresh_pdf_layout(cx);
-                cx.notify();
-            }))
+            .on_action(cx.listener(|s, _: &Rotate, _, cx| s.rotate(true, cx)))
+            .on_action(cx.listener(|s, _: &RotateBack, _, cx| s.rotate(false, cx)))
+            .on_action(cx.listener(|s, _: &Inspector, w, cx| s.toggle_panel(quiet::Panel::Inspector, w, cx)))
+            .on_action(cx.listener(|s, _: &Thumbnails, w, cx| s.toggle_panel(quiet::Panel::Thumbnails, w, cx)))
+            .on_action(cx.listener(|s, _: &Outline, w, cx| s.toggle_panel(quiet::Panel::Outline, w, cx)))
+            .on_action(cx.listener(|s, _: &Text, w, cx| s.toggle_panel(quiet::Panel::Text, w, cx)))
             .on_action(cx.listener(|s, _: &Previous, _, cx| s.step(false, cx)))
             .on_action(cx.listener(|s, _: &Next, _, cx| s.step(true, cx)))
             .on_action(cx.listener(|s, _: &PreviousPage, _, cx| s.step_page(false, cx)))
@@ -968,6 +1016,8 @@ impl Render for Viewer {
                 let (_, pane_h) = s.pdf_pane_size();
                 s.pan_pdf_vertical((pane_h * 0.25).max(48.0), cx);
             }))
+            .on_action(cx.listener(|s, _: &First, _, cx| s.jump_to_end(false, cx)))
+            .on_action(cx.listener(|s, _: &Last, _, cx| s.jump_to_end(true, cx)))
             .on_action(cx.listener(|s, _: &Find, w, cx| s.ask(Prompt::Find, w, cx)))
             .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Page, w, cx)))
             .on_action(cx.listener(|s, _: &CopyImage, _, cx| s.copy(cx)))
@@ -978,61 +1028,46 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SelectDown, _, cx| s.extend_page_selection(0, 1, cx)))
             .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
             .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
+            .on_action(cx.listener(|s, _: &CreateTheme, w, cx| s.create_theme(w, cx)))
+            .on_action(cx.listener(|s, _: &ToggleChrome, w, cx| s.toggle_chrome(w, cx)))
+            .on_action(cx.listener(|s, _: &ToggleFullscreen, w, cx| s.toggle_fullscreen(w, cx)))
+            .on_action(cx.listener(|s, _: &Shortcuts, w, cx| s.show_shortcuts(w, cx)))
+            .on_action(cx.listener(|s, _: &TogglePlayback, _, cx| s.toggle_playback(cx)))
+            .on_action(cx.listener(|s, _: &NextFrame, _, cx| s.step_frame(true, cx)))
+            .on_action(cx.listener(|s, _: &PreviousFrame, _, cx| s.step_frame(false, cx)))
             .on_action(cx.listener(|s, _: &CopyPageText, _, cx| {
                 if s.text_page == Some(s.page) && !s.page_text.trim().is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(s.page_text.clone()));
-                    s.status = "Page text copied.".into();
+                    s.report("Page text copied.", cx);
                     cx.notify();
                 }
-            }))
-            .on_action(cx.listener(|s, _: &Text, w, cx| {
-                if s.fill.active {
-                    return;
-                }
-                let (old_pane_w, _) = s.pdf_pane_size();
-                let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
-                s.text = !s.text;
-                s.fit_pdf_panels(false);
-                s.reanchor_pdf_horizontal(center_norm);
-                s.refresh_pdf_layout(cx);
-                if s.text {
-                    s.text_field.update(cx, |field, cx| field.focus(w, cx));
-                    s.text_focus_pending = s.text_page != Some(s.page);
-                } else {
-                    s.focus.focus(w, cx);
-                }
-                cx.notify();
             }))
             .on_action(cx.listener(|s, _: &NextMatch, w, cx| s.move_match(false, w, cx)))
             .on_action(cx.listener(|s, _: &PreviousMatch, w, cx| s.move_match(true, w, cx)))
             .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
-                if s.prompt.take().is_none() && !s.dismiss_fill(cx) {
-                    s.page_selection = None;
-                }
-                s.focus.focus(w, cx);
-                cx.notify();
-            }))
-            .child(
-                crowbar_ui::titlebar(
-                    title,
-                    crowbar_ui::window_controls(p, w, move |w, cx| {
-                        if weak.update(cx, |s, cx| s.may_close(w, cx)).unwrap_or(true) {
-                            w.remove_window();
-                        }
-                    })
-                    .focus(&self.window_controls_focus),
-                    p,
+            .on_action(cx.listener(|s, _: &Dismiss, w, cx| s.dismiss(w, cx)))
+            .when(chrome, |root| {
+                root.child(
+                    crowbar_ui::titlebar(
+                        title,
+                        crowbar_ui::window_controls(p, w, move |w, cx| {
+                            if weak.update(cx, |s, cx| s.may_close(w, cx)).unwrap_or(true) {
+                                w.remove_window();
+                            }
+                        })
+                        .focus(&self.window_controls_focus),
+                        p,
+                    )
+                    .when(has, |bar| {
+                        bar.leading(self.button("open", "Open…", Open, !self.busy && self.prompt.is_none(), w))
+                            .trailing(self.toolbar(pdf, w))
+                    }),
                 )
-                .when(has, |bar| {
-                    bar.leading(self.button("open", "Open…", Open, !self.busy && self.prompt.is_none(), w))
-                        .trailing(self.toolbar(pdf, w))
-                }),
-            );
+            });
         if self.fill.active {
             root = root.child(self.fill_toolbar(w, cx));
         }
-        if let Some(hit) = self.matches.get(self.match_index) {
+        if chrome && let Some(hit) = self.matches.get(self.match_index) {
             root = root.child(
                 div()
                     .flex()
@@ -1103,8 +1138,10 @@ impl Render for Viewer {
         } else {
             String::new()
         };
+        let hud = self.hud.text().map(str::to_owned);
+        let sheet = self.sheet.then(|| self.shortcut_sheet(w, cx));
         root.child(body)
-            .when(has || !footer_status.is_empty(), |root| {
+            .when(chrome && (has || !footer_status.is_empty()), |root| {
                 root.child(
                     div()
                         .h(px(FOOTER_HEIGHT))
@@ -1116,6 +1153,25 @@ impl Render for Viewer {
                         .bg(rgb(p.surface))
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(12.))
+                        .when(has && !self.fill.active, |footer| {
+                            footer
+                                .child(self.symbol(
+                                    "hide-controls",
+                                    Icon::PanelRight,
+                                    "Hide controls",
+                                    ToggleChrome,
+                                    self.prompt.is_none(),
+                                    w,
+                                ))
+                                .child(self.symbol(
+                                    "fullscreen",
+                                    Icon::Display,
+                                    "Fullscreen",
+                                    ToggleFullscreen,
+                                    self.prompt.is_none(),
+                                    w,
+                                ))
+                        })
                         .child(
                             div()
                                 .id("viewer-status")
@@ -1150,6 +1206,27 @@ impl Render for Viewer {
                                     .mr_2(),
                                 )
                         })
+                        .when_some(self.playback, |footer, playback| {
+                            footer
+                                .child(
+                                    self.button(
+                                        "playback",
+                                        if playback.playing() { "Pause" } else { "Play" },
+                                        TogglePlayback,
+                                        true,
+                                        w,
+                                    )
+                                    .aria_keyshortcuts("Space")
+                                    .mr_1(),
+                                )
+                                .child(
+                                    div()
+                                        .mr_3()
+                                        .font(p.mono.font())
+                                        .text_size(p.mono.px(12.))
+                                        .child(format!("{} / {}", playback.displayed() + 1, playback.count())),
+                                )
+                        })
                         .when(has && !pdf, |footer| {
                             footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
                         })
@@ -1180,6 +1257,224 @@ impl Render for Viewer {
                         }),
                 )
             })
+            .when(
+                !chrome && self.edge_controls && !self.sheet && self.prompt.is_none(),
+                |root| root.child(self.quiet_controls(w)),
+            )
+            .when_some(hud, |root, text| root.child(hud_toast(text, p)))
+            .children(sheet)
             .into_any_element()
+    }
+}
+
+fn hud_toast(text: String, p: UiPalette) -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom(px(24.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id("hud")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .px_3()
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(rgb(p.surface_elevated))
+                .border_1()
+                .border_color(rgb(p.line))
+                .text_color(rgb(p.text))
+                .text_size(p.interface.px(13.))
+                .child(text),
+        )
+}
+
+impl Viewer {
+    fn quiet_controls(&self, w: &Window) -> impl IntoElement + use<> {
+        let p = self.palette;
+        div()
+            .absolute()
+            .top(px(8.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("quiet-controls")
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .p_1()
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface_elevated))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .when(!self.fullscreen, |bar| {
+                        bar.child(self.button("show-controls", "Show controls", ToggleChrome, true, w))
+                    })
+                    .child(self.button(
+                        "fullscreen",
+                        if self.fullscreen {
+                            "Exit fullscreen"
+                        } else {
+                            "Fullscreen"
+                        },
+                        ToggleFullscreen,
+                        true,
+                        w,
+                    ))
+                    .child(self.button("quiet-shortcuts", "Shortcuts", Shortcuts, true, w)),
+            )
+    }
+
+    fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let layers = self.layers();
+        match layers.top() {
+            Some(quiet::Layer::Sheet) => self.sheet = false,
+            Some(quiet::Layer::Prompt) => self.prompt = None,
+            _ if self.dismiss_fill(cx) => {}
+            Some(top) => {
+                let next = layers.without(top);
+                if next.fullscreen != layers.fullscreen {
+                    self.toggle_fullscreen(w, cx);
+                } else if next.chrome_hidden != layers.chrome_hidden {
+                    self.toggle_chrome(w, cx);
+                }
+            }
+            None => self.page_selection = None,
+        }
+        if self.prompt.is_some() {
+            self.field.update(cx, |field, cx| field.focus(w, cx));
+        } else {
+            self.focus.focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn shortcut_key(&mut self, e: &gpui::KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        let scroll = &self.sheet_scroll;
+        let page = scroll.bounds().size.height * 0.85;
+        let y = scroll.offset().y;
+        let bottom = -scroll.max_offset().y;
+        let offset = match key.key.as_str() {
+            "home" => px(0.),
+            "end" => bottom,
+            "up" => y + px(32.),
+            "down" => y - px(32.),
+            "pageup" => y + page,
+            "pagedown" => y - page,
+            "?" => return self.dismiss(w, cx),
+            _ if key.key_char.as_deref() == Some("?") => return self.dismiss(w, cx),
+            _ => return,
+        };
+        scroll.set_offset(gpui::point(px(0.), offset.clamp(bottom, px(0.))));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn shortcut_sheet(&self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = self.palette;
+        let rows = shortcuts::rows().enumerate().map(|(index, (keys, does))| {
+            div()
+                .id(("shortcut", index))
+                .role(Role::ListItem)
+                .aria_label(format!("{keys}, {does}"))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(12.))
+                        .text_color(rgb(p.signal_fg()))
+                        .child(keys),
+                )
+                .child(div().text_color(rgb(p.text)).child(does))
+        });
+        div()
+            .id("shortcut-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000090))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
+            .child(
+                div()
+                    .id("shortcut-sheet")
+                    .track_focus(&self.sheet_focus)
+                    .on_key_down(cx.listener(Self::shortcut_key))
+                    .role(Role::Dialog)
+                    .aria_label("Keyboard shortcuts")
+                    .w(px(460.))
+                    .max_h(gpui::relative(0.9))
+                    .p(px(20.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_between()
+                            .pb_2()
+                            .font_weight(p.interface.emphasis())
+                            .text_size(p.interface.px(16.))
+                            .child("Keyboard shortcuts")
+                            .child(
+                                self.button("close-shortcuts", "Close", Dismiss, true, w)
+                                    .aria_keyshortcuts("Escape"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("shortcut-rows")
+                            .role(Role::List)
+                            .aria_label("Shortcuts")
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sheet_scroll)
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt_2()
+                            .text_color(rgb(p.muted))
+                            .text_size(p.interface.px(12.))
+                            .child("Page Up and Page Down scroll · Esc closes"),
+                    ),
+            )
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, image: bool, cx: &mut Context<Self>) -> bool {
+        let delta = e.delta.pixel_delta(px(1.));
+        if !quiet::wheel_zooms(f32::from(delta.x), f32::from(delta.y), e.modifiers.control, image) {
+            return false;
+        }
+        let factor = quiet::wheel_factor(f32::from(delta.y), e.delta.precise());
+        if (factor - 1.).abs() > f32::EPSILON {
+            self.zoom_at(factor, Some(e.position), cx);
+        }
+        cx.stop_propagation();
+        true
     }
 }

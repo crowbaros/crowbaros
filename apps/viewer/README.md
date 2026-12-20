@@ -3,13 +3,19 @@
 Viewer (`crowbaros-viewer`, `com.crowbaros.Viewer`) opens an image or PDF in a
 native GPUI window. It follows CrowbarOS's theme and uses the shared
 `crowbar-ui` typography and palette. Base registers Viewer as the default for
-PNG, JPEG, WebP, BMP, TIFF, SVG, and PDF files.
+PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, JPEG XL, and PDF files.
 
 Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
 to browse images in the same folder. **Image tools** groups Actual size,
-Copy image, wallpaper actions and image metadata. PDF pages use Poppler's
+Copy image, wallpaper actions, **Create theme in Theme Studio** and image
+metadata. Theme Studio receives the original picture only while the file
+on disk is still the one Viewer opened. For a rotated picture, animation
+frame or format Theme Studio cannot import directly, Viewer asks where to
+save a PNG of the visible picture. In Markup, **Create theme…**
+(`Ctrl+Shift+P`) saves the edit as a new PNG and opens that copy in Theme
+Studio. Cancelling the save keeps the edit open. PDF pages use Poppler's
 `pdfinfo`, `pdftoppm`, and `pdftotext` utilities and `qpdf` for outlines
 and signed copies. Void supplies these in the `poppler` and `qpdf` packages.
 Rendering and file reads run away from the UI thread. PDFs offer viewport-DPI
@@ -22,6 +28,29 @@ follow the same reading order. A match inside a word highlights the entire
 word. Use the text panel to copy individual characters. Find checks up to
 32 pages at a time and stops at 1,000 matches. If a page has unreadable
 text coordinates, Viewer reports that it skipped part of the document.
+
+`Tab` hides the titlebar, toolbar, footer and side rails, so only the
+picture or page remains. Press `F` or double-click a picture or a blank
+part of a PDF to enter or leave fullscreen. Double-click a word to select
+it. The footer offers **Hide controls** and **Fullscreen**. Move the pointer
+to the top of the window to get the controls back. `Esc` closes the shortcut
+sheet, a prompt, fullscreen and hidden controls one layer at a time.
+While the footer is hidden, zoom,
+position and outcomes such as a copy or a pinned wallpaper appear briefly in
+a small notice at the bottom.
+
+Animated GIF and WebP pictures play when they open, unless **Reduced motion**
+or **High contrast** is on in Studio Settings. Then they open paused on the
+first frame. Reduced motion starts on. `Space` plays or pauses.
+An animation with a fixed number of plays stops on its last frame.
+Press `Space` to replay it. `.` and `,` pause and step one frame forward
+or back, wrapping at either end. The
+footer shows the frame, and the frame stays as you rotate, copy or pin it.
+Markup and area selection pause the animation on the frame in view.
+Scroll vertically or pinch to zoom a picture around the pointer.
+Drag to pan. On a PDF, Ctrl+wheel and a pinch zoom around the
+pointer and keep the spot under it in place where the page can scroll that
+far; a plain wheel scrolls the pages. `?` lists every shortcut.
 
 Use **Ask Agent** to quote selected text from the current PDF page.
 Without a visible selection Viewer offers the file path and, for PDFs,
@@ -48,23 +77,35 @@ discarding unsaved edits.
 
 ![Caldera fitted to a compact Viewer window](docs/assets/fit.webp)
 
+Single keys act while the picture or page has focus, never while you type in
+a field or a button has focus.
+
 | Keys | Action |
 | --- | --- |
+| Tab | Hide or show the controls |
+| F or double-click | Fullscreen |
+| Escape | Close the shortcut sheet, a prompt, fullscreen, then hidden controls |
+| ? | Show keyboard shortcuts |
 | Ctrl+O | Choose an image or PDF in Files. Cancel or a failed open keeps the current view |
 | Ctrl+Shift+A | Ask Agent about a selection, edit or file |
 | Ctrl+Shift+L | Select an area to quote |
 | Ctrl+E | Mark up a picture or PDF page |
 | Ctrl+S | Save a new PNG copy through Files |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo in Markup |
-| Ctrl+= / Ctrl+- | Zoom in / out |
-| Ctrl+0 / Ctrl+1 | Fit / actual size |
-| Ctrl+R | Rotate an image clockwise |
+| + / - or Ctrl+= / Ctrl+- | Zoom in / out |
+| 0 / 1 or Ctrl+0 / Ctrl+1 | Fit / actual size |
+| R or Ctrl+R / Shift+R | Rotate an image clockwise / counterclockwise |
 | Left / Right | Browse sibling images or turn PDF pages. Pan sideways when a PDF is wider than the window |
 | Up / Down | Scroll a PDF up or down |
-| Ctrl+I | Show or hide Image tools |
+| N / P | Next / previous sibling image or PDF page |
+| Home / End | First / last sibling image or PDF page |
+| Space | Play or pause an animation |
+| . / , | Next / previous animation frame |
+| I or Ctrl+I | Show or hide Image tools |
 | Ctrl+C | Copy the image or selected text |
 | Ctrl+Shift+W | Pin the image as wallpaper across themes |
 | Ctrl+Alt+W | Follow theme wallpaper again |
+| Ctrl+Shift+P | Create a theme from the picture in Theme Studio |
 | Page Up / Page Down | Previous / next sibling image or PDF page at any zoom |
 | Ctrl+G | Go to a PDF page |
 | Ctrl+F | Find text in a PDF |
@@ -75,7 +116,6 @@ discarding unsaved edits.
 | Ctrl+A / Shift+Arrows | Select text on the current PDF page |
 | Ctrl+Shift+C | Copy the current PDF page's text |
 | Ctrl+Shift+S | Open or leave Fill & Sign |
-| Escape | Dismiss a prompt |
 | Ctrl+Q | Quit |
 
 ## Fill & Sign
@@ -127,8 +167,8 @@ and output reaching 64 MiB.
 
 ## Build and run on Void
 
-With Base's GPUI build dependencies, `poppler` and `qpdf` installed, from this
-directory:
+With Base's GPUI build dependencies, `poppler`, `qpdf`, `ffmpeg6`,
+`libheif-tools` and `libjxl-tools` installed, from this directory:
 
 ```sh
 python3 ../../third_party/gpui/packaging/prepare-gpui.py
@@ -165,7 +205,24 @@ records the passing full desktop run and its captures and recordings.
 ## Image limits
 
 Raster images are limited to 64 MiB on disk, 40 megapixels, 16,384 pixels on
-either side, and 160 MiB of native decoded pixels. Dimensions must be readable
+either side, and 160 MiB of native decoded pixels. An animation keeps every
+decoded frame within the same 40 megapixel budget and at most 2,000 frames;
+one with more is refused rather than cut short. Delays under 20 ms play at
+100 ms, as browsers do.
+
+Viewer recognizes HEIC, AVIF and JPEG XL by their contents. It copies the
+file into a private folder and has a decoder turn its first picture into a
+PNG there. For HEIC and AVIF, Viewer tries libheif's `heif-dec` or
+`heif-convert` before `ffmpeg`. Void's ffmpeg 6.1 cannot read many HEIC
+files and can lose AVIF rotation and transparency. For JPEG XL, Viewer
+tries `ffmpeg` and then `djxl`.
+Each decoder runs with a cleared environment, in that folder, and
+is limited to 2 GiB of memory, 15 seconds of CPU, 20 seconds in all and
+192 MiB of output. ffmpeg reads local files only. The folder is removed
+afterwards. The PNG then passes the same header, dimension and decode
+limits as any other picture. If no installed decoder can read the file,
+Viewer says so instead of showing a partial picture. Base installs
+`ffmpeg6`, `libheif-tools` and `libjxl-tools`. Dimensions must be readable
 within the first 256 KiB before decoding begins. SVGs are limited to 4 MiB,
 20,000 drawing nodes, 200,000 path segments, and 128 nested groups, with the
 same final canvas size limits. Simple vectors, gradients, and text work.

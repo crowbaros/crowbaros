@@ -7,9 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -708,83 +706,30 @@ pub(crate) fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) 
         .ok_or_else(|| "This PDF exceeds the output limit.".to_string())
 }
 
-#[expect(
-    unsafe_code,
-    reason = "the limits on the poppler child are set in a pre_exec hook, which is unsafe by signature"
-)]
 fn bounded_pdf_tool(
     program: &str,
     args: &[OsString],
     output_limit: u64,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, String> {
-    let mut output = NamedTempFile::new().map_err(io_error)?;
-    let stdout = output.reopen().map_err(io_error)?;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::null());
-    // SAFETY: The child hook uses only setrlimit and errno reads, with no
-    // allocations, locking, or inherited runtime access after fork.
-    unsafe {
-        command.pre_exec(move || {
-            for (resource, value) in [
-                (libc::RLIMIT_CORE, 0),
-                (libc::RLIMIT_AS, 1024 * 1024 * 1024),
-                (libc::RLIMIT_CPU, 10),
-                (libc::RLIMIT_FSIZE, output_limit),
-            ] {
-                let limit = libc::rlimit {
-                    rlim_cur: value,
-                    rlim_max: value,
-                };
-                if libc::setrlimit(resource, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Cannot start {program}; Viewer needs the PDF tools: {error}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.signal() == Some(libc::SIGXFSZ) => return Ok(None),
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => {
-                return Err(
-                    "Cannot read this PDF. It may be damaged, password protected, or exceed a rendering limit.".into(),
-                );
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            outcome => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(match outcome {
-                    Err(error) => format!("Cannot finish reading this PDF: {error}"),
-                    _ => "Reading this PDF took too long. Try a simpler document.".into(),
-                });
-            }
+    use crate::child::{Failure, Limits, run_bounded};
+    let limits = Limits {
+        memory: 1024 * 1024 * 1024,
+        cpu_seconds: 10,
+        output: output_limit,
+        wall: timeout,
+    };
+    match run_bounded(program, args, limits) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(Failure::TooLarge) => Ok(None),
+        Err(Failure::Start(error)) => Err(format!("Cannot start {program}. Viewer needs the PDF tools. {error}")),
+        Err(Failure::Exit) => {
+            Err("Cannot read this PDF. It may be damaged, password protected, or exceed a rendering limit.".into())
         }
+        Err(Failure::Timeout) => Err("Reading this PDF took too long. Try a simpler document.".into()),
+        Err(Failure::Wait(error)) => Err(format!("Cannot finish reading this PDF: {error}")),
+        Err(Failure::Io(error)) => Err(io_error(error)),
     }
-    if output.as_file().metadata().map_err(io_error)?.len() >= output_limit {
-        return Ok(None);
-    }
-    output.seek(SeekFrom::Start(0)).map_err(io_error)?;
-    let mut bytes = Vec::new();
-    output
-        .take(output_limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
-    if bytes.len() as u64 > output_limit {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
 }
 
 #[cfg(test)]
@@ -881,6 +826,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quiet_pdf_prompts_report_missing_text_and_invalid_input(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_streams(&["BT /F1 12 Tf 40 200 Td (Needle) Tj ET"]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("tab");
+        for (keys, query, expected) in [
+            ("ctrl-f", "Absent".to_owned(), "No matches in this document."),
+            (
+                "ctrl-f",
+                "x".repeat(4097),
+                "Use a search phrase shorter than 4096 bytes.",
+            ),
+            ("ctrl-g", "2".to_owned(), "Enter a page number from 1 to 1."),
+        ] {
+            win.simulate_keystrokes(keys);
+            win.update(|w, cx| {
+                let field = view.read(cx).field.clone();
+                field.update(cx, |f, cx| f.set_value(query, w, cx));
+            });
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let s = view.read(cx);
+                assert_eq!(s.status, expected);
+                assert_eq!(s.hud.text(), Some(expected));
+            });
+        }
+    }
+
+    #[gpui::test]
     fn a_failed_later_batch_preserves_hits_and_warns_the_reader(cx: &mut gpui::TestAppContext) {
         let count = SEARCH_BATCH_PAGES + 4;
         let file = fixture_with_streams(&vec!["BT /F1 12 Tf 40 200 Td (Needle) Tj ET"; count]);
@@ -895,6 +871,7 @@ mod tests {
         cx.update(crate::init);
         let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
         win.run_until_parked();
+        win.simulate_keystrokes("tab");
         for (query, expected) in [("Needle", SEARCH_BATCH_PAGES), ("Absent", 0)] {
             let results = SearchResults::from_batches(count, query, &mut load).unwrap();
             assert_eq!(results.skipped_pages, 4);
@@ -906,7 +883,16 @@ mod tests {
                 win.run_until_parked();
                 win.update(|_, cx| assert_eq!(view.read(cx).page, 1));
             }
-            win.update(|_, cx| assert!(view.read(cx).status.contains("skipped")));
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.status.contains("skipped"));
+                let hud = viewer.hud.text().unwrap();
+                assert!(hud.contains("skipped"), "{hud}");
+                if expected > 0 {
+                    assert!(hud.contains("Match 2 /"), "{hud}");
+                    assert!(hud.contains("Page 2"), "{hud}");
+                }
+            });
         }
         assert!(SearchResults::from_batches(count, "Needle", |_| Err("No reader".into())).is_err());
     }
@@ -1323,6 +1309,78 @@ mod tests {
         assert_eq!(hit.rects, [layout.words[0].bounds]);
     }
 
+    #[gpui::test]
+    fn ctrl_wheel_zooms_a_pdf_around_the_pointer_in_the_real_pane(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_sizes(&[612, 612, 612]);
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        for _ in 0..3 {
+            win.simulate_keystrokes("ctrl-=");
+        }
+        win.run_until_parked();
+        let anchor = |win: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                let handle = viewer.scroll.0.borrow();
+                let bounds = handle.base_handle.bounds();
+                let (layout_width, row_height) = viewer.pdf_layout();
+                let frame = crate::view_model::PdfZoomFrame {
+                    layout_width,
+                    row_height,
+                    scroll_x: viewer.pdf_scroll_x,
+                    scroll_y: f32::from(handle.base_handle.offset().y),
+                };
+                let rel = at - bounds.origin;
+                let pane = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                crate::view_model::pdf_anchor_at(frame, pane, (f32::from(rel.x), f32::from(rel.y)), 3, |p| {
+                    viewer.pdf_page_aspect(p)
+                })
+                .unwrap()
+            })
+        };
+        let bounds = win.update(|_, cx| view.read(cx).scroll.0.borrow().base_handle.bounds());
+        assert!(f32::from(bounds.size.width) > 0.0, "the page pane has been laid out");
+        let at = bounds.origin + gpui::point(bounds.size.width * 0.7, bounds.size.height * 0.45);
+        let before = anchor(win, at);
+        let zoom = win.update(|_, cx| {
+            let viewer = view.read(cx);
+            viewer.scroll.scroll_to_item(2, gpui::ScrollStrategy::Top);
+            viewer.view.zoom
+        });
+        win.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+            modifiers: gpui::Modifiers::control(),
+            ..Default::default()
+        });
+        win.run_until_parked();
+        let after = anchor(win, at);
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.view.zoom > zoom * 1.1, "a Ctrl+wheel notch zooms in");
+            assert!(viewer.pdf_scroll_x > 0.0, "the zoomed page scrolls toward the pointer");
+        });
+        assert_eq!(after.page, before.page);
+        assert!((after.x_norm - before.x_norm).abs() < 0.01, "{before:?} {after:?}");
+        assert!((after.y_norm - before.y_norm).abs() < 0.01, "{before:?} {after:?}");
+
+        let plain = anchor(win, at);
+        win.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+            ..Default::default()
+        });
+        win.run_until_parked();
+        let zoom_now = win.update(|_, cx| view.read(cx).view.zoom);
+        assert!(
+            (zoom_now - zoom * crate::quiet::ZOOM_STEP).abs() < 1e-3,
+            "a plain wheel scrolls pages"
+        );
+        assert_ne!(anchor(win, at), plain, "the page moved under the pointer instead");
+    }
+
     fn fixture_with_streams(streams: &[&str]) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let page_count = streams.len();
@@ -1449,16 +1507,17 @@ mod tests {
             assert_eq!(metadata.page, Some(1));
         });
 
-        win.simulate_keystrokes("ctrl-c");
+        win.simulate_keystrokes("tab ctrl-c");
         win.run_until_parked();
         win.update(|_, cx| {
+            assert_eq!(view.read(cx).hud.text(), Some("Selection copied."));
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
                 Some("Hello Viewer".into())
             );
         });
 
-        win.simulate_keystrokes("escape");
+        win.simulate_keystrokes("tab escape");
         win.run_until_parked();
         win.update(|_, cx| assert!(view.read(cx).selected_page_text().is_none()));
 
@@ -1500,10 +1559,12 @@ mod tests {
         win.update(|_, cx| {
             assert!(view.read(cx).is_current_page_scanned());
         });
-        win.simulate_keystrokes("ctrl-a");
+        win.simulate_keystrokes("tab ctrl-a");
         win.run_until_parked();
         win.update(|_, cx| {
-            assert!(view.read(cx).status.contains("scanned"));
+            let viewer = view.read(cx);
+            assert!(viewer.status.contains("scanned"));
+            assert_eq!(viewer.hud.text(), Some(viewer.status.as_str()));
         });
     }
 
@@ -1576,6 +1637,133 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quiet_pdf_panels_reveal_the_focused_control(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("tab ctrl-shift-o");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(gpui::Role::ListBox, "PDF outline").is_some());
+        win.update(|w, cx| assert!(view.read(cx).outline.focus.is_focused(w)));
+        win.simulate_keystrokes("down enter f ctrl-t");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.page, 1);
+            assert!(!w.is_fullscreen() && s.layers().chrome_shown() && s.text);
+        });
+        win.simulate_keystrokes("escape tab ctrl-shift-o");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.layers().chrome_shown() && s.outline_open && s.outline.focus.is_focused(w));
+        });
+        for key in ["tab", "f"] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert!(!s.layers().chrome_shown() && s.focus.is_focused(w));
+            });
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert!(s.layers().chrome_shown() && s.focus.is_focused(w));
+            });
+            win.simulate_keystrokes("ctrl-shift-o ctrl-shift-o");
+            win.run_until_parked();
+            win.update(|w, cx| assert!(view.read(cx).outline.focus.is_focused(w)));
+        }
+    }
+
+    #[gpui::test]
+    fn double_clicking_a_pdf_selects_a_word_or_toggles_fullscreen_in_blank_space(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Reading) Tj ET"]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(920.), gpui::px(650.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        let word = win.update(|_, cx| {
+            let s = view.read(cx);
+            let page = s.pdf_page_placement(0);
+            let layout = &s.page_layouts[&0];
+            let word = layout.words[0].bounds;
+            gpui::point(
+                gpui::px(page.left + page.page_w * word.center_x() / layout.width),
+                gpui::px(page.top + page.page_h * f32::midpoint(word.y_min, word.y_max) / layout.height),
+            )
+        });
+        let mut double_click = |position| {
+            win.simulate_click(position, Default::default());
+            win.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            win.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 2,
+            });
+            win.run_until_parked();
+            win.update(|w, cx| (w.is_fullscreen(), view.read(cx).selected_page_text()))
+        };
+        assert_eq!(double_click(word), (false, Some("Reading".into())));
+        let blank = gpui::point(gpui::px(460.), gpui::px(340.));
+        assert_eq!(double_click(blank), (true, None));
+        assert_eq!(double_click(blank), (false, None));
+    }
+
+    #[gpui::test]
+    fn quiet_pointer_controls_work_with_a_pdf_at_minimum_width(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(720.), gpui::px(480.)));
+        win.run_until_parked();
+        for (label, fullscreen, hidden) in [
+            ("Hide controls", false, true),
+            ("Fullscreen", true, true),
+            ("Exit fullscreen", false, true),
+            ("Show controls", false, false),
+            ("Fullscreen", true, false),
+            ("Exit fullscreen", false, false),
+        ] {
+            win.simulate_mouse_move(gpui::point(gpui::px(360.), gpui::px(1.)), None, Default::default());
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            let button = tree
+                .find(gpui::Role::Button, label)
+                .unwrap_or_else(|| panic!("no {label}"));
+            let scale = win.update(|w, _| w.scale_factor());
+            let point = button.center_logical(scale).unwrap();
+            win.simulate_mouse_move(point, None, Default::default());
+            win.simulate_click(point, Default::default());
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let s = view.read(cx);
+                assert_eq!(w.is_fullscreen(), fullscreen, "{label}");
+                assert_eq!(s.chrome_hidden, hidden, "{label}");
+                assert!(s.focus.is_focused(w));
+            });
+            win.simulate_mouse_move(gpui::point(gpui::px(360.), gpui::px(240.)), None, Default::default());
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert!(tree.find(gpui::Role::Button, "Exit fullscreen").is_none());
+            assert!(tree.find(gpui::Role::Button, "Show controls").is_none());
+        }
+    }
+
+    #[gpui::test]
     fn opening_thumbnails_preserves_the_focused_outline_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
         let file = fixture_with_outlines();
         cx.update(crate::init);
@@ -1625,6 +1813,41 @@ mod tests {
         let after = entry(win);
         assert_eq!(before.name, after.name);
         assert_eq!(before.bounds, after.bounds);
+    }
+
+    #[gpui::test]
+    fn hiding_pdf_controls_gives_the_full_pane_to_the_page_and_tiles(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-shift-o enter");
+        win.run_until_parked();
+        for (keys, shown) in [("tab", false), ("ctrl-=", false), ("escape", true)] {
+            win.simulate_keystrokes(keys);
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.thumbnails && viewer.outline_open);
+                assert_eq!(viewer.layers().chrome_shown(), shown);
+                let bounds = viewer.scroll.0.borrow().base_handle.bounds();
+                let (width, height) = viewer.pdf_pane_size();
+                assert!(
+                    (width - f32::from(bounds.size.width)).abs() < 1.,
+                    "{width} vs {bounds:?}"
+                );
+                assert!(
+                    (height - f32::from(bounds.size.height)).abs() < 1.,
+                    "{height} vs {bounds:?}"
+                );
+            });
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert_eq!(
+                tree.find(gpui::Role::ListBoxOption, "Chapter 2 · Page 3").is_some(),
+                shown
+            );
+        }
     }
 
     #[gpui::test]

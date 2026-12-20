@@ -141,12 +141,36 @@ class DocumentChecks(unittest.TestCase):
         with (patch.object(documents, 'viewer_quotes') as quotes,
               patch.object(documents, 'viewer_reading') as reading,
               patch.object(documents, 'viewer_signing') as signing,
+              patch.object(documents, 'viewer_quiet') as quiet,
               patch.object(documents, 'match_highlights', return_value=True)):
             checks = self.run_check('viewer')
         quotes.assert_called_once_with(self.session, '/tmp/with space')
         reading.assert_called_once_with(self.session, '/tmp/with space')
         signing.assert_called_once_with(self.session, '/tmp/with space')
+        quiet.assert_called_once_with(self.session, '/tmp/with space')
         return checks
+
+    def test_the_marked_wallpaper_needs_the_redaction_and_the_original_band(self):
+        stripe = bytes((221, 163, 74)) * 1800
+        mark = bytes(20 * 17 * 3)
+        self.assertTrue(documents.redacted_preview(stripe + mark))
+        for incomplete in (b'', stripe, mark, stripe + bytes(12)):
+            self.assertFalse(documents.redacted_preview(incomplete))
+
+    def test_the_theme_preview_needs_both_bands_of_the_wallpaper(self):
+        stripe = bytes((221, 163, 74)) * 416
+        sky = bytes((74, 163, 221)) * 2274
+        self.assertTrue(documents.landscape_preview(stripe + sky))
+        for incomplete in (b'', stripe, sky, stripe + sky[:30], stripe[:30] + sky):
+            self.assertFalse(documents.landscape_preview(incomplete))
+
+    def test_stripe_measurement_is_pixel_aligned_and_ignores_isolated_gold(self):
+        gold = bytes((221, 163, 74))
+        for padding in (0, 1, 31, 455):
+            row = bytes(padding * 3) + gold * 43 + bytes(6) + gold
+            self.assertEqual(documents.gold_band([row] * 301), (64 + padding, 43))
+            self.assertIsNone(documents.gold_band([bytes(1) + row] * 301))
+        self.assertIsNone(documents.gold_band([(gold + bytes(3)) * 45] * 301))
 
     def test_pdf_highlights_must_move_in_the_page_not_just_the_controls(self):
         plain = bytes(876 * 3)

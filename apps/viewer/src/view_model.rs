@@ -334,6 +334,87 @@ pub(crate) fn compute_page_placement(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PdfAnchor {
+    pub(crate) page: usize,
+    pub(crate) x_norm: f32,
+    pub(crate) y_norm: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PdfZoomFrame {
+    pub(crate) layout_width: f32,
+    pub(crate) row_height: f32,
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
+}
+
+pub(crate) fn pdf_anchor_at(
+    frame: PdfZoomFrame,
+    pane: (f32, f32),
+    pointer: (f32, f32),
+    count: usize,
+    aspect: impl Fn(usize) -> f32,
+) -> Option<PdfAnchor> {
+    let values = [
+        frame.layout_width,
+        frame.row_height,
+        frame.scroll_x,
+        frame.scroll_y,
+        pane.0,
+        pane.1,
+        pointer.0,
+        pointer.1,
+    ];
+    if count == 0 || frame.row_height <= 0.0 || !values.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let content_y = pointer.1 - frame.scroll_y;
+    let page = ((content_y / frame.row_height).floor().max(0.0) as usize).min(count - 1);
+    let placement = compute_page_placement(
+        aspect(page),
+        frame.layout_width,
+        frame.row_height,
+        pane.0,
+        frame.scroll_x,
+    );
+    Some(PdfAnchor {
+        page,
+        x_norm: (pointer.0 - placement.left) / placement.page_w,
+        y_norm: (content_y - page as f32 * frame.row_height - placement.top) / placement.page_h,
+    })
+}
+
+pub(crate) fn pdf_scroll_for_anchor(
+    anchor: PdfAnchor,
+    layout_width: f32,
+    row_height: f32,
+    pane: (f32, f32),
+    pointer: (f32, f32),
+    count: usize,
+    aspect: f32,
+) -> (f32, f32) {
+    let values = [
+        layout_width,
+        row_height,
+        pane.0,
+        pane.1,
+        pointer.0,
+        pointer.1,
+        anchor.x_norm,
+        anchor.y_norm,
+    ];
+    if count == 0 || row_height <= 0.0 || !values.iter().all(|value| value.is_finite()) {
+        return (0.0, 0.0);
+    }
+    let unscrolled = compute_page_placement(aspect, layout_width, row_height, pane.0, 0.0);
+    let scroll_x =
+        (PDF_PAGE_PADDING + anchor.x_norm * unscrolled.page_w - pointer.0).clamp(0.0, unscrolled.max_scroll_x);
+    let content_y = anchor.page as f32 * row_height + unscrolled.top + anchor.y_norm * unscrolled.page_h;
+    let lowest = -(count as f32 * row_height - pane.1).max(0.0);
+    (scroll_x, (pointer.1 - content_y).clamp(lowest, 0.0))
+}
+
 pub(crate) fn horizontal_center_norm(placement: PagePlacement, pane_width: f32) -> f32 {
     if placement.max_scroll_x <= 0.0 || placement.page_w <= 0.0 || !pane_width.is_finite() {
         return 0.5;
@@ -576,6 +657,56 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn pdf_zoom_keeps_the_page_point_under_the_pointer_where_it_can(
+            viewport_w in 400.0f32..2400.0,
+            pane_h in 200.0f32..1600.0,
+            before in 0.1f32..6.0,
+            factor in 0.2f32..5.0,
+            count in 1usize..40,
+            pointer_x in 0.0f32..=1.0,
+            pointer_y in 0.0f32..=1.0,
+            scroll_x_fraction in 0.0f32..=1.0,
+            scroll_y_fraction in 0.0f32..=1.0,
+            aspect in 0.4f32..2.5,
+        ) {
+            let pane_w = pdf_pane_width(viewport_w, false, false, false);
+            let pane = (pane_w, pane_h);
+            let (width, row) = pdf_layout(viewport_w, before, false, false, false);
+            let max_x = compute_page_placement(aspect, width, row, pane_w, 0.0).max_scroll_x;
+            let lowest = -(count as f32 * row - pane_h).max(0.0);
+            let frame = PdfZoomFrame {
+                layout_width: width,
+                row_height: row,
+                scroll_x: max_x * scroll_x_fraction,
+                scroll_y: lowest * scroll_y_fraction,
+            };
+            let pointer = (pane_w * pointer_x, pane_h * pointer_y);
+            let anchor = pdf_anchor_at(frame, pane, pointer, count, |_| aspect).unwrap();
+            prop_assert!(anchor.page < count);
+
+            let after = (before * factor).clamp(0.01, 16.0);
+            let (width2, row2) = pdf_layout(viewport_w, after, false, false, false);
+            let (scroll_x, scroll_y) = pdf_scroll_for_anchor(anchor, width2, row2, pane, pointer, count, aspect);
+            let placement = compute_page_placement(aspect, width2, row2, pane_w, 0.0);
+            let lowest2 = -(count as f32 * row2 - pane_h).max(0.0);
+            prop_assert!((0.0..=placement.max_scroll_x).contains(&scroll_x));
+            prop_assert!(scroll_y <= 0.0 && scroll_y >= lowest2 - 1e-2);
+
+            let raw_x = PDF_PAGE_PADDING + anchor.x_norm * placement.page_w - pointer.0;
+            let raw_y = pointer.1 - (anchor.page as f32 * row2 + placement.top + anchor.y_norm * placement.page_h);
+            let free_x = placement.max_scroll_x > 0.0 && (0.0..=placement.max_scroll_x).contains(&raw_x);
+            let free_y = (lowest2..=0.0).contains(&raw_y);
+            let on_page = (0.0..=1.0).contains(&anchor.x_norm) && (0.0..=1.0).contains(&anchor.y_norm);
+            if on_page && free_x && free_y {
+                let frame2 = PdfZoomFrame { layout_width: width2, row_height: row2, scroll_x, scroll_y };
+                let again = pdf_anchor_at(frame2, pane, pointer, count, |_| aspect).unwrap();
+                prop_assert_eq!(again.page, anchor.page);
+                prop_assert!((again.x_norm - anchor.x_norm).abs() < 1e-3, "{:?} {:?}", anchor, again);
+                prop_assert!((again.y_norm - anchor.y_norm).abs() < 1e-3, "{:?} {:?}", anchor, again);
+            }
+        }
+
         #[test]
         fn pdf_zoom_stays_bounded_and_moves_toward_the_requested_endpoint(current in 0.01_f32..=16.) {
             let up = step_pdf_zoom(current, true);

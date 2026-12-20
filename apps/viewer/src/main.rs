@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MIT
+mod animation;
 mod app;
+mod child;
+mod handoff;
 mod image_document;
 mod markup;
+mod modern;
 mod pdf_document;
 mod pdf_layout;
 mod pdf_outline;
+mod quiet;
 mod render;
+mod shortcuts;
 mod view_model;
 mod wallpaper;
 
@@ -13,9 +19,9 @@ use app::{Viewer, is_pdf};
 use crowbar_ui::{UiPalette, bootstrap_component_app, watch_component_theme};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Image,
-    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage,
-    ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window, WindowBounds,
-    WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
+    ImageFormat, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels, Point,
+    RenderImage, Role, ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -44,6 +50,7 @@ actions!(
         Fit,
         Actual,
         Rotate,
+        RotateBack,
         Inspector,
         Previous,
         Next,
@@ -51,6 +58,8 @@ actions!(
         NextPage,
         PanUp,
         PanDown,
+        First,
+        Last,
         Find,
         GoTo,
         FillSign,
@@ -60,66 +69,30 @@ actions!(
         CopyImage,
         SetWallpaper,
         FollowThemeWallpaper,
+        CreateTheme,
         CopyPageText,
         SelectAll,
         SelectLeft,
         SelectRight,
         SelectUp,
         SelectDown,
+        TogglePlayback,
+        NextFrame,
+        PreviousFrame,
         NextMatch,
         PreviousMatch,
         Confirm,
-        Dismiss
+        Dismiss,
+        ToggleChrome,
+        ToggleFullscreen,
+        Shortcuts
     ]
 );
 
 fn init(cx: &mut gpui::App) {
     bootstrap_component_app(cx);
     crowbar_ui::bind_text_input_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("ctrl-e", MarkUp, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("ctrl-shift-l", AskArea, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("ctrl-s", SaveCopy, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("ctrl-shift-a", AskAgent, Some("Viewer && !Signing")),
-        KeyBinding::new("ctrl-o", Open, Some("Viewer")),
-        KeyBinding::new("ctrl-q", Quit, Some("Viewer")),
-        KeyBinding::new("ctrl-=", ZoomIn, Some("Viewer")),
-        KeyBinding::new("ctrl-+", ZoomIn, Some("Viewer")),
-        KeyBinding::new("ctrl--", ZoomOut, Some("Viewer")),
-        KeyBinding::new("ctrl-0", Fit, Some("Viewer")),
-        KeyBinding::new("ctrl-1", Actual, Some("Viewer")),
-        KeyBinding::new("ctrl-r", Rotate, Some("Viewer")),
-        KeyBinding::new("ctrl-shift-w", SetWallpaper, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-i", Inspector, Some("Viewer")),
-        KeyBinding::new("ctrl-b", Thumbnails, Some("Viewer")),
-        KeyBinding::new("ctrl-shift-o", Outline, Some("Viewer")),
-        KeyBinding::new("ctrl-shift-s", FillSign, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-t", Text, Some("Viewer && !Signing")),
-        KeyBinding::new("left", Previous, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("right", Next, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("up", PanUp, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("down", PanDown, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("pageup", PreviousPage, Some("Viewer && !Input")),
-        KeyBinding::new("pagedown", NextPage, Some("Viewer && !Input")),
-        KeyBinding::new("f3", NextMatch, Some("Viewer && !Signing")),
-        KeyBinding::new("shift-f3", PreviousMatch, Some("Viewer && !Signing")),
-        KeyBinding::new("ctrl-shift-c", CopyPageText, Some("Viewer")),
-        KeyBinding::new("ctrl-f", Find, Some("Viewer && !Signing")),
-        KeyBinding::new("ctrl-f", Find, Some("Viewer && !Signing > Input")),
-        KeyBinding::new("ctrl-g", GoTo, Some("Viewer")),
-        KeyBinding::new("ctrl-c", CopyImage, Some("Viewer && !Input")),
-        KeyBinding::new("ctrl-a", SelectAll, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-left", SelectLeft, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-right", SelectRight, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-up", SelectUp, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("shift-down", SelectDown, Some("Viewer && !Input && !Signing")),
-        KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
-        KeyBinding::new("up", PanUp, Some("ViewerOutline")),
-        KeyBinding::new("down", PanDown, Some("ViewerOutline")),
-        KeyBinding::new("enter", Confirm, Some("ViewerOutline")),
-        KeyBinding::new("escape", Dismiss, Some("Viewer")),
-    ]);
+    cx.bind_keys(shortcuts::bindings());
 }
 
 fn main() -> std::process::ExitCode {
@@ -279,6 +252,474 @@ mod tests {
         });
     }
     #[gpui::test]
+    fn quiet_layers_unwind_in_order_and_single_keys_stay_out_of_text(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.png", "b.png", "c.png"] {
+            image::RgbaImage::new(40, 30).save(dir.path().join(name)).unwrap();
+        }
+        cx.update(init);
+        let first = dir.path().join("a.png");
+        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
+        cx.run_until_parked();
+        let layers = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).layers());
+
+        cx.simulate_keystrokes("tab");
+        assert!(layers(cx).chrome_hidden && !layers(cx).chrome_shown());
+        cx.update(|_, cx| assert!(view.read(cx).hud.text().is_some(), "hiding chrome says how to return"));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.path.as_deref(), Some(dir.path().join("c.png").as_path()));
+            assert_eq!(
+                s.hud.text(),
+                Some("3 / 3"),
+                "position shows in the HUD while chrome is hidden"
+            );
+        });
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).path.as_ref(), Some(&first)));
+        cx.simulate_keystrokes("+");
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert!((s.view.zoom - 1.2).abs() < 1e-4);
+            assert_eq!(s.hud.text(), Some("120%"));
+        });
+        cx.simulate_keystrokes("1 shift-r");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).view.quarter_turns, 3));
+
+        cx.simulate_keystrokes("f ?");
+        let open = layers(cx);
+        assert!(open.fullscreen && open.sheet && open.chrome_hidden);
+        cx.update(|w, _| assert!(w.is_fullscreen()));
+        cx.simulate_keystrokes("escape");
+        assert!(!layers(cx).sheet && layers(cx).fullscreen);
+        cx.simulate_keystrokes("escape");
+        cx.update(|w, _| assert!(!w.is_fullscreen()));
+        assert!(!layers(cx).fullscreen && layers(cx).chrome_hidden);
+        cx.simulate_keystrokes("escape");
+        assert!(layers(cx).chrome_shown());
+        cx.update(|_, cx| assert_eq!(view.read(cx).hud.text(), None, "showing chrome clears the HUD"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(layers(cx), quiet::Open::default());
+
+        cx.simulate_keystrokes("?");
+        assert!(layers(cx).sheet);
+        cx.simulate_keystrokes("?");
+        assert!(!layers(cx).sheet);
+    }
+
+    #[gpui::test]
+    fn quiet_controls_follow_confirmed_fullscreen_changes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.png");
+        image::RgbaImage::new(32, 20).save(&path).unwrap();
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        win.run_until_parked();
+        win.update(|w, _| w.toggle_fullscreen());
+        win.simulate_resize(size(px(1280.), px(960.)));
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(s.fullscreen);
+            assert!(s.hud.text().is_some_and(|hint| hint.contains("fullscreen")));
+        });
+        win.update(|w, _| w.toggle_fullscreen());
+        win.simulate_resize(size(px(800.), px(600.)));
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(!s.fullscreen);
+            assert_eq!(s.hud.text(), None);
+        });
+        win.simulate_keystrokes("tab 1");
+        win.update(|_, cx| assert_eq!(view.read(cx).hud.text(), Some("100%")));
+        win.simulate_keystrokes("0");
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.hud.text(), Some(format!("{:.0}%", s.view.zoom * 100.).as_str()));
+        });
+        win.simulate_keystrokes("ctrl-o");
+        win.simulate_path_prompt_response(|_| Some(vec![dir.path().join("missing.png")]));
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).hud.text().unwrap().contains("Could not")));
+    }
+
+    #[gpui::test]
+    fn reading_all_shortcuts_from_the_keyboard_leaves_the_picture_alone(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("a.png");
+        for name in ["a.png", "b.png"] {
+            image::RgbaImage::new(40, 30).save(dir.path().join(name)).unwrap();
+        }
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
+        win.simulate_resize(size(px(720.), px(480.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("?");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(Role::ListItem, "Tab, Hide or show controls").is_some());
+        assert!(tree.find(Role::ListItem, "?, Show these shortcuts").is_some());
+        win.simulate_keystrokes("pagedown");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.sheet && s.sheet_focus.is_focused(w));
+            assert_eq!(s.path.as_ref(), Some(&first));
+            assert!(s.sheet_scroll.offset().y < px(0.));
+        });
+        win.simulate_keystrokes("end");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let scroll = &view.read(cx).sheet_scroll;
+            assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        });
+        win.simulate_keystrokes("home");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).sheet_scroll.offset().y, px(0.)));
+        win.simulate_keystrokes("r ctrl-o");
+        win.run_until_parked();
+        assert!(!win.did_prompt_for_paths());
+        win.update(|_, cx| assert_eq!(view.read(cx).view.quarter_turns, 0));
+        win.simulate_keystrokes("escape pagedown");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).path, Some(dir.path().join("b.png"))));
+    }
+
+    #[gpui::test]
+    fn wheel_zoom_keeps_an_off_center_stripe_under_the_pointer_in_the_window(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Landscape.png");
+        image::RgbaImage::new(1500, 900).save(&path).unwrap();
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        win.simulate_resize(gpui::size(px(1000.), px(720.)));
+        win.run_until_parked();
+        let stripe = |win: &mut gpui::VisualTestContext| {
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                let scroll = &viewer.image_scroll;
+                let pane = scroll.bounds();
+                let width = 1500. * viewer.view.zoom;
+                let outset = ((f32::from(pane.size.width) - width) / 2.).max(app::CANVAS_PADDING);
+                let x = pane.origin.x + scroll.offset().x + px(outset + width * 0.65);
+                gpui::point(x, pane.center().y)
+            })
+        };
+        let at = stripe(win);
+        for _ in 0..3 {
+            win.simulate_event(ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(45.))),
+                ..Default::default()
+            });
+            win.run_until_parked();
+            let after = stripe(win);
+            assert!(
+                (f32::from(after.x) - f32::from(at.x)).abs() < 1.,
+                "{at:?} moved to {after:?}"
+            );
+        }
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(s.image_scroll.offset().x < px(-400.));
+            let actual = s.image_scroll.bounds_for_item(0).unwrap().size;
+            assert!((f32::from(actual.width) - (1500. * s.view.zoom + 2. * app::CANVAS_PADDING)).abs() < 1.);
+        });
+    }
+
+    #[gpui::test]
+    fn hud_messages_expire_and_wheel_zoom_follows_the_pointer(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Wide.png");
+        image::RgbaImage::new(400, 300).save(&path).unwrap();
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.update(|_, cx| assert!(view.read(cx).hud.text().is_some()));
+        cx.executor().advance_clock(quiet::HUD_DURATION);
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).hud.text(), None));
+        cx.simulate_keystrokes("tab");
+
+        let zoom = cx.update(|_, cx| view.read(cx).view.zoom);
+        let center = cx.update(|_, cx| view.read(cx).image_scroll.bounds().center());
+        cx.simulate_event(ScrollEvent {
+            position: center,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(
+                (s.view.zoom - zoom * quiet::ZOOM_STEP).abs() < 1e-4,
+                "a wheel notch zooms one step"
+            );
+            assert!(s.scale == app::ImageScale::Manual);
+        });
+        cx.simulate_event(ScrollEvent {
+            position: center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-45.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                (view.read(cx).view.zoom - zoom).abs() < 1e-4,
+                "a Fulcrum wheel notch in pixels reverses the line-based zoom"
+            );
+        });
+        cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        for (phase, delta, scale) in [
+            (gpui::TouchPhase::Started, 0., 1.),
+            (gpui::TouchPhase::Moved, 0.25, 1.25),
+            (gpui::TouchPhase::Moved, 0.25, 1.5),
+            (gpui::TouchPhase::Ended, 0., 1.5),
+            (gpui::TouchPhase::Started, 0., 1.5),
+            (gpui::TouchPhase::Moved, -0.5, 0.75),
+            (gpui::TouchPhase::Cancelled, 0., 1.5),
+        ] {
+            cx.simulate_event(gpui::PinchEvent {
+                position: center,
+                delta,
+                phase,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!((view.read(cx).view.zoom - zoom * scale).abs() < 1e-3));
+        }
+    }
+
+    #[gpui::test]
+    fn finite_animations_hold_the_last_frame_until_replayed_or_stepped(cx: &mut gpui::TestAppContext) {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(init);
+        for (name, plays) in [("Once.gif", 1), ("Twice.gif", 2), ("Twice.webp", 2)] {
+            let path = dir.path().join(name);
+            if name.ends_with(".gif") {
+                let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+                if plays > 1 {
+                    encoder.set_repeat(Repeat::Finite(plays - 1)).unwrap();
+                }
+                for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+                    let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba(color));
+                    let delay = image::Delay::from_numer_denom_ms(50, 1);
+                    encoder
+                        .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
+                        .unwrap();
+                }
+            } else {
+                let mut bytes = include_bytes!("testdata/two-frames.webp").to_vec();
+                let at = bytes.windows(4).position(|id| id == b"ANIM").unwrap() + 12;
+                bytes[at..at + 2].copy_from_slice(&plays.to_le_bytes());
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let (view, win) = cx.add_window_view(|w, cx| {
+                let mut s = Viewer::new(None, w, cx);
+                s.motion = || true;
+                s
+            });
+            win.simulate_keystrokes("ctrl-o");
+            win.simulate_path_prompt_response(|_| Some(vec![path]));
+            win.run_until_parked();
+            let state = |win: &mut gpui::VisualTestContext| {
+                win.update(|_, cx| {
+                    let playback = view.read(cx).playback.unwrap();
+                    (playback.displayed(), playback.playing())
+                })
+            };
+            for index in 0..usize::from(plays) * 2 {
+                assert_eq!(state(win), (index % 2, true), "{name} at {index}");
+                let delay = win.update(|_, cx| {
+                    let Some(app::Document::Image(loaded, ..)) = &view.read(cx).document else {
+                        panic!()
+                    };
+                    loaded.animation.as_ref().unwrap().frames[index % 2].delay
+                });
+                win.executor().advance_clock(delay);
+                win.run_until_parked();
+            }
+            assert_eq!(state(win), (1, false), "{name}");
+            win.simulate_keystrokes("space");
+            win.run_until_parked();
+            assert_eq!(state(win), (0, true));
+            win.simulate_keystrokes(",");
+            win.run_until_parked();
+            assert_eq!(state(win), (1, false));
+            win.simulate_keystrokes(".");
+            win.run_until_parked();
+            assert_eq!(state(win), (0, false));
+        }
+    }
+
+    #[gpui::test]
+    fn reduced_motion_opens_an_animation_paused_until_space(cx: &mut gpui::TestAppContext) {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Blink.gif");
+        {
+            let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+                let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba(color));
+                let delay = image::Delay::from_numer_denom_ms(50, 1);
+                encoder
+                    .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
+                    .unwrap();
+            }
+        }
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            let mut viewer = Viewer::new(None, w, cx);
+            viewer.motion = || false;
+            viewer
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        let playback = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).playback.unwrap());
+        assert!(!playback(cx).playing());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(playback(cx).frame(), 0, "a paused animation never advances on its own");
+        cx.simulate_keystrokes("space");
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(playback(cx).playing() && playback(cx).frame() == 1, "Space plays it");
+    }
+
+    #[gpui::test]
+    fn an_animated_gif_plays_pauses_and_steps_frames(cx: &mut gpui::TestAppContext) {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Spinner.gif");
+        {
+            let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for color in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]] {
+                let buffer = image::RgbaImage::from_pixel(6, 4, image::Rgba(color));
+                let delay = image::Delay::from_numer_denom_ms(100, 1);
+                encoder
+                    .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
+                    .unwrap();
+            }
+        }
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            let mut viewer = Viewer::new(None, w, cx);
+            viewer.motion = || true;
+            viewer
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let s = view.read(cx);
+                let playback = s.playback.expect("a GIF with three frames animates");
+                (
+                    playback.frame(),
+                    playback.playing(),
+                    s.raster.as_ref().unwrap().image.clone(),
+                )
+            })
+        };
+        let (frame, playing, first) = state(cx);
+        assert_eq!((frame, playing), (0, true));
+
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        let (frame, playing, second) = state(cx);
+        assert_eq!((frame, playing), (1, true));
+        assert!(!Arc::ptr_eq(&first, &second), "the next frame is drawn");
+
+        cx.simulate_keystrokes("space");
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 1, "a paused animation keeps its frame");
+        assert!(!state(cx).1);
+
+        cx.simulate_keystrokes(". .");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 0, "stepping wraps past the last frame");
+        cx.simulate_keystrokes(",");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 2);
+        cx.simulate_keystrokes("r");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let raster = view.read(cx).raster.as_ref().unwrap();
+            assert_eq!((raster.width, raster.height), (4, 6));
+            view.update(cx, |s, cx| {
+                s.rotate(false, cx);
+                s.toggle_playback(cx);
+                s.toggle_playback(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            let raster = s.raster.as_ref().unwrap();
+            assert_eq!(
+                (raster.width, raster.height),
+                (6, 4),
+                "pausing while the frame renders keeps the rotation"
+            );
+            assert_eq!(s.playback.unwrap().frame(), 2);
+        });
+
+        cx.simulate_keystrokes("space");
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (0, true, state(cx).2));
+
+        cx.simulate_keystrokes("ctrl-i");
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            let Some(app::Document::Image(loaded, _, _)) = &s.document else {
+                panic!("an image is open");
+            };
+            assert!(loaded.metadata.iter().any(|(k, v)| k == "Frames" && v == "3"));
+            assert!(
+                loaded
+                    .metadata
+                    .iter()
+                    .any(|(k, v)| k == "Format" && v == "Animated GIF")
+            );
+        });
+        let displayed = state(cx).2;
+        cx.simulate_keystrokes("ctrl-e");
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).markup.is_some()));
+        let (frame, playing, current) = state(cx);
+        assert_eq!((frame, playing), (0, false));
+        assert!(Arc::ptr_eq(&displayed, &current));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            view.update(cx, |s, cx| {
+                s.step_frame(true, cx);
+                s.step_frame(false, cx);
+                s.step_frame(true, cx);
+                s.begin_markup(true, w, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (frame, playing, current) = state(cx);
+        assert_eq!((frame, playing), (0, false));
+        assert!(Arc::ptr_eq(&displayed, &current));
+    }
+
+    #[gpui::test]
     #[ignore = "peer for the saved appearance journey"]
     fn appearance_journey_viewer(cx: &mut gpui::TestAppContext) {
         use std::io::Write;
@@ -319,11 +760,13 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            native_format: None,
+            animation: None,
         };
-        let rotated = rotated_pixels(&loaded, 1).unwrap();
+        let rotated = rotated_pixels(&loaded, 0, 1).unwrap();
         assert_eq!(rotated.dimensions(), (1, 2));
         assert_eq!(rotated.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(rotated.get_pixel(0, 1).0, [0, 0, 255, 255]);
-        assert_eq!(rotated_pixels(&loaded, 4).unwrap().into_raw(), loaded.rgba);
+        assert_eq!(rotated_pixels(&loaded, 0, 4).unwrap().into_raw(), loaded.rgba);
     }
 }

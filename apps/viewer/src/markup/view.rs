@@ -268,6 +268,28 @@ impl Viewer {
                     .on_click(cx.listener(|s, _, w, cx| s.save_copy(w, cx))),
             )
             .child(
+                button(
+                    "theme-copy",
+                    None,
+                    if w.viewport_size().width >= px(720.) {
+                        ButtonLabel::leading(Icon::Palette, "Create theme…")
+                    } else {
+                        ButtonLabel::icon(Icon::Palette, "Create theme…")
+                    },
+                    p,
+                    w,
+                    ButtonVariant::Ghost,
+                    !self.busy,
+                )
+                .h(px(32.))
+                .px_2()
+                .rounded(px(7.))
+                .flex_none()
+                .aria_label("Save a copy and create a theme in Theme Studio")
+                .aria_keyshortcuts("Control+Shift+P")
+                .on_click(cx.listener(|s, _, w, cx| s.save_picture(true, w, cx))),
+            )
+            .child(
                 self.markup_button("Ask Agent", w)
                     .aria_keyshortcuts("Control+Shift+A")
                     .on_click(cx.listener(|s, _, _, cx| s.ask_markup(cx))),

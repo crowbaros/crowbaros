@@ -1992,6 +1992,7 @@ dependencies = [
  "crowbar-theme",
  "crowbar-ui",
  "flate2",
+ "gif",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

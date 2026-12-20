@@ -20,11 +20,13 @@ const MAX_SVG_DEPTH: usize = 128;
 
 #[derive(Debug)]
 pub(crate) struct LoadedImage {
+    pub(crate) native_format: Option<ImageFormat>,
     pub(crate) width: u32,
     pub(crate) height: u32,
     /// Straight-alpha RGBA8 pixels, with the file's EXIF orientation applied.
     pub(crate) rgba: Vec<u8>,
     pub(crate) metadata: Vec<(String, String)>,
+    pub(crate) animation: Option<crate::animation::Animation>,
 }
 
 /// Open first and then inspect the descriptor, so replacing a regular path with
@@ -74,10 +76,17 @@ fn reader(bytes: &[u8]) -> Result<BoundedReader<'_>, String> {
         .filter(|f| {
             matches!(
                 f,
-                ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp | ImageFormat::Tiff
+                ImageFormat::Png
+                    | ImageFormat::Jpeg
+                    | ImageFormat::WebP
+                    | ImageFormat::Bmp
+                    | ImageFormat::Tiff
+                    | ImageFormat::Gif
             )
         })
-        .ok_or_else(|| "Supported images are PNG, JPEG, WebP, BMP, TIFF, and SVG.".to_string())?;
+        .ok_or_else(|| {
+            "Supported images are PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, and JPEG XL.".to_string()
+        })?;
     reader.limits(limits());
     Ok(BoundedReader { reader, format })
 }
@@ -111,7 +120,12 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
         .take(HEADER_BYTES)
         .read_to_end(&mut head)
         .map_err(|e| e.to_string())?;
-    let dimensions = header_dimensions(&head)?;
+    let modern = crate::modern::sniff(&head);
+    let dimensions = if modern.is_some() {
+        None
+    } else {
+        Some(header_dimensions(&head)?)
+    };
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
@@ -120,7 +134,43 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err("This image exceeds the 64 MiB file limit.".into());
     }
-    let BoundedReader { reader, format } = reader(&bytes)?;
+    match (modern, dimensions) {
+        (Some(format), _) => load_modern(&bytes, format),
+        (None, Some(dimensions)) => decode_raster(&bytes, dimensions),
+        (None, None) => Err("Cannot safely read image dimensions from its header.".into()),
+    }
+}
+
+fn load_modern(bytes: &[u8], format: crate::modern::Format) -> Result<LoadedImage, String> {
+    let png = crate::modern::decode_to_png(bytes, format)?;
+    let dimensions = header_dimensions(&png)?;
+    let mut loaded = decode_raster(&png, dimensions)?;
+    loaded.native_format = None;
+    for (key, value) in &mut loaded.metadata {
+        match key.as_str() {
+            "Format" => *value = format.name().into(),
+            "File size" => *value = format!("{} bytes", bytes.len()),
+            _ => {}
+        }
+    }
+    Ok(loaded)
+}
+
+fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, String> {
+    let BoundedReader { reader, format } = reader(bytes)?;
+    let kind = match format {
+        ImageFormat::Gif => Some(crate::animation::Kind::Gif),
+        ImageFormat::WebP => Some(crate::animation::Kind::WebP),
+        _ => None,
+    };
+    if let Some(kind) = kind
+        && let Some(animation) = crate::animation::decode(bytes, kind, limits())?
+    {
+        if (animation.width, animation.height) != dimensions {
+            return Err("The image changed while opening.".into());
+        }
+        return Ok(animated(animation, dimensions, format, bytes.len()));
+    }
     let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
     // Re-validate full bytes and bit depth in case the file changed after the header read.
     check_dimensions(decoder.dimensions().0, decoder.dimensions().1)?;
@@ -146,11 +196,54 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
         ("Dimensions".into(), format!("{} × {}", rgba.width(), rgba.height())),
     );
     Ok(LoadedImage {
+        native_format: Some(format),
         width: rgba.width(),
         height: rgba.height(),
         rgba: rgba.into_raw(),
         metadata,
+        animation: None,
     })
+}
+
+impl LoadedImage {
+    pub(crate) fn frame(&self, index: usize) -> &[u8] {
+        self.animation
+            .as_ref()
+            .and_then(|animation| animation.frames.get(index))
+            .map_or(&self.rgba, |frame| &frame.rgba)
+    }
+}
+
+fn animated(
+    animation: crate::animation::Animation,
+    dimensions: (u32, u32),
+    format: ImageFormat,
+    file_bytes: usize,
+) -> LoadedImage {
+    let total: std::time::Duration = animation.frames.iter().map(|frame| frame.delay).sum();
+    let metadata = vec![
+        ("Dimensions".into(), format!("{} × {}", dimensions.0, dimensions.1)),
+        (
+            "Format".into(),
+            if format == ImageFormat::Gif {
+                "Animated GIF"
+            } else {
+                "Animated WebP"
+            }
+            .into(),
+        ),
+        ("Frames".into(), animation.frames.len().to_string()),
+        ("Duration".into(), format!("{:.2} s", total.as_secs_f32())),
+        ("File size".into(), format!("{file_bytes} bytes")),
+    ];
+    LoadedImage {
+        native_format: Some(format),
+        width: animation.width,
+        height: animation.height,
+        rgba: animation.frames[0].rgba.clone(),
+        metadata,
+        animation: Some(animation),
+    }
 }
 
 fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
@@ -234,6 +327,7 @@ fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
         }
     }
     Ok(LoadedImage {
+        native_format: None,
         width: size.width(),
         height: size.height(),
         rgba: pixmap.take(),
@@ -242,6 +336,7 @@ fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
             ("Format".into(), "SVG".into()),
             ("File size".into(), format!("{} bytes", bytes.len())),
         ],
+        animation: None,
     })
 }
 
@@ -298,8 +393,8 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
         matches!(
             ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "svg"
-        )
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg"
+        ) || crate::modern::is_modern_extension(&ext.to_ascii_lowercase())
     })
 }
 
@@ -355,6 +450,10 @@ impl ViewState {
         self.quarter_turns = (self.quarter_turns + 1) % 4;
     }
 
+    pub(crate) fn rotate_counterclockwise(&mut self) {
+        self.quarter_turns = (self.quarter_turns + 3) % 4;
+    }
+
     pub(crate) fn displayed_dimensions(&self, image: (u32, u32)) -> (f32, f32) {
         let (width, height) = if self.quarter_turns.is_multiple_of(2) {
             image
@@ -385,6 +484,20 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn animated_images_must_still_match_the_inspected_dimensions() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for pixel in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+                let data = image::RgbaImage::from_pixel(4, 3, image::Rgba(pixel));
+                encoder.encode_frame(image::Frame::new(data)).unwrap();
+            }
+        }
+        assert!(decode_raster(&bytes, (4, 3)).unwrap().animation.is_some());
+        assert!(decode_raster(&bytes, (3, 4)).unwrap_err().contains("changed"));
+    }
 
     #[test]
     fn dimension_gate_rejects_zero_area_and_overflow_sized_headers() {
@@ -438,6 +551,112 @@ mod tests {
         file.write_all(b"BM").unwrap();
         file.as_file().set_len(MAX_FILE_BYTES + 1).unwrap();
         assert!(load_image(file.path()).unwrap_err().contains("64 MiB"));
+    }
+
+    #[test]
+    fn a_picture_with_an_unknown_format_lists_the_supported_modern_formats() {
+        let message = header_dimensions(b"unknown").unwrap_err();
+        for format in ["HEIC", "AVIF", "JPEG XL"] {
+            assert!(message.contains(format), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_modern_name_on_ordinary_contents_opens_by_its_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("really-a-png.heic");
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 255]))
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        let loaded = load_image(&path).unwrap();
+        assert_eq!((loaded.width, loaded.height), (3, 2));
+        assert!(loaded.metadata.iter().any(|(k, v)| k == "Format" && v == "Png"));
+        assert!(is_image_path(&path) && is_image_path(Path::new("a.AVIF")) && is_image_path(Path::new("b.jxl")));
+    }
+
+    #[test]
+    fn a_translucent_avif_keeps_its_rotation_and_alpha() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("translucent.avif");
+        fs::write(&path, include_bytes!("testdata/rotated-alpha.avif")).unwrap();
+        let picture = load_image(&path).unwrap();
+        assert_eq!((picture.width, picture.height), (12, 16));
+        assert!(
+            picture
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|[r, g, b, alpha]| { *r > 240 && *g < 12 && *b < 12 && alpha.abs_diff(127) <= 1 })
+        );
+    }
+
+    #[test]
+    fn a_mislabeled_avif_requires_a_png_copy_for_theme_studio() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-a-jpeg.jpg");
+        fs::write(&path, include_bytes!("testdata/tiny.avif")).unwrap();
+        let picture = load_image(&path).unwrap();
+        assert!(!crate::handoff::accepts_original(&path, &picture));
+    }
+
+    #[test]
+    fn a_damaged_modern_picture_is_refused_with_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.avif");
+        let mut bytes = b"\0\0\0\x14ftypavif\0\0\0\0mif1".to_vec();
+        bytes.extend_from_slice(&[0; 32]);
+        fs::write(&path, bytes).unwrap();
+        let error = load_image(&path).unwrap_err();
+        assert!(error.contains("AVIF"), "{error}");
+    }
+
+    #[test]
+    fn modern_pictures_open_within_budgets_and_refuse_what_exceeds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, format) in [
+            ("tiny.heic", &include_bytes!("testdata/tiny.heic")[..], "HEIC"),
+            ("tiny.avif", &include_bytes!("testdata/tiny.avif")[..], "AVIF"),
+            ("tiny.jxl", &include_bytes!("testdata/tiny.jxl")[..], "JPEG XL"),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let loaded = load_image(&path).unwrap();
+            assert_eq!((loaded.width, loaded.height), (16, 12), "{name}");
+            assert!(
+                loaded.metadata.iter().any(|(k, v)| k == "Format" && v == format),
+                "{name}"
+            );
+            assert!(
+                loaded
+                    .metadata
+                    .iter()
+                    .any(|(k, v)| k == "File size" && *v == format!("{} bytes", bytes.len()))
+            );
+        }
+        let wide = dir.path().join("wide.jxl");
+        fs::write(&wide, include_bytes!("testdata/wide.jxl")).unwrap();
+        let error = load_image(&wide).map(|l| (l.width, l.height)).unwrap_err();
+        assert!(
+            error.contains("limit"),
+            "a decoded side over the limit is refused: {error}"
+        );
+
+        let oversized = dir.path().join("huge.heic");
+        let mut file = fs::File::create(&oversized).unwrap();
+        file.write_all(include_bytes!("testdata/tiny.heic")).unwrap();
+        file.set_len(MAX_FILE_BYTES + 1).unwrap();
+        assert!(load_image(&oversized).unwrap_err().contains("64 MiB"));
+
+        let fifo = dir.path().join("pipe.avif");
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
+        assert!(load_image(&fifo).unwrap_err().contains("regular files"));
+        let link = dir.path().join("device.jxl");
+        symlink("/dev/zero", &link).unwrap();
+        assert!(load_image(&link).unwrap_err().contains("regular files"));
     }
 
     #[test]
@@ -556,6 +775,17 @@ mod tests {
             state.rotate_clockwise();
         }
         assert_eq!(state.quarter_turns, 0);
+        for turns in 0..8u8 {
+            let mut both = ViewState {
+                zoom: 1.0,
+                quarter_turns: turns % 4,
+            };
+            both.rotate_clockwise();
+            both.rotate_counterclockwise();
+            assert_eq!(both.quarter_turns, turns % 4);
+            both.rotate_counterclockwise();
+            assert_eq!(both.quarter_turns, (turns + 3) % 4);
+        }
         state.fit((0, 400), (200.0, 200.0));
         assert_eq!(state.zoom, 16.0);
     }

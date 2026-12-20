@@ -15,7 +15,7 @@ impl Raster {
     }
 }
 pub(crate) enum Document {
-    Image(Arc<LoadedImage>, Vec<PathBuf>),
+    Image(Arc<LoadedImage>, Vec<PathBuf>, Option<handoff::Fingerprint>),
     Pdf(Arc<PdfDocument>),
 }
 #[derive(Clone, Copy)]
@@ -34,6 +34,7 @@ pub(crate) enum ImageScale {
 pub(crate) const INSPECTOR_WIDTH: f32 = 240.;
 pub(crate) const FOOTER_HEIGHT: f32 = 32.;
 pub(crate) const PDF_SCROLLBAR_HEIGHT: f32 = 14.;
+pub(crate) const CANVAS_PADDING: f32 = 16.;
 
 pub(crate) struct Viewer {
     pub(crate) fill: fill_sign::Editor,
@@ -79,6 +80,17 @@ pub(crate) struct Viewer {
     pub(crate) prompt: Option<Prompt>,
     pub(crate) status: String,
     pub(crate) busy: bool,
+    pub(crate) chrome_hidden: bool,
+    pub(crate) edge_controls: bool,
+    pending_panel: Option<quiet::Panel>,
+    pub(crate) sheet: bool,
+    pub(crate) sheet_focus: FocusHandle,
+    pub(crate) sheet_scroll: ScrollHandle,
+    pub(crate) fullscreen: bool,
+    pub(crate) hud: quiet::Hud,
+    pinch: quiet::Pinch,
+    pub(crate) playback: Option<animation::Playback>,
+    pub(crate) motion: fn() -> bool,
     generation: u64,
     pdf_busy: bool,
     viewport: Size<Pixels>,
@@ -144,6 +156,17 @@ impl Viewer {
             prompt: None,
             status: String::new(),
             busy: false,
+            chrome_hidden: false,
+            edge_controls: false,
+            pending_panel: None,
+            sheet: false,
+            sheet_focus: cx.focus_handle(),
+            sheet_scroll: ScrollHandle::new(),
+            fullscreen: w.is_fullscreen(),
+            hud: quiet::Hud::default(),
+            pinch: quiet::Pinch::default(),
+            playback: None,
+            motion: animation::saved_motion,
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
@@ -153,6 +176,7 @@ impl Viewer {
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.viewport = w.viewport_size();
                 s.window_scale_factor = w.scale_factor();
+                s.sync_fullscreen(w, cx);
                 s.fit_pdf_panels(s.outline.focus.is_focused(w));
                 s.fit_image();
                 s.reanchor_pdf_horizontal(center_norm);
@@ -191,7 +215,7 @@ impl Viewer {
         {
             Ok(p) => p,
             Err(e) => {
-                self.status = e;
+                self.report(e, cx);
                 cx.notify();
                 return;
             }
@@ -199,15 +223,17 @@ impl Viewer {
         self.busy = true;
         self.status = "Opening…".into();
         let opening = path.clone();
+        let chrome = self.layers().chrome_shown();
         let (display_width, _) = view_model::pdf_layout(
             f32::from(self.viewport.width),
             1.0,
-            self.thumbnails,
-            self.outline_open,
-            self.text,
+            self.thumbnails && chrome,
+            self.outline_open && chrome,
+            self.text && chrome,
         );
         let scale_factor = self.window_scale_factor;
         let initial_width = pdf_document::base_render_width(display_width, scale_factor);
+        let motion = self.motion;
         let task = cx.background_executor().spawn(async move {
             if is_pdf(&path) {
                 let doc = Arc::new(PdfDocument::open(&path)?);
@@ -220,13 +246,31 @@ impl Viewer {
                 );
                 let raster = Raster::new(page.width, page.height, page.rgba)
                     .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((Document::Pdf(doc), raster, text, Some((size, initial_width, layout))))
+                Ok::<_, String>((
+                    Document::Pdf(doc),
+                    raster,
+                    text,
+                    Some((size, initial_width, layout)),
+                    None,
+                ))
             } else {
+                let before = handoff::Fingerprint::read(&path);
                 let loaded = image_document::load_image(&path)?;
+                let opened = before.filter(|before| handoff::Fingerprint::read(&path) == Some(*before));
                 let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
                     .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
                 let siblings = image_document::sibling_images(&path).unwrap_or_default();
-                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new(), None))
+                let playback = loaded
+                    .animation
+                    .as_ref()
+                    .map(|a| animation::Playback::new(a.frames.len(), motion(), a.repeats));
+                Ok((
+                    Document::Image(Arc::new(loaded), siblings, opened),
+                    raster,
+                    String::new(),
+                    None,
+                    playback,
+                ))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -234,9 +278,10 @@ impl Viewer {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok((doc, raster, text, pdf_page0)) => {
+                    Ok((doc, raster, text, pdf_page0, playback)) => {
                         s.replace_document(opening);
                         let pdf = matches!(doc, Document::Pdf(_));
+                        s.playback = playback;
                         if pdf {
                             s.pages.insert(0, raster);
                             if let Some((size, width, layout)) = pdf_page0 {
@@ -261,12 +306,16 @@ impl Viewer {
                         s.text_page = Some(s.page);
                         s.update_text_field(cx);
                         s.status = String::new();
+                        if !pdf && let Some((index, count)) = s.position() {
+                            s.flash(format!("{} / {count}", index + 1), cx);
+                        }
                         eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
                         s.fetch_pages(cx);
                         s.fetch_tiles(cx);
                         s.fetch_thumbnails(cx);
+                        s.schedule_frame(cx);
                     }
-                    Err(e) => s.status = format!("Could not open this file. {e}"),
+                    Err(e) => s.report(format!("Could not open this file. {e}"), cx),
                 }
                 cx.notify();
             });
@@ -280,6 +329,7 @@ impl Viewer {
         self.prompt = None;
         self.path = Some(path);
         self.drag = None;
+        self.pinch = quiet::Pinch::default();
         self.match_index = 0;
         self.search_skipped_pages = 0;
         self.reveal_match = false;
@@ -306,6 +356,7 @@ impl Viewer {
         self.page_layouts.clear();
         self.page_layout_failures.clear();
         self.page_selection = None;
+        self.playback = None;
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
             self.retired.push(raster.image);
@@ -349,7 +400,7 @@ impl Viewer {
                         s.open(path, cx);
                     }
                     Ok(None) => (),
-                    Err(error) => s.status = error.into(),
+                    Err(error) => s.report(error, cx),
                 }
                 cx.notify();
             });
@@ -674,13 +725,13 @@ impl Viewer {
             .flatten()
             .filter(|hit| hit.page == self.page)
             .map(|hit| hit.highlight.byte_start);
-        let focus = self.text_focus_pending && self.text;
+        let focus = self.text_focus_pending && self.text && self.layers().chrome_shown() && !text.trim().is_empty();
         self.text_focus_pending = false;
         // Async completions run with the window unborrowed in App, so window.update succeeds cleanly.
         let _ = self.window.update(cx, |_, w, cx| {
             field.update(cx, |field, cx| {
                 field.set_value(text, w, cx);
-                if let Some(offset) = offset {
+                if let Some(offset) = offset.filter(|_| focus) {
                     let position = field.text().offset_to_position(offset.min(field.text().len()));
                     field.set_cursor_position(position, w, cx);
                 } else if focus {
@@ -691,7 +742,7 @@ impl Viewer {
     }
 
     fn focus_search_hit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.text {
+        if !self.text || !self.layers().chrome_shown() {
             return;
         }
         let Some(hit) = self
@@ -724,7 +775,6 @@ impl Viewer {
             (false, true) => "Limit reached · F3 next",
             (false, false) => "F3 next · Shift+F3 previous",
         };
-        self.status = format!("Match {} / {total} · {hint}", index + 1);
         eprintln!(
             "VIEWER search match={} page={} offset={}",
             index + 1,
@@ -732,6 +782,10 @@ impl Viewer {
             hit.highlight.byte_start
         );
         self.navigate_to_page(page, true, cx);
+        self.report(
+            format!("Match {} / {total} · Page {} · {hint}", index + 1, page + 1),
+            cx,
+        );
     }
 
     fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
@@ -830,7 +884,7 @@ impl Viewer {
                 if let Some(Document::Pdf(doc)) = &self.document {
                     match view_model::parse_page_number(&value, doc.page_count()) {
                         Ok(page) => self.select_page(page, cx),
-                        Err(e) => self.status = e,
+                        Err(e) => self.report(e, cx),
                     }
                 }
             }
@@ -856,7 +910,7 @@ impl Viewer {
                         s.busy = false;
                         match result {
                             Ok(results) => s.apply_search(query, results, cx),
-                            Err(e) => s.status = e,
+                            Err(e) => s.report(e, cx),
                         }
                         cx.notify();
                     });
@@ -873,12 +927,12 @@ impl Viewer {
         self.search_skipped_pages = results.skipped_pages;
         self.match_index = 0;
         if self.matches.is_empty() {
-            self.status = if self.search_skipped_pages > 0 {
+            let message = if self.search_skipped_pages > 0 {
                 "No matches found · Some pages skipped"
             } else {
                 "No matches in this document."
-            }
-            .into();
+            };
+            self.report(message, cx);
         } else {
             self.show_match(0, cx);
             if self.text_page == Some(self.page) {
@@ -910,10 +964,14 @@ impl Viewer {
 
     fn navigate_to_page(&mut self, page: usize, reveal_match: bool, cx: &mut Context<Self>) {
         if let Some(Document::Pdf(doc)) = &self.document {
-            self.set_current_page(page.min(doc.page_count() - 1));
+            let count = doc.page_count();
+            self.set_current_page(page.min(count - 1));
             self.scroll_pdf_to_page();
             self.reveal_match = reveal_match;
             self.reveal_search_hit(cx);
+            if !reveal_match {
+                self.flash(format!("Page {} / {count}", self.page + 1), cx);
+            }
             self.thumbnail_scroll
                 .scroll_to_item_strict(self.page, ScrollStrategy::Top);
             self.thumbnail_top = self.page;
@@ -925,7 +983,7 @@ impl Viewer {
     pub(crate) fn position(&self) -> Option<(usize, usize)> {
         match &self.document {
             Some(Document::Pdf(doc)) => Some((self.page, doc.page_count())),
-            Some(Document::Image(_, siblings)) => {
+            Some(Document::Image(_, siblings, _)) => {
                 let path = self.path.as_ref()?;
                 let index = siblings
                     .binary_search_by(|p| p.file_name().cmp(&path.file_name()))
@@ -965,7 +1023,7 @@ impl Viewer {
                     self.step_page(forward, cx);
                 }
             }
-            Some(Document::Image(_, siblings)) => {
+            Some(Document::Image(_, siblings, _)) => {
                 if let Some((i, _)) = self.position()
                     && let Some(next) = if forward { i.checked_add(1) } else { i.checked_sub(1) }
                     && let Some(path) = siblings.get(next)
@@ -976,31 +1034,58 @@ impl Viewer {
             None => {}
         }
     }
-    pub(crate) fn rotate(&mut self, cx: &mut Context<Self>) {
-        let Some(Document::Image(loaded, _)) = &self.document else {
-            return;
-        };
-        if self.busy {
+    pub(crate) fn rotate(&mut self, clockwise: bool, cx: &mut Context<Self>) {
+        if self.busy || !matches!(self.document, Some(Document::Image(..))) {
             return;
         }
-        self.view.rotate_clockwise();
-        let turns = self.view.quarter_turns;
-        let loaded = loaded.clone();
+        if clockwise {
+            self.view.rotate_clockwise();
+        } else {
+            self.view.rotate_counterclockwise();
+        }
         self.busy = true;
+        self.present_frame(true, cx);
+    }
+
+    fn present_frame(&mut self, rotating: bool, cx: &mut Context<Self>) {
+        let Some(Document::Image(loaded, _, _)) = &self.document else {
+            return;
+        };
+        let loaded = loaded.clone();
+        let frame = self.playback.map_or(0, animation::Playback::frame);
+        let serial = self.playback.map(animation::Playback::serial);
+        let revision = self.playback.map(animation::Playback::frame_revision);
+        let turns = self.view.quarter_turns;
+        let generation = self.generation;
         let task = cx.background_executor().spawn(async move {
-            let data = rotated_pixels(&loaded, turns)?;
+            let data = rotated_pixels(&loaded, frame, turns)?;
             Raster::new(data.width(), data.height(), data.into_raw())
         });
         cx.spawn(async move |this, cx| {
             let raster = task.await;
             let _ = this.update(cx, |s, cx| {
+                if generation != s.generation || turns != s.view.quarter_turns {
+                    return;
+                }
+                if rotating {
+                    s.busy = false;
+                    s.fit_image();
+                }
+                if revision != s.playback.map(animation::Playback::frame_revision) {
+                    cx.notify();
+                    return;
+                }
                 if let Some(raster) = raster
                     && let Some(old) = s.raster.replace(raster)
                 {
+                    if let Some(playback) = &mut s.playback {
+                        playback.presented();
+                    }
                     cx.drop_image(old.image, None);
-                    s.fit_image();
                 }
-                s.busy = false;
+                if serial == s.playback.map(animation::Playback::serial) {
+                    s.schedule_frame(cx);
+                }
                 cx.notify();
             });
         })
@@ -1035,7 +1120,7 @@ impl Viewer {
         };
         if layout.is_empty() {
             self.page_selection = None;
-            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            self.report("No selectable text on this page — scanned or image-only page.", cx);
             cx.notify();
             return;
         }
@@ -1106,7 +1191,7 @@ impl Viewer {
         };
         if layout.is_empty() {
             self.page_selection = None;
-            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            self.report("No selectable text on this page — scanned or image-only page.", cx);
         } else {
             self.page_selection = Some(pdf_layout::PageSelection {
                 page: self.page,
@@ -1127,7 +1212,7 @@ impl Viewer {
             return;
         };
         if layout.is_empty() {
-            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            self.report("No selectable text on this page — scanned or image-only page.", cx);
             cx.notify();
             return;
         }
@@ -1185,6 +1270,73 @@ impl Viewer {
         (!range.is_empty()).then(|| (input.text(), range))
     }
 
+    fn schedule_frame(&mut self, cx: &mut Context<Self>) {
+        let (Some(playback), Some(Document::Image(loaded, _, _))) = (self.playback, &self.document) else {
+            return;
+        };
+        let Some(delay) = loaded
+            .animation
+            .as_ref()
+            .and_then(|animation| animation.frames.get(playback.frame()))
+            .map(|frame| frame.delay)
+            .filter(|_| playback.playing())
+        else {
+            return;
+        };
+        let serial = playback.serial();
+        let generation = self.generation;
+        let timer = cx.background_executor().timer(delay);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |s, cx| {
+                if generation == s.generation
+                    && let Some(playback) = &mut s.playback
+                {
+                    if playback.tick(serial) {
+                        s.present_frame(false, cx);
+                    } else if !playback.playing() {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(playback) = &mut self.playback else {
+            return;
+        };
+        let previous = playback.frame();
+        playback.toggle();
+        let playback = *playback;
+        self.flash(
+            if playback.playing() {
+                "Playing".to_owned()
+            } else {
+                format!("Paused · frame {} / {}", playback.frame() + 1, playback.count())
+            },
+            cx,
+        );
+        if playback.frame() == previous {
+            self.schedule_frame(cx);
+        } else {
+            self.present_frame(false, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn step_frame(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(playback) = &mut self.playback else {
+            return;
+        };
+        playback.step(forward);
+        let playback = *playback;
+        self.flash(format!("Frame {} / {}", playback.frame() + 1, playback.count()), cx);
+        self.present_frame(false, cx);
+        cx.notify();
+    }
+
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
         if let Some(markup) = &self.markup {
             return Ok(markup.request.clone());
@@ -1206,26 +1358,33 @@ impl Viewer {
         crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
     }
 
+    pub(crate) fn displayed_photo(&self) -> Option<(Arc<LoadedImage>, usize, u8)> {
+        let Some(Document::Image(image, ..)) = &self.document else {
+            return None;
+        };
+        let frame = self.playback.map_or(0, animation::Playback::displayed);
+        Some((image.clone(), frame, self.view.quarter_turns))
+    }
+
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
         if matches!(self.document, Some(Document::Pdf(_))) {
             if let Some(selected) = self.selected_page_text() {
                 cx.write_to_clipboard(ClipboardItem::new_string(selected));
-                self.status = "Selection copied.".into();
+                self.report("Selection copied.", cx);
                 cx.notify();
             }
             return;
         }
-        let Some(Document::Image(loaded, _)) = &self.document else {
-            return;
-        };
         if self.busy {
             return;
         }
+        let Some((loaded, frame, turns)) = self.displayed_photo() else {
+            return;
+        };
         self.busy = true;
-        let loaded = loaded.clone();
-        let turns = self.view.quarter_turns;
         let task = cx.background_executor().spawn(async move {
-            let data = rotated_pixels(&loaded, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
+            let data =
+                rotated_pixels(&loaded, frame, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
             let mut bytes = Cursor::new(Vec::new());
             image::write_buffer_with_format(
                 &mut bytes,
@@ -1245,9 +1404,9 @@ impl Viewer {
                 match result {
                     Ok(bytes) => {
                         cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
-                        s.status = "Image copied.".into();
+                        s.report("Image copied.", cx);
                     }
-                    Err(e) => s.status = e,
+                    Err(e) => s.report(e, cx),
                 }
                 cx.notify();
             });
@@ -1255,25 +1414,33 @@ impl Viewer {
         .detach();
     }
     pub(crate) fn pdf_layout(&self) -> (f32, f32) {
+        let chrome = self.layers().chrome_shown();
         view_model::pdf_layout(
             f32::from(self.viewport.width),
             self.view.zoom,
-            self.thumbnails,
-            self.outline_open,
-            self.text,
+            self.thumbnails && chrome,
+            self.outline_open && chrome,
+            self.text && chrome,
         )
     }
 
     fn pdf_pane_width(&self) -> f32 {
+        let chrome = self.layers().chrome_shown();
         view_model::pdf_pane_width(
             f32::from(self.viewport.width),
-            self.thumbnails,
-            self.outline_open,
-            self.text,
+            self.thumbnails && chrome,
+            self.outline_open && chrome,
+            self.text && chrome,
         )
     }
 
     pub(crate) fn pdf_pane_size(&self) -> (f32, f32) {
+        let chrome = self.layers().chrome_shown();
+        let bars = if chrome {
+            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT
+        } else {
+            0.
+        };
         let scrollbar = if self.pdf_max_scroll_x() > 0. {
             PDF_SCROLLBAR_HEIGHT
         } else {
@@ -1281,15 +1448,13 @@ impl Viewer {
         };
         let pane_h = view_model::pdf_pane_height(
             f32::from(self.viewport.height),
-            crowbar_ui::TITLEBAR_HEIGHT
-                + FOOTER_HEIGHT
-                + scrollbar
+            bars + scrollbar
                 + if self.fill.active {
                     fill_sign::TOOLBAR_HEIGHT
                 } else {
                     0.
                 },
-            !self.matches.is_empty(),
+            chrome && !self.matches.is_empty(),
             self.prompt.is_some(),
         );
         (self.pdf_pane_width(), pane_h)
@@ -1450,28 +1615,132 @@ impl Viewer {
         }
     }
     pub(crate) fn step_zoom(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
+        let target = if matches!(self.document, Some(Document::Pdf(_))) {
+            view_model::step_pdf_zoom(self.view.zoom, zoom_in)
+        } else {
+            self.view.zoom
+                * if zoom_in {
+                    quiet::ZOOM_STEP
+                } else {
+                    1. / quiet::ZOOM_STEP
+                }
+        };
+        self.zoom_to(target, None, cx);
+    }
+
+    pub(crate) fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.pinch.target(self.view.zoom, event.phase, event.delta) {
+            self.zoom_to(target, Some(event.position), cx);
+        }
+        cx.stop_propagation();
+    }
+
+    pub(crate) fn zoom_at(&mut self, factor: f32, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if factor.is_finite() && factor > 0. {
+            self.zoom_to(self.view.zoom * factor, pointer, cx);
+        }
+    }
+
+    fn zoom_pdf_at(&mut self, target: f32, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let count = doc.page_count();
+        let bounds = self.scroll.0.borrow().base_handle.bounds();
+        let pane = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let at = pointer - bounds.origin;
+        let at = (f32::from(at.x), f32::from(at.y));
+        let (layout_width, row_height) = self.pdf_layout();
+        let frame = view_model::PdfZoomFrame {
+            layout_width,
+            row_height,
+            scroll_x: self.pdf_scroll_x,
+            scroll_y: f32::from(self.scroll.0.borrow().base_handle.offset().y),
+        };
+        let Some(anchor) = view_model::pdf_anchor_at(frame, pane, at, count, |page| self.pdf_page_aspect(page)) else {
+            return;
+        };
+        self.scale = ImageScale::Manual;
+        self.view.zoom_by(target / self.view.zoom);
+        let (layout_width, row_height) = self.pdf_layout();
+        let (scroll_x, scroll_y) = view_model::pdf_scroll_for_anchor(
+            anchor,
+            layout_width,
+            row_height,
+            pane,
+            at,
+            count,
+            self.pdf_page_aspect(anchor.page),
+        );
+        self.pdf_scroll_x = scroll_x;
+        {
+            let mut scroll = self.scroll.0.borrow_mut();
+            scroll.deferred_scroll_to_item = None;
+            scroll.base_handle.set_offset(Point::new(px(0.), px(scroll_y)));
+        }
+        let page = view_model::page_from_scroll(scroll_y, row_height, count);
+        self.set_current_page(page);
+        self.fetch_pages(cx);
+        self.fetch_tiles(cx);
+        self.fetch_thumbnails(cx);
+        self.flash(format!("{:.0}%", self.view.zoom * 100.), cx);
+        cx.notify();
+    }
+
+    fn zoom_to(&mut self, target: f32, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if let Some(pointer) = pointer
+            && matches!(self.document, Some(Document::Pdf(_)))
+            && f32::from(self.scroll.0.borrow().base_handle.bounds().size.width) > 0.
+        {
+            return self.zoom_pdf_at(target, pointer, cx);
+        }
+        let before = self.view.zoom;
         let (old_pane_w, _) = self.pdf_pane_size();
         let center_norm = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), old_pane_w);
         self.scale = ImageScale::Manual;
-        if matches!(self.document, Some(Document::Pdf(_))) {
-            self.view.zoom = view_model::step_pdf_zoom(self.view.zoom, zoom_in);
-        } else {
-            self.view.zoom_by(if zoom_in { 1.2 } else { 1. / 1.2 });
-        }
+        self.view.zoom_by(target / before);
         self.reanchor_pdf_horizontal(center_norm);
+        if let Some(raster) = &self.raster
+            && matches!(self.document, Some(Document::Image(..)))
+        {
+            let bounds = self.image_scroll.bounds();
+            let pointer = pointer.map_or_else(|| bounds.size.center(), |at| at - bounds.origin);
+            let offset = self.image_scroll.offset();
+            let axis = |viewport: Pixels, extent: u32, pointer: Pixels, offset: Pixels| {
+                px(quiet::anchored_offset(
+                    f32::from(viewport),
+                    CANVAS_PADDING,
+                    extent as f32 * before,
+                    extent as f32 * self.view.zoom,
+                    f32::from(pointer),
+                    f32::from(offset),
+                ))
+            };
+            self.image_scroll.set_offset(Point::new(
+                axis(bounds.size.width, raster.width, pointer.x, offset.x),
+                axis(bounds.size.height, raster.height, pointer.y, offset.y),
+            ));
+        }
         self.refresh_pdf_layout(cx);
+        self.flash(format!("{:.0}%", self.view.zoom * 100.), cx);
         cx.notify();
     }
     pub(crate) fn fit_image(&mut self) {
-        let Some(Document::Image(image, _)) = &self.document else {
+        let Some(Document::Image(image, _, _)) = &self.document else {
             return;
         };
         if self.scale == ImageScale::Manual {
             return;
         }
-        let inspector = if self.inspector { INSPECTOR_WIDTH } else { 0. };
-        let width = f32::from(self.viewport.width) - inspector - 32.;
-        let height = f32::from(self.viewport.height) - crowbar_ui::TITLEBAR_HEIGHT - FOOTER_HEIGHT - 32.;
+        let chrome = self.layers().chrome_shown();
+        let inspector = if chrome && self.inspector { INSPECTOR_WIDTH } else { 0. };
+        let bars = if chrome {
+            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT
+        } else {
+            0.
+        };
+        let width = f32::from(self.viewport.width) - inspector - 2. * CANVAS_PADDING;
+        let height = f32::from(self.viewport.height) - bars - 2. * CANVAS_PADDING;
         self.view.fit((image.width, image.height), (width, height));
         if self.scale == ImageScale::ShrinkToFit {
             self.view.zoom = self.view.zoom.min(1.);
@@ -1479,14 +1748,13 @@ impl Viewer {
         self.image_scroll.set_offset(Point::default());
     }
     pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
-        let (Some(shown), Some(Document::Image(image, _))) = (self.wallpaper_source, &self.document) else {
+        let (Some(shown), Some((image, frame, turns))) = (self.wallpaper_source, self.displayed_photo()) else {
             return;
         };
         if self.busy || self.prompt.is_some() || (restore && !shown.pinned()) {
             return;
         }
-        let image = (!restore).then(|| image.clone());
-        let turns = self.view.quarter_turns;
+        let image = (!restore).then_some(image);
         self.busy = true;
         self.status = if restore {
             "Following theme wallpaper…"
@@ -1496,12 +1764,12 @@ impl Viewer {
         .into();
         let task = cx
             .background_executor()
-            .spawn(async move { crate::wallpaper::change(shown, image.as_deref().map(|image| (image, turns))) });
+            .spawn(async move { crate::wallpaper::change(shown, image.as_deref().map(|image| (image, frame, turns))) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                s.status = match result {
+                let message = match result {
                     Ok(()) => {
                         eprintln!("VIEWER wallpaper={}", if restore { "restored" } else { "saved" });
                         if restore {
@@ -1513,12 +1781,180 @@ impl Viewer {
                     }
                     Err(error) => error,
                 };
+                s.report(message, cx);
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
     }
+    pub(crate) fn layers(&self) -> quiet::Open {
+        quiet::Open {
+            sheet: self.sheet,
+            prompt: self.prompt.is_some(),
+            fullscreen: self.fullscreen,
+            chrome_hidden: self.chrome_hidden,
+        }
+    }
+
+    pub(crate) fn report(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let message = message.into();
+        if !self.layers().chrome_shown() && !message.is_empty() {
+            self.show_hud(message.clone(), cx);
+        }
+        self.status = message;
+    }
+
+    pub(crate) fn flash(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        if !self.layers().chrome_shown() {
+            self.show_hud(message.into(), cx);
+        }
+    }
+
+    fn show_hud(&mut self, message: String, cx: &mut Context<Self>) {
+        let serial = self.hud.show(message);
+        let timer = cx.background_executor().timer(quiet::HUD_DURATION);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.hud.expire(serial) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle_chrome(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.edge_controls = false;
+        self.focus.focus(w, cx);
+        if self.fullscreen {
+            self.chrome_hidden = false;
+            self.toggle_fullscreen(w, cx);
+            return;
+        }
+        self.chrome_hidden = !self.chrome_hidden;
+        self.relayout(cx);
+        if self.chrome_hidden {
+            self.show_hud("Tab or move to the top to show controls".into(), cx);
+        } else {
+            self.hud.clear();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_fullscreen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        w.toggle_fullscreen();
+        self.sync_fullscreen(w, cx);
+    }
+
+    fn sync_fullscreen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let fullscreen = w.is_fullscreen();
+        if self.fullscreen == fullscreen {
+            return;
+        }
+        self.fullscreen = fullscreen;
+        self.edge_controls = false;
+        if !self.sheet && self.prompt.is_none() && self.markup.is_none() {
+            self.focus.focus(w, cx);
+        }
+        if fullscreen {
+            self.show_hud("Esc or move to the top to leave fullscreen".into(), cx);
+        } else {
+            self.hud.clear();
+            if let Some(panel) = self.pending_panel.take() {
+                self.update_panel(panel, true, w, cx);
+            }
+        }
+        self.relayout(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_panel(&mut self, panel: quiet::Panel, w: &mut Window, cx: &mut Context<Self>) {
+        self.update_panel(panel, self.chrome_hidden, w, cx);
+    }
+
+    fn update_panel(&mut self, panel: quiet::Panel, reveal: bool, w: &mut Window, cx: &mut Context<Self>) {
+        use quiet::Panel;
+        let available = match panel {
+            Panel::Inspector => matches!(self.document, Some(Document::Image(..))),
+            _ => matches!(self.document, Some(Document::Pdf(_))) && (panel != Panel::Text || !self.fill.active),
+        };
+        if !available || self.prompt.is_some() {
+            return;
+        }
+        if self.fullscreen {
+            self.pending_panel = Some(panel);
+            self.toggle_fullscreen(w, cx);
+            return;
+        }
+        let (width, _) = self.pdf_pane_size();
+        let center = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), width);
+        self.chrome_hidden = false;
+        self.edge_controls = false;
+        self.hud.clear();
+        match panel {
+            Panel::Inspector => {
+                self.inspector = reveal || !self.inspector;
+                self.fit_image();
+            }
+            Panel::Thumbnails => self.thumbnails = reveal || !self.thumbnails,
+            Panel::Outline => {
+                self.outline_open = reveal || !self.outline_open;
+                if self.outline_open {
+                    self.outline.locate(self.page);
+                    self.outline.focus.focus(w, cx);
+                } else {
+                    self.focus.focus(w, cx);
+                }
+            }
+            Panel::Text => {
+                self.text = reveal || !self.text;
+                self.text_focus_pending = self.text && self.text_page != Some(self.page);
+                if self.text && !self.text_focus_pending && !self.page_text.trim().is_empty() {
+                    self.text_field.update(cx, |field, cx| field.focus(w, cx));
+                } else {
+                    self.focus.focus(w, cx);
+                }
+            }
+        }
+        if panel != Panel::Inspector {
+            self.fit_pdf_panels(self.outline.focus.is_focused(w));
+            self.reanchor_pdf_horizontal(center);
+            self.refresh_pdf_layout(cx);
+        }
+        cx.notify();
+    }
+
+    fn relayout(&mut self, cx: &mut Context<Self>) {
+        self.fit_image();
+        self.fit_pdf_panels(false);
+        self.refresh_pdf_layout(cx);
+    }
+
+    pub(crate) fn show_shortcuts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = true;
+        self.sheet_scroll = ScrollHandle::new();
+        self.sheet_focus.focus(w, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn jump_to_end(&mut self, last: bool, cx: &mut Context<Self>) {
+        match &self.document {
+            Some(Document::Pdf(doc)) => {
+                let page = if last { doc.page_count().saturating_sub(1) } else { 0 };
+                self.select_page(page, cx);
+            }
+            Some(Document::Image(_, siblings, _)) => {
+                let target = if last { siblings.last() } else { siblings.first() };
+                if let Some(path) = target.filter(|path| self.path.as_ref() != Some(*path)).cloned() {
+                    self.open(path, cx);
+                }
+            }
+            None => {}
+        }
+    }
+
     pub(crate) fn button(
         &self,
         id: &'static str,
@@ -1546,8 +1982,8 @@ impl Viewer {
     }
 }
 
-pub(crate) fn rotated_pixels(loaded: &LoadedImage, turns: u8) -> Option<image::RgbaImage> {
-    let data = image::RgbaImage::from_raw(loaded.width, loaded.height, loaded.rgba.clone())?;
+pub(crate) fn rotated_pixels(loaded: &LoadedImage, frame: usize, turns: u8) -> Option<image::RgbaImage> {
+    let data = image::RgbaImage::from_raw(loaded.width, loaded.height, loaded.frame(frame).to_vec())?;
     Some(match turns % 4 {
         1 => image::imageops::rotate90(&data),
         2 => image::imageops::rotate180(&data),
