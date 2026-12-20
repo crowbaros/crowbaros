@@ -94,12 +94,12 @@ impl Media {
             )));
             return;
         };
-        self.jump_serial += 1;
-        match self.playback.send(Control::Jump {
-            ms,
-            serial: self.jump_serial,
-        }) {
-            Ok(()) => self.pending_jump = Some(request),
+        let serial = self.jump_serial + 1;
+        match self.control(Control::Jump { ms, serial }) {
+            Ok(()) => {
+                self.jump_serial = serial;
+                self.pending_jump = Some(request);
+            }
             Err(error) => request.finish(Err(ActionError::unavailable(error))),
         }
     }
@@ -204,7 +204,7 @@ impl Media {
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
             Control::Pause(false) => self.stopped = false,
-            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) => {
+            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) | Control::Jump { .. } => {
                 self.stopped = false;
                 self.pending_resume = None;
             }

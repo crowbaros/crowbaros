@@ -288,7 +288,7 @@ fn play(
             deadline = None;
             if let Some((serial, before)) = pending_jump
                 && state.paused
-                && state.restarts > before
+                && state.restarts != before
             {
                 pending_jump = None;
                 completed_jump = serial;
