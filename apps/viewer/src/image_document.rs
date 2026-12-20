@@ -5,6 +5,7 @@ use image::{ImageDecoder, ImageFormat, ImageReader};
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{Arc, atomic::AtomicBool};
 
 pub(crate) const MAX_PIXELS: u64 = 40_000_000;
 pub(crate) const MAX_SIDE: u32 = 16_384;
@@ -30,12 +31,11 @@ pub(crate) struct LoadedImage {
 
 /// Open first and then inspect the descriptor, so replacing a regular path with
 /// a FIFO cannot block the worker, and a symlink to a device cannot be decoded.
-fn open_regular(path: &Path) -> Result<File, String> {
-    crowbar_fs::open_regular_nonblock(path, Some(MAX_FILE_BYTES))
-        .map(|(file, _)| file)
+fn open_regular(path: &Path) -> Result<(File, u64), String> {
+    crowbar_fs::open_regular_nonblock(path, None)
+        .map(|(file, metadata)| (file, metadata.len()))
         .map_err(|e| match e {
             crowbar_fs::ReadError::NotRegularFile => "Viewer opens regular files only.".into(),
-            crowbar_fs::ReadError::TooLarge { .. } => "This image exceeds the 64 MiB file limit.".into(),
             other => format!("Cannot open image: {other}"),
         })
 }
@@ -102,7 +102,11 @@ pub(crate) fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
 }
 
 pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
-    let mut file = open_regular(path)?;
+    load_image_until(path, Arc::default())
+}
+
+pub(crate) fn load_image_until(path: &Path, cancelled: Arc<AtomicBool>) -> Result<LoadedImage, String> {
+    let (mut file, size) = open_regular(path)?;
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
         let mut bytes = Vec::new();
         file.take(MAX_SVG_BYTES + 1)
@@ -119,6 +123,12 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
         .take(HEADER_BYTES)
         .read_to_end(&mut head)
         .map_err(|e| e.to_string())?;
+    if let Some(image) = load_animation(&file, &head, size, cancelled)? {
+        return Ok(image);
+    }
+    if size > MAX_FILE_BYTES {
+        return Err("This image exceeds the 64 MiB file limit.".into());
+    }
     let modern = crate::modern::sniff(&head);
     let dimensions = if modern.is_some() {
         None
@@ -157,19 +167,6 @@ fn load_modern(bytes: &[u8], format: crate::modern::Format) -> Result<LoadedImag
 
 fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, String> {
     let BoundedReader { reader, format } = reader(bytes)?;
-    let kind = match format {
-        ImageFormat::Gif => Some(crate::animation::Kind::Gif),
-        ImageFormat::WebP => Some(crate::animation::Kind::WebP),
-        _ => None,
-    };
-    if let Some(kind) = kind
-        && let Some(animation) = crate::animation::decode(bytes, kind, limits())?
-    {
-        if (animation.width, animation.height) != dimensions {
-            return Err("The image changed while opening.".into());
-        }
-        return Ok(animated(animation, dimensions, format, bytes.len()));
-    }
     let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
     // Re-validate full bytes and bit depth in case the file changed after the header read.
     check_dimensions(decoder.dimensions().0, decoder.dimensions().1)?;
@@ -215,43 +212,82 @@ fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, St
 
 impl LoadedImage {
     pub(crate) fn frame(&self, index: usize) -> &[u8] {
-        self.animation
-            .as_ref()
-            .and_then(|animation| animation.frames.get(index))
-            .map_or(&self.rgba, |frame| &frame.rgba)
+        if self.animation.as_ref().map_or(0, |animation| animation.index) == index {
+            &self.rgba
+        } else {
+            &[]
+        }
+    }
+
+    pub(crate) fn at_frame(self: Arc<Self>, index: usize, cancelled: Arc<AtomicBool>) -> Result<Arc<Self>, String> {
+        let Some(animation) = &self.animation else {
+            return Ok(self);
+        };
+        if animation.index == index {
+            return Ok(self);
+        }
+        let (animation, rgba) = animation.frame(index, cancelled)?;
+        Ok(Arc::new(Self {
+            native_format: self.native_format,
+            width: self.width,
+            height: self.height,
+            metadata: self.metadata.clone(),
+            rgba,
+            animation: Some(animation),
+        }))
     }
 }
 
-fn animated(
-    animation: crate::animation::Animation,
-    dimensions: (u32, u32),
-    format: ImageFormat,
-    file_bytes: usize,
-) -> LoadedImage {
-    let total: std::time::Duration = animation.frames.iter().map(|frame| frame.delay).sum();
+fn load_animation(
+    file: &File,
+    head: &[u8],
+    file_bytes: u64,
+    cancelled: Arc<AtomicBool>,
+) -> Result<Option<LoadedImage>, String> {
+    use crate::animation::Kind;
+    let (kind, dimensions, format) = match image::guess_format(head) {
+        Ok(ImageFormat::Gif) if head.len() >= 10 => {
+            let width = u16::from_le_bytes([head[6], head[7]]);
+            let height = u16::from_le_bytes([head[8], head[9]]);
+            (Kind::Gif, (u32::from(width), u32::from(height)), ImageFormat::Gif)
+        }
+        Ok(ImageFormat::WebP) if head.len() >= 30 && &head[12..16] == b"VP8X" && head[20] & 2 != 0 => {
+            let width = u32::from_le_bytes([head[24], head[25], head[26], 0]) + 1;
+            let height = u32::from_le_bytes([head[27], head[28], head[29], 0]) + 1;
+            (Kind::WebP, (width, height), ImageFormat::WebP)
+        }
+        _ => return Ok(None),
+    };
+    let Some((animation, rgba)) = crate::animation::decode(file, kind, limits(), cancelled)? else {
+        return Ok(None);
+    };
+    let summary = animation.summary;
+    if summary.dimensions != dimensions {
+        return Err("The image changed while opening.".into());
+    }
     let metadata = vec![
         ("Dimensions".into(), format!("{} × {}", dimensions.0, dimensions.1)),
         (
             "Format".into(),
-            if format == ImageFormat::Gif {
+            if kind == Kind::Gif {
                 "Animated GIF"
             } else {
                 "Animated WebP"
             }
             .into(),
         ),
-        ("Frames".into(), animation.frames.len().to_string()),
-        ("Duration".into(), format!("{:.2} s", total.as_secs_f32())),
+        ("Frames".into(), summary.count.to_string()),
+        ("Duration".into(), format!("{:.2} s", summary.duration.as_secs_f64())),
         ("File size".into(), format!("{file_bytes} bytes")),
     ];
-    LoadedImage {
+    Ok(Some(LoadedImage {
         native_format: Some(format),
-        width: animation.width,
-        height: animation.height,
-        rgba: animation.frames[0].rgba.clone(),
+        width: animation.dimensions().0,
+        height: animation.dimensions().1,
+        rgba,
         metadata,
         animation: Some(animation),
-    }
+    }))
 }
 
 fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
@@ -481,8 +517,13 @@ mod tests {
                 encoder.encode_frame(image::Frame::new(data)).unwrap();
             }
         }
-        assert!(decode_raster(&bytes, (4, 3)).unwrap().animation.is_some());
-        assert!(decode_raster(&bytes, (3, 4)).unwrap_err().contains("changed"));
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        let load = |head: &[u8]| load_animation(&file, head, bytes.len() as u64, Arc::default());
+        assert!(load(&bytes).unwrap().unwrap().animation.is_some());
+        let mut changed = bytes.clone();
+        changed[6..10].copy_from_slice(&[3, 0, 4, 0]);
+        assert!(load(&changed).unwrap_err().contains("changed"));
     }
 
     #[test]

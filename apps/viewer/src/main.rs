@@ -682,7 +682,9 @@ mod tests {
                     let Some(app::Document::Image(loaded, ..)) = &view.read(cx).document else {
                         panic!()
                     };
-                    loaded.animation.as_ref().unwrap().frames[index % 2].delay
+                    let animation = loaded.animation.as_ref().unwrap();
+                    assert_eq!(animation.index, index % 2);
+                    animation.delay
                 });
                 win.executor().advance_clock(delay);
                 win.run_until_parked();

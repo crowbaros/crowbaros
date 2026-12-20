@@ -90,7 +90,8 @@ mod tests {
                 viewer.update(cx, |view, cx| {
                     view.step_frame(true, cx);
                     let (image, frame, turns) = view.displayed_photo().unwrap();
-                    assert_ne!(image.frame(0), image.frame(1));
+                    assert_eq!(frame, visible);
+                    assert!(image.frame(visible)[visible * 2] > 200);
                     change_in(&paths, shown, Some((&image, frame, turns))).unwrap();
                     view.copy(cx);
                     image.frame(visible).to_vec()
@@ -210,22 +211,18 @@ mod tests {
             animation: None,
         };
         let output = normalized(&source, 0, 1).unwrap();
-        let animated = LoadedImage {
-            animation: Some(crate::animation::Animation {
-                width: 2,
-                height: 1,
-                repeats: None,
-                frames: [[255, 0, 0, 255], [0, 0, 255, 255]]
-                    .map(|pixel| crate::animation::Frame {
-                        rgba: pixel.repeat(2),
-                        delay: std::time::Duration::from_millis(100),
-                    })
-                    .into(),
-            }),
-            ..example()
-        };
-        assert_eq!(normalized(&animated, 1, 0).unwrap().get_pixel(0, 0).0, [0, 0, 255, 255]);
-        assert_eq!(normalized(&animated, 0, 0).unwrap().get_pixel(1, 0).0, [255, 0, 0, 255]);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(file.as_file());
+            for pixel in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+                let data = image::RgbaImage::from_pixel(2, 1, image::Rgba(pixel));
+                encoder.encode_frame(image::Frame::new(data)).unwrap();
+            }
+        }
+        let first = std::sync::Arc::new(crate::image_document::load_image(file.path()).unwrap());
+        let second = first.clone().at_frame(1, Default::default()).unwrap();
+        assert_eq!(normalized(&second, 1, 0).unwrap().get_pixel(0, 0).0, [0, 0, 255, 255]);
+        assert_eq!(normalized(&first, 0, 0).unwrap().get_pixel(1, 0).0, [255, 0, 0, 255]);
         assert!(output.width().max(output.height()) <= MAX_EDGE);
         assert!(u64::from(output.width()) * u64::from(output.height()) <= MAX_PIXELS);
     }

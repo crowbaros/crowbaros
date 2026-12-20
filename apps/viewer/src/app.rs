@@ -43,6 +43,11 @@ pub(crate) const FOOTER_HEIGHT: f32 = 32.;
 pub(crate) const PDF_SCROLLBAR_HEIGHT: f32 = 14.;
 pub(crate) const CANVAS_PADDING: f32 = 16.;
 
+struct FrameJob {
+    work: animation::Job,
+    rotating: bool,
+}
+
 pub(crate) struct Viewer {
     pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
@@ -108,6 +113,8 @@ pub(crate) struct Viewer {
     pub(crate) hud: quiet::Hud,
     pinch: quiet::Pinch,
     pub(crate) playback: Option<animation::Playback>,
+    opening_image: Option<animation::Job>,
+    frame_job: Option<FrameJob>,
     pub(crate) motion: fn() -> bool,
     pub(crate) generation: u64,
     pub(crate) opening_media: Option<media::Playback>,
@@ -199,6 +206,8 @@ impl Viewer {
             hud: quiet::Hud::default(),
             pinch: quiet::Pinch::default(),
             playback: None,
+            opening_image: None,
+            frame_job: None,
             motion: animation::saved_motion,
             generation: 0,
             opening_media: None,
@@ -402,12 +411,16 @@ impl Viewer {
         };
         let scale_factor = self.window_scale_factor;
         let motion = self.motion;
+        let job = animation::Job::default();
+        let cancelled = job.token();
+        self.opening_image = Some(job);
         let task = cx
             .background_executor()
-            .spawn(async move { request.run(width, scale_factor, motion) });
+            .spawn(async move { request.run_until(width, scale_factor, motion, cancelled) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
+                s.opening_image = None;
                 s.busy = false;
                 cx.notify();
                 match result {
@@ -649,6 +662,7 @@ impl Viewer {
         self.page_layout_failures.clear();
         self.page_selection = None;
         self.playback = None;
+        self.frame_job = None;
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
             self.retire_image(raster.image);
@@ -1333,40 +1347,70 @@ impl Viewer {
         let Some(Document::Image(loaded, _)) = &self.document else {
             return;
         };
+        if let Some(active) = &mut self.frame_job {
+            active.work.cancel();
+            active.rotating |= rotating;
+            return;
+        }
         let loaded = loaded.clone();
         let frame = self.playback.map_or(0, animation::Playback::frame);
-        let serial = self.playback.map(animation::Playback::serial);
         let revision = self.playback.map(animation::Playback::frame_revision);
         let turns = self.view.quarter_turns;
         let generation = self.generation;
+        let work = animation::Job::default();
+        let cancelled = work.token();
+        self.frame_job = Some(FrameJob { work, rotating });
         let task = cx.background_executor().spawn(async move {
-            let data = rotated_pixels(&loaded, frame, turns)?;
-            Raster::new(data.width(), data.height(), data.into_raw())
+            let loaded = loaded.at_frame(frame, cancelled.clone())?;
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Animation reading was cancelled.".to_owned());
+            }
+            let data = rotated_pixels(&loaded, frame, turns).ok_or("Invalid image dimensions.")?;
+            let raster = Raster::new(data.width(), data.height(), data.into_raw()).ok_or("Invalid image raster.")?;
+            Ok((loaded, raster))
         });
         cx.spawn(async move |this, cx| {
-            let raster = task.await;
+            let result = task.await;
             let _ = this.update(cx, |s, cx| {
-                if generation != s.generation || turns != s.view.quarter_turns {
+                if generation != s.generation {
+                    return;
+                }
+                let Some(job) = s.frame_job.take() else { return };
+                if job.work.cancelled() {
+                    if job.rotating || s.playback.is_some_and(|p| p.frame() != p.displayed()) {
+                        s.present_frame(job.rotating, cx);
+                    } else {
+                        s.schedule_frame(cx);
+                    }
                     return;
                 }
                 if rotating {
                     s.busy = false;
                     s.fit_image();
                 }
-                if revision != s.playback.map(animation::Playback::frame_revision) {
+                if revision != s.playback.map(animation::Playback::frame_revision) || turns != s.view.quarter_turns {
                     cx.notify();
                     return;
                 }
-                if let Some(raster) = raster
-                    && let Some(old) = s.raster.replace(raster)
-                {
-                    if let Some(playback) = &mut s.playback {
-                        playback.presented();
+                match result {
+                    Ok((loaded, raster)) => {
+                        if let Some(Document::Image(current, _)) = &mut s.document {
+                            *current = loaded;
+                        }
+                        if let Some(playback) = &mut s.playback {
+                            playback.presented();
+                        }
+                        if let Some(old) = s.raster.replace(raster) {
+                            s.retire_image(old.image);
+                        }
+                        s.schedule_frame(cx);
                     }
-                    s.retire_image(old.image);
-                }
-                if serial == s.playback.map(animation::Playback::serial) {
-                    s.schedule_frame(cx);
+                    Err(error) => {
+                        if let Some(playback) = &mut s.playback {
+                            playback.freeze();
+                        }
+                        s.report(error, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1559,9 +1603,8 @@ impl Viewer {
         let Some(delay) = loaded
             .animation
             .as_ref()
-            .and_then(|animation| animation.frames.get(playback.frame()))
-            .map(|frame| frame.delay)
-            .filter(|_| playback.playing())
+            .filter(|animation| animation.index == playback.frame() && playback.playing() && self.frame_job.is_none())
+            .map(|animation| animation.delay)
         else {
             return;
         };
