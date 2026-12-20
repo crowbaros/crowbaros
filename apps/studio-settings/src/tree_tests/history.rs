@@ -847,6 +847,48 @@ fn history_compares_the_saved_font_and_the_adjustment_under_its_lock(cx: &mut Te
 }
 
 #[gpui::test]
+fn history_shows_a_text_size_change_and_restores_and_undoes_it(cx: &mut TestAppContext) {
+    use appearance::TextSize;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let commit = |size| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                text_size: TextSize::new(size),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .text_size
+    };
+    let first = commit(16);
+    let latest = commit(20);
+    let cx = open(paths.clone(), backends, cx);
+    status(cx, "Current text size: 16 px → 20 px");
+    status(cx, "Selected text size: 13 px → 16 px");
+    keypress(cx, "enter");
+    status(cx, "Text size 20 px → 16 px.");
+    keypress(cx, "tab");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().text_size, first);
+    status(cx, "Current text size: 20 px → 16 px");
+    keypress(cx, "u");
+    status(cx, "Text size 16 px → 20 px.");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().text_size, latest);
+    keypress(cx, "left");
+    keypress(cx, "right");
+    keypress(cx, "right");
+    keypress(cx, "right");
+    status(cx, "Selected text size: 13 px → 16 px");
+    keypress(cx, "right");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Status, "Selected text size: 13 px").is_some());
+    assert!(report.find(Role::Status, "Shared text size · 20 px").is_none());
+}
+
+#[gpui::test]
 fn history_cycles_through_font_edits_on_inactive_designs(cx: &mut TestAppContext) {
     use crowbar_theme::typography::{FontEdits, Pairing, Typography};
     let root = tempfile::tempdir().unwrap();

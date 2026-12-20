@@ -10,7 +10,7 @@ use crate::{
     theme::Palette,
 };
 use crowbar_actions::appearance::{
-    ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin,
+    AppearanceField, ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, TextSize, WallpaperOrigin,
 };
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
@@ -83,6 +83,9 @@ fn access_changes(page: &Comparison, change: Change) -> Option<String> {
             changes.push(format!("{name} turns {state}."));
         }
     }
+    if from.text_size != to.text_size {
+        changes.push(format!("Text size {} → {}.", from.text_size, to.text_size));
+    }
     (!changes.is_empty()).then(|| changes.join(" "))
 }
 
@@ -141,7 +144,16 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
         IconChoices::from_icons(selected.after.icons, selected.after.studio),
         IconChoices::default(),
     ];
+    let sizes = [current.after.text_size, selected.after.text_size, TextSize::DEFAULT];
     let index = usize::from(matches!(side, Column::Selected));
+    let text_size = || {
+        let entry = [current, selected][index];
+        if matches!(side, Column::Shared) || !entry.fields.contains(&AppearanceField::TextSize) {
+            entry.after.text_size.to_string()
+        } else {
+            format!("{} → {}", entry.before.text_size, entry.after.text_size)
+        }
+    };
     let line = move |label: &str, text: String| {
         let key = label.to_ascii_lowercase();
         let (id, name) = match side {
@@ -165,6 +177,7 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
         .aria_label(format!("{name} {key}: {text}"))
     };
     [
+        side.shows(sizes, single).then(|| line("Text size", text_size())),
         side.shows(fonts.map(|f| f.interface), single)
             .then(|| line("Interface", fonts[index].interface.to_string())),
         side.shows(fonts.map(|f| f.monospace), single)
