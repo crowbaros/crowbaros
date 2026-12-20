@@ -357,20 +357,24 @@ impl Viewer {
                 cx.notify();
                 match result {
                     Err(e) => s.report(format!("Could not open this location. {e}"), cx),
-                    Ok(Outcome(collection, None, _, None)) => {
+                    Ok(Outcome::Folder(collection)) => {
                         s.clear_document();
                         s.collection = collection;
                         s.trash.clear();
                         s.status.clear();
                         s.show_grid();
                     }
-                    Ok(Outcome(collection, None, status, Some(path))) => {
-                        s.hide_grid();
-                        s.collection = collection;
-                        s.status = status;
-                        media_view::open(s, path, cx);
+                    Ok(Outcome::Media(collection, path, status)) => {
+                        media_view::open(s, path, cx, move |view| {
+                            if fresh {
+                                view.trash.clear();
+                            }
+                            view.hide_grid();
+                            view.collection = collection;
+                            view.status = status;
+                        });
                     }
-                    Ok(Outcome(collection, Some(Err(e)), status, None)) => {
+                    Ok(Outcome::Document(collection, Err(e), status)) => {
                         let message = if reload {
                             format!("Could not reload. {e}")
                         } else {
@@ -389,15 +393,12 @@ impl Viewer {
                             s.reveal_tile();
                         }
                     }
-                    Ok(Outcome(_, Some(Ok(_)), _, None))
+                    Ok(Outcome::Document(_, Ok(_), _))
                         if reload && (requested_page != s.page || !s.can_change_file()) =>
                     {
                         s.reload_current(cx);
                     }
-                    Ok(Outcome(_, Some(_), _, Some(_))) => {
-                        s.report("Could not open this media file.", cx);
-                    }
-                    Ok(Outcome(collection, Some(Ok(loaded)), status, None)) => {
+                    Ok(Outcome::Document(collection, Ok(loaded), status)) => {
                         if fresh {
                             s.trash.clear();
                         }
@@ -405,7 +406,7 @@ impl Viewer {
                             s.hide_grid();
                             s.collection = collection;
                         }
-                        s.install(loaded, reload, cx);
+                        s.install(*loaded, reload, cx);
                         let message = if s.watch.is_none() {
                             format!("{status} Automatic reload unavailable.").trim().into()
                         } else {
@@ -496,9 +497,10 @@ impl Viewer {
         self.schedule_frame(cx);
     }
 
-    pub(crate) fn replace_document(&mut self, path: PathBuf) {
+    pub(crate) fn replace_document(&mut self, path: PathBuf, target: FileTarget) {
         self.clear_document();
         self.path = Some(path);
+        self.target = Some(target);
     }
 
     fn clear_document(&mut self) {
@@ -533,7 +535,9 @@ impl Viewer {
             self.retired.push(raster.image);
         }
         self.opening_media = None;
-        self.document = None;
+        if let Some(Document::Media(media)) = self.document.take() {
+            media.retire(&mut self.retired);
+        }
         self.page_sizes.clear();
         self.page_render_widths.clear();
         self.page_layouts.clear();
@@ -1953,7 +1957,9 @@ impl Viewer {
         }
         .into();
         let task = cx.background_executor().spawn(async move {
-            let pixels = photo.as_ref().map(|(image, frame, turns)| (image.as_ref(), *frame, *turns));
+            let pixels = photo
+                .as_ref()
+                .map(|(image, frame, turns)| (image.as_ref(), *frame, *turns));
             crate::wallpaper::change(shown, pixels)
         });
         cx.spawn(async move |this, cx| {

@@ -10,6 +10,7 @@ const MAX_FRAME: u64 = 161 << 20;
 
 pub(crate) struct Source {
     file: File,
+    pub(crate) target: crowbar_fs::FileTarget,
     pub(crate) info: Info,
 }
 
@@ -167,6 +168,7 @@ fn run_command(
 
 impl Source {
     pub(crate) fn open(path: &Path, cancelled: &AtomicBool) -> Result<Self, String> {
+        let target = crowbar_fs::FileTarget::inspect(path).map_err(|error| error.to_string())?;
         let (file, _) = crowbar_fs::open_regular_nonblock(path, Some(MAX_INPUT))
             .map_err(|e| format!("Choose a regular media file up to 256 GiB. {e}"))?;
         let args = [
@@ -182,7 +184,8 @@ impl Source {
             INPUT,
         ];
         let info = Info::parse(&run_command("ffprobe", &args, &file, 2 << 20, cancelled)?)?;
-        Ok(Self { file, info })
+        target.verify().map_err(|_| "The file changed while opening.")?;
+        Ok(Self { file, target, info })
     }
 
     pub(crate) fn descriptor_path(&self) -> String {

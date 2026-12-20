@@ -164,6 +164,49 @@ mod tests {
     use std::fs;
 
     #[gpui::test]
+    fn a_failed_media_open_leaves_the_displayed_file_selected_and_a_playable_clip_can_be_trashed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("poster.png");
+        image::RgbaImage::new(8, 4).save(&image).unwrap();
+        let broken = dir.path().join("invalid.mp4");
+        fs::write(&broken, b"unreadable").unwrap();
+        let clip = media::tests::fixture(dir.path(), "mp4");
+        let paths = vec![image.clone(), broken.clone(), clip.clone(), image.clone()];
+        let trash = dir.path().join("Trash");
+        cx.update(init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| Viewer::new(paths, w, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(trash.clone())));
+        for index in [1, 2] {
+            cx.update(|_, cx| viewer.update(cx, |s, cx| s.open_tile(index, cx)));
+            let start = std::time::Instant::now();
+            loop {
+                cx.run_until_parked();
+                if cx.update(|_, cx| !viewer.read(cx).busy) {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(15));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cx.update(|_, cx| {
+                let s = viewer.read(cx);
+                let expected = if index == 1 { &image } else { &clip };
+                assert_eq!(s.path.as_ref(), Some(expected), "{}", s.status);
+                assert_eq!(&s.collection.paths[s.collection.current.unwrap()], expected);
+                assert_eq!(s.target.as_ref().unwrap().path(), expected);
+            });
+        }
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(!clip.exists());
+        assert!(trash.join("files/a clip.mp4").exists());
+        assert!(image.exists() && broken.exists());
+    }
+
+    #[gpui::test]
     fn ordered_playlist_trash_advance_and_restore_do_not_overwrite(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let paths = ["z.png", "a.png", "m.png"].map(|name| dir.path().join(name));

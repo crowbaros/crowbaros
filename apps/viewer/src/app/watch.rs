@@ -221,12 +221,10 @@ mod tests {
         win.run_until_parked();
         save(22);
         let collection = win.update(|_, cx| viewer.read(cx).collection.clone());
-        let first = Request::Reload(collection, 0, 0)
-            .run(840., 1., || false)
-            .unwrap()
-            .1
-            .unwrap()
-            .unwrap();
+        let Outcome::Document(_, Ok(first), _) = Request::Reload(collection, 0, 0).run(840., 1., || false).unwrap()
+        else {
+            panic!("Expected the first reload to open a picture");
+        };
         save(33);
         win.update(|_, cx| {
             viewer.update(cx, |s, cx| {
@@ -234,7 +232,7 @@ mod tests {
                 s.reload_current(cx);
                 assert!(s.pending_reload);
                 s.busy = false;
-                s.install(first, true, cx);
+                s.install(*first, true, cx);
                 cx.notify();
             });
         });

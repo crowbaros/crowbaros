@@ -994,12 +994,6 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_action(cx.listener(Self::ask_agent))
-            .on_action(cx.listener(|s, _: &PlayPause, _, cx| media_view::toggle(s, cx)))
-            .on_action(cx.listener(|s, _: &FrameTheme, w, cx| {
-                if matches!(s.document, Some(Document::Media(_))) {
-                    s.save_picture(true, w, cx);
-                }
-            }))
             .on_action(cx.listener(|s, _: &ToggleGrid, w, cx| s.toggle_grid(w, cx)))
             .on_action(cx.listener(|s, _: &PreviousFile, _, cx| s.step_file(false, cx)))
             .on_action(cx.listener(|s, _: &NextFile, _, cx| s.step_file(true, cx)))
@@ -1064,7 +1058,13 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SelectDown, _, cx| s.extend_page_selection(0, 1, cx)))
             .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
             .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
-            .on_action(cx.listener(|s, _: &CreateTheme, w, cx| s.create_theme(w, cx)))
+            .on_action(cx.listener(|s, _: &CreateTheme, w, cx| {
+                if matches!(s.document, Some(Document::Media(_))) {
+                    s.save_picture(true, w, cx);
+                } else {
+                    s.create_theme(w, cx);
+                }
+            }))
             .on_action(cx.listener(|s, _: &ToggleChrome, w, cx| s.toggle_chrome(w, cx)))
             .on_action(cx.listener(|s, _: &ToggleFullscreen, w, cx| s.toggle_fullscreen(w, cx)))
             .on_action(cx.listener(|s, _: &Shortcuts, w, cx| s.show_shortcuts(w, cx)))

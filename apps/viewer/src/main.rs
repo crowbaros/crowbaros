@@ -48,8 +48,6 @@ actions!(
         MarkUp,
         AskArea,
         SaveCopy,
-        PlayPause,
-        FrameTheme,
         Quit,
         ZoomIn,
         ZoomOut,

@@ -93,12 +93,12 @@ pub(super) enum Request {
     Reload(Collection, usize, u8),
 }
 
-pub(super) struct Outcome(
-    pub(super) Collection,
-    pub(super) Option<Result<Loaded, String>>,
-    pub(super) String,
-    pub(super) Option<PathBuf>,
-);
+pub(super) enum Outcome {
+    Folder(Collection),
+    Media(Collection, PathBuf, String),
+    Document(Collection, Result<Box<Loaded>, String>, String),
+}
+
 impl Request {
     pub(super) fn run(self, width: f32, scale_factor: f32, motion: fn() -> bool) -> Result<Outcome, String> {
         let (collection, page, turns, status) = match self {
@@ -106,17 +106,15 @@ impl Request {
             Request::Select(items, status) => (items, 0, 0, status),
             Request::Reload(items, page, turns) => (items, page, turns, String::new()),
         };
-        let media = collection
-            .current
-            .and_then(|index| media::is_media(&collection.paths[index]).then(|| collection.paths[index].clone()));
-        let loaded = media
-            .is_none()
-            .then(|| {
-                collection
-                    .current
-                    .map(|index| Loaded::read(&collection.paths[index], page, turns, width, scale_factor, motion))
-            })
-            .flatten();
-        Ok(Outcome(collection, loaded, status, media))
+        let Some(index) = collection.current else {
+            return Ok(Outcome::Folder(collection));
+        };
+        let path = &collection.paths[index];
+        if media::is_media(path) {
+            let path = path.clone();
+            return Ok(Outcome::Media(collection, path, status));
+        }
+        let document = Loaded::read(path, page, turns, width, scale_factor, motion).map(Box::new);
+        Ok(Outcome::Document(collection, document, status))
     }
 }

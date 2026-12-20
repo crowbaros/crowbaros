@@ -86,7 +86,12 @@ impl Media {
     }
 }
 
-pub(crate) fn open(view: &mut Viewer, path: PathBuf, cx: &mut Context<Viewer>) {
+pub(crate) fn open(
+    view: &mut Viewer,
+    path: PathBuf,
+    cx: &mut Context<Viewer>,
+    install: impl FnOnce(&mut Viewer) + 'static,
+) {
     let (player, updates) = match Playback::start(path.clone()) {
         Ok(pair) => pair,
         Err(error) => {
@@ -109,14 +114,14 @@ pub(crate) fn open(view: &mut Viewer, path: PathBuf, cx: &mut Context<Viewer>) {
                 }
                 Ok(update) => update,
             };
-            view.replace_document(path);
+            view.replace_document(path, latest.source.target.clone());
+            install(view);
             view.document = Some(Document::Media(Box::new(Media {
                 playback,
                 latest,
                 strip: None,
             })));
             view.inspector = false;
-            view.status.clear();
             Some(view.generation)
         }) else {
             return;
@@ -327,7 +332,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 } else {
                     "Pause"
                 },
-                PlayPause,
+                TogglePlayback,
                 true,
                 w,
             )
@@ -381,8 +386,14 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                         w,
                     ))
                     .child(
-                        view.button("frame-theme", "Create theme in Theme Studio", FrameTheme, !view.busy, w)
-                            .aria_keyshortcuts("Control+Shift+T"),
+                        view.button(
+                            "frame-theme",
+                            "Create theme in Theme Studio",
+                            CreateTheme,
+                            !view.busy,
+                            w,
+                        )
+                        .aria_keyshortcuts("Control+Shift+P"),
                     );
                 if let Some(strip) = &media.strip {
                     panel = panel.children(strip.iter().enumerate().map(|(i, (at, image))| {
@@ -427,33 +438,4 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
             row.child(panel)
         })
         .into_any_element()
-}
-
-fn theme_request(path: &Path) -> Result<crowbar_actions::apps::AppsStartArgs, String> {
-    Ok(crowbar_actions::apps::AppsStartArgs {
-        id: "com.crowbaros.ThemeStudio.desktop".into(),
-        files: vec![path.to_str().ok_or("Choose a displayable file name.")?.to_owned()],
-        link: None,
-        start_for: None,
-    })
-}
-
-pub(crate) fn launch_theme(path: &Path) -> Result<(), String> {
-    crowbar_actions::apps::start(&theme_request(path)?)
-        .map(drop)
-        .map_err(|e| format!("Frame saved. Could not open Theme Studio. {e}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn theme_studio_receives_one_saved_picture() {
-        let path = Path::new("/work/Blue frame.png");
-        let request = theme_request(path).unwrap();
-        assert_eq!(request.id, "com.crowbaros.ThemeStudio.desktop");
-        assert_eq!(request.files, [path.to_str().unwrap()]);
-        assert!(request.link.is_none() && request.start_for.is_none());
-    }
 }
