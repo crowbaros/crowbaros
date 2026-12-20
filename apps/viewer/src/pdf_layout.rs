@@ -327,44 +327,17 @@ impl PageTextLayout {
     }
 
     pub(crate) fn search_highlights(&self, query: &str) -> Vec<SearchMatchHighlight> {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() || self.plain_text.is_empty() {
-            return Vec::new();
-        }
-        let mut folded = String::new();
-        let mut original_starts = Vec::new();
-        let mut original_ends = Vec::new();
-        for (offset, ch) in self.plain_text.char_indices() {
-            let char_end = offset + ch.len_utf8();
-            for lower in ch.to_lowercase() {
-                folded.push(lower);
-                let len = lower.len_utf8();
-                original_starts.extend(std::iter::repeat_n(offset, len));
-                original_ends.extend(std::iter::repeat_n(char_end, len));
-            }
-        }
-        let mut results = Vec::new();
-        for (start, matched) in folded.match_indices(&query) {
-            let Some(&byte_start) = original_starts.get(start) else {
-                continue;
-            };
-            let end_idx = start + matched.len();
-            let Some(&byte_end) = end_idx.checked_sub(1).and_then(|idx| original_ends.get(idx)) else {
-                continue;
-            };
-            let rects = self.rects_for_byte_span(byte_start..byte_end);
-            if !rects.is_empty() {
-                results.push(SearchMatchHighlight {
-                    byte_start,
-                    byte_end,
+        search_spans(&self.plain_text, query)
+            .into_iter()
+            .filter_map(|span| {
+                let rects = self.rects_for_byte_span(span.clone());
+                (!rects.is_empty()).then_some(SearchMatchHighlight {
+                    byte_start: span.start,
+                    byte_end: span.end,
                     rects,
-                });
-                if results.len() == MAX_HIGHLIGHT_MATCHES {
-                    break;
-                }
-            }
-        }
-        results
+                })
+            })
+            .collect()
     }
 
     fn rects_for_byte_span(&self, span: Range<usize>) -> Vec<PdfRect> {
@@ -397,6 +370,46 @@ impl PageTextLayout {
         }
         rects
     }
+}
+
+fn search_characters(text: &str) -> impl Iterator<Item = (Range<usize>, char)> {
+    let mut previous_space = false;
+    text.char_indices()
+        .filter_map(move |(start, ch)| {
+            let space = ch.is_whitespace();
+            let repeated = previous_space && space;
+            previous_space = space;
+            (!repeated).then_some((start..start + ch.len_utf8(), if space { ' ' } else { ch }))
+        })
+        .flat_map(|(source, ch)| ch.to_lowercase().map(move |lower| (source.clone(), lower)))
+}
+
+pub(crate) fn search_spans(text: &str, query: &str) -> Vec<Range<usize>> {
+    let needle: String = search_characters(query.trim()).map(|(_, ch)| ch).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let folded: String = search_characters(text).map(|(_, ch)| ch).collect();
+    let mut source = search_characters(text);
+    let mut bytes = 0;
+    let mut current = 0..0;
+    let mut original_range = |at| {
+        while bytes <= at {
+            let (range, ch) = source.next()?;
+            bytes += ch.len_utf8();
+            current = range;
+        }
+        Some(current.clone())
+    };
+    folded
+        .match_indices(&needle)
+        .take(MAX_HIGHLIGHT_MATCHES)
+        .filter_map(|(start, matched)| {
+            let first = original_range(start)?.start;
+            let last = original_range(start + matched.len() - 1)?.end;
+            Some(first..last)
+        })
+        .collect()
 }
 
 fn vertical_distance(rect: PdfRect, y: f32) -> f32 {

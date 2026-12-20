@@ -609,23 +609,10 @@ fn parse_page_size(info: &str) -> Result<(f32, f32), String> {
 }
 
 fn search_pages(text: &str, query: &str, page_count: usize) -> Vec<SearchHit> {
-    let query = query.to_lowercase();
-    if query.is_empty() {
-        return Vec::new();
-    }
     let mut hits = Vec::new();
     for (page, text) in text.split('\u{c}').take(page_count).enumerate() {
-        // Map each lowered byte back to its source offset because case folding can change UTF-8 lengths (e.g. İ).
-        let mut folded = String::new();
-        let mut original_offsets = Vec::new();
-        for (offset, character) in text.char_indices() {
-            for lower in character.to_lowercase() {
-                folded.push(lower);
-                original_offsets.extend(std::iter::repeat_n(offset, lower.len_utf8()));
-            }
-        }
-        for (start, _) in folded.match_indices(&query) {
-            let offset = original_offsets[start];
+        for span in crate::pdf_layout::search_spans(text, query) {
+            let offset = span.start;
             let begin = text[..offset].char_indices().rev().nth(32).map_or(0, |(i, _)| i);
             let end = text[offset..]
                 .char_indices()
@@ -762,6 +749,25 @@ mod tests {
         assert_eq!(search_pages(&"a ".repeat(2_000), "a", 1).len(), MAX_SEARCH_HITS);
         assert!(search_pages("text", "", 1).is_empty());
         assert_eq!(search_pages("one\u{c}two", "two", 1), Vec::new());
+    }
+
+    #[test]
+    fn document_matches_and_page_highlights_agree_across_line_breaks_and_spacing() {
+        let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj 0 -30 Td (Hello again) Tj ET"]);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let layout = doc.page_text_layout(0).unwrap();
+        for query in [" viewer Hello ", "VIEWER\nHELLO", "viewer     hello"] {
+            let matches = doc.search(query).unwrap();
+            let highlights = layout.search_highlights(query);
+            assert_eq!(matches.len(), 1, "{query}");
+            assert_eq!(highlights.len(), matches.len());
+            assert_eq!(highlights[0].rects.len(), 2);
+            assert_eq!(
+                &layout.plain_text[highlights[0].byte_start..highlights[0].byte_end],
+                "Viewer\nHello"
+            );
+            assert!(doc.page_text(0).unwrap()[matches[0].offset..].starts_with("Viewer"));
+        }
     }
 
     #[test]
