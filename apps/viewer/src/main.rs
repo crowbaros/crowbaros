@@ -550,12 +550,22 @@ mod tests {
         cx.simulate_keystrokes("r");
         cx.run_until_parked();
         cx.update(|_, cx| {
+            let raster = view.read(cx).raster.as_ref().unwrap();
+            assert_eq!((raster.width, raster.height), (4, 6));
+            view.update(cx, |s, cx| {
+                s.rotate(false, cx);
+                s.toggle_playback(cx);
+                s.toggle_playback(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
             let s = view.read(cx);
             let raster = s.raster.as_ref().unwrap();
             assert_eq!(
                 (raster.width, raster.height),
-                (4, 6),
-                "rotation keeps the stepped frame"
+                (6, 4),
+                "pausing while the frame renders keeps the rotation"
             );
             assert_eq!(s.playback.unwrap().frame(), 2);
         });

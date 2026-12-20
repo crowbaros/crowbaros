@@ -1047,13 +1047,14 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let raster = task.await;
             let _ = this.update(cx, |s, cx| {
+                if generation != s.generation || turns != s.view.quarter_turns {
+                    return;
+                }
                 if rotating {
                     s.busy = false;
+                    s.fit_image();
                 }
-                let current = generation == s.generation
-                    && turns == s.view.quarter_turns
-                    && serial == s.playback.map(animation::Playback::serial);
-                if !current {
+                if frame != s.playback.map_or(0, animation::Playback::frame) {
                     cx.notify();
                     return;
                 }
@@ -1061,11 +1062,10 @@ impl Viewer {
                     && let Some(old) = s.raster.replace(raster)
                 {
                     cx.drop_image(old.image, None);
-                    if rotating {
-                        s.fit_image();
-                    }
                 }
-                s.schedule_frame(cx);
+                if serial == s.playback.map(animation::Playback::serial) {
+                    s.schedule_frame(cx);
+                }
                 cx.notify();
             });
         })
