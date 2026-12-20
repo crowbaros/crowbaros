@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 use std::{sync::Arc, time::Duration};
 
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{Document, Frame, open};
 use crate::{
     model::{Model, close_active_popover},
-    ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, DOCK_HEIGHT, layer, with_margin},
+    ui::{CAPTURE_NOTICE_LAYER, DOCK_HEIGHT, bar_strip, layer, with_margin},
 };
 
 #[derive(Clone)]
@@ -172,8 +173,8 @@ impl Render for Notice {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
         let frame = w.viewport_size();
-        let small = frame.width < px(282.) || frame.height < px(HEIGHT);
-        let row = px(if small { 22. } else { 26. });
+        let small = frame.width < p.grow(282.) || frame.height < p.grow(HEIGHT);
+        let row = p.grow(if small { 22. } else { 26. });
         let action = |label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             div()
                 .id(label)
@@ -204,7 +205,7 @@ impl Render for Notice {
                         }))
                 })
         };
-        let command = |label: &'static str, run| action(label, run).flex_1().max_w(px(64.)).child(label);
+        let command = |label: &'static str, run| action(label, run).flex_1().max_w(p.grow(64.)).child(label);
         let status = self.status();
         let heading = div()
             .flex()
@@ -294,10 +295,10 @@ const HEIGHT: f32 = 72.;
 const EDGE: f32 = 8.;
 const GAP: f32 = 4.;
 
-fn fit(display: Size<Pixels>) -> Size<Pixels> {
+fn fit(display: Size<Pixels>, text: TextSize) -> Size<Pixels> {
     size(
-        (display.width - px(2. * EDGE)).clamp(px(1.), px(WIDTH)),
-        (display.height - px(BAR_HEIGHT + DOCK_HEIGHT + 2. * GAP)).clamp(px(1.), px(HEIGHT)),
+        (display.width - px(2. * EDGE)).clamp(px(1.), px(text.grow(WIDTH))),
+        (display.height - px(bar_strip(text) + DOCK_HEIGHT + 2. * GAP)).clamp(px(1.), px(text.grow(HEIGHT))),
     )
 }
 
@@ -315,11 +316,14 @@ pub(super) fn notice(model: &Entity<Model>, saved: Option<Saved>, cx: &mut App) 
         return;
     }
     let owner = model.clone();
+    let text = model.read(cx).palette().text_size();
     let initial = cx
         .displays()
         .into_iter()
         .next()
-        .map_or(size(px(WIDTH), px(HEIGHT)), |d| fit(d.bounds().size));
+        .map_or(size(px(text.grow(WIDTH)), px(text.grow(HEIGHT))), |d| {
+            fit(d.bounds().size, text)
+        });
     if let Ok(view) = cx.open_window(
         with_margin(
             layer(
@@ -334,9 +338,9 @@ pub(super) fn notice(model: &Entity<Model>, saved: Option<Saved>, cx: &mut App) 
             (px(0.), px(EDGE), px(DOCK_HEIGHT + GAP), px(0.)),
         ),
         move |w, cx| {
-            w.observe_window_display(|w, cx| {
+            w.observe_window_display(move |w, cx| {
                 if let Some(display) = w.display(cx) {
-                    let wanted = fit(display.bounds().size);
+                    let wanted = fit(display.bounds().size, text);
                     if w.bounds().size != wanted {
                         w.resize(wanted);
                     }

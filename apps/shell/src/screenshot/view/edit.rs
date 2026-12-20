@@ -3,7 +3,7 @@
 use super::{
     Overlay, Palette, Pt, button, card,
     controls::{fresh, help_button},
-    hint, panel, strip,
+    cramped, hint, panel, strip,
 };
 use crate::screenshot::{
     Output,
@@ -83,6 +83,7 @@ impl Output {
 impl EditorLayout {
     fn bar(self, p: Palette) -> Div {
         panel(p)
+            .max_w_full()
             .p(px(self.padding))
             .gap(px(if self.single { 2. } else { 4. }))
             .text_size(p.interface.px(if self.single { 12. } else { 13. }))
@@ -121,7 +122,7 @@ fn style_button(
                 .border_color(rgb(p.line))
                 .bg(rgb(color)),
         )
-        .when(small, |b| b.w(px(layout.row)).px_0())
+        .when(small, |b| b.w(px(layout.icon)).px_0())
         .when(!small, |b| b.child(size).child(p.icon(Icon::ChevronDown, p.muted, 11.)))
         .on_click(cx.listener(|s, event, w, cx| {
             if fresh(event) {
@@ -132,15 +133,15 @@ fn style_button(
 }
 
 fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
-    let narrow = size.x < 320.;
-    let short = size.x < 465.;
+    let narrow = size.x < f32::from(p.grow(320.));
+    let short = size.x < f32::from(p.grow(465.));
     let name = tool_name(editor, short);
     let tools = layout
         .control("tool-menu", "Drawing tools", p, false)
         .aria_keyshortcuts("M")
         .aria_description(tool_name(editor, false))
         .bg(rgb(p.surface))
-        .w(px(if narrow {
+        .w(p.grow(if narrow {
             71.
         } else if short {
             101.
@@ -148,6 +149,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
             158.
         }))
         .px(px(2.))
+        .when(cramped(size, p), |b| b.flex_shrink_1().min_w_0())
         .gap(px(if narrow { 2. } else { 5. }))
         .when(!narrow, |b| {
             b.child(p.icon(tool_icon(editor.tool, editor), p.text, 15.).flex_none())
@@ -155,7 +157,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .child(
             div()
                 .debug_selector(|| "Active tool name".into())
-                .flex_none()
+                .when_else(cramped(size, p), |d| d.min_w_0().truncate(), Styled::flex_none)
                 .child(name),
         )
         .child(p.icon(Icon::ChevronDown, p.muted, 11.).flex_none())
@@ -168,7 +170,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
     let fit = layout
         .control("fit", "Fit to screen", p, false)
         .aria_keyshortcuts("0")
-        .child(if size.x >= 550. {
+        .child(if size.x >= f32::from(p.grow(550.)) {
             format!("Fit  {} × {}", crop.width, crop.height)
         } else {
             "Fit".to_owned()
@@ -200,7 +202,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
             .map(|(id, label, key, enabled, action)| {
                 let btn = layout
                     .control(id.name(), label, p, false)
-                    .w(px(layout.row))
+                    .w(px(layout.icon))
                     .px_0()
                     .aria_disabled(!enabled)
                     .aria_keyshortcuts(key)
@@ -218,7 +220,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         )
         .when(!layout.single, |bar| {
             bar.child(hint(fit, "Fit to screen · 0".into(), p)).child(hint(
-                help_button(p, cx).size(px(layout.row)).px_0(),
+                help_button(p, cx).w(px(layout.icon)).h(px(layout.row)).px_0(),
                 "Shortcuts".into(),
                 p,
             ))
@@ -229,7 +231,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                     .control("finish-menu", "Finish", p, true)
                     .aria_keyshortcuts("O")
                     .aria_description("Ask Agent, copy, save or discard")
-                    .w(px(if narrow { 47. } else { 64. }))
+                    .w(p.grow(if narrow { 47. } else { 64. }))
                     .child("Finish")
                     .when(!narrow, |b| b.child(p.icon(Icon::ChevronDown, p.on_accent, 11.)))
                     .on_click(cx.listener(|s, event, w, cx| {
@@ -279,7 +281,7 @@ impl Overlay {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let layout = EditorLayout::new(size);
+        let layout = EditorLayout::new(size, p.text_size());
         let bottom = strip(false).bottom(px(layout.inset));
         if editor.dragging() {
             let readout = editor
@@ -296,7 +298,7 @@ impl Overlay {
                     bottom.child(
                         card(p)
                             .debug_selector(|| label.to_owned())
-                            .h(px(28.))
+                            .h(p.grow(28.))
                             .px(px(10.))
                             .py_0()
                             .rounded(px(7.))
@@ -308,13 +310,13 @@ impl Overlay {
             });
         }
         if let Some(label) = &editor.label {
-            let at = editor.viewport(canvas(size)).screen(label.point);
+            let at = editor.viewport(canvas(size, p.text_size())).screen(label.point);
             let width = 360f32.min(size.x - 16.).max(1.);
             let top = at.y.clamp(8., (size.y - layout.strip_height() - 48.).max(8.));
             let left = at.x.clamp(8., (size.x - width - 8.).max(8.));
             let bar = layout
                 .bar(p)
-                .child(style_button(editor, layout, p, size.x < 300., cx))
+                .child(style_button(editor, layout, p, size.x < f32::from(p.grow(300.)), cx))
                 .child(
                     layout
                         .control("cancel-label", "Cancel label", p, false)
@@ -354,7 +356,7 @@ impl Overlay {
             el.child(bottom.child(tools))
         } else {
             el.child(strip(true).top(px(layout.inset)).child(tools))
-                .child(bottom.child(outputs(layout, size.x < 410., p, cx)))
+                .child(bottom.child(outputs(layout, size.x < f32::from(p.grow(410.)), p, cx)))
         }
     }
 }

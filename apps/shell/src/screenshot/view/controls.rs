@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Picker, Pt, Screen, Sheet, button, card, hint, strip};
+use super::{Overlay, Palette, Picker, Pt, Screen, Sheet, button, card, cramped, hint, strip};
 use crate::{
     capture::PixelRect,
     screenshot::{coords, picker::Mode},
     ui::palette_keycap,
 };
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
@@ -29,7 +30,7 @@ fn controls(p: Palette, small: bool) -> Div {
         .p(px(if small { 3. } else { 5. }))
         .gap(px(if small { 2. } else { 5. }))
         .rounded(px(if small { 9. } else { 11. }))
-        .text_size(px(if small { 12. } else { 13. }))
+        .text_size(p.interface.px(if small { 12. } else { 13. }))
 }
 
 impl Overlay {
@@ -41,19 +42,21 @@ impl Overlay {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let small = size.x < 380. || size.y < 260.;
-        let height = px(if small { 24. } else { 28. });
-        let compact = size.x < 258.;
+        let small = size.x < f32::from(p.grow(380.)) || size.y < f32::from(p.grow(260.));
+        let side = px(if small { 24. } else { 28. });
+        let height = p.grow(if small { 24. } else { 28. });
+        let compact = size.x < f32::from(p.grow(258.));
         let mode = button("capture-mode", "Capture mode", p, false)
             .aria_description(picker.mode.name())
             .aria_keyshortcuts("M")
-            .w(px(88.))
+            .w(p.grow(88.))
             .px(px(if small { 2. } else { 8. }))
-            .when(small, |el| el.w(px(70.)).whitespace_nowrap())
+            .when(small, |el| el.w(p.grow(70.)).whitespace_nowrap())
+            .when(cramped(size, p), |el| el.flex_shrink_1().min_w_0())
             .gap(px(4.))
             .h(height)
-            .child(picker.mode.name())
-            .child(p.icon(Icon::ChevronDown, p.muted, 12.))
+            .child(div().min_w_0().truncate().child(picker.mode.name()))
+            .child(p.icon(Icon::ChevronDown, p.muted, 12.).flex_none())
             .on_click(cx.listener(|s, event, _, cx| {
                 if fresh(event)
                     && !s.busy
@@ -68,11 +71,11 @@ impl Overlay {
             .role(Role::CheckBox)
             .aria_toggled(picker.annotate.into())
             .aria_keyshortcuts("E")
-            .w(px(102.))
+            .w(p.grow(102.))
             .h(height)
             .gap(px(4.))
             .px(px(if small { 2. } else { 8. }))
-            .when(small, |el| el.w(px(70.)).whitespace_nowrap())
+            .when(small, |el| el.w(p.grow(70.)).whitespace_nowrap())
             .child(
                 div()
                     .size(px(if small { 13. } else { 15. }))
@@ -87,7 +90,7 @@ impl Overlay {
                         el.bg(rgb(p.accent)).child(p.icon(Icon::Check, p.on_accent, 12.))
                     }),
             )
-            .when(compact, |el| el.w(height).px_0())
+            .when(compact, |el| el.w(side).px_0())
             .when(!compact, |el| el.child("Edit first"))
             .on_click(cx.listener(|s, event, _, cx| {
                 if fresh(event)
@@ -113,7 +116,7 @@ impl Overlay {
         let cancel = button("capture-cancel", "Cancel", p, false)
             .aria_keyshortcuts("Escape")
             .h(height)
-            .when(small, |el| el.w(height).px_0().child(p.icon(Icon::Close, p.text, 14.)))
+            .when(small, |el| el.w(side).px_0().child(p.icon(Icon::Close, p.text, 14.)))
             .when(!small, |el| el.child("Cancel"))
             .on_click(cx.listener(|s, event, w, cx| {
                 if fresh(event) {
@@ -131,7 +134,7 @@ impl Overlay {
             .child(mode)
             .child(hint(edit, "Edit first · E".into(), p))
             .child(hint(ask, "Ask Agent · Ctrl+Shift+A".into(), p))
-            .child(hint(help_button(p, cx).size(height).px_0(), "Shortcuts".into(), p))
+            .child(hint(help_button(p, cx).w(side).h(height).px_0(), "Shortcuts".into(), p))
             .child(cancel);
         let inset = px(4.);
         strip(picker.tools_at_top)
@@ -142,7 +145,9 @@ impl Overlay {
                     .id("capture-controls")
                     .role(Role::Group)
                     .aria_label("Screenshot controls")
-                    .w(px((size.x - 10.).clamp(1., if small { 284. } else { 436. })))
+                    .w(px(
+                        (size.x - 10.).clamp(1., p.grow(if small { 284. } else { 436. }).into())
+                    ))
                     .flex_col()
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .on_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, w, cx| {
@@ -170,13 +175,14 @@ impl Overlay {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let height = px(if small { 24. } else { 28. });
+        let height = p.grow(if small { 24. } else { 28. });
         let edit = picker.annotate;
         let ask = picker.ask;
         let selection = picker.selection();
         let prompt = match picker.mode {
             Mode::Smart if picker.ask => "Drag or click to ask".into(),
             Mode::Region if picker.ask && pixels.is_none() => "Drag a region to ask".into(),
+            Mode::Smart if small && !edit && p.text_size() > TextSize::DEFAULT => "Save + copy".into(),
             Mode::Smart if small && !edit => "Drag or click · Save + copy".into(),
             Mode::Smart if picker.annotate => "Drag or click to edit".into(),
             Mode::Smart => "Drag or click to save and copy".into(),

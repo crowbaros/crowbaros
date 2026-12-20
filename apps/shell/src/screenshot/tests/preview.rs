@@ -328,3 +328,67 @@ fn an_action_dispatched_before_the_saving_message_cannot_copy_or_close(cx: &mut 
     click(&mut view, "Copy");
     assert_eq!(png, clipboard(cx));
 }
+
+#[test]
+fn a_draft_preview_grows_with_text_size_and_keeps_its_result_and_actions_whole() {
+    use crate::ui::{bar_strip, text_sizes};
+    use gpui::Font;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut heights = Vec::new();
+    for pixels in text_sizes::WALK {
+        display(&cx, 1280, 800);
+        let model = test_model(LauncherClient::default(), &mut cx);
+        let p = text_sizes::set(&model, pixels, &mut cx);
+        let text = p.text_size();
+        let mut view = draft(&model, &mut cx);
+        let frame = view.update(|w, _| w.bounds().size);
+        assert_eq!(frame, size(px(text.grow(328.)), px(text.grow(72.))), "{pixels}");
+        assert!(frame.height + px(bar_strip(text) + DOCK_HEIGHT + 8.) <= px(800.));
+        view.simulate_resize(frame);
+        view.run_until_parked();
+        let scale = f64::from(view.update(|w, _| w.scale_factor()));
+        let mut seen: Vec<Bounds<gpui::Pixels>> = vec![];
+        for name in ["Save", "Copy", "Edit", "Close"] {
+            let b = view.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(
+                b.left() >= px(2.)
+                    && b.right() <= frame.width - px(2.)
+                    && b.top() >= px(2.)
+                    && b.bottom() <= frame.height - px(2.),
+                "{pixels}: {name} at {b:?} in {frame:?}"
+            );
+            assert_eq!(b.size.height, p.grow(26.), "{pixels}: {name}");
+            assert!(
+                seen.iter().all(|other| !b.intersects(other)),
+                "{pixels}: {name} over {seen:?}"
+            );
+            if name != "Close" {
+                let needed = text_sizes::shaped(&mut view, name, p.interface.font(), p.interface.px(13.));
+                assert!(
+                    f64::from(f32::from(b.size.width)) * scale >= needed,
+                    "{pixels}: {name} needs {needed} in {b:?}"
+                );
+            }
+            seen.push(b);
+        }
+        let report = crowbar_ui::assert_window_tree(&mut view);
+        let status = report.find(Role::Status, "Unsaved draft").unwrap().bounds.unwrap();
+        let emphasis = Font {
+            weight: p.interface.emphasis(),
+            ..p.interface.font()
+        };
+        let needed = text_sizes::shaped(&mut view, "Unsaved draft", emphasis, p.interface.px(13.));
+        assert!(
+            status.width() >= needed,
+            "{pixels}: the result needs {needed} in {status:?}"
+        );
+        assert_eq!(status.height(), f64::from(f32::from(p.grow(26.))) * scale);
+        heights.push(f64::from(f32::from(frame.height)));
+        click(&mut view, "Close");
+        assert!(model.read_with(&cx, |m, _| m.screenshot_notice.is_none()));
+    }
+    assert!(text_sizes::grows(&heights), "{heights:?}");
+}
