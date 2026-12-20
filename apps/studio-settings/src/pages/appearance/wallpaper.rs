@@ -56,7 +56,7 @@ impl Controls {
         let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
         let tools = Tools { palette: p, window, cx };
         let enabled = state.can_change_picture();
-        let available = page.inspector.wallpaper_width(window);
+        let available = page.inspector.wallpaper_width(window, state.text_size());
         let compact = paged || available < 368.;
         let heading = div()
             .flex()
@@ -87,7 +87,7 @@ impl Controls {
                         enabled,
                         |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
                     )
-                    .w(px(if available < 248. {
+                    .w(p.grow(if available < 248. {
                         if state.photo_lock() { 68. } else { 96. }
                     } else if state.photo_lock() {
                         94.

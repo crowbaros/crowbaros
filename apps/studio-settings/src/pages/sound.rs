@@ -405,10 +405,10 @@ impl Controls {
             .min_w_0()
             .flex_1()
             .text_size(p.interface.px(TEXT_SECTION))
-            .line_height(px(if compact { 16. } else { 20. }))
+            .line_height(p.interface.px(if compact { 16. } else { 20. }))
             .font_weight(p.interface.emphasis())
             .when(leading, |title| {
-                let lines = ((name_space - top) / 16.).max(1.) as usize;
+                let lines = ((name_space - top) / f32::from(p.interface.px(16.))).max(1.) as usize;
                 let name = endpoint.name.clone();
                 title
                     .when(lines == 1, |d| d.truncate().text_ellipsis_middle())
@@ -419,15 +419,15 @@ impl Controls {
         let kind = div()
             .text_size(p.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
-            .line_height(px(if compact { 15. } else { 18. }))
+            .line_height(p.interface.px(if compact { 15. } else { 18. }))
             .child(if short_mic { "Mic" } else { label });
         let percent = div()
             .flex_shrink_0()
             .font(p.mono.font())
-            .w(px(38.))
+            .w(p.grow(38.))
             .text_right()
             .text_size(p.mono.px(TEXT_SUPPORTING))
-            .line_height(px(if compact { 15. } else { 18. }))
+            .line_height(p.mono.px(if compact { 15. } else { 18. }))
             .child(format!("{level}%"));
         let switch = choices::control(&self.mute, p, window, enabled)
             .role(Role::Switch)
@@ -435,7 +435,7 @@ impl Controls {
             .aria_description(label)
             .aria_toggled(toggled(muted))
             .flex_shrink_0()
-            .min_h(px(24.))
+            .min_h(p.grow(24.))
             .py_0()
             .px(px(3.))
             .gap(px(4.))
@@ -458,7 +458,7 @@ impl Controls {
                 .aria_description(label)
                 .text_color(rgb(signal(p)))
                 .flex_shrink_0()
-                .min_h(px(24.))
+                .min_h(p.grow(24.))
                 .px(px(3.))
                 .py_0()
                 .text_size(p.interface.px(TEXT_SUPPORTING))
@@ -494,9 +494,9 @@ impl Controls {
                         .gap_2()
                         .child(slider)
                         .child(percent)
-                        .child(mute.w(px(88.)).justify_between())
+                        .child(mute.w(p.grow(88.)).justify_between())
                         .when(default_column, |d| {
-                            d.child(div().w(px(86.)).flex_shrink_0().children(set_default))
+                            d.child(div().w(p.grow(86.)).flex_shrink_0().children(set_default))
                         }),
                 )
         } else if stacked && set_default.is_some() {

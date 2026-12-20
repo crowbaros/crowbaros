@@ -168,7 +168,7 @@ pub(super) fn control(focus: &FocusHandle, p: Palette, w: &Window, enabled: bool
         .flex()
         .items_center()
         .min_w_0()
-        .min_h(px(32.))
+        .min_h(p.grow(32.))
         .px(px(7.))
         .py(px(4.))
         .gap(px(6.))
@@ -230,9 +230,9 @@ impl<'a> Rows<'a> {
         let caption_above = self.single_line && w.viewport_size().width < px(296.);
         let button = |focus: &FocusHandle| {
             control(focus, p, w, enabled).when(self.single_line, |row| {
-                row.min_h(px(24.))
+                row.min_h(p.grow(24.))
                     .py_0()
-                    .line_height(px(16.))
+                    .line_height(p.interface.px(16.))
                     .text_size(p.interface.px(TEXT_SUPPORTING))
             })
         };
@@ -283,7 +283,7 @@ impl<'a> Rows<'a> {
             let group = group
                 .debug_selector(move || name.into())
                 .when(layout::Layout::fit(w) == layout::Layout::Compact, |group| {
-                    group.line_height(px(16.))
+                    group.line_height(p.interface.px(16.))
                 });
             return with_note(
                 group.child(
@@ -294,7 +294,7 @@ impl<'a> Rows<'a> {
                         .when_some(field.description, gpui::StatefulInteractiveElement::aria_description)
                         .flex()
                         .min_w_0()
-                        .min_h(px(32.))
+                        .min_h(p.grow(32.))
                         .pl(px(9.))
                         .pr(px(if stacked { 9. } else { 27. }))
                         .py(px(if stacked { 0. } else { 6. }))

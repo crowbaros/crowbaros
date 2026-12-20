@@ -1314,7 +1314,7 @@ fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
         .flex_col()
         .min_w_0()
         .gap(px(1.))
-        .line_height(px(if Layout::single_line_controls(window) {
+        .line_height(p.interface.px(if Layout::single_line_controls(window) {
             14.
         } else if compact {
             16.
@@ -1378,7 +1378,8 @@ fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
 
 fn arrangement(data: &DisplaysData, enabled: bool, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
     let layout = Layout::fit(window);
-    let width = (f32::from(window.viewport_size().width) - layout.sidebar() - 2. * layout.inset(window)).max(1.);
+    let width =
+        (f32::from(window.viewport_size().width) - layout.sidebar(p.text_size()) - 2. * layout.inset(window)).max(1.);
     let height = if layout == Layout::Compact { 56. } else { 112. };
     let drafts = data.drafts();
     let rects = project_diagram(&drafts, width, height, 4.);
@@ -1415,7 +1416,7 @@ fn arrangement(data: &DisplaysData, enabled: bool, p: Palette, window: &Window, 
                         .items_center()
                         .justify_center()
                         .overflow_hidden()
-                        .when(rect.width >= 20. && rect.height >= 20., |d| {
+                        .when(px(rect.width) >= p.grow(20.) && px(rect.height) >= p.grow(20.), |d| {
                             d.child(
                                 div()
                                     .text_size(p.interface.px(TEXT_SUPPORTING))

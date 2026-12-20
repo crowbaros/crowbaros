@@ -3,6 +3,7 @@
 use super::compact::{focused, resize};
 use super::styles::choose;
 use super::tests::{click_control, fake_backends, keypress, notify};
+use super::typography::text_app;
 use crate::Settings;
 use crowbar_actions::appearance;
 use crowbar_theme::{
@@ -158,23 +159,15 @@ fn a_competing_treatment_preserves_the_draft_and_follows_the_saved_folder(cx: &m
     );
 }
 
-fn text_app() -> TestAppContext {
-    let platform = gpui_platform::current_platform(true);
-    let app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
-    app.update(crowbar_ui::load_fonts);
-    app.update(crate::bind_settings_keys);
-    app
+fn largest_text_that_fits(height: f32) -> u8 {
+    if height >= 360. { 20 } else { 13 }
 }
 
-fn large_text(paths: &appearance::AppearancePaths, treatment: Option<Treatment>) {
-    use crowbar_theme::typography::{FontEdits, Size};
+fn large_text(paths: &appearance::AppearancePaths, px: u8, treatment: Option<Treatment>) {
     appearance::set(
         paths,
         &appearance::AppearanceSetArgs {
-            typography: FontEdits {
-                interface_size: Some(Size::Large),
-                ..Default::default()
-            },
+            text_size: crowbar_theme::typography::TextSize::new(px),
             icons: IconEdits {
                 treatment,
                 ..Default::default()
@@ -186,14 +179,15 @@ fn large_text(paths: &appearance::AppearancePaths, treatment: Option<Treatment>)
 }
 
 #[test]
-fn the_icon_caption_and_preview_scope_fit_above_and_beside_save_with_large_text() {
+fn the_icon_caption_and_preview_scope_fit_above_and_beside_save_at_the_largest_text_a_small_window_holds() {
     let mut app = text_app();
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
-    large_text(&paths, None);
-    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     for (width, height) in [(209., 129.), (213., 133.), (284., 205.)] {
         resize(cx, width, height);
+        large_text(&paths, largest_text_that_fits(height), None);
+        notify(cx, &view, &paths);
         for key in [
             "ctrl-shift-o",
             "enter",
@@ -238,8 +232,7 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
         .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
         .unwrap();
     appearance::apply_theme(&paths, &theme.id, None).unwrap();
-    large_text(&paths, None);
-    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     let in_view = |cx: &mut VisualTestContext, id: &'static str| {
         let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
         let b = cx.debug_bounds(id).unwrap();
@@ -263,6 +256,8 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
         (980., 720.),
     ] {
         resize(cx, width, height);
+        large_text(&paths, largest_text_that_fits(height), None);
+        notify(cx, &view, &paths);
         keypress(cx, "ctrl-shift-o");
         focused(cx, Role::Button, "Icon treatment: Inherit");
         in_view(cx, "Icon treatment");
@@ -305,8 +300,12 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
     let mut app = text_app();
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
-    large_text(&paths, Some(Treatment::Duotone));
-    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    large_text(&paths, 20, Some(Treatment::Duotone));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let line = cx.read(|cx| {
+        let page = &view.read(cx).pages.appearance;
+        page.palettes(&FontBook::current(cx)).0.interface.px(24.)
+    });
     for width in [704., 209.] {
         resize(cx, width, 640.);
         keypress(cx, "ctrl-l");
@@ -340,7 +339,7 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
             );
             let title = cx.debug_bounds(name).unwrap();
             assert!(
-                title.left() >= icon.right() + px(4.) && at(title.right()) <= tab.x1 && title.size.height <= px(24.),
+                title.left() >= icon.right() + px(4.) && at(title.right()) <= tab.x1 && title.size.height <= line,
                 "{name} at {width}: {title:?} {icon:?} {tab:?}"
             );
         }
@@ -359,8 +358,7 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
         .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
         .unwrap();
     appearance::apply_theme(&paths, &theme.id, None).unwrap();
-    large_text(&paths, None);
-    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     for (width, height) in [
         (209., 129.),
         (213., 133.),
@@ -373,6 +371,8 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
         (980., 720.),
     ] {
         resize(cx, width, height);
+        large_text(&paths, largest_text_that_fits(height), None);
+        notify(cx, &view, &paths);
         keypress(cx, "ctrl-shift-p");
         let check = |cx: &mut VisualTestContext, id: &'static str| {
             let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());

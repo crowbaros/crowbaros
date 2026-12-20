@@ -59,7 +59,7 @@ pub(super) struct DeviceName(pub(super) String, pub(super) Palette);
 impl Render for DeviceName {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .max_w((window.viewport_size().width - px(20.)).min(px(320.)))
+            .max_w((window.viewport_size().width - px(20.)).min(self.1.grow(320.)))
             .px_2()
             .py_1()
             .rounded(px(6.))
@@ -67,7 +67,7 @@ impl Render for DeviceName {
             .bg(rgb(self.1.surface_elevated))
             .text_color(rgb(self.1.text))
             .text_size(self.1.interface.px(TEXT_SUPPORTING))
-            .line_height(px(16.))
+            .line_height(self.1.interface.px(16.))
             .child(self.0.clone())
     }
 }
@@ -101,7 +101,7 @@ pub(super) fn device_button(
     .map(fresh_click)
     .map(|b| crate::layout::small(p, b))
     .when(crate::layout::Layout::short(window), |button| {
-        button.h(px(22.)).line_height(px(15.))
+        button.h(p.grow(22.)).line_height(p.interface.px(15.))
     })
     .map(|button| crate::scroll::target(button, focus.is_focused(window)))
 }

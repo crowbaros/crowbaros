@@ -280,7 +280,8 @@ impl SettingsPage for StoragePage {
                 })
             })
             .pr_2()
-            .when(compact, |d| d.h(px(28_f32.min(space))))
+            .when(compact, |d| d.h(p.grow(28.).min(px(space))))
+            .when(!compact, |d| d.h(p.grow(34.)))
             .when(stacked, gpui::Styled::w_full)
             .when(!stacked, gpui::Styled::flex_1)
             .map(|d| crate::scroll::target(d, naming));
@@ -301,7 +302,7 @@ impl SettingsPage for StoragePage {
             },
         )
         .debug_selector(|| "Create snapshot".into())
-        .map(snapshot_button)
+        .map(|b| snapshot_button(b, p))
         .when(compact, |b| layout::small(p, b))
         .map(|d| crate::scroll::target(d, creating));
         let form = div()
@@ -357,7 +358,7 @@ impl SettingsPage for StoragePage {
                     caption
                 }
             })
-            .map(snapshot_button)
+            .map(|b| snapshot_button(b, p))
             .when(compact, |b| layout::small(p, b))
             .map(|button| crate::scroll::target(button, focused))
             .aria_label(accessible_name);
@@ -367,9 +368,9 @@ impl SettingsPage for StoragePage {
     }
 }
 
-fn snapshot_button(button: Stateful<Div>) -> Stateful<Div> {
+fn snapshot_button(button: Stateful<Div>, p: Palette) -> Stateful<Div> {
     fresh_click(button)
-        .h(px(28.))
+        .h(p.grow(28.))
         .px_2()
         .rounded(px(6.))
         .flex_none()

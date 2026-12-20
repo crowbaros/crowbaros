@@ -25,8 +25,8 @@ use crowbar_actions::windows::{SocketWindows, focus_app_window};
 use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, SettingsApp};
 use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
 use crowbar_ui::{
-    DraftGuard, FontBook, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
-    status_footer, titlebar, window_controls,
+    DraftGuard, FontBook, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, status_footer,
+    titlebar, window_controls,
 };
 use frame::{Navigation, Panel};
 use gpui::{
@@ -702,7 +702,7 @@ impl Render for Settings {
             {
                 page.focus_choice(window, cx);
             }
-            page.prepare_gallery(window, cx);
+            page.prepare_gallery(content_palette, window, cx);
         }
         let fallback = if self.close_guard.confirming_close {
             &self.keep_editing_focus
@@ -754,7 +754,9 @@ impl Render for Settings {
                 self.pages.appearance.needs_footer()
             };
         let inset = if self.page == PageId::Appearance {
-            ((f32::from(window.viewport_size().width) - layout.sidebar() - pages::appearance::content_width(window))
+            ((f32::from(window.viewport_size().width)
+                - layout.sidebar(p.text_size())
+                - pages::appearance::content_width(window, p.text_size()))
                 * 0.5)
                 .max(layout.inset(window))
         } else {
@@ -836,13 +838,13 @@ impl Render for Settings {
             )
             .child(scroll::bar(handle, content_palette));
 
-        let mut nav = sidebar(SIDEBAR_WIDTH, p)
+        let mut nav = sidebar(layout.sidebar(p.text_size()), p)
             .border_r_0()
             .gap_1()
             .id("settings-sidebar")
             .role(Role::TabList)
             .aria_label("Settings pages")
-            .children(PageId::ALL.map(|page| self.page_tab(page, p, window, cx).h(px(34.)).rounded(px(7.))));
+            .children(PageId::ALL.map(|page| self.page_tab(page, p, window, cx).h(p.grow(34.)).rounded(px(7.))));
         let wide_full = window.is_fullscreen();
         nav = nav
             .child(div().flex_1())
@@ -930,10 +932,9 @@ impl Render for Settings {
                         })
                         .when(compact, |b| layout::small(p, b))
                         .when(!compact, |button| {
-                            crowbar_ui::compact::quiet_action(button, p)
-                                .when(self.footer_refresh_focus.is_focused(window), |b| {
-                                    crowbar_ui::compact::focus_ring(b, p)
-                                })
+                            layout::quiet(p, button).when(self.footer_refresh_focus.is_focused(window), |b| {
+                                crowbar_ui::compact::focus_ring(b, p)
+                            })
                         }),
                     )
                 })
@@ -955,9 +956,8 @@ impl Render for Settings {
                                 cx,
                                 |this, w, cx| this.undo(&Undo, w, cx),
                             )
-                            .h(px(34.))
                             .px_3()
-                            .map(|b| crowbar_ui::compact::quiet_action(b, p))
+                            .map(|b| layout::quiet(p, b))
                             .when(compact, |b| layout::small(p, b))
                             .when(self.undo_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)
@@ -977,7 +977,7 @@ impl Render for Settings {
                                 cx,
                                 |this, w, cx| this.save(&Save, w, cx),
                             )
-                            .h(px(34.))
+                            .h(p.grow(34.))
                             .px_3()
                             .rounded(px(8.))
                             .aria_label(primary_label)

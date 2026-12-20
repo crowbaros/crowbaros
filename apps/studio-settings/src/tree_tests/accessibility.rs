@@ -70,7 +70,7 @@ fn high_contrast_can_be_previewed_saved_and_released_without_losing_the_design(c
 }
 
 fn compact_notice_fits(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<Settings>) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::{TextSize, Weight};
     use gpui::TextRun;
     let report = assert_window_tree(cx);
     assert!(report.find(Role::Button, "Settings pages: Appearance").is_some());
@@ -91,7 +91,10 @@ fn compact_notice_fits(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<Set
             .palettes(&crowbar_ui::FontBook::current(cx))
             .0
             .interface;
-        assert_eq!((face.size, face.weight), (Size::Large, Weight::Bold));
+        assert_eq!(
+            (face.text_size, face.weight),
+            (TextSize::new(15).unwrap(), Weight::Bold)
+        );
         let scale = f64::from(w.scale_factor());
         assert!(
             scope.y0 >= 0.
@@ -113,7 +116,7 @@ fn compact_notice_fits(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<Set
 
 #[test]
 fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors() {
-    use crowbar_theme::typography::{FontEdits, Size, Weight};
+    use crowbar_theme::typography::{FontEdits, TextSize, Weight};
     use gpui::TestDispatcher;
     let platform = gpui_platform::current_platform(true);
     let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
@@ -126,10 +129,10 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
         &paths,
         &AppearanceSetArgs {
             typography: FontEdits {
-                interface_size: Some(Size::Large),
                 interface_weight: Some(Weight::Bold),
                 ..Default::default()
             },
+            text_size: TextSize::new(15),
             ..Default::default()
         },
     )

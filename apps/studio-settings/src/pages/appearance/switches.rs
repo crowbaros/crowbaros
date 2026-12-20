@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{
-    AppearanceState, AppearanceToggle, Hint, Settings, Tools, content_width, short_window, tab_focus, toggled,
-};
+use super::{AppearanceState, AppearanceToggle, Hint, Settings, Tools, short_window, tab_focus, toggled};
 use crowbar_ui::{compact::focus_ring, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Stateful, div, prelude::*, px, rgb};
 
@@ -41,8 +39,8 @@ impl Controls {
             .flex()
             .flex_shrink_0()
             .pt(px(if short_window(window) { 12. } else { 8. }))
-            .gap(px(if content_width(window) < 695. { 10. } else { 16. }))
-            .when(content_width(window) < 540., |d| d.flex_col().gap_2())
+            .gap(px(if tools.width() < 695. { 10. } else { 16. }))
+            .when(tools.width() < 540., |d| d.flex_col().gap_2())
             .children(
                 [
                     AppearanceToggle::Studio,
@@ -126,8 +124,8 @@ impl Controls {
             .min_w_0()
             .py_2()
             .px_3()
-            .when(content_width(window) < 695., |d| d.px_1().gap_1())
-            .when(content_width(window) < 540., |d| d.flex_none().py_1())
+            .when(tools.width() < 695., |d| d.px_1().gap_1())
+            .when(tools.width() < 540., |d| d.flex_none().py_1())
             .bg(rgb(p.surface))
             .rounded(px(8.))
             .border_2()
@@ -147,9 +145,9 @@ impl Controls {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(p.interface.px(if content_width(window) < 340. {
+                            .text_size(p.interface.px(if tools.width() < 340. {
                                 12.
-                            } else if content_width(window) < 695. {
+                            } else if tools.width() < 695. {
                                 13.
                             } else {
                                 14.

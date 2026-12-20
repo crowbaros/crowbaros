@@ -4,6 +4,7 @@ use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accen
 use super::{Tools, editor::Editor, status};
 use crate::pages::{AppStarter, choices::Choices};
 use crowbar_actions::apps::AppsStartArgs;
+use crowbar_theme::typography::TextSize;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,11 +79,11 @@ impl Inspector {
         }
     }
 
-    pub(super) fn wallpaper_width(&self, window: &Window) -> f32 {
+    pub(super) fn wallpaper_width(&self, window: &Window, text: TextSize) -> f32 {
         if self.editing() {
-            super::content_width(window)
+            super::content_width(window, text)
         } else {
-            super::HeaderLayout::new(window).wallpaper_width
+            super::HeaderLayout::new(window, text).wallpaper_width
         }
     }
 
@@ -218,7 +219,7 @@ fn details(
             .when(narrow, |row| row.flex_col().items_start().gap_0())
             .child(
                 div()
-                    .w(px(70.))
+                    .w(p.grow(70.))
                     .flex_shrink_0()
                     .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
@@ -228,7 +229,7 @@ fn details(
                 status(p, id, text, p.text)
                     .aria_label(format!("{label}: {value}"))
                     .when(!narrow, |item| item.flex_1().truncate())
-                    .when(narrow, |item| item.w_full().line_height(px(16.))),
+                    .when(narrow, |item| item.w_full().line_height(p.interface.px(16.))),
             )
     };
     let reset = if state.photo_lock() {
@@ -278,7 +279,7 @@ fn details(
         .bg(rgb(p.surface))
         .rounded(px(10.))
         .when(stack, |d| d.flex_col().gap_3().px_2())
-        .child(accents.when(!stack, |d| d.min_w(px(278.)).flex_1()))
+        .child(accents.when(!stack, |d| d.min_w(p.grow(278.)).flex_1()))
         .child(sources)
 }
 
@@ -484,7 +485,7 @@ impl AppearancePage {
             .aria_description("Open Theme Studio in another window. Ctrl Shift E")
             .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()));
         let row = || div().flex().flex_wrap().items_center().gap_1();
-        let (heading, links) = if super::content_width(window) < 568. {
+        let (heading, links) = if tools.width() < 568. {
             (heading, row().child(reset).child(studio))
         } else {
             let actions = row()
@@ -504,7 +505,7 @@ impl AppearancePage {
                     Section::Typography,
                     "show-typography",
                     "Typography…",
-                    "Choose a font pair or lock each font across themes. Ctrl Shift T",
+                    "Choose the text size and a font pair, or lock each font across themes. Ctrl Shift T",
                 ),
                 (
                     Section::Icons,
@@ -595,9 +596,9 @@ impl AppearancePage {
             stack,
             width,
             ..
-        } = super::HeaderLayout::new(window);
+        } = super::HeaderLayout::new(window, p.text_size());
         let editing = self.inspector.editing();
-        let available = super::content_width(window);
+        let available = state.content_width(window);
         let compact = available < 456.;
         let sidebar = crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar;
         let short_scope = stack && sidebar && self.inspector.accents.custom_open();
@@ -618,7 +619,7 @@ impl AppearancePage {
             .flex()
             .flex_col()
             .gap_1()
-            .when(tight, |d| d.gap_0().line_height(px(16.)))
+            .when(tight, |d| d.gap_0().line_height(p.interface.px(16.)))
             .child(
                 div()
                     .flex()
@@ -643,7 +644,7 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .min_h(px(if tight { 16. } else { 22. }))
+                    .min_h(p.grow(if tight { 16. } else { 22. }))
                     .when(stack_status, |d| d.flex_col().items_start().gap_1())
                     .when_some(state.preview_scope().filter(|_| sidebar), |d, preview| {
                         let scope = preview.label();
@@ -652,7 +653,7 @@ impl AppearancePage {
                         d.child(
                             status(p, "appearance-unsaved", text, signal)
                                 .truncate()
-                                .line_height(px(18.))
+                                .line_height(p.interface.px(18.))
                                 .bg(gpui::rgba((signal << 8) | 0x16))
                                 .rounded(px(6.))
                                 .px_2()

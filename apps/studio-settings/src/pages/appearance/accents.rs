@@ -113,7 +113,7 @@ impl Controls {
         } else {
             accent.value.to_string()
         };
-        let width = super::content_width(window);
+        let width = state.content_width(window);
         let available = if width < 568. { width - 16. } else { (width - 48.) * 0.5 };
         let swatch_width = 4. * f32::from(p.interface.px(12.)) + 2.;
         let columns = [7, 4, 3]
@@ -172,7 +172,7 @@ impl Controls {
                 .flex_col()
                 .gap_1()
                 .whitespace_nowrap()
-                .h(px(54.))
+                .h(p.grow(54.))
                 .text_size(p.interface.px(12.))
                 .border_2()
                 .rounded(px(7.))
@@ -287,7 +287,7 @@ impl Controls {
                             .bg(gpui::transparent_black())
                             .px_0()
                             .gap_2()
-                            .when(wrap, |d| d.gap_1().h(px(28.)))
+                            .when(wrap, |d| d.gap_1().h(p.grow(28.)))
                             .when(!wrap, |d| {
                                 d.child(
                                     div()

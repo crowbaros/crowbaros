@@ -57,7 +57,7 @@ impl Scale {
                 cx,
                 move |this, _, cx| this.pages.displays.apply_scale(selected, scale, cx),
             )
-            .h(px(24.))
+            .h(p.grow(24.))
         };
         let value = format_scale(current);
         let readout = choices::control(&self.value, p, window, enabled)
@@ -70,8 +70,8 @@ impl Scale {
             .aria_numeric_value_step(scale_percent(SCALE_STEP) as f64)
             .aria_description("Left or Down lowers scale. Right or Up raises it. Home sets 100%, End sets 300%.")
             .p_0()
-            .min_h(px(24.))
-            .min_w(px(52.))
+            .min_h(p.grow(24.))
+            .min_w(p.grow(52.))
             .justify_center()
             .child(value)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -134,7 +134,7 @@ impl Scale {
                 .aria_label(format!("Set scale to {label}"))
                 .aria_toggled(toggled(selected))
                 .gap(px(2.))
-                .min_w(px(60.))
+                .min_w(p.grow(60.))
                 .when(selected, |b| {
                     b.bg(rgb(p.surface_elevated))
                         .text_color(rgb(crowbar_ui::compact::signal(p)))
