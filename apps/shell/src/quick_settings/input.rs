@@ -223,7 +223,7 @@ fn run(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
                     }
                     next
                 });
-                if !failed && request != DeviceRequest::Read {
+                if request != DeviceRequest::Read {
                     let _ = model.read(cx).tx.send(Event::DevicesChanged);
                 }
                 if let Some(handle) = model.read(cx).popover::<QuickSettingsPopover>() {

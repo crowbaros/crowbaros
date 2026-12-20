@@ -400,7 +400,7 @@ fn an_explicit_state_never_changes_the_device_the_other_way(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_saved_wallpaper_reports_partial_failure_without_inviting_a_retry(cx: &mut TestAppContext) {
+fn a_saved_wallpaper_shows_the_notice_and_counts_one_use(cx: &mut TestAppContext) {
     for notice in [None, Some("Check the theme in Terminal.")] {
         let reply = json!({"ok":true,"theme_id":"nullkeel-dark","revision":4,"notice":notice});
         let seen = requests(cx, reply, |win| {
@@ -661,6 +661,97 @@ fn changing_display_scale_refreshes_the_current_mark_without_moving_the_selectio
             assert_eq!(menu.action(menu.selected).unwrap().label(), "105%");
         })
         .unwrap();
+}
+
+#[gpui::test]
+fn right_clicking_a_busy_control_without_hovering_cancels_a_power_question(cx: &mut TestAppContext) {
+    use crate::quick_status::{Change, DeviceRequest};
+    let seen = requests(cx, json!({"ok":true}), |win| {
+        query(win, ">re");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let (control, scale) = win.update(|w, cx| {
+            let view = w.root::<Launcher>().unwrap().unwrap();
+            let v = view.read(cx);
+            assert_eq!(v.confirming, Some(PowerAct::Restart));
+            let name = v
+                .matches
+                .iter()
+                .map(|hit| &v.items[hit.index])
+                .find(|item| matches!(item.kind, ItemKind::Command(command) if command.is_control()))
+                .unwrap()
+                .title
+                .clone();
+            v.model
+                .clone()
+                .update(cx, |m, _| m.quick_requests.enqueue(DeviceRequest::Set(Change::Mute)));
+            (name, w.scale_factor())
+        });
+        let at = crowbar_ui::assert_window_tree(win)
+            .find(Role::ListBoxOption, &control)
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        win.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+        win.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let view = w.root::<Launcher>().unwrap().unwrap();
+            let v = view.read(cx);
+            assert_eq!(v.selected_item().unwrap().title, control);
+            assert_eq!(v.error.as_deref(), Some(crate::launcher::CHECKING_DEVICES));
+            assert!(v.confirming.is_none());
+        });
+    });
+    assert!(seen.is_empty());
+}
+
+#[gpui::test]
+fn checking_devices_clears_after_a_read_or_a_refused_quick_settings_change(cx: &mut TestAppContext) {
+    for refresh in [true, false] {
+        let reply = if refresh {
+            json!({"ok":true, "wifi":{"available":true, "powered":true}})
+        } else {
+            json!({"ok":false, "error":"Radio unavailable"})
+        };
+        let seen = requests(cx, reply, |win| {
+            query(win, ">wifi");
+            let (tx, rx) = crate::events::channel();
+            win.update(|w, cx| {
+                w.root::<Launcher>().unwrap().unwrap().update(cx, |v, cx| {
+                    v.model.update(cx, |m, _| m.tx = tx);
+                    if refresh {
+                        v.read_devices(cx);
+                    } else {
+                        drop(crate::quick_settings::change(
+                            &v.model,
+                            crate::quick_status::Change::Bluetooth(false),
+                            cx,
+                        ));
+                    }
+                    v.open(w, cx);
+                    assert_eq!(v.error.as_deref(), Some(crate::launcher::CHECKING_DEVICES));
+                });
+            });
+            win.run_until_parked();
+            let view = win.update(|w, _| w.root::<Launcher>().unwrap().unwrap());
+            win.cx.update(|cx| {
+                let model = view.read(cx).model.clone();
+                if !refresh {
+                    crate::handle_events(&model, vec![rx.try_recv().unwrap()], cx);
+                }
+                let v = view.read(cx);
+                assert!(!v.devices_failed);
+                assert!(v.error.is_none());
+                assert_eq!(v.selected_item().unwrap().kind, ItemKind::Command(Command::Wifi(true)));
+            });
+        });
+        if refresh {
+            assert_eq!(seen, [json!({"op":"quick_status"}), json!({"op":"transfer_status"})]);
+        } else {
+            assert_eq!(seen, [json!({"op":"set_bluetooth_power","powered":false})]);
+        }
+    }
 }
 
 #[gpui::test]

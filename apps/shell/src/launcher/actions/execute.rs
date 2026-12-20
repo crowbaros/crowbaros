@@ -28,6 +28,7 @@ impl Launcher {
         if !self.can_choose(cx) {
             return;
         }
+        self.confirming = None;
         if let Some(ItemKind::Command(command)) = self.selected_item().map(|item| &item.kind)
             && let Some(reason) = self.command_unavailable(*command, cx)
         {
@@ -47,7 +48,6 @@ impl Launcher {
             } else {
                 Sheet::new(item, model)
             });
-            self.confirming = None;
             self.navigated = true;
             self.results_revision += 1;
             w.focus(&self.menu_focus, cx);
