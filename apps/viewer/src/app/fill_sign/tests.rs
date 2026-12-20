@@ -227,10 +227,37 @@ fn paper_threshold_removes_white_and_preserves_transparent_color_imports() {
 
 proptest! {
     #[test]
-    fn motion_and_resize_keep_finite_positive_boxes_on_the_page(aspect in 0.01f32..100.,x in -10f32..10.,y in -10f32..10.,factor in -100f32..100.){
-        let area=Mark::Text("Text".into()).area(aspect,(x,y),None).unwrap();
+    fn motion_and_resize_keep_finite_positive_boxes_on_the_page(
+        aspect in 0.01f32..100.,
+        x in -10f32..10.,
+        y in -10f32..10.,
+        factor in -100f32..100.,
+    ) {
+        let area = Mark::Text("Text".into()).area(aspect, (x, y), None).unwrap();
         prop_assert!(area.valid());
-        prop_assert!(area.moved(y,x).scaled(factor).valid());
+        prop_assert!(area.moved(y, x).scaled(factor).valid());
+    }
+
+    #[test]
+    fn higher_paper_threshold_preserves_ink_without_increasing_source_opacity(
+        color in any::<[u8; 4]>(),
+        a in 1u8..=255,
+        b in 1u8..=255,
+    ) {
+        let mut photo = RgbaImage::from_pixel(5, 1, Rgba([0, 0, 0, 255]));
+        photo.put_pixel(1, 0, Rgba(color));
+        photo.put_pixel(2, 0, Rgba([255; 4]));
+        photo.put_pixel(3, 0, Rgba([0, 0, 0, 0]));
+        let lower = ink::prepare(&photo, a.min(b)).unwrap();
+        let higher = ink::prepare(&photo, a.max(b)).unwrap();
+        for prepared in [&lower, &higher] {
+            prop_assert_eq!(prepared.pixels.dimensions(), (5, 1));
+            prop_assert_eq!(prepared.pixels[(0, 0)].0, [0, 0, 0, 255]);
+            prop_assert_eq!(prepared.pixels[(2, 0)].0, [0; 4]);
+            prop_assert_eq!(prepared.pixels[(3, 0)].0, [0; 4]);
+        }
+        prop_assert!(lower.pixels[(1, 0)][3] <= higher.pixels[(1, 0)][3]);
+        prop_assert!(higher.pixels[(1, 0)][3] <= color[3]);
     }
 }
 
