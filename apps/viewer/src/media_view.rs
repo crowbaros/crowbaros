@@ -1962,12 +1962,31 @@ pub(crate) mod tests {
             win.simulate_keystrokes("space");
             let focus = win.update(|w, cx| w.focused(cx).unwrap());
             for (at, ms, channel) in [("00:01.5", 1500, 0), ("0.5", 500, 2)] {
+                if ms == 500 {
+                    win.update(|_, cx| {
+                        viewer.update(cx, |s, _| {
+                            let Some(Document::Media(media)) = &mut s.document else {
+                                panic!()
+                            };
+                            media.handle_desktop_command(DesktopCommand::Stop);
+                        });
+                    });
+                    while !viewer.read_with(win, |s, _| {
+                        matches!(&s.document, Some(Document::Media(media)) if media.stopped && media.position() == 0)
+                    }) {
+                        win.run_until_parked();
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
                 exchange(win, root, "0xf", None, None, Some(at)).unwrap();
                 win.update(|w, cx| {
                     let Some(Document::Media(media)) = &viewer.read(cx).document else {
                         panic!()
                     };
                     assert!(media.latest.state.paused);
+                    assert!(!media.stopped);
+                    assert_eq!(media.checkpoint(), media.position());
                     assert!(media.position().abs_diff(ms) <= 50, "sought to {}", media.position());
                     if extension == "mp4" {
                         assert!(media.latest.image.as_ref().unwrap().as_bytes(0).unwrap()[channel] > 200);
