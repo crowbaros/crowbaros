@@ -20,6 +20,8 @@ fn metadata(path: &Path) -> Result<Value, String> {
     let bytes = run_pdf_tool(
         "qpdf",
         &[
+            "--warning-exit-0".into(),
+            "--no-warn".into(),
             "--json=2".into(),
             "--json-key=pages".into(),
             "--json-key=qpdf".into(),
@@ -175,6 +177,8 @@ pub(super) fn save(doc: &PdfDocument, source: &Path, dest: &Path, items: &[Item]
     let bytes = run_pdf_tool(
         "qpdf",
         &[
+            "--warning-exit-0".into(),
+            "--no-warn".into(),
             original.into(),
             update(&initial),
             "--overlay".into(),

@@ -155,6 +155,29 @@ fn signed_copy_reopens_with_original_vectors_text_and_upright_marks_only_on_edit
 }
 
 #[test]
+fn a_recoverable_cross_reference_warning_keeps_the_signed_copy_searchable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    let dest = dir.path().join("Form-signed.pdf");
+    fixture(&path);
+    let source = fs::read_to_string(&path).unwrap();
+    let (body, _) = source.rsplit_once("startxref\n").unwrap();
+    let repaired = format!("{body}startxref\n1\n%%EOF\n");
+    fs::write(&path, &repaired).unwrap();
+    let check = |file: &Path| pdf_document::run_pdf_tool("qpdf", &["--check".into(), file.into()], 1 << 20);
+    assert!(check(&path).is_err());
+    let doc = PdfDocument::open(&path).unwrap();
+    let mark = stamp(0, 0.2, 0.2, Mark::Text("Approved".into()));
+    export::save(&doc, &path, &dest, &[mark]).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), repaired);
+    check(&dest).unwrap();
+    let copy = PdfDocument::open(&dest).unwrap();
+    assert_eq!(doc.page_count(), copy.page_count());
+    let text = copy.page_text_layout(0).unwrap();
+    assert!(text.plain_text.contains("Searchable source") && text.plain_text.contains("Approved"));
+}
+
+#[test]
 fn failed_exports_never_publish_a_partial_file_or_replace_an_alias() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Form.pdf");
@@ -206,6 +229,8 @@ fn paper_threshold_removes_white_and_preserves_transparent_color_imports() {
     let mut photo = RgbaImage::from_pixel(5, 3, Rgba([255; 4]));
     photo.put_pixel(1, 1, Rgba([0, 0, 0, 255]));
     photo.put_pixel(3, 1, Rgba([160, 160, 160, 255]));
+    let invisible = RgbaImage::from_pixel(2, 2, Rgba([42, 15, 19, 0]));
+    assert!(ink::prepare(&invisible, 0).err().unwrap().contains("fully transparent"));
     let faint = ink::prepare(&photo, 220).unwrap();
     assert_eq!(faint.pixels.dimensions(), (3, 1));
     assert_eq!(faint.pixels.get_pixel(1, 0).0, [0; 4]);
@@ -447,6 +472,9 @@ fn import_adjust_reuse_and_remove_a_signature_without_deleting_placements(cx: &m
     win.run_until_parked();
     click(win, "Library");
     click(win, "Remove");
+    win.simulate_keystrokes("i");
+    win.run_until_parked();
+    assert!(!win.did_prompt_for_paths());
     click(win, "Confirm removal");
     assert!(ink::entries(&library).unwrap().is_empty());
     assert_eq!(win.update(|_, cx| view.read(cx).fill.items.len()), 2);
@@ -561,6 +589,85 @@ fn closing_or_opening_another_file_requires_a_choice_until_the_copy_is_saved(cx:
     win.run_until_parked();
     click(win, "Keep editing");
     assert_eq!(win.update(|_, cx| viewer.read(cx).fill.items.len()), 1);
+}
+
+#[gpui::test]
+fn an_encrypted_form_stays_readable_without_starting_an_unsavable_draft(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    let encrypted = pdf_document::run_pdf_tool(
+        "qpdf",
+        &[
+            "--encrypt".into(),
+            "".into(),
+            "example".into(),
+            "256".into(),
+            "--".into(),
+            path.clone().into(),
+            "-".into(),
+        ],
+        1 << 20,
+    )
+    .unwrap();
+    fs::write(&path, encrypted).unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert!(s.visible_raster().is_some());
+        assert!(!s.fill.active);
+        assert!(s.status.contains("unencrypted"), "{}", s.status);
+    });
+}
+
+#[gpui::test]
+fn tab_moves_past_the_outline_in_both_directions_while_signing(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s");
+    for key in ["tab", "shift-tab"] {
+        win.simulate_keystrokes("ctrl-shift-o");
+        win.run_until_parked();
+        assert!(win.update(|w, cx| viewer.read(cx).outline.focus.is_focused(w)));
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let view = viewer.read(cx);
+            assert!(view.fill.active && view.outline_open);
+            assert!(!view.outline.focus.is_focused(w), "{key}");
+        });
+        win.simulate_keystrokes("ctrl-shift-o");
+        win.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn cancelling_a_new_text_entry_keeps_the_previous_placement_point(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s");
+    for point in [None, Some((0, 0.3, 0.4))] {
+        win.update(|_, cx| viewer.update(cx, |s, _| s.fill.anchor = point));
+        win.simulate_keystrokes("t escape");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.fill.active && s.prompt.is_none() && s.fill.items.is_empty());
+            assert_eq!(s.fill.anchor, point);
+        });
+    }
 }
 
 #[gpui::test]

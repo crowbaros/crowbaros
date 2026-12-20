@@ -39,6 +39,7 @@ pub(crate) const MAX_CACHED_TILES: usize = 32;
 pub(crate) struct PdfDocument {
     snapshot: NamedTempFile,
     pages: usize,
+    pub(crate) encrypted: bool,
     page_sizes: Mutex<BTreeMap<usize, (f32, f32)>>,
 }
 
@@ -251,10 +252,17 @@ impl PdfDocument {
             return Err("This file does not contain a PDF header.".into());
         }
         let info = run_pdf_tool("pdfinfo", &[snapshot.path().as_os_str().into()], 1024 * 1024)?;
-        let pages = parse_page_count(&String::from_utf8_lossy(&info))?;
+        let info = String::from_utf8_lossy(&info);
+        let pages = parse_page_count(&info)?;
+        let encrypted = info
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("Encrypted:"))
+            .is_some_and(|value| value.split_whitespace().next() == Some("yes"));
         Ok(Self {
             snapshot,
             pages,
+            encrypted,
             page_sizes: Mutex::new(BTreeMap::new()),
         })
     }

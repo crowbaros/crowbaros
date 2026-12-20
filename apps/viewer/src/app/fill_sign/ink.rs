@@ -147,6 +147,10 @@ pub(super) fn prepare(photo: &RgbaImage, threshold: u8) -> Result<Arc<Signature>
             });
         }
     }
-    let (l, t, r, b) = bounds.ok_or("No ink found. Raise the paper threshold or choose another image.")?;
+    let (l, t, r, b) = bounds.ok_or(if threshold == 0 {
+        "This image is fully transparent. Choose another signature."
+    } else {
+        "No ink found. Raise the paper threshold or choose another image."
+    })?;
     Signature::new(imageops::crop_imm(&output, l, t, r - l + 1, b - t + 1).to_image())
 }

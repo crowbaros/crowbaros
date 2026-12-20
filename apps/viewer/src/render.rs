@@ -1122,7 +1122,7 @@ impl Render for Viewer {
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .when(self.fill.active && !footer_status.is_empty(), |d| {
+                                .when(!footer_status.is_empty(), |d| {
                                     d.role(gpui::Role::Status).aria_label(footer_status.clone())
                                 })
                                 .child(footer_status),

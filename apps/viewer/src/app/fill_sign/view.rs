@@ -307,6 +307,9 @@ impl Viewer {
             .w(px(112.))
             .h(px(36.))
             .bg(rgb(0xffffff))
+            .border_1()
+            .border_color(rgb(p.line))
+            .overflow_hidden()
             .rounded(px(4.))
             .when_some(image.as_ref(), |d, ink| {
                 d.child(img(ink.preview.clone()).size_full().object_fit(ObjectFit::Contain))

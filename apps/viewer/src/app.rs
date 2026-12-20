@@ -809,7 +809,13 @@ impl Viewer {
         };
         self.focus.focus(w, cx);
         match prompt {
-            Prompt::FillText(page, edit) => match self.fill.text(self.page_sizes.get(&page), page, edit, value) {
+            Prompt::FillText(page, edit) => match self.fill.text(
+                self.page_sizes.get(&page),
+                self.visible_page_rect(page),
+                page,
+                edit,
+                value,
+            ) {
                 Ok(message) => self.status = message,
                 Err(error) => {
                     self.status = error;
@@ -1304,6 +1310,10 @@ impl Viewer {
         1.0 / 1.414
     }
 
+    fn visible_page_rect(&self, page: usize) -> Option<(f32, f32, f32, f32)> {
+        view_model::visible_page_norm_rect(page, self.pdf_page_aspect(page), self.pdf_viewport())
+    }
+
     pub(crate) fn pdf_page_placement(&self, page: usize) -> view_model::PagePlacement {
         let (layout_width, row_height) = self.pdf_layout();
         view_model::compute_page_placement(
@@ -1396,14 +1406,9 @@ impl Viewer {
         };
         let top = self.first_visible_page(doc.page_count());
         if top != self.page
-            && !self.page_selection.is_some_and(|selection| {
-                view_model::visible_page_norm_rect(
-                    selection.page,
-                    self.pdf_page_aspect(selection.page),
-                    self.pdf_viewport(),
-                )
-                .is_some()
-            })
+            && !self
+                .page_selection
+                .is_some_and(|selection| self.visible_page_rect(selection.page).is_some())
         {
             self.set_current_page(top);
         }

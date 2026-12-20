@@ -38,6 +38,7 @@ impl Editor {
     fn place(
         &mut self,
         page_size: Option<&(f32, f32)>,
+        visible: Option<(f32, f32, f32, f32)>,
         mark: Mark,
         page: usize,
         edit: Option<usize>,
@@ -74,10 +75,15 @@ impl Editor {
                     return Err("Remove a signature before adding another image.".into());
                 }
             }
-            let point = self
-                .anchor
-                .filter(|(p, _, _)| *p == page)
-                .map_or((0.5, 0.5), |(_, x, y)| (x, y));
+            let point = match self.anchor {
+                Some((p, x, y)) if p == page => (x, y),
+                _ => {
+                    let (left, top, right, bottom) = visible.unwrap_or((0., 0., 1., 1.));
+                    let count = self.items.iter().filter(|i| i.page == page).count();
+                    let y = top + (bottom - top) * (0.3 + 0.1 * (count % 5) as f32);
+                    (f32::midpoint(left, right), y)
+                }
+            };
             let area = mark.area(aspect, point, None)?;
             self.selected = Some(self.items.len());
             self.items.push(Item { page, area, mark });
@@ -91,11 +97,12 @@ impl Editor {
     pub(crate) fn text(
         &mut self,
         page_size: Option<&(f32, f32)>,
+        visible: Option<(f32, f32, f32, f32)>,
         page: usize,
         edit: Option<usize>,
         value: String,
     ) -> Result<String, String> {
-        self.place(page_size, Mark::Text(value), page, edit)
+        self.place(page_size, visible, Mark::Text(value), page, edit)
     }
 
     pub(crate) fn leave_page(&mut self) {
@@ -109,15 +116,26 @@ impl Viewer {
         self.fill.drag = None;
     }
     fn place(&mut self, mark: Mark, page: usize) -> Result<(), String> {
-        self.status = self.fill.place(self.page_sizes.get(&page), mark, page, None)?;
+        self.status = self.fill.place(
+            self.page_sizes.get(&page),
+            self.visible_page_rect(page),
+            mark,
+            page,
+            None,
+        )?;
         Ok(())
     }
     pub(crate) fn toggle_fill(&mut self, _: &FillSign, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.prompt.is_some() || !matches!(self.document, Some(Document::Pdf(_))) {
+        let Some(Document::Pdf(pdf)) = &self.document else {
+            return;
+        };
+        if self.busy || self.prompt.is_some() {
             return;
         }
         if self.fill.active {
             self.dismiss_fill(cx);
+        } else if pdf.encrypted {
+            self.status = "Choose an unencrypted PDF for Fill & Sign.".into();
         } else {
             self.fill.active = true;
             self.fill.directory = ink::directory().ok();
@@ -140,10 +158,10 @@ impl Viewer {
             return true;
         }
         self.end_fill_drag();
-        if self.fill.remove_pending {
-            self.fill.remove_pending = false;
-        } else if self.fill.photo.take().is_some() {
+        if self.fill.photo.take().is_some() {
             self.set_candidate(None);
+        } else if self.fill.remove_pending {
+            self.fill.remove_pending = false;
         } else if self.fill.managing {
             self.fill.managing = false;
         } else {
@@ -173,17 +191,6 @@ impl Viewer {
             .unwrap_or(self.page)
     }
 
-    fn anchor_in_view(&mut self, page: usize) {
-        if self.fill.anchor.is_some() {
-            return;
-        }
-        let visible = view_model::visible_page_norm_rect(page, self.pdf_page_aspect(page), self.pdf_viewport());
-        let (left, top, right, bottom) = visible.unwrap_or((0., 0., 1., 1.));
-        let count = self.fill.items.iter().filter(|i| i.page == page).count();
-        let y = top + (bottom - top) * (0.3 + 0.1 * (count % 5) as f32);
-        self.fill.anchor = Some((page, f32::midpoint(left, right), y));
-    }
-
     fn reveal_item(&mut self, index: usize, cx: &mut Context<Self>) {
         let Item { page, area, .. } = self.fill.items[index];
         self.fill.anchor = None;
@@ -199,9 +206,6 @@ impl Viewer {
         self.focus.focus(w, cx);
         self.end_fill_drag();
         let page = self.target_page();
-        if matches!(cmd, Command::Text | Command::Date | Command::Signature | Command::Keep) {
-            self.anchor_in_view(page);
-        }
         let result = match cmd {
             Command::Signature => {
                 if let Some(ink) = self.fill.signature.clone() {
@@ -322,7 +326,7 @@ impl Viewer {
             || m.alt
             || m.platform
             || m.function
-            || (!m.control && self.outline.focus.is_focused(w))
+            || (!m.control && key.key.as_str() != "tab" && self.outline.focus.is_focused(w))
         {
             return;
         }
@@ -352,10 +356,9 @@ impl Viewer {
         } else {
             let cmd = match (m.control, name) {
                 (true, "s") if !m.shift && !self.fill.managing => Command::Save,
-                (false, "i") if self.fill.managing && self.fill.photo.is_none() => Command::Import,
-                (false, "s") if self.fill.managing && self.fill.photo.is_none() && !self.fill.remove_pending => {
-                    Command::Signature
-                }
+                _ if self.fill.remove_pending || self.fill.photo.is_some() => return,
+                (false, "i") if self.fill.managing => Command::Import,
+                (false, "s") if self.fill.managing => Command::Signature,
                 _ if self.fill.managing => return,
                 (false, "s") => Command::Signature,
                 (false, "t") => Command::Text,
