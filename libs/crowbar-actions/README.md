@@ -672,7 +672,11 @@ or media streams, chapters and timing. Unknown times, including an
 unavailable resume position, are null. Times in reports use milliseconds.
 Give `--at` in seconds or `[HH:]MM:SS` with up to six fractional digits.
 
-Frame and page write a new PNG and return its path, width and height.
+The actions use the same checked regular files and bounded readers as
+Viewer. Image dimensions refer to the oriented source, even for a large
+picture that opens at a reduced scale. For a large scan, request just
+the region you need. Frame and page write a new PNG at the requested
+resolution and return its path, width and height.
 Existing entries, including symlinks, stay untouched. Pages start at 1.
 The default is 144 dpi and the range is 36 to 432. A region is
 `x,y,width,height` in rendered pixels from the top left, up to 4096 pixels

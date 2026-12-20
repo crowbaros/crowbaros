@@ -1458,7 +1458,10 @@ For a picture or PDF page in Viewer, **Attach visible image** (Ctrl+I)
 asks Viewer for the picture or page you saw when you opened Quote. Use
 the same control to remove it. Selecting an area or asking about a marked
 picture includes its flattened PNG directly. Each attachment has a preview
-and a remove button. With an image attached, **To** lists destinations
+and a remove button. The preview shows the PNG prepared for sharing,
+up to 1,920 pixels on the longest edge and 2 MiB per image. The file,
+page, time and selection identify the original even if the preview is
+smaller. With an image attached, **To** lists destinations
 that can receive images. Escape closes Quote without staging anything.
 
 Check **To** before staging. Click it or press Ctrl+P to search by
