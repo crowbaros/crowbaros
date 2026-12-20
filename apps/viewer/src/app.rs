@@ -242,6 +242,10 @@ impl Viewer {
         s
     }
 
+    pub(crate) fn has_collection(&self) -> bool {
+        self.collection.folder.is_some() || !self.collection.paths.is_empty() || self.trash.can_undo()
+    }
+
     fn reset_tiles(&mut self) {
         self.retired.extend(self.grid.reset());
     }

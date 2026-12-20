@@ -194,10 +194,6 @@ impl Viewer {
         .detach();
     }
 
-    pub(crate) fn has_collection(&self) -> bool {
-        self.collection.folder.is_some() || !self.collection.paths.is_empty() || self.trash.can_undo()
-    }
-
     pub(crate) fn toggle_grid(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.can_change_file() || (!self.grid.visible && !self.has_collection()) {
             return;
