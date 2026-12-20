@@ -268,7 +268,7 @@ impl Lightbox {
                             metadata: Vec::new(),
                             animation: None,
                         };
-                        wallpaper::change(shown.ok_or("Wallpaper settings unavailable.")?, Some((&image, 0)))?;
+                        wallpaper::change(shown.ok_or("Wallpaper settings unavailable.")?, Some((&image, 0, 0)))?;
                         Ok(Some("Picture pinned across themes."))
                     }
                 });

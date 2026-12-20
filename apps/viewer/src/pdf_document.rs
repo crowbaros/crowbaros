@@ -2396,7 +2396,13 @@ pub(crate) mod tests {
             let viewer = view.read(cx);
             assert!(viewer.markup.is_some());
             assert!(!viewer.text_field.read(cx).selected_range().is_empty());
-            let QuoteRequest::Submit { text, images, metadata } = viewer.quote(cx).unwrap();
+            let QuoteRequest::Submit {
+                text,
+                images,
+                metadata,
+                destination,
+            } = viewer.quote(cx).unwrap();
+            assert!(destination.is_none());
             assert_eq!(text.as_deref(), file.path().to_str());
             assert_eq!(metadata.page, Some(2));
             assert!(images.is_empty());
