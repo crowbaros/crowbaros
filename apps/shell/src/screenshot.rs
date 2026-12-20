@@ -62,13 +62,12 @@ impl Frame {
 
     #[cfg(test)]
     fn from_pixels(target: Target, rgba: RgbaImage) -> Result<Self> {
-        let preview = preview(rgba.clone())?;
-        let frozen =
-            FrozenOutput::new(rgba, (f64::from(target.width), f64::from(target.height))).context("Empty display")?;
-        Ok(Self {
-            source: Source::Display(target, Arc::new(frozen)),
-            preview,
-        })
+        let (width, height) = rgba.dimensions();
+        let mut bgra = rgba.into_raw();
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        Self::from_bgra(target, width, height, bgra)
     }
 
     fn edit(previous: Box<Saved>) -> Result<Self> {

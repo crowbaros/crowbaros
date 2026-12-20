@@ -76,7 +76,7 @@ pub fn capture_output_on(socket_path: &Path, output_name: &str) -> Result<Captur
     let mut outputs: HashMap<u32, OutputInfo> = HashMap::with_capacity(output_globals.len());
     let mut need_xdg_names = Vec::new();
     for global in output_globals {
-        let version = global.version.min(wl_output::VERSION);
+        let version = global.version.clamp(1, wl_output::VERSION);
         let id = client.bind(global.name, wl_output::NAME, version)?;
         outputs.insert(
             id,
@@ -92,7 +92,7 @@ pub fn capture_output_on(socket_path: &Path, output_name: &str) -> Result<Captur
 
     let mut xdg_outputs: HashMap<u32, u32> = HashMap::new();
     let xdg_manager = if !need_xdg_names.is_empty()
-        && let Some(global) = xdg_output_global
+        && let Some(global) = xdg_output_global.filter(|g| g.version >= 2)
     {
         let mgr = client.bind(global.name, zxdg_output_manager_v1::NAME, global.version.min(2))?;
         for output_id in need_xdg_names {
@@ -252,7 +252,8 @@ pub fn capture_output_on(socket_path: &Path, output_name: &str) -> Result<Captur
         let _ = client.queue(mgr, zxdg_output_manager_v1::Request::Destroy);
     }
     let _ = client.queue(manager, zwlr_screencopy_manager_v1::Request::Destroy);
-    let _ = client.flush();
+    let _ = client.session.flush();
+    drop(client);
 
     read_frame_from_fd(fd, offer, layout, y_invert, transform)
 }
@@ -451,9 +452,9 @@ fn normalize_to_bgra(
 
 fn transform_coords(x: usize, y: usize, w: usize, h: usize, transform: u32) -> (usize, usize) {
     match transform {
-        wl_output::transform::_90 => (y, w - 1 - x),
+        wl_output::transform::_90 => (h - 1 - y, x),
         wl_output::transform::_180 => (w - 1 - x, h - 1 - y),
-        wl_output::transform::_270 => (h - 1 - y, x),
+        wl_output::transform::_270 => (y, w - 1 - x),
         wl_output::transform::FLIPPED => (w - 1 - x, y),
         wl_output::transform::FLIPPED_90 => (y, x),
         wl_output::transform::FLIPPED_180 => (x, h - 1 - y),
@@ -494,10 +495,7 @@ fn pixel_to_bgra(pixel: [u8; 4], format: PixelFormat) -> [u8; 4] {
     }
 }
 
-/// Resolves the Wayland socket path from `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
-/// Intentionally ignores `WAYLAND_SOCKET` so callers with an active Wayland
-/// connection open a separate capture connection.
-pub fn resolve_wayland_socket(var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, ActionError> {
+fn resolve_wayland_socket(var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, ActionError> {
     let set = |name: &str| var(name).filter(|value| !value.is_empty());
     let display = set("WAYLAND_DISPLAY").unwrap_or_else(|| OsString::from("wayland-0"));
     let path = PathBuf::from(&display);
@@ -1026,11 +1024,262 @@ mod tests {
         let _ = handle.join();
     }
 
+    #[test]
+    fn validate_offer_rejects_invalid_formats_dimensions_strides_and_oversized_buffers() {
+        assert!(
+            validate_offer(BufferOffer {
+                format: 0xdead_beef,
+                width: 4,
+                height: 4,
+                stride: 16,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_offer(BufferOffer {
+                format: wl_shm::format::ARGB8888,
+                width: 0,
+                height: 4,
+                stride: 16,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_offer(BufferOffer {
+                format: wl_shm::format::ARGB8888,
+                width: 4,
+                height: 0,
+                stride: 16,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_offer(BufferOffer {
+                format: wl_shm::format::ARGB8888,
+                width: 4,
+                height: 4,
+                stride: 12,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_offer(BufferOffer {
+                format: wl_shm::format::ARGB8888,
+                width: 16384,
+                height: 16384,
+                stride: 16384 * 4,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_offer(BufferOffer {
+                format: wl_shm::format::ARGB8888,
+                width: 4,
+                height: 4,
+                stride: 16,
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn selects_the_named_output_among_multiple_displays() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let socket_path = dir.path().join("wayland-multi");
+        let listener = UnixListener::bind(&socket_path).unwrap_or_else(|e| panic!("{e}"));
+        let first_pixels = vec![0x11, 0x22, 0x33, 0xff];
+        let second_pixels = vec![0xaa, 0xbb, 0xcc, 0xff];
+        let expected = second_pixels.clone();
+
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap_or_else(|e| panic!("{e}"));
+            let mut conn = Connection::new(stream).unwrap_or_else(|e| panic!("{e}"));
+            let mut registry_id = 0u32;
+            let mut shm_id = 0u32;
+            let mut manager_id = 0u32;
+            let mut first_output_id = 0u32;
+            let mut second_output_id = 0u32;
+            let mut pool_id = 0u32;
+            let mut pool_fd: Option<OwnedFd> = None;
+            let mut frame_id = 0u32;
+            let mut captured_output = 0u32;
+
+            loop {
+                let msg = match conn.next_message() {
+                    Ok(Some(msg)) => msg,
+                    Ok(None) => match conn.fill() {
+                        Ok(0) => {
+                            thread::sleep(Duration::from_millis(1));
+                            continue;
+                        }
+                        Ok(_) => continue,
+                        Err(_) => break,
+                    },
+                    Err(_) => break,
+                };
+                if msg.header.object == client::DISPLAY_ID {
+                    let mut reader = ArgReader::new(&msg.body, conn.fds());
+                    let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) else {
+                        break;
+                    };
+                    match req {
+                        wl_display::Request::GetRegistry { registry } => {
+                            registry_id = registry.0;
+                            for (name, interface, version) in [
+                                (1, wl_shm::NAME, 1),
+                                (2, zwlr_screencopy_manager_v1::NAME, 1),
+                                (3, wl_output::NAME, 4),
+                                (4, wl_output::NAME, 4),
+                            ] {
+                                send_msg(
+                                    &mut conn,
+                                    registry_id,
+                                    wl_registry::Event::Global {
+                                        name,
+                                        interface: interface.to_owned(),
+                                        version,
+                                    },
+                                );
+                            }
+                        }
+                        wl_display::Request::Sync { callback } => {
+                            send_msg(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                        }
+                    }
+                } else if msg.header.object == registry_id {
+                    let mut reader = ArgReader::new(&msg.body, conn.fds());
+                    if let Ok(wl_registry::Request::Bind { name, id }) =
+                        wl_registry::Request::decode(msg.header.opcode, &mut reader)
+                    {
+                        match name {
+                            1 => shm_id = id.id,
+                            2 => manager_id = id.id,
+                            3 => {
+                                first_output_id = id.id;
+                                send_msg(&mut conn, id.id, wl_output::Event::Name { name: "DP-1".into() });
+                                send_msg(&mut conn, id.id, wl_output::Event::Done);
+                            }
+                            4 => {
+                                second_output_id = id.id;
+                                send_msg(
+                                    &mut conn,
+                                    id.id,
+                                    wl_output::Event::Name {
+                                        name: "HDMI-A-1".into(),
+                                    },
+                                );
+                                send_msg(&mut conn, id.id, wl_output::Event::Done);
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if msg.header.object == manager_id && manager_id != 0 {
+                    let mut reader = ArgReader::new(&msg.body, conn.fds());
+                    if let Ok(zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, output, .. }) =
+                        zwlr_screencopy_manager_v1::Request::decode(msg.header.opcode, &mut reader)
+                    {
+                        frame_id = frame.0;
+                        captured_output = output.0;
+                        send_msg(
+                            &mut conn,
+                            frame_id,
+                            zwlr_screencopy_frame_v1::Event::Buffer {
+                                format: wl_shm::format::ARGB8888,
+                                width: 1,
+                                height: 1,
+                                stride: 4,
+                            },
+                        );
+                    }
+                } else if msg.header.object == shm_id && shm_id != 0 {
+                    let mut reader = ArgReader::new(&msg.body, conn.fds());
+                    if let Ok(wl_shm::Request::CreatePool { id, fd, .. }) =
+                        wl_shm::Request::decode(msg.header.opcode, &mut reader)
+                    {
+                        pool_id = id.0;
+                        pool_fd = Some(fd);
+                    }
+                } else if msg.header.object == pool_id && pool_id != 0 {
+                    let mut reader = ArgReader::new(&msg.body, conn.fds());
+                    let _ = wl_shm_pool::Request::decode(msg.header.opcode, &mut reader);
+                } else if msg.header.object == frame_id && frame_id != 0 {
+                    let mut reader = ArgReader::new(&msg.body, conn.fds());
+                    if let Ok(zwlr_screencopy_frame_v1::Request::Copy { .. }) =
+                        zwlr_screencopy_frame_v1::Request::decode(msg.header.opcode, &mut reader)
+                    {
+                        let chosen = if captured_output == second_output_id {
+                            &second_pixels
+                        } else if captured_output == first_output_id {
+                            &first_pixels
+                        } else {
+                            panic!("unexpected output id {captured_output}");
+                        };
+                        if let Some(fd) = pool_fd.as_ref() {
+                            let file = File::from(fd.try_clone().unwrap_or_else(|e| panic!("{e}")));
+                            file.write_all_at(chosen, 0).unwrap_or_else(|e| panic!("{e}"));
+                        }
+                        send_msg(&mut conn, frame_id, zwlr_screencopy_frame_v1::Event::Flags { flags: 0 });
+                        send_msg(
+                            &mut conn,
+                            frame_id,
+                            zwlr_screencopy_frame_v1::Event::Ready {
+                                tv_sec_hi: 0,
+                                tv_sec_lo: 1,
+                                tv_nsec: 2,
+                            },
+                        );
+                    }
+                }
+            }
+        });
+
+        let frame = capture_output_on(&socket_path, "HDMI-A-1").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(frame.bgra, expected);
+        let _ = handle.join();
+    }
+
+    fn apply_forward_wayland_transform(
+        upright: &[[u8; 4]],
+        width: usize,
+        height: usize,
+        transform: u32,
+    ) -> (usize, usize, Vec<[u8; 4]>) {
+        let mut cur_w = width;
+        let mut cur_h = height;
+        let mut img = upright.to_vec();
+        if transform >= wl_output::transform::FLIPPED {
+            let mut flipped = vec![[0u8; 4]; cur_w * cur_h];
+            for y in 0..cur_h {
+                for x in 0..cur_w {
+                    flipped[y * cur_w + (cur_w - 1 - x)] = img[y * cur_w + x];
+                }
+            }
+            img = flipped;
+        }
+        let ccw_turns = transform % 4;
+        for _ in 0..ccw_turns {
+            let next_w = cur_h;
+            let next_h = cur_w;
+            let mut rotated = vec![[0u8; 4]; next_w * next_h];
+            for y in 0..cur_h {
+                for x in 0..cur_w {
+                    let nx = y;
+                    let ny = cur_w - 1 - x;
+                    rotated[ny * next_w + nx] = img[y * cur_w + x];
+                }
+            }
+            img = rotated;
+            cur_w = next_w;
+            cur_h = next_h;
+        }
+        (cur_w, cur_h, img)
+    }
+
     proptest! {
         #[test]
-        fn normalize_to_bgra_preserves_rgb_alpha_stride_flip_and_transforms(
-            width in 1u32..=12,
-            height in 1u32..=12,
+        fn normalize_to_bgra_recovers_the_upright_image_across_formats_strides_flips_and_transforms(
+            upright_w in 1usize..=12,
+            upright_h in 1usize..=12,
             extra_stride in 0u32..=16,
             format_idx in 0usize..4,
             y_invert in any::<bool>(),
@@ -1044,52 +1293,54 @@ mod tests {
                 PixelFormat::Xbgr8888,
             ];
             let format = formats[format_idx];
-            let stride = width * 4 + extra_stride;
-            let mut raw = vec![0xeeu8; (stride * height) as usize];
-            let mut logical_bgra = vec![[0u8; 4]; (width * height) as usize];
-
-            for y in 0..height {
-                let logical_y = if y_invert { height - 1 - y } else { y };
-                for x in 0..width {
-                    let h = seed.wrapping_add(x.wrapping_mul(73) ^ y.wrapping_mul(199));
+            let mut upright = vec![[0u8; 4]; upright_w * upright_h];
+            let mut expected_upright = vec![0u8; upright_w * upright_h * 4];
+            for y in 0..upright_h {
+                for x in 0..upright_w {
+                    let h = seed.wrapping_add((x as u32).wrapping_mul(73) ^ (y as u32).wrapping_mul(199));
                     let r = (h & 0xff) as u8;
                     let g = ((h >> 8) & 0xff) as u8;
                     let b = ((h >> 16) & 0xff) as u8;
                     let a = ((h >> 24) & 0xff) as u8;
-                    let word = match format {
-                        PixelFormat::Argb8888 | PixelFormat::Xrgb8888 => u32::from_be_bytes([a, r, g, b]),
-                        PixelFormat::Abgr8888 | PixelFormat::Xbgr8888 => u32::from_be_bytes([a, b, g, r]),
-                    };
-                    let off = (y * stride + x * 4) as usize;
-                    raw[off..off + 4].copy_from_slice(&word.to_ne_bytes());
+                    upright[y * upright_w + x] = [r, g, b, a];
                     let expected_a = match format {
                         PixelFormat::Argb8888 | PixelFormat::Abgr8888 => a,
                         PixelFormat::Xrgb8888 | PixelFormat::Xbgr8888 => 0xff,
                     };
-                    logical_bgra[(logical_y * width + x) as usize] = [b, g, r, expected_a];
+                    let off = (y * upright_w + x) * 4;
+                    expected_upright[off..off + 4].copy_from_slice(&[b, g, r, expected_a]);
                 }
             }
 
-            let (out_w, out_h, out) =
-                normalize_to_bgra(&raw, width, height, stride, format, y_invert, transform)
-                    .unwrap_or_else(|e| panic!("{e}"));
-            let swaps = matches!(
+            let (buf_w, buf_h, physical) = apply_forward_wayland_transform(&upright, upright_w, upright_h, transform);
+            let stride = buf_w as u32 * 4 + extra_stride;
+            let mut raw = vec![0xeeu8; stride as usize * buf_h];
+            for buf_y in 0..buf_h {
+                let src_y = if y_invert { buf_h - 1 - buf_y } else { buf_y };
+                for x in 0..buf_w {
+                    let [r, g, b, a] = physical[src_y * buf_w + x];
+                    let word = match format {
+                        PixelFormat::Argb8888 | PixelFormat::Xrgb8888 => u32::from_be_bytes([a, r, g, b]),
+                        PixelFormat::Abgr8888 | PixelFormat::Xbgr8888 => u32::from_be_bytes([a, b, g, r]),
+                    };
+                    let off = buf_y * stride as usize + x * 4;
+                    raw[off..off + 4].copy_from_slice(&word.to_ne_bytes());
+                }
+            }
+
+            let (out_w, out_h, out) = normalize_to_bgra(
+                &raw,
+                buf_w as u32,
+                buf_h as u32,
+                stride,
+                format,
+                y_invert,
                 transform,
-                wl_output::transform::_90
-                    | wl_output::transform::_270
-                    | wl_output::transform::FLIPPED_90
-                    | wl_output::transform::FLIPPED_270
-            );
-            prop_assert_eq!((out_w, out_h), if swaps { (height, width) } else { (width, height) });
-            prop_assert_eq!(out.len(), (out_w * out_h * 4) as usize);
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
 
-            for y in 0..height as usize {
-                for x in 0..width as usize {
-                    let (dx, dy) = transform_coords(x, y, width as usize, height as usize, transform);
-                    let off = (dy * out_w as usize + dx) * 4;
-                    prop_assert_eq!(&out[off..off + 4], &logical_bgra[y * width as usize + x]);
-                }
-            }
+            prop_assert_eq!((out_w as usize, out_h as usize), (upright_w, upright_h));
+            prop_assert_eq!(out, expected_upright);
         }
     }
 }
