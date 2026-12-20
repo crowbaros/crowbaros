@@ -823,6 +823,13 @@ impl AgentController {
             && !self.fork_folders_open()
     }
 
+    pub(crate) fn accepts_input(&self, pending: &super::PendingIntake) -> bool {
+        self.composer_visible()
+            && self.matches_draft_target(&pending.target)
+            && self.composer.still_pending(&pending.target)
+            && self.input_question() == pending.question
+    }
+
     pub(crate) fn has_live_shimmer(&self) -> bool {
         if !self.drawer_up
             || !self.state.configured()

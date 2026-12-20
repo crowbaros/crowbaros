@@ -381,13 +381,6 @@ impl AgentController {
         ))
     }
 
-    pub(crate) fn accepts_input(&self, pending: &PendingIntake) -> bool {
-        self.composer_visible()
-            && self.matches_draft_target(&pending.target)
-            && self.composer.still_pending(&pending.target)
-            && self.input_question() == pending.question
-    }
-
     pub(crate) fn accepts_files(&self) -> bool {
         self.asks.pending_question.is_none() && self.state.thread_options_available()
     }
