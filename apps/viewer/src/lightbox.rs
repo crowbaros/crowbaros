@@ -277,6 +277,10 @@ impl Lightbox {
                 })
                 .detach();
             }
+            Command::Mode(_) => {
+                session.apply(command);
+                view.focus.focus(w, cx);
+            }
             _ => session.apply(command),
         }
         cx.notify();

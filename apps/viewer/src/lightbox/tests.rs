@@ -93,6 +93,70 @@ proptest! {
 }
 
 #[gpui::test]
+fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut TestAppContext) {
+    use gpui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = photo(dir.path(), "left.png", 10);
+    let second = photo(dir.path(), "right.png", 20);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|_| Some(vec![second]));
+    win.run_until_parked();
+    for (key, label) in [("2", "Swipe divider"), ("3", "Overlay opacity")] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        let slider = crowbar_ui::assert_window_tree(win)
+            .find(Role::Slider, label)
+            .unwrap()
+            .id;
+        let act = |win: &mut VisualTestContext, action, data, expected: f32| {
+            win.simulate_a11y_action(ActionRequest {
+                action,
+                data,
+                target_node: slider,
+                target_tree: TreeId::ROOT,
+            });
+            win.run_until_parked();
+            let report = crowbar_ui::assert_window_tree(win);
+            let node = report.find(Role::Slider, label).unwrap();
+            assert_eq!(win.last_a11y_tree_update().unwrap().focus, slider);
+            assert!((node.numeric_value.unwrap() - f64::from(expected)).abs() < 0.001);
+            viewer.read_with(win, |v, _| {
+                let proof = v.lightbox.as_ref().unwrap();
+                assert!((proof.fraction() - expected / 100.).abs() < 0.001);
+                assert_eq!(proof.blink, None);
+            });
+        };
+        act(win, Action::Focus, None, 50.);
+        act(win, Action::Increment, None, 55.);
+        act(win, Action::Decrement, None, 50.);
+        act(win, Action::SetValue, Some(ActionData::NumericValue(108.)), 100.);
+        act(win, Action::SetValue, Some(ActionData::NumericValue(f64::NAN)), 100.);
+        if key == "3" {
+            win.simulate_keystrokes("space");
+            win.run_until_parked();
+            viewer.read_with(win, |v, _| assert!(v.lightbox.as_ref().unwrap().blink.is_some()));
+        }
+        act(win, Action::SetValue, Some(ActionData::Value("35".into())), 35.);
+        win.simulate_keystrokes("f6");
+        win.run_until_parked();
+        win.update(|w, cx| assert!(viewer.read(cx).focus.is_focused(w)));
+        win.simulate_keystrokes("f6 up");
+        win.run_until_parked();
+        assert_eq!(win.last_a11y_tree_update().unwrap().focus, slider);
+        viewer.read_with(win, |v, _| {
+            assert!((v.lightbox.as_ref().unwrap().fraction() - 0.4).abs() < 0.001)
+        });
+        win.simulate_keystrokes("4");
+        win.run_until_parked();
+        win.update(|w, cx| assert!(viewer.read(cx).focus.is_focused(w)));
+    }
+}
+
+#[gpui::test]
 fn files_picker_zoom_drag_blink_and_grid_work_in_both_palettes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let first = photo(dir.path(), "a.png", 10);

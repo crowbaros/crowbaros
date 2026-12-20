@@ -140,6 +140,7 @@ Holding a frame pauses playback. **Release** clears a held view.
 | 2 | Swipe. Drag the divider or press Up / Down |
 | 3 | Onion skin. Drag the opacity slider or press Up / Down. Space switches between the two images |
 | 4 | Grid. Click any variant to select it |
+| F6 | Focus or leave the swipe divider or opacity slider |
 | Left / Right | Select a variant. In paired modes, the first item stays alongside the last other variant selected |
 | Ctrl+= / Ctrl+- or wheel | Zoom all views together |
 | Drag / Shift+arrows | Pan the zoomed views together |

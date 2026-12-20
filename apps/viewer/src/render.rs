@@ -159,6 +159,7 @@ impl Render for Viewer {
             let _ = w.drop_image(image);
         }
         if self.slider_focus.is_focused(w)
+            && self.lightbox.is_none()
             && (self.grid.visible
                 || !self.layers().chrome_shown()
                 || !matches!(self.document, Some(Document::Media(_))))

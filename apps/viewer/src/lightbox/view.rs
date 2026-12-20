@@ -44,6 +44,17 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
         }
     } else {
         match k {
+            "f6" if matches!(session.mode, Mode::Swipe | Mode::Onion) => {
+                if !event.is_held {
+                    if view.slider_focus.is_focused(w) {
+                        view.focus.focus(w, cx);
+                    } else {
+                        view.slider_focus.focus(w, cx);
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
             "escape" => Command::Close,
             "1" => Command::Mode(Mode::Side),
             "2" => Command::Mode(Mode::Swipe),
@@ -120,7 +131,8 @@ impl Lightbox {
             .on_click(cx.listener(move |v, _, w, cx| Self::run(v, Command::Select(index), w, cx)))
     }
 
-    fn slider(&self, width: f32, height: f32, p: UiPalette, cx: &Context<Viewer>) -> Stateful<Div> {
+    fn slider(&self, width: f32, height: f32, view: &Viewer, w: &Window, cx: &Context<Viewer>) -> Stateful<Div> {
+        let p = view.palette;
         let swipe = self.mode == Mode::Swipe;
         let fraction = self.fraction();
         let x = fraction * width;
@@ -131,50 +143,72 @@ impl Lightbox {
         };
         let track = if swipe { 28. } else { width };
         let name = if swipe { "Swipe divider" } else { "Overlay opacity" };
-        rect(left, 0., track, height)
-            .id("proof-slider")
-            .role(Role::Slider)
-            .aria_label(name)
-            .aria_keyshortcuts("ArrowUp ArrowDown")
-            .aria_value(format!("{:.0}%", fraction * 100.))
-            .aria_numeric_value(f64::from(fraction) * 100.)
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(100.)
-            .aria_numeric_value_step(5.)
-            .cursor(gpui::CursorStyle::ResizeLeftRight)
-            .when(swipe, |d| d.child(rect(x - left - 1., 0., 2., height).bg(rgb(p.focus))))
-            .when(!swipe, |d| {
-                d.child(rect(0., height / 2. - 2., width, 4.).bg(rgb(p.line)))
-                    .child(rect(0., height / 2. - 2., x, 4.).bg(rgb(p.accent)))
-            })
-            .child(
-                rect(
-                    (x - left - 8.).clamp(0., (track - 16.).max(0.)),
-                    height / 2. - 8.,
-                    16.,
-                    16.,
-                )
-                .rounded_full()
-                .bg(rgb(p.accent))
-                .border_2()
-                .border_color(rgb(p.canvas)),
+        render::slider(
+            rect(left, 0., track, height).id("proof-slider"),
+            f64::from(fraction) * 100.,
+            100.,
+            5.,
+            cx,
+            |view, value, cx| {
+                if !view.busy
+                    && let Some(session) = &mut view.lightbox
+                {
+                    view.status.clear();
+                    session.set_fraction((value / 100.) as f32);
+                    cx.notify();
+                }
+            },
+        )
+        .track_focus(&view.slider_focus)
+        .aria_label(name)
+        .aria_keyshortcuts("F6 ArrowUp ArrowDown")
+        .aria_value(format!("{:.0}%", fraction * 100.))
+        .when(view.slider_focus.is_focused(w), |slider| {
+            slider.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_2()
+                    .border_dashed()
+                    .border_color(rgb(p.focus)),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, e: &MouseDownEvent, _, cx| {
-                    if !view.busy
-                        && let Some(session) = &mut view.lightbox
-                    {
-                        session.drag = Some(Drag::Slider { left: GAP, width });
-                        session.motion(e.position);
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                }),
+        })
+        .cursor(gpui::CursorStyle::ResizeLeftRight)
+        .when(swipe, |d| d.child(rect(x - left - 1., 0., 2., height).bg(rgb(p.focus))))
+        .when(!swipe, |d| {
+            d.child(rect(0., height / 2. - 2., width, 4.).bg(rgb(p.line)))
+                .child(rect(0., height / 2. - 2., x, 4.).bg(rgb(p.accent)))
+        })
+        .child(
+            rect(
+                (x - left - 8.).clamp(0., (track - 16.).max(0.)),
+                height / 2. - 8.,
+                16.,
+                16.,
             )
+            .rounded_full()
+            .bg(rgb(p.accent))
+            .border_2()
+            .border_color(rgb(p.canvas)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, e: &MouseDownEvent, w, cx| {
+                if !view.busy
+                    && let Some(session) = &mut view.lightbox
+                {
+                    view.slider_focus.focus(w, cx);
+                    session.drag = Some(Drag::Slider { left: GAP, width });
+                    session.motion(e.position);
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }),
+        )
     }
 
-    fn stage(&self, width: f32, height: f32, p: UiPalette, cx: &Context<Viewer>) -> Div {
+    fn stage(&self, width: f32, height: f32, view: &Viewer, w: &Window, cx: &Context<Viewer>) -> Div {
+        let p = view.palette;
         let mut stage = div()
             .relative()
             .w(px(width))
@@ -262,14 +296,14 @@ impl Lightbox {
                         .overflow_hidden()
                         .child(self.picture(0, width, h)),
                 )
-                .child(self.slider(width, h, p, cx));
+                .child(self.slider(width, h, view, w, cx));
         } else {
             stack = stack
                 .child(self.picture(0, width, h))
                 .child(self.picture(self.peer, width, h).opacity(self.opacity));
         }
         stage.child(stack).when(!swipe, |d| {
-            d.child(rect(0., CAPTION + h, width, 32.).child(self.slider(width, 32., p, cx)))
+            d.child(rect(0., CAPTION + h, width, 32.).child(self.slider(width, 32., view, w, cx)))
         })
     }
 
@@ -371,7 +405,7 @@ impl Lightbox {
                     .child(button("+", "Control+=", Command::Zoom(1.25)).aria_label("Zoom in"))
                     .child(format!("{:.0}%", 100. * self.zoom)),
             )
-            .child(div().p(px(GAP)).child(self.stage(width, height, p, cx)))
+            .child(div().p(px(GAP)).child(self.stage(width, height, view, w, cx)))
             .child(
                 row()
                     .h(px(FOOT))
