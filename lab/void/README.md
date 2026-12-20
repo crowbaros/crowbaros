@@ -571,8 +571,8 @@ Open `viewer-*.png` in order and compare them with `results.json`.
 | --- | --- | --- |
 | Open `sample.png`, Ctrl+R, Ctrl+I | 01 → 02 | The gold band moves from the right to the bottom. Image tools lists the source dimensions. Ctrl+C copies a 200 × 320 PNG. |
 | Ctrl+I, Right | 03 | The panel closes. A blue portrait replaces the gradient and the title names `sibling.png`. |
-| Open `sample.pdf`, Ctrl+F, type `CrowbarOS`, Enter | 04 → 05 | The first page and thumbnails load. The page fits beside the text panel and the counter reads 1 / 24. |
-| Esc, F3 | 06 | The surrounding text changes to the second match on page one. |
+| Open `sample.pdf`, Ctrl+T, Esc, Ctrl+F, type `CrowbarOS`, Enter | 04 → 05 | The first page and thumbnails load. The page fits beside the text panel and the counter reads 1 / 24. |
+| Esc, F3 | 06 | The surrounding text changes and the active highlight moves between the two occurrences on page one. |
 | Ctrl+G, type `12`, Enter, Ctrl+Shift+C | 07 | Thumbnails 9 through 12 all show page images with no “Loading…” placeholders. The selection, page heading, text panel and copied text agree on page 12. |
 
 In each theme, check frames 08–13. Ask Agent shows the path. Ctrl+I
@@ -589,8 +589,7 @@ reach 300%. Check the letter edges and the joins between tiles. In frames
 20–21, switch to Light and press Ctrl+Shift+O to open the outline.
 Clicking **Final chapter** shows page 12 and highlights the matching
 bookmark. Close and reopen the outline. Up, Enter returns to the first
-page. In frames 05–06 the active highlight must move between the two
-occurrences on the page itself.
+page.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

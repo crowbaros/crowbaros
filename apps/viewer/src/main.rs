@@ -206,6 +206,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn page_keys_still_browse_pictures(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("A.png");
+        let second = dir.path().join("B.png");
+        for path in [&first, &second] {
+            image::RgbaImage::new(4, 3).save(path).unwrap();
+        }
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
+        win.run_until_parked();
+        for (key, expected) in [("pagedown", second), ("pageup", first)] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            win.update(|_, cx| assert_eq!(view.read(cx).path.as_ref(), Some(&expected)));
+        }
+    }
+
+    #[gpui::test]
     fn opening_from_files_keeps_the_picture_until_another_is_ready(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("Early frost.png");

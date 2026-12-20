@@ -351,7 +351,7 @@ impl PageTextLayout {
             if word.byte_range.start >= span.end {
                 break;
             }
-            let rect = slice_word_rect(word, span.clone());
+            let rect = word.bounds;
             match current {
                 Some((line, prev)) if line == word.line_index => {
                     current = Some((line, prev.union(rect)));
@@ -430,33 +430,6 @@ fn horizontal_distance(rect: PdfRect, x: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-fn slice_word_rect(word: &TextWord, span: Range<usize>) -> PdfRect {
-    let overlap_start = span.start.max(word.byte_range.start);
-    let overlap_end = span.end.min(word.byte_range.end);
-    if overlap_start <= word.byte_range.start && overlap_end >= word.byte_range.end {
-        return word.bounds;
-    }
-    let total_chars = word.text.chars().count();
-    if total_chars == 0 || word.bounds.height() > word.bounds.width() * 1.5 {
-        return word.bounds;
-    }
-    let rel_start = overlap_start.saturating_sub(word.byte_range.start).min(word.text.len());
-    let rel_end = overlap_end.saturating_sub(word.byte_range.start).min(word.text.len());
-    if !word.text.is_char_boundary(rel_start) || !word.text.is_char_boundary(rel_end) {
-        return word.bounds;
-    }
-    let chars_before = word.text[..rel_start].chars().count();
-    let chars_until_end = word.text[..rel_end]
-        .chars()
-        .count()
-        .max(chars_before + 1)
-        .min(total_chars);
-    let width = word.bounds.width();
-    let x_min = word.bounds.x_min + width * (chars_before as f32 / total_chars as f32);
-    let x_max = word.bounds.x_min + width * (chars_until_end as f32 / total_chars as f32);
-    PdfRect::new(x_min, word.bounds.y_min, x_max, word.bounds.y_max).unwrap_or(word.bounds)
 }
 
 pub(crate) fn parse_bbox_layout(xml: &str) -> Result<PageTextLayout, String> {
@@ -823,7 +796,7 @@ mod tests {
 
         let sub = layout.search_highlights("ell");
         assert_eq!(sub.len(), 1);
-        assert!(sub[0].rects[0].x_min > 50.0 && sub[0].rects[0].x_max < 91.0);
+        assert_eq!(sub[0].rects, [layout.words[0].bounds]);
 
         let multi = layout.search_highlights("world\nsecond");
         assert_eq!(multi.len(), 1);

@@ -17,7 +17,9 @@ tiled rendering, page navigation, independently rendered thumbnails, a
 toggleable outline rail, text search with inline on-page match highlights,
 on-page text selection, and a selectable text panel. Search moves through
 individual occurrences, including several on the same page, and shows the
-current result with surrounding text.
+current result with surrounding text. The page, text panel and search results
+follow the same reading order. A match inside a word highlights the entire
+word. Use the text panel to copy individual characters.
 
 Use **Ask Agent** to quote selected text from the current PDF page.
 Without a visible selection Viewer offers the file path and, for PDFs,
@@ -55,12 +57,13 @@ discarding unsaved edits.
 | Ctrl+= / Ctrl+- | Zoom in / out |
 | Ctrl+0 / Ctrl+1 | Fit / actual size |
 | Ctrl+R | Rotate an image clockwise |
-| Left / Right | Previous / next sibling image |
+| Left / Right | Browse sibling images or turn PDF pages. Pan sideways when a PDF is wider than the window |
+| Up / Down | Scroll a PDF up or down |
 | Ctrl+I | Show or hide Image tools |
 | Ctrl+C | Copy the image or selected text |
 | Ctrl+Shift+W | Pin the image as wallpaper across themes |
 | Ctrl+Alt+W | Follow theme wallpaper again |
-| Page Up / Page Down | Previous / next PDF page |
+| Page Up / Page Down | Previous / next sibling image or PDF page at any zoom |
 | Ctrl+G | Go to a PDF page |
 | Ctrl+F | Find text in a PDF |
 | F3 / Shift+F3 | Next / previous text match |
@@ -74,7 +77,7 @@ discarding unsaved edits.
 
 ## Build and run on Void
 
-With Base's GPUI build dependencies and `poppler` installed, from this
+With Base's GPUI build dependencies, `poppler` and `qpdf` installed, from this
 directory:
 
 ```sh

@@ -203,12 +203,11 @@ pub(crate) struct RenderedPage {
     pub(crate) rgba: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SearchHit {
     /// Zero-based page index.
     pub(crate) page: usize,
-    /// UTF-8 byte offset in this page's extracted text.
-    pub(crate) offset: usize,
+    pub(crate) highlight: crate::pdf_layout::SearchMatchHighlight,
     pub(crate) excerpt: String,
 }
 
@@ -242,7 +241,7 @@ impl PdfDocument {
         if !header[..length].windows(5).any(|bytes| bytes == b"%PDF-") {
             return Err("This file does not contain a PDF header.".into());
         }
-        let info = run_poppler("pdfinfo", &[snapshot.path().as_os_str().into()], 1024 * 1024)?;
+        let info = run_pdf_tool("pdfinfo", &[snapshot.path().as_os_str().into()], 1024 * 1024)?;
         let pages = parse_page_count(&String::from_utf8_lossy(&info))?;
         Ok(Self {
             snapshot,
@@ -266,7 +265,7 @@ impl PdfDocument {
         {
             return Ok(cached);
         }
-        let output = run_poppler(
+        let output = run_pdf_tool(
             "pdfinfo",
             &[
                 "-box".into(),
@@ -294,7 +293,7 @@ impl PdfDocument {
         let (page_width, page_height) = self.page_size(index)?;
         let desired_edge = f64::from(width.clamp(1, MAX_EDGE)) * f64::from(page_width.max(page_height) / page_width);
         let edge = desired_edge.ceil().clamp(1.0, f64::from(MAX_EDGE)) as u32;
-        let bytes = run_poppler(
+        let bytes = run_pdf_tool(
             "pdftoppm",
             &[
                 "-f".into(),
@@ -337,7 +336,7 @@ impl PdfDocument {
         if w > MAX_EDGE || h > MAX_EDGE || u64::from(w) * u64::from(h) > MAX_PIXELS {
             return Err("This PDF page exceeds the whole-page DPI budget; use crop tiling.".into());
         }
-        let bytes = run_poppler(
+        let bytes = run_pdf_tool(
             "pdftoppm",
             &[
                 "-f".into(),
@@ -375,7 +374,7 @@ impl PdfDocument {
             return Err("Requested PDF tile falls outside the page bounds.".into());
         }
         let tile_pixels = u64::from(TILE_SIZE) * u64::from(TILE_SIZE);
-        let bytes = run_poppler(
+        let bytes = run_pdf_tool(
             "pdftoppm",
             &[
                 "-f".into(),
@@ -406,8 +405,14 @@ impl PdfDocument {
     }
 
     pub(crate) fn page_text(&self, index: usize) -> Result<String, String> {
+        self.page_text_layout(index)
+            .map(|layout| layout.plain_text)
+            .or_else(|_| self.unpositioned_text(index))
+    }
+
+    pub(crate) fn unpositioned_text(&self, index: usize) -> Result<String, String> {
         let page = page_number(index, self.pages)?;
-        let bytes = run_poppler(
+        let bytes = run_pdf_tool(
             "pdftotext",
             &[
                 "-f".into(),
@@ -428,7 +433,7 @@ impl PdfDocument {
 
     pub(crate) fn page_text_layout(&self, index: usize) -> Result<crate::pdf_layout::PageTextLayout, String> {
         let page = page_number(index, self.pages)?;
-        let bytes = run_poppler(
+        let bytes = run_pdf_tool(
             "pdftotext",
             &[
                 "-f".into(),
@@ -450,7 +455,7 @@ impl PdfDocument {
     }
 
     pub(crate) fn outline(&self) -> Result<Vec<crate::pdf_outline::OutlineItem>, String> {
-        let bytes = run_poppler(
+        let bytes = run_pdf_tool(
             "qpdf",
             &[
                 "--json".into(),
@@ -483,19 +488,19 @@ impl PdfDocument {
         if query.len() > 4096 {
             return Err("Use a search phrase shorter than 4096 bytes.".into());
         }
-        let bytes = run_poppler(
+        let bytes = run_pdf_tool(
             "pdftotext",
             &[
                 "-enc".into(),
                 "UTF-8".into(),
-                "-layout".into(),
+                "-bbox-layout".into(),
                 self.snapshot.path().as_os_str().into(),
                 "-".into(),
             ],
             MAX_TEXT_BYTES,
         )?;
-        let text = String::from_utf8(bytes).map_err(|_| "The PDF text is not valid UTF-8.".to_string())?;
-        Ok(search_pages(&text, query, self.pages))
+        let xml = String::from_utf8(bytes).map_err(|_| "The PDF text layout is not valid UTF-8.".to_string())?;
+        search_pages(&xml, query, self.pages)
     }
 }
 
@@ -608,31 +613,42 @@ fn parse_page_size(info: &str) -> Result<(f32, f32), String> {
     }
 }
 
-fn search_pages(text: &str, query: &str, page_count: usize) -> Vec<SearchHit> {
+fn search_pages(xml: &str, query: &str, page_count: usize) -> Result<Vec<SearchHit>, String> {
     let mut hits = Vec::new();
-    for (page, text) in text.split('\u{c}').take(page_count).enumerate() {
-        for span in crate::pdf_layout::search_spans(text, query) {
-            let offset = span.start;
+    let mut pages = xml.split_inclusive("</page>");
+    for page in 0..page_count {
+        let section = pages
+            .next()
+            .filter(|s| s.ends_with("</page>"))
+            .ok_or_else(|| "Incomplete PDF text layout.".to_owned())?;
+        let layout = crate::pdf_layout::parse_bbox_layout(section)?;
+        let text = &layout.plain_text;
+        for highlight in layout.search_highlights(query) {
+            let offset = highlight.byte_start;
             let begin = text[..offset].char_indices().rev().nth(32).map_or(0, |(i, _)| i);
             let end = text[offset..]
                 .char_indices()
                 .nth(96)
                 .map_or(text.len(), |(i, _)| offset + i);
             let excerpt = text[begin..end].split_whitespace().collect::<Vec<_>>().join(" ");
-            hits.push(SearchHit { page, offset, excerpt });
+            hits.push(SearchHit {
+                page,
+                highlight,
+                excerpt,
+            });
             if hits.len() == MAX_SEARCH_HITS {
-                return hits;
+                return Ok(hits);
             }
         }
     }
-    hits
+    Ok(hits)
 }
 
 #[expect(
     unsafe_code,
     reason = "the limits on the poppler child are set in a pre_exec hook, which is unsafe by signature"
 )]
-fn run_poppler(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
+fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
     let mut output = NamedTempFile::new().map_err(io_error)?;
     let stdout = output.reopen().map_err(io_error)?;
     let mut command = Command::new(program);
@@ -741,14 +757,28 @@ mod tests {
 
     #[test]
     fn search_tracks_pages_unicode_offsets_and_caps_results() {
-        let hits = search_pages("Été: HELLO\u{c}İstanbul says hello\u{c}", "hello", 2);
+        let page = |text: &str| {
+            format!(
+                r#"<page width="612" height="792"><word xMin="2" yMin="3" xMax="27" yMax="48">{text}</word></page>"#
+            )
+        };
+        let xml = page("Été: HELLO") + &page("İstanbul says hello");
+        let hits = search_pages(&xml, "hello", 2).unwrap();
         assert_eq!(hits.len(), 2);
-        assert_eq!((hits[0].page, hits[0].offset), (0, "Été: ".len()));
-        assert_eq!((hits[1].page, hits[1].offset), (1, "İstanbul says ".len()));
+        assert_eq!((hits[0].page, hits[0].highlight.byte_start), (0, "Été: ".len()));
+        assert_eq!(
+            (hits[1].page, hits[1].highlight.byte_start),
+            (1, "İstanbul says ".len())
+        );
         assert!(hits[1].excerpt.contains("İstanbul"));
-        assert_eq!(search_pages(&"a ".repeat(2_000), "a", 1).len(), MAX_SEARCH_HITS);
-        assert!(search_pages("text", "", 1).is_empty());
-        assert_eq!(search_pages("one\u{c}two", "two", 1), Vec::new());
+        assert_eq!(
+            search_pages(&page(&"a ".repeat(2_000)), "a", 1).unwrap().len(),
+            MAX_SEARCH_HITS
+        );
+        assert!(search_pages(&xml, "", 1).unwrap().is_empty());
+        assert!(search_pages(&xml, "İstanbul", 1).unwrap().is_empty());
+        assert!(search_pages(&xml, "Hello İstanbul", 2).unwrap().is_empty());
+        assert!(search_pages(&xml, "hello", 3).is_err());
     }
 
     #[test]
@@ -766,7 +796,7 @@ mod tests {
                 &layout.plain_text[highlights[0].byte_start..highlights[0].byte_end],
                 "Viewer\nHello"
             );
-            assert!(doc.page_text(0).unwrap()[matches[0].offset..].starts_with("Viewer"));
+            assert!(doc.page_text(0).unwrap()[matches[0].highlight.byte_start..].starts_with("Viewer"));
         }
     }
 
@@ -852,7 +882,7 @@ mod tests {
 
     #[test]
     fn subprocess_output_is_bounded() {
-        let result = run_poppler("printf", &["0123456789".into()], 5);
+        let result = run_pdf_tool("printf", &["0123456789".into()], 5);
         assert!(result.is_err());
     }
 
@@ -1015,6 +1045,139 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn zoom_on_a_later_page_fetches_the_settled_viewport_without_another_input(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_sizes(&[612; 12]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        win.run_until_parked();
+        win.update(|_, cx| view.update(cx, |s, cx| s.select_page(11, cx)));
+        for (steps, zoom) in [(7, 3.), (1, 4.)] {
+            for _ in 0..steps {
+                win.simulate_keystrokes("ctrl-=");
+            }
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let s = view.read(cx);
+                assert_eq!(s.page, 11);
+                assert_eq!(s.view.zoom, zoom);
+                let size = s.page_sizes[&11];
+                let dpi = viewport_dpi(size, s.pdf_page_placement(11).page_w, s.window_scale_factor);
+                let visible = crate::view_model::visible_page_norm_rect(11, 1., s.pdf_viewport()).unwrap();
+                let wanted = visible_pdf_tiles(11, size, dpi, visible);
+                assert!(!wanted.is_empty());
+                assert_eq!(s.tile_cache.entries().len(), wanted.len());
+                assert!(wanted.iter().all(|tile| s.tile_cache.entries().contains_key(tile)));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn toolbar_turns_pages_while_arrows_pan_a_zoomed_page(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_sizes(&[612; 2]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.run_until_parked();
+        for _ in 0..7 {
+            win.simulate_keystrokes("ctrl-=");
+        }
+        win.run_until_parked();
+        let initial = win.update(|_, cx| view.read(cx).pdf_scroll_x);
+        win.simulate_keystrokes("right");
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).pdf_scroll_x > initial));
+        for (label, page) in [("Next", 1), ("Previous", 0)] {
+            let tree = crowbar_ui::assert_window_tree(win);
+            let button = tree.find(gpui::Role::Button, label).unwrap();
+            let scale = win.update(|w, _| w.scale_factor());
+            win.simulate_click(button.center_logical(scale).unwrap(), Default::default());
+            win.run_until_parked();
+            win.update(|_, cx| assert_eq!(view.read(cx).page, page));
+        }
+    }
+
+    #[gpui::test]
+    fn selecting_on_an_adjacent_page_refreshes_the_text_without_scrolling(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_streams(&[
+            "BT /F1 18 Tf 40 240 Td (First) Tj ET",
+            "BT /F1 18 Tf 40 240 Td (Second) Tj ET",
+        ]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(960.), gpui::px(840.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-t escape ctrl-- ctrl--");
+        win.run_until_parked();
+        let top = win.update(|_, cx| {
+            view.update(cx, |s, cx| {
+                let viewport = s.pdf_viewport();
+                assert!(viewport.row_height < viewport.pane_height);
+                let word = s.page_layouts[&1].words[0].bounds;
+                s.start_page_selection(1, word.center_x(), f32::midpoint(word.y_min, word.y_max), 2, cx);
+                viewport.scroll_offset_y
+            })
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.selected_page_text().as_deref(), Some("Second"));
+            assert_eq!(s.pdf_viewport().scroll_offset_y, top);
+            assert_eq!(s.text_page, Some(1));
+            assert_eq!(s.page_text.trim(), "Second");
+            assert_eq!(s.text_field.read(cx).text().to_string().trim(), "Second");
+        });
+        win.simulate_keystrokes("ctrl-shift-c");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap().trim(), "Second"));
+        win.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(gpui::px(340.), gpui::px(380.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-12.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::default(),
+        });
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(s.pdf_viewport().scroll_offset_y < top);
+            assert_eq!(s.selected_page_text().as_deref(), Some("Second"));
+            assert_eq!(s.text_page, Some(1));
+        });
+    }
+
+    #[test]
+    fn column_search_uses_the_same_reading_order_for_hits_text_and_geometry() {
+        let file = fixture_with_streams(&[
+            "BT /F1 12 Tf 10 240 Td (First cat) Tj 0 -16 Td (Second cat) Tj 170 16 Td (Third cat) Tj 0 -16 Td (Last cat) Tj ET",
+        ]);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let layout = doc.page_text_layout(0).unwrap();
+        assert_eq!(layout.plain_text, "First cat\nSecond cat\nThird cat\nLast cat");
+        let page = doc.page_text(0).unwrap();
+        assert_eq!(page.trim(), layout.plain_text);
+        for query in ["cat", "cat Second", "cat Third", "cat Last"] {
+            let hits = doc.search(query).unwrap();
+            let highlights = layout.search_highlights(query);
+            assert_eq!(hits.len(), highlights.len());
+            assert!(!hits.is_empty());
+            for (hit, highlight) in hits.iter().zip(highlights) {
+                assert_eq!(hit.highlight, highlight);
+                assert!(page[hit.highlight.byte_start..].starts_with("cat"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_partial_match_uses_the_exact_bounds_of_its_proportional_word() {
+        let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (WWWiii) Tj ET"]);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let layout = doc.page_text_layout(0).unwrap();
+        let hit = &layout.search_highlights("iii")[0];
+        assert_eq!(&layout.plain_text[hit.byte_start..hit.byte_end], "iii");
+        assert_eq!(hit.rects, [layout.words[0].bounds]);
+    }
+
     fn fixture_with_streams(streams: &[&str]) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let page_count = streams.len();
@@ -1162,18 +1325,20 @@ mod tests {
             let viewer = view.read(cx);
             assert_eq!(viewer.search_query, "Hello");
             assert_eq!(viewer.matches.len(), 2);
-            assert_eq!(viewer.active_match_index_on_page(0), Some(0));
+            assert_eq!(viewer.match_index, 0);
             let layout = viewer.page_layouts.get(&0).unwrap();
             let expected = layout.search_highlights(&viewer.search_query);
             assert_eq!(expected.len(), 2);
-            assert_eq!(viewer.highlights[&0].as_ref(), expected);
-            assert!(!viewer.highlights.contains_key(&1));
+            for (hit, highlight) in viewer.matches.iter().zip(expected) {
+                assert_eq!(hit.page, 0);
+                assert_eq!(hit.highlight, highlight);
+            }
         });
 
         win.simulate_keystrokes("f3");
         win.run_until_parked();
         win.update(|_, cx| {
-            assert_eq!(view.read(cx).active_match_index_on_page(0), Some(1));
+            assert_eq!(view.read(cx).match_index, 1);
         });
 
         win.simulate_keystrokes("ctrl-f");
@@ -1183,10 +1348,9 @@ mod tests {
         win.update(|_, cx| {
             let viewer = view.read(cx);
             assert!(viewer.matches.is_empty());
-            assert!(viewer.highlights.is_empty());
         });
 
-        win.simulate_keystrokes("ctrl-t pagedown");
+        win.simulate_keystrokes("pagedown");
         win.run_until_parked();
         win.update(|_, cx| {
             assert!(view.read(cx).is_current_page_scanned());
@@ -1475,8 +1639,20 @@ mod tests {
         let file = fixture_corner_outlines();
         cx.update(crate::init);
         let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
-        win.simulate_resize(gpui::size(gpui::px(980.), gpui::px(620.)));
+        win.simulate_resize(gpui::size(gpui::px(720.), gpui::px(480.)));
         win.run_until_parked();
+        win.simulate_keystrokes("ctrl-shift-o ctrl-t escape");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = view.read(cx);
+            let width = 720.
+                - if s.thumbnails { 144. } else { 0. }
+                - if s.outline_open { 220. } else { 0. }
+                - if s.text { 320. } else { 0. };
+            assert!(s.text && width >= 200.);
+            assert_eq!(s.pdf_pane_size().0, width);
+        });
+        win.simulate_keystrokes("ctrl-t ctrl-shift-o");
         for _ in 0..7 {
             win.simulate_keystrokes("ctrl-=");
         }
@@ -1492,6 +1668,7 @@ mod tests {
             win.update(|_, cx| {
                 let s = view.read(cx);
                 assert_eq!(s.page, page);
+                assert!(!s.text);
                 let layout = &s.page_layouts[&page];
                 let rect = layout.search_highlights("RightBottom")[0].rects[0];
                 let (x, y, w, h) = rect.normalized(layout.width, layout.height).unwrap();
@@ -1671,6 +1848,38 @@ mod tests {
             );
             assert!(viewer.tile_cache.entries().len() <= MAX_CACHED_TILES);
         });
+    }
+
+    #[gpui::test]
+    fn releasing_a_scrollbar_drag_outside_the_track_frees_the_page(cx: &mut gpui::TestAppContext) {
+        let file = fixture();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(920.), gpui::px(650.)));
+        win.run_until_parked();
+        let height = win.update(|_, cx| view.read(cx).pdf_pane_size().1);
+        win.simulate_keystrokes("ctrl-=");
+        win.run_until_parked();
+        let track = gpui::point(gpui::px(300.), gpui::px(650. - crate::app::FOOTER_HEIGHT - 7.));
+        let page = gpui::point(gpui::px(360.), gpui::px(340.));
+        win.simulate_mouse_down(track, gpui::MouseButton::Left, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).pdf_hscroll_drag.is_some()));
+        win.simulate_mouse_move(page, gpui::MouseButton::Left, Default::default());
+        win.simulate_mouse_up(page, gpui::MouseButton::Left, Default::default());
+        win.run_until_parked();
+        let x = win.update(|_, cx| {
+            let s = view.read(cx);
+            assert!(s.pdf_hscroll_drag.is_none());
+            assert_eq!(s.pdf_pane_size().1, height - 14.);
+            s.pdf_scroll_x
+        });
+        let end = gpui::point(gpui::px(600.), page.y);
+        win.simulate_mouse_down(page, gpui::MouseButton::Left, Default::default());
+        win.simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
+        win.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).pdf_scroll_x, x));
     }
 
     #[gpui::test]

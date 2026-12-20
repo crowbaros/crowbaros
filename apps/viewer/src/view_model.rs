@@ -269,7 +269,7 @@ pub(crate) fn pdf_pane_width(viewport_width: f32, thumbnails: bool, outline: boo
         - if thumbnails { PDF_THUMBNAIL_RAIL_WIDTH } else { 0.0 }
         - if outline { PDF_OUTLINE_RAIL_WIDTH } else { 0.0 }
         - if text { PDF_TEXT_PANEL_WIDTH } else { 0.0 })
-    .max(200.0)
+    .max(1.0)
 }
 
 pub(crate) fn pdf_pane_height(viewport_height: f32, chrome_height: f32, has_matches: bool, has_prompt: bool) -> f32 {
@@ -467,12 +467,9 @@ pub(crate) fn step_pdf_zoom(current: f32, zoom_in: bool) -> f32 {
 }
 
 pub(crate) fn pdf_layout(viewport_width: f32, zoom: f32, thumbnails: bool, outline: bool, text: bool) -> (f32, f32) {
-    let width = (viewport_width
-        - if thumbnails { 192.0 } else { 40.0 }
-        - if outline { 220.0 } else { 0.0 }
-        - if text { 320.0 } else { 0.0 })
-    .max(200.0)
-        * zoom;
+    let pane = pdf_pane_width(viewport_width, thumbnails, outline, text);
+    let margin = if thumbnails { 48. } else { 40. };
+    let width = (pane - margin).max(200.) * zoom;
     (width, width * 1.414 + 32.0)
 }
 

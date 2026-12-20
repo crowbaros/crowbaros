@@ -217,6 +217,8 @@ def viewer_pdf(session, directory):
 
     thumbnails(1)
     page = capture('04-pdf')
+    session.key('ctrl', 't')
+    session.tap('esc')
     session.key('ctrl', 'f')
     session.type('CrowbarOS')
     session.tap('ret')

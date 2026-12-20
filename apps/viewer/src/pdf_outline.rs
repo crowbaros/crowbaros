@@ -86,7 +86,7 @@ impl Rail {
     fn reveal(&mut self, row: Option<usize>) {
         self.cursor = row;
         if let Some(index) = row {
-            self.scroll.scroll_to_item(index, gpui::ScrollStrategy::Top);
+            self.scroll.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
         }
     }
 

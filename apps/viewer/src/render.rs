@@ -49,8 +49,15 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .mr_2()
-                        .child(self.symbol("prev", Icon::ArrowLeft, "Previous", Previous, ready && index > 0, w))
-                        .child(self.symbol("next", Icon::ArrowRight, "Next", Next, ready && index + 1 < count, w)),
+                        .child(self.symbol("prev", Icon::ArrowLeft, "Previous", PreviousPage, ready && index > 0, w))
+                        .child(self.symbol(
+                            "next",
+                            Icon::ArrowRight,
+                            "Next",
+                            NextPage,
+                            ready && index + 1 < count,
+                            w,
+                        )),
                 )
             })
             .child(
@@ -74,7 +81,10 @@ impl Viewer {
                         }),
                 )
                 .child(self.button("find", "Find", Find, ready, w))
-                .child(self.button("text", "Select text", Text, true, w))
+                .child(
+                    self.button("text", "Select text", Text, true, w)
+                        .when(self.text, |button| button.bg(rgb(self.palette.surface_elevated))),
+                )
             })
             .when(!pdf, |d| {
                 d.child(self.button("rotate", "Rotate", Rotate, ready, w)).child(
@@ -133,11 +143,8 @@ impl Render for Viewer {
                     .push((*spec, raster.image.clone()));
             }
             let page_layouts = self.page_layouts.clone();
-            let page_highlights: BTreeMap<_, _> = self
-                .highlights
-                .iter()
-                .map(|(&page, rects)| (page, (rects.clone(), self.active_match_index_on_page(page))))
-                .collect();
+            let matches = self.matches.clone();
+            let match_index = self.match_index;
             let page_selection = self.page_selection.and_then(|sel| {
                 let layout = self.page_layouts.get(&sel.page)?;
                 let rects = layout.selection_rects(sel.word_range());
@@ -187,27 +194,31 @@ impl Render for Viewer {
                                 }
                             }
                             if let Some(layout_ref) = layout.as_ref() {
-                                if let Some((highlights, active_idx)) = page_highlights.get(&i) {
-                                    for (occ, hit) in highlights.iter().enumerate() {
-                                        let is_active = *active_idx == Some(occ);
-                                        for rect in &hit.rects {
-                                            if let Some((nx, ny, nw, nh)) =
-                                                rect.normalized(layout_ref.width, layout_ref.height)
-                                            {
-                                                surface = surface.child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(nx * page_w))
-                                                        .top(px(ny * page_h))
-                                                        .w(px((nw * page_w).max(2.)))
-                                                        .h(px((nh * page_h).max(2.)))
-                                                        .rounded(px(2.))
-                                                        .bg(if is_active { active_match_bg } else { match_bg })
-                                                        .when(is_active, |d| {
-                                                            d.border_1().border_color(active_match_border)
-                                                        }),
-                                                );
-                                            }
+                                let start = matches.partition_point(|hit| hit.page < i);
+                                for (index, hit) in matches
+                                    .iter()
+                                    .enumerate()
+                                    .skip(start)
+                                    .take_while(|(_, hit)| hit.page == i)
+                                {
+                                    let is_active = match_index == index;
+                                    for rect in &hit.highlight.rects {
+                                        if let Some((nx, ny, nw, nh)) =
+                                            rect.normalized(layout_ref.width, layout_ref.height)
+                                        {
+                                            surface = surface.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(nx * page_w))
+                                                    .top(px(ny * page_h))
+                                                    .w(px((nw * page_w).max(2.)))
+                                                    .h(px((nh * page_h).max(2.)))
+                                                    .rounded(px(2.))
+                                                    .bg(if is_active { active_match_bg } else { match_bg })
+                                                    .when(is_active, |d| {
+                                                        d.border_1().border_color(active_match_border)
+                                                    }),
+                                            );
                                         }
                                     }
                                 }
@@ -339,7 +350,7 @@ impl Render for Viewer {
                 row = row.child(
                     div()
                         .id("thumbnail-scroll")
-                        .w(px(144.))
+                        .w(px(view_model::PDF_THUMBNAIL_RAIL_WIDTH))
                         .h_full()
                         .flex_shrink_0()
                         .bg(rgb(p.surface))
@@ -408,7 +419,7 @@ impl Render for Viewer {
                                     .collect::<Vec<_>>()
                             })
                             .track_scroll(&self.thumbnail_scroll)
-                            .w(px(144.))
+                            .w(px(view_model::PDF_THUMBNAIL_RAIL_WIDTH))
                             .h_full()
                             .flex_shrink_0()
                             .bg(rgb(p.surface)),
@@ -445,7 +456,7 @@ impl Render for Viewer {
                             s.focus.focus(w, cx);
                             cx.notify();
                         }))
-                        .w(px(220.))
+                        .w(px(view_model::PDF_OUTLINE_RAIL_WIDTH))
                         .h_full()
                         .flex_shrink_0()
                         .bg(rgb(p.surface))
@@ -578,32 +589,7 @@ impl Render for Viewer {
                         }
                         let entity = cx.entity();
                         cx.defer(move |cx| {
-                            entity.update(cx, |s, cx| {
-                                let page = {
-                                    let scroll = s.scroll.0.borrow();
-                                    let count = match &s.document {
-                                        Some(Document::Pdf(doc)) => doc.page_count(),
-                                        _ => 0,
-                                    };
-                                    // Use pdf_layout().1 rather than GPUI's last_item_size, which stores the viewport height.
-                                    view_model::page_from_scroll(
-                                        f32::from(scroll.base_handle.offset().y),
-                                        s.pdf_layout().1,
-                                        count,
-                                    )
-                                };
-                                if page != s.page {
-                                    s.page = page;
-                                    s.text_page = None;
-                                    s.page_text.clear();
-                                    s.page_selection = None;
-                                    s.clamp_pdf_scroll_x();
-                                    s.fetch_pages(cx);
-                                    cx.notify();
-                                } else {
-                                    s.fetch_tiles(cx);
-                                }
-                            });
+                            entity.update(cx, Viewer::follow_pdf_scroll);
                         });
                     }))
                     .child(list),
@@ -623,7 +609,7 @@ impl Render for Viewer {
                     div()
                         .id("pdf-hscroll")
                         .relative()
-                        .h(px(14.))
+                        .h(px(app::PDF_SCROLLBAR_HEIGHT))
                         .w_full()
                         .flex_shrink_0()
                         .bg(rgb(p.surface))
@@ -666,6 +652,7 @@ impl Render for Viewer {
                             s.set_pdf_scroll_x(start_scroll + (dx / travel) * max_scroll_x, cx);
                         }))
                         .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.pdf_hscroll_drag = None))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.pdf_hscroll_drag = None))
                         .child(
                             div()
                                 .absolute()
@@ -687,7 +674,7 @@ impl Render for Viewer {
             if self.text {
                 row = row.child(
                     div()
-                        .w(px(320.))
+                        .w(px(view_model::PDF_TEXT_PANEL_WIDTH))
                         .flex_shrink_0()
                         .h_full()
                         .p_4()
@@ -924,6 +911,7 @@ impl Render for Viewer {
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.thumbnails = !s.thumbnails;
+                s.fit_pdf_panels(false);
                 s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
                 cx.notify();
@@ -935,6 +923,7 @@ impl Render for Viewer {
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.outline_open = !s.outline_open;
+                s.fit_pdf_panels(true);
                 if s.outline_open {
                     s.outline.locate(s.page);
                     s.outline.focus.focus(w, cx);
@@ -978,6 +967,7 @@ impl Render for Viewer {
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.text = !s.text;
+                s.fit_pdf_panels(false);
                 s.reanchor_pdf_horizontal(center_norm);
                 s.refresh_pdf_layout(cx);
                 if s.text {
