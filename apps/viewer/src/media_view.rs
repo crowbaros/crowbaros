@@ -2,15 +2,28 @@
 use crate::{
     app::Document,
     media::{Control, Frames, Playback, Update},
+    media_desktop::{DesktopCommand, MediaActivity},
     media_worker::{decode, milliseconds},
+    playback_state::{self, PlaybackState, Preferences, SubtitleFile},
     *,
 };
 use crowbar_ui::quote::{self, QuoteRequest};
+use std::fmt::Write;
 
 pub(crate) struct Media {
+    activity: MediaActivity,
     playback: Playback,
     latest: Update,
     strip: Option<Vec<(u64, Arc<RenderImage>)>>,
+    state_store: playback_state::Writer,
+    sibling_subtitles: Vec<SubtitleFile>,
+    last_saved: u64,
+    loop_enabled: bool,
+    audio_language: Option<String>,
+    subtitle_language: Option<String>,
+    subtitle_index: usize,
+    audio_index: usize,
+    title: String,
 }
 
 pub(crate) struct Frame {
@@ -47,10 +60,16 @@ impl Frame {
     }
 }
 
+impl Drop for Media {
+    fn drop(&mut self) {
+        self.persist(true);
+    }
+}
+
 impl Media {
-    pub(crate) fn retire(self, retired: &mut Vec<Arc<RenderImage>>) {
-        retired.extend(self.latest.image);
-        retired.extend(self.strip.into_iter().flatten().map(|(_, image)| image));
+    pub(crate) fn retire(mut self, retired: &mut Vec<Arc<RenderImage>>) {
+        retired.extend(self.latest.image.take());
+        retired.extend(self.strip.take().into_iter().flatten().map(|(_, image)| image));
     }
 
     pub(crate) fn frame(&self) -> Option<Frame> {
@@ -61,8 +80,162 @@ impl Media {
         })
     }
 
+    pub(crate) fn ended(&self) -> bool {
+        self.latest.state.ended
+    }
+
+    pub(crate) fn advancing(&self) -> bool {
+        self.ended() || !self.latest.state.paused
+    }
+
     fn position(&self) -> u64 {
         self.latest.state.position.and_then(milliseconds).unwrap_or_default()
+    }
+
+    fn duration(&self) -> u64 {
+        self.latest.source.info.duration().unwrap_or_default()
+    }
+    fn preferences(&self) -> Preferences {
+        Preferences {
+            volume: Some(self.latest.state.volume),
+            audio_language: self.audio_language.clone(),
+            subtitle_language: self.subtitle_language.clone(),
+        }
+    }
+    fn persist(&mut self, force: bool) {
+        let position = self.position();
+        if force || position.abs_diff(self.last_saved) >= 5_000 || self.latest.state.ended {
+            let checkpoint = if self.ended() { 0 } else { position };
+            self.state_store.save(self.duration(), checkpoint, self.preferences());
+            self.last_saved = position;
+        }
+    }
+    fn handle_desktop_command(&mut self, command: DesktopCommand) -> Option<bool> {
+        let control = match command {
+            DesktopCommand::PlayPause | DesktopCommand::Play if self.ended() => {
+                let _ = self.control(Control::Seek(0));
+                Control::Pause(false)
+            }
+            DesktopCommand::PlayPause => Control::Pause(!self.latest.state.paused),
+            DesktopCommand::Play => Control::Pause(false),
+            DesktopCommand::Pause => Control::Pause(true),
+            DesktopCommand::Stop => {
+                let _ = self.control(Control::Pause(true));
+                Control::Seek(0)
+            }
+            DesktopCommand::SetPosition(position) => Control::Seek(position),
+            DesktopCommand::Next => return Some(true),
+            DesktopCommand::Previous => return Some(false),
+            DesktopCommand::Seek(offset_us) => {
+                let offset_ms = offset_us / 1000;
+                let position = i64::try_from(self.position()).unwrap_or(i64::MAX);
+                let duration = i64::try_from(self.duration().saturating_sub(1)).unwrap_or(i64::MAX);
+                Control::Seek(position.saturating_add(offset_ms).clamp(0, duration.max(0)) as u64)
+            }
+            DesktopCommand::SetVolume(value) => Control::SetVolume(value),
+        };
+        let _ = self.control(control);
+        None
+    }
+
+    pub(crate) fn control(&mut self, command: Control) -> Result<(), String> {
+        if let Control::SetLoop(enabled) = command {
+            self.loop_enabled = enabled;
+        }
+        self.playback.send(command)
+    }
+    pub(crate) fn frame_step(&self, forward: bool) -> Control {
+        Control::FrameStep(forward)
+    }
+    pub(crate) fn chapter(&self, forward: bool) -> Control {
+        let position = self.position();
+        let chapters = &self.latest.source.info.chapters;
+        let target = if forward {
+            chapters
+                .iter()
+                .find_map(|c| milliseconds(c.start_time.parse().ok()?).filter(|&start| start > position))
+        } else {
+            chapters
+                .iter()
+                .rev()
+                .find_map(|c| milliseconds(c.start_time.parse().ok()?).filter(|&start| start + 500 < position))
+        };
+        Control::Seek(target.unwrap_or(if forward { self.duration().saturating_sub(1) } else { 0 }))
+    }
+    pub(crate) fn volume(&self, increase: bool) -> Control {
+        let delta = if increase { 5. } else { -5. };
+        Control::SetVolume((self.latest.state.volume + delta).clamp(0., 150.))
+    }
+    pub(crate) fn speed(&self, change: i8) -> Control {
+        let value = match change {
+            -1 => self.latest.state.speed / 1.25,
+            1 => self.latest.state.speed * 1.25,
+            _ => 1.,
+        };
+        Control::SetSpeed(value.clamp(0.25, 4.))
+    }
+    fn subtitles(&self) -> impl Iterator<Item = (Control, Option<&str>)> {
+        self.latest
+            .source
+            .info
+            .text_subtitles()
+            .map(|(id, stream)| {
+                (
+                    Control::SubtitleTrack(Some(id)),
+                    media_worker::Info::stream_language(stream),
+                )
+            })
+            .chain(
+                self.sibling_subtitles
+                    .iter()
+                    .map(|subtitle| (Control::AddSubtitle(subtitle.clone()), subtitle.language.as_deref())),
+            )
+    }
+
+    fn choose_tracks(&mut self) {
+        let info = &self.latest.source.info;
+        self.audio_index = playback_state::choose_language(
+            info.audio_tracks().map(media_worker::Info::stream_language),
+            self.audio_language.as_deref(),
+        )
+        .unwrap_or_else(|| info.default_audio());
+        if info.audio_tracks().nth(self.audio_index).is_some() {
+            let _ = self
+                .playback
+                .send(Control::AudioTrack(Some(self.audio_index as u32 + 1)));
+        }
+        self.choose_subtitles(playback_state::desktop_language().as_deref());
+    }
+
+    fn choose_subtitles(&mut self, desktop: Option<&str>) {
+        let audio = self
+            .latest
+            .source
+            .info
+            .audio_tracks()
+            .nth(self.audio_index)
+            .and_then(media_worker::Info::stream_language)
+            .and_then(playback_state::language_code);
+        let automatic = desktop.filter(|lang| audio.as_deref().is_some_and(|actual| actual != *lang));
+        let wanted = [self.subtitle_language.as_deref(), automatic]
+            .into_iter()
+            .find_map(|language| playback_state::choose_language(self.subtitles().map(|(_, tag)| tag), language));
+        let selection = wanted.and_then(|index| self.subtitles().nth(index).map(|(ctrl, _)| (index, ctrl)));
+        if let Some((index, control)) = selection {
+            let _ = self.playback.send(control);
+            self.subtitle_index = index + 1;
+        } else if self.subtitle_index != 0 {
+            let _ = self.playback.send(Control::SubtitleTrack(None));
+            self.subtitle_index = 0;
+        }
+    }
+
+    pub(crate) fn subtitle_notice(&self) -> Option<&'static str> {
+        self.latest
+            .source
+            .info
+            .bitmap_subtitles()
+            .then_some("Bitmap subtitles are not supported in Viewer.")
     }
 
     pub(crate) fn request(&self, path: Option<&Path>) -> Result<QuoteRequest, String> {
@@ -98,8 +271,9 @@ impl Media {
 pub(crate) fn open(
     view: &mut Viewer,
     path: PathBuf,
-    cx: &mut Context<Viewer>,
+    autoplay: bool,
     finish: impl FnOnce(&mut Viewer, Result<(), String>, &mut Context<Viewer>) + 'static,
+    cx: &mut Context<Viewer>,
 ) {
     let (player, updates) = match Playback::start(path.clone()) {
         Ok(pair) => pair,
@@ -112,30 +286,122 @@ pub(crate) fn open(
     view.busy = true;
     cx.spawn(async move |this, cx| {
         let first = updates.recv().await.unwrap_or_else(|_| Err("Playback stopped.".into()));
-        let Ok(Some(generation)) = this.update(cx, |view, cx| {
+        let first = cx
+            .background_executor()
+            .spawn(async move {
+                let update = first?;
+                let state_store = PlaybackState::open(&path);
+                let subtitles = playback_state::sibling_subtitles(&path);
+                update
+                    .source
+                    .target
+                    .verify()
+                    .map_err(|_| "The media file changed while opening.".to_owned())?;
+                Ok::<_, String>((update, path, state_store, subtitles))
+            })
+            .await;
+        let Ok(Some((generation, commands))) = this.update(cx, |view, cx| {
             view.busy = false;
             let playback = view.opening_media.take()?;
             cx.notify();
-            let latest = match first {
+            let (latest, media_path, state_store, sibling_subtitles) = match first {
                 Err(error) => {
                     finish(view, Err(error), cx);
                     return None;
                 }
                 Ok(update) => update,
             };
-            view.replace_document(path, latest.source.target.clone());
+            let preferences = match &view.document {
+                Some(Document::Media(current)) => current.preferences(),
+                _ => state_store.preferences().clone(),
+            };
+            view.replace_document(media_path.clone(), latest.source.target.clone());
             finish(view, Ok(()), cx);
-            view.document = Some(Document::Media(Box::new(Media {
+            let resume = latest
+                .source
+                .info
+                .duration()
+                .and_then(|duration| state_store.resume_ms(duration));
+            let mut media = Media {
                 playback,
                 latest,
                 strip: None,
-            })));
+                state_store: state_store.writer(),
+                sibling_subtitles,
+                last_saved: 0,
+                loop_enabled: false,
+                audio_language: preferences.audio_language.clone(),
+                subtitle_language: preferences.subtitle_language.clone(),
+                subtitle_index: 0,
+                audio_index: 0,
+                title: media_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("Media")
+                    .to_owned(),
+                activity: MediaActivity::start(
+                    media_path.file_name().and_then(|name| name.to_str()).unwrap_or("Media"),
+                    view.can_step_file(true),
+                    view.can_step_file(false),
+                ),
+            };
+            media.activity.update(
+                &media.title,
+                media.duration(),
+                media.position(),
+                media.latest.state.paused,
+                media.latest.state.ended,
+                media.latest.state.volume,
+            );
+            if let Some(volume) = preferences.volume {
+                let _ = media.control(Control::SetVolume(volume));
+            }
+            if let Some(position) = resume {
+                let _ = media.playback.send(Control::Seek(position));
+            }
+            media.choose_tracks();
+            if autoplay {
+                let _ = media.control(Control::Pause(false));
+            }
+            let commands = media.activity.commands.clone();
+            view.document = Some(Document::Media(Box::new(media)));
             view.inspector = false;
-            Some(view.generation)
+            Some((view.generation, commands))
         }) else {
             return;
         };
-        while let Ok(result) = updates.recv().await {
+        enum PlaybackEvent {
+            Update(Result<Update, String>),
+            Command(DesktopCommand),
+        }
+        loop {
+            let event = futures_lite::future::or(
+                async {
+                    updates.recv().await.map_or_else(
+                        |_| PlaybackEvent::Update(Err("Playback stopped.".into())),
+                        PlaybackEvent::Update,
+                    )
+                },
+                async {
+                    match commands.recv().await {
+                        Ok(command) => PlaybackEvent::Command(command),
+                        Err(_) => std::future::pending().await,
+                    }
+                },
+            )
+            .await;
+            if let PlaybackEvent::Command(command) = event {
+                let _ = this.update(cx, |view, cx| {
+                    if view.generation == generation
+                        && let Some(Document::Media(media)) = &mut view.document
+                        && let Some(forward) = media.handle_desktop_command(command)
+                    {
+                        view.step_file(forward, cx);
+                    }
+                });
+                continue;
+            }
+            let PlaybackEvent::Update(result) = event else { continue };
             if !this
                 .update(cx, |view, cx| {
                     if view.generation != generation {
@@ -152,7 +418,19 @@ pub(crate) fn open(
                             {
                                 cx.drop_image(old, None);
                             }
+                            if latest.state.subtitle_failed && !media.latest.state.subtitle_failed {
+                                view.status = "Could not load this subtitle file.".into();
+                            }
                             media.latest = latest;
+                            media.activity.update(
+                                &media.title,
+                                media.duration(),
+                                media.position(),
+                                media.latest.state.paused,
+                                media.latest.state.ended,
+                                media.latest.state.volume,
+                            );
+                            media.persist(false);
                             true
                         }
                         Err(error) => {
@@ -171,10 +449,125 @@ pub(crate) fn open(
 }
 
 pub(crate) fn control(view: &mut Viewer, command: Control, cx: &mut Context<Viewer>) {
-    if let Some(Document::Media(media)) = &view.document
-        && let Err(error) = media.playback.send(command)
+    if let Some(Document::Media(media)) = &mut view.document
+        && let Err(error) = media.control(command)
     {
         view.report(error, cx);
+        cx.notify();
+    }
+}
+
+pub(crate) fn seek_tenth(view: &mut Viewer, tenth: u8, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &view.document {
+        control(view, Control::Seek(media.duration() * u64::from(tenth) / 10), cx);
+    }
+}
+
+pub(crate) fn seek_relative(view: &mut Viewer, ms: i64, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let _ = media.control(Control::Relative(ms));
+        cx.notify();
+    }
+}
+pub(crate) fn frame(view: &mut Viewer, forward: bool, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let _ = media.control(media.frame_step(forward));
+        cx.notify();
+    }
+}
+pub(crate) fn chapter(view: &mut Viewer, forward: bool, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let _ = media.control(media.chapter(forward));
+        cx.notify();
+    }
+}
+pub(crate) fn volume(view: &mut Viewer, increase: bool, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let _ = media.control(media.volume(increase));
+        cx.notify();
+    }
+}
+pub(crate) fn speed(view: &mut Viewer, change: i8, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let _ = media.control(media.speed(change));
+        cx.notify();
+    }
+}
+pub(crate) fn mute(view: &mut Viewer, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let _ = media.control(Control::ToggleMute);
+        cx.notify();
+    }
+}
+pub(crate) fn loop_playback(view: &mut Viewer, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let enabled = !media.loop_enabled;
+        let _ = media.control(Control::SetLoop(enabled));
+        view.status = if enabled {
+            "Looping enabled."
+        } else {
+            "Looping disabled."
+        }
+        .into();
+        cx.notify();
+    }
+}
+pub(crate) fn cycle_subtitle(view: &mut Viewer, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let next = media
+            .subtitles()
+            .nth(media.subtitle_index)
+            .map(|(command, tag)| (command, tag.and_then(playback_state::language_code)));
+        let (command, language, index) = match next {
+            Some((command, language)) => (command, language, media.subtitle_index + 1),
+            None => (Control::SubtitleTrack(None), None, 0),
+        };
+        match media.control(command) {
+            Ok(()) => {
+                media.subtitle_index = index;
+                media.subtitle_language = language;
+                view.status = if index == 0 {
+                    "Subtitles off.".into()
+                } else {
+                    format!(
+                        "Subtitles {index} · {}",
+                        media.subtitle_language.as_deref().unwrap_or("Unknown language")
+                    )
+                };
+            }
+            Err(error) => view.status = error,
+        }
+        cx.notify();
+    }
+}
+
+pub(crate) fn cycle_audio(view: &mut Viewer, cx: &mut Context<Viewer>) {
+    if let Some(Document::Media(media)) = &mut view.document {
+        let count = media.latest.source.info.audio_tracks().count();
+        if count == 0 {
+            return;
+        }
+        let index = (media.audio_index + 1) % count;
+        match media.control(Control::AudioTrack(Some(index as u32 + 1))) {
+            Ok(()) => {
+                media.audio_index = index;
+                media.audio_language = media
+                    .latest
+                    .source
+                    .info
+                    .audio_tracks()
+                    .nth(index)
+                    .and_then(media_worker::Info::stream_language)
+                    .and_then(playback_state::language_code);
+                media.choose_subtitles(playback_state::desktop_language().as_deref());
+                view.status = format!(
+                    "Audio {} · {}",
+                    index + 1,
+                    media.audio_language.as_deref().unwrap_or("Unknown language")
+                );
+            }
+            Err(error) => view.status = error,
+        }
         cx.notify();
     }
 }
@@ -240,7 +633,7 @@ pub(crate) fn previews(view: &mut Viewer, cx: &mut Context<Viewer>) {
     let Some(Document::Media(media)) = &mut view.document else {
         return;
     };
-    if !view.inspector || media.strip.is_some() || media.latest.image.is_none() {
+    if media.strip.is_some() || media.latest.image.is_none() {
         return;
     }
     let generation = view.generation;
@@ -289,13 +682,18 @@ fn clock(ms: u64) -> String {
     format!("{}:{:02}:{:02}", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60)
 }
 
+fn scrub_position(x: f32, width: f32, duration: u64) -> u64 {
+    let ratio = (x / width.max(1.)).clamp(0., 1.);
+    (duration as f32 * ratio).round() as u64
+}
+
 pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context<Viewer>) -> AnyElement {
     let p = view.palette;
     let info = &media.latest.source.info;
     let state = media.latest.state;
     let mut position = clock(media.position());
     if let Some(duration) = info.duration() {
-        position = format!("{position} / {}", clock(duration));
+        let _ = write!(position, " / {}", clock(duration));
     }
     let center = div()
         .flex_1()
@@ -315,6 +713,111 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 .text_size(p.interface.px(20.))
                 .child("Audio")
                 .into_any_element()
+        });
+    let duration = info.duration().unwrap_or_default();
+    let progress = if duration == 0 {
+        0.
+    } else {
+        (media.position() as f32 / duration as f32).clamp(0., 1.)
+    };
+    let preview = view.scrub_at.and_then(|at| {
+        media
+            .strip
+            .as_ref()?
+            .iter()
+            .min_by_key(|(sample, _)| sample.abs_diff(at))
+            .map(|(_, image)| image.clone())
+    });
+    let timeline_hover = view.timeline_hover;
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
+    let paint = bounds.clone();
+    let locate = move |x: Pixels| {
+        let line = bounds.get()?;
+        Some(scrub_position(
+            f32::from(x - line.origin.x),
+            f32::from(line.size.width),
+            duration,
+        ))
+    };
+    let click = locate.clone();
+    let preview_progress = view.scrub_at.unwrap_or_default() as f32 / duration.max(1) as f32;
+    let timeline = div()
+        .id("timeline")
+        .relative()
+        .role(Role::Slider)
+        .aria_label("Playback position")
+        .aria_value(clock(view.scrub_at.unwrap_or(media.position())))
+        .aria_numeric_value(view.scrub_at.unwrap_or(media.position()) as f64)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(duration as f64)
+        .h(px(if timeline_hover { 32. } else { 12. }))
+        .w_full()
+        .bg(rgb(p.line))
+        .child(
+            canvas(move |b, _, _| paint.set(Some(b)), |_, (), _, _| ())
+                .absolute()
+                .inset_0(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |viewer, event: &MouseDownEvent, _, cx| {
+                if let Some(at) = click(event.position.x) {
+                    control(viewer, Control::Seek(at), cx);
+                    viewer.scrub_at = Some(at);
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
+            viewer.timeline_hover = true;
+            viewer.scrub_at = locate(event.position.x);
+            previews(viewer, cx);
+            cx.notify();
+        }))
+        .on_hover(cx.listener(|viewer, inside: &bool, _, cx| {
+            if !*inside {
+                viewer.timeline_hover = false;
+                viewer.scrub_at = None;
+                cx.notify();
+            }
+        }))
+        .on_mouse_exit(cx.listener(|viewer, _, _, cx| {
+            viewer.timeline_hover = false;
+            viewer.scrub_at = None;
+            cx.notify();
+        }))
+        .child(div().h_full().w(relative(progress)).bg(rgb(p.accent)))
+        .children(info.chapters.iter().enumerate().filter_map(|(i, chapter)| {
+            let at = milliseconds(chapter.start_time.parse().ok()?)?;
+            let ratio = if duration == 0 { 0. } else { at as f32 / duration as f32 };
+            Some(
+                div()
+                    .id(("chapter", i))
+                    .absolute()
+                    .left(relative(ratio))
+                    .w(px(2.))
+                    .h_full()
+                    .bg(rgb(p.text)),
+            )
+        }))
+        .when_some(preview, |timeline, image| {
+            timeline.child(
+                div()
+                    .absolute()
+                    .bottom(px(36.))
+                    .left(relative(preview_progress))
+                    .ml(px(-144. * preview_progress))
+                    .w(px(144.))
+                    .h(px(112.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_size(p.mono.px(12.))
+                    .bg(rgb(p.surface))
+                    .p_1()
+                    .child(img(image).w_full().h(px(86.)).object_fit(ObjectFit::Contain))
+                    .child(clock(view.scrub_at.unwrap_or_default())),
+            )
         });
     let controls = div()
         .flex()
@@ -348,16 +851,44 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
             view.button("ahead-five", "Forward 5 s", Next, true, w)
                 .aria_keyshortcuts("ArrowRight"),
         )
-        .child(div().font(p.mono.font()).text_size(p.mono.px(12.)).child(position));
+        .child(div().font(p.mono.font()).text_size(p.mono.px(12.)).child(position))
+        .child(
+            view.button(
+                "mute",
+                if state.muted {
+                    "Muted".to_owned()
+                } else {
+                    format!("{:.0}%", state.volume)
+                },
+                ToggleMute,
+                true,
+                w,
+            )
+            .aria_keyshortcuts("M"),
+        );
     let stage = div()
+        .on_scroll(cx.listener(|viewer, event: &gpui::ScrollEvent, _, cx| {
+            let delta = event.delta.pixel_delta(px(40.));
+            let vertical = f32::from(delta.y);
+            if vertical.abs() > f32::from(delta.x).abs()
+                && let Some(Document::Media(media)) = &mut viewer.document
+            {
+                let value = media.latest.state.volume + f64::from(vertical.clamp(-40., 40.)) / 8.;
+                let _ = media.control(Control::SetVolume(value.clamp(0., 150.)));
+                cx.stop_propagation();
+            }
+        }))
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .h_full()
         .child(center)
-        .when(view.layers().chrome_shown(), |stage| stage.child(controls));
+        .when(view.layers().chrome_shown(), |stage| {
+            stage.child(timeline).child(controls)
+        });
     div()
+        .key_context("ViewerMedia")
         .flex()
         .size_full()
         .child(stage)
@@ -422,23 +953,74 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 }
             }
             panel = panel
+                .child(div().pt_2().font_weight(p.interface.emphasis()).child("Playback"))
+                .child(div().child(format!("Speed {:.2}×", state.speed)))
+                .child(
+                    view.button(
+                        "loop-playback",
+                        if media.loop_enabled { "Stop looping" } else { "Loop" },
+                        ToggleLoop,
+                        true,
+                        w,
+                    )
+                    .aria_keyshortcuts("R"),
+                )
                 .child(div().pt_2().font_weight(p.interface.emphasis()).child("Tracks"))
+                .when(info.audio_tracks().count() > 1, |panel| {
+                    panel.child(
+                        view.button(
+                            "audio-track",
+                            format!("Audio track {}", media.audio_index + 1),
+                            CycleAudio,
+                            true,
+                            w,
+                        )
+                        .aria_keyshortcuts("A"),
+                    )
+                })
+                .when(media.subtitles().next().is_some(), |panel| {
+                    let label = if media.subtitle_index == 0 {
+                        "Subtitles off".to_owned()
+                    } else {
+                        format!("Subtitles {}", media.subtitle_index)
+                    };
+                    panel.child(
+                        view.button("subtitle-track", label, CycleSubtitle, true, w)
+                            .aria_keyshortcuts("C"),
+                    )
+                })
+                .when_some(media.subtitle_notice(), |panel, notice| {
+                    panel.child(div().text_color(rgb(p.warning)).child(notice))
+                })
                 .children(info.streams.iter().map(|s| {
                     div().child(format!(
-                        "{} · {}",
+                        "{} · {}{}",
                         s.codec_type,
-                        s.codec_name.as_deref().unwrap_or("Unknown")
+                        s.codec_name.as_deref().unwrap_or("Unknown"),
+                        media_worker::Info::stream_language(s)
+                            .and_then(playback_state::language_code)
+                            .map_or_else(String::new, |lang| format!(" · {lang}"))
                     ))
                 }));
             if !info.chapters.is_empty() {
                 panel = panel
                     .child(div().pt_2().font_weight(p.interface.emphasis()).child("Chapters"))
-                    .children(info.chapters.iter().map(|c| {
-                        div().child(format!(
-                            "{}  {}",
-                            clock(c.start_time.parse().ok().and_then(milliseconds).unwrap_or_default()),
-                            c.tags.title.as_deref().unwrap_or("Untitled")
-                        ))
+                    .children(info.chapters.iter().enumerate().filter_map(|(index, chapter)| {
+                        let at = milliseconds(chapter.start_time.parse().ok()?)?;
+                        let label = format!("{}  {}", clock(at), chapter.tags.title.as_deref().unwrap_or("Untitled"));
+                        Some(
+                            crowbar_ui::button(
+                                ("chapter-link", index),
+                                None,
+                                label,
+                                p,
+                                w,
+                                crowbar_ui::ButtonVariant::Ghost,
+                                true,
+                            )
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |view, _, _, cx| control(view, Control::Seek(at), cx))),
+                        )
                     }));
             }
             row.child(panel)
@@ -449,6 +1031,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use std::time::{Duration, Instant};
 
     #[gpui::test]
@@ -568,5 +1151,190 @@ mod tests {
         win.simulate_keystrokes("n");
         win.run_until_parked();
         win.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&photo)));
+    }
+
+    #[gpui::test]
+    fn playback_keys_and_end_advance_the_playlist(cx: &mut gpui::TestAppContext) {
+        use std::time::{Duration, Instant};
+        let root = tempfile::tempdir().unwrap();
+        if std::env::var_os("VIEWER_ISOLATED_PLAYER").is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let mut child = if std::env::var("CROWBAR_HOST_BUS_TESTS").as_deref() == Ok("1") {
+                let mut command = std::process::Command::new("/usr/bin/dbus-run-session");
+                command.arg("--").arg(exe);
+                command
+            } else {
+                std::process::Command::new(exe)
+            };
+            assert!(
+                child
+                    .args([
+                        "--exact",
+                        "media_view::tests::playback_keys_and_end_advance_the_playlist"
+                    ])
+                    .env_clear()
+                    .env("VIEWER_ISOLATED_PLAYER", "1")
+                    .env("LANG", "en_US.UTF-8")
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", root.path())
+                    .env("XDG_STATE_HOME", root.path())
+                    .env("XDG_RUNTIME_DIR", root.path())
+                    .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+                    .env("CROWBAR_ACTIONS_SOCKET", "")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let first = crate::media::tests::fixture(root.path(), "mp4");
+        let second = crate::media::tests::fixture(root.path(), "wav");
+        let captioned = crate::media::tests::captioned_movie(root.path(), &first);
+        let long = root.path().join("long.wav");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=8000:cl=mono:d=302"
+                ])
+                .arg(&long)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let broken = root.path().join("broken.mp4");
+        std::fs::write(&broken, []).unwrap();
+        cx.executor().allow_parking();
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([first, second, broken, long, captioned], w, cx));
+        let check = |win: &mut gpui::VisualTestContext, keys: &str, matches: fn(&Media) -> bool| {
+            if !keys.is_empty() {
+                win.simulate_keystrokes(keys);
+            }
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                win.run_until_parked();
+                if win.update(|_, cx| {
+                    let s = viewer.read(cx);
+                    if let Some(Document::Media(media)) = &s.document {
+                        if matches(media) && !s.busy {
+                            return true;
+                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "{keys} {} {} {}",
+                            media.title,
+                            media.position(),
+                            s.status
+                        );
+                    }
+                    assert!(Instant::now() < deadline, "{keys} {}", s.status);
+                    false
+                }) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        check(win, "", |media| media.latest.state.paused);
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap() != "unix:path=/nonexistent" {
+            let bus = zbus::blocking::Connection::session().unwrap();
+            let observer = zbus::blocking::fdo::DBusProxy::new(&bus).unwrap();
+            let name = "org.mpris.MediaPlayer2.crowbaros_viewer";
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !observer.name_has_owner(name.try_into().unwrap()).unwrap() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let proxy =
+                zbus::blocking::Proxy::new(&bus, name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player")
+                    .unwrap();
+            proxy.call::<_, _, ()>("Play", &()).unwrap();
+            check(win, "", |media| !media.latest.state.paused && media.position() >= 100);
+            proxy.call::<_, _, ()>("Pause", &()).unwrap();
+            check(win, "", |media| media.latest.state.paused);
+            proxy.call::<_, _, ()>("Stop", &()).unwrap();
+            check(win, "", |media| media.position() == 0);
+        }
+        check(win, "up", |media| media.latest.state.volume > 100.);
+        check(win, "down", |media| media.latest.state.volume <= 100.);
+        check(win, "m", |media| media.latest.state.muted);
+        check(win, "m", |media| !media.latest.state.muted);
+        win.simulate_keystrokes("i");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        let bounds = tree.find(Role::Slider, "Playback position").unwrap().bounds.unwrap();
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let middle = gpui::point(
+            px((bounds.x0.midpoint(bounds.x1) / scale) as f32),
+            px((bounds.y0.midpoint(bounds.y1) / scale) as f32),
+        );
+        win.simulate_mouse_move(middle, None, Default::default());
+        win.run_until_parked();
+        win.simulate_click(middle, Default::default());
+        check(win, "", |media| media.position() == 1500);
+        win.simulate_mouse_move(gpui::point(px(2.), px(2.)), None, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| assert!(viewer.read(cx).scrub_at.is_none()));
+        check(win, "i 0", |media| media.position() == 0);
+        check(win, "enter 5", |media| {
+            media.title.ends_with("mp4") && media.position() == 1500
+        });
+        check(win, "shift-left", |media| media.position() == 500);
+        check(win, "pagedown", |media| media.position() == 1000);
+        check(win, ".", |media| media.position() == 1100);
+        check(win, ",", |media| media.position() == 1000);
+        check(win, "r", |media| media.loop_enabled);
+        check(win, "r ]", |media| !media.loop_enabled && media.latest.state.speed > 1.);
+        check(win, "backspace", |media| {
+            (media.latest.state.speed - 1.).abs() < f64::EPSILON
+        });
+        check(win, "9", |media| media.position() == 2700);
+        check(win, "space", Media::ended);
+        check(win, "enter", |media| {
+            media.title.ends_with("wav") && !media.latest.state.paused
+        });
+        check(win, "alt-right", |media| media.title.ends_with("wav"));
+        check(win, "alt-left", |media| media.title.ends_with("mp4"));
+        check(win, "space", |media| media.latest.state.paused);
+        check(win, "end", |media| {
+            media.title == "movie.mkv" && media.latest.state.subtitle == Some(2)
+        });
+        check(win, "a", |media| {
+            media.latest.state.audio == Some(2) && media.latest.state.subtitle.is_none()
+        });
+        check(win, "c", |media| media.latest.state.subtitle == Some(1));
+        check(win, "alt-left", |media| media.title == "long.wav");
+        check(win, "5", |media| media.position().abs_diff(151_000) < 50);
+        check(win, "alt-right", |media| {
+            media.title == "movie.mkv" && media.latest.state.audio == Some(2) && media.latest.state.subtitle == Some(1)
+        });
+        check(win, "alt-left", |media| {
+            media.title == "long.wav" && media.position().abs_diff(151_000) < 50
+        });
+        win.update(|_, cx| viewer.update(cx, |view, cx| control(view, Control::Seek(301_500), cx)));
+        check(win, "", |media| media.position().abs_diff(301_500) < 50);
+        check(win, "space", Media::ended);
+        check(win, "alt-right", |media| media.title == "movie.mkv");
+        check(win, "alt-left", |media| {
+            media.title == "long.wav" && media.position() < 5000
+        });
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            let path = s.path.as_ref().unwrap();
+            assert_eq!(PlaybackState::open(path).resume_ms(302_000), None);
+        });
+    }
+
+    #[test]
+    fn scrub_position_clamps_pointer_and_preserves_duration_bounds() {
+        assert_eq!(scrub_position(-10., 100., 600_000), 0);
+        assert_eq!(scrub_position(50., 100., 600_000), 300_000);
+        assert_eq!(scrub_position(150., 100., 600_000), 600_000);
     }
 }

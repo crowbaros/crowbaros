@@ -873,7 +873,11 @@ impl Render for Viewer {
         let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden().child(
             div()
                 .id("canvas")
-                .key_context(shortcuts::CANVAS)
+                .key_context(if playing_media {
+                    "ViewerCanvas ViewerMedia"
+                } else {
+                    shortcuts::CANVAS
+                })
                 .track_focus(&self.focus)
                 .role(Role::Group)
                 .aria_label(if has { "Picture or page" } else { "No file open" })
@@ -994,6 +998,25 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_action(cx.listener(Self::ask_agent))
+            .on_action(cx.listener(|s, _: &SmallPrevious, _, cx| media_view::seek_relative(s, -1000, cx)))
+            .on_action(cx.listener(|s, _: &SmallNext, _, cx| media_view::seek_relative(s, 1000, cx)))
+            .on_action(cx.listener(|s, a: &SeekTenth, _, cx| media_view::seek_tenth(s, a.0, cx)))
+            .on_action(cx.listener(|s, _: &PlayNext, _, cx| {
+                if matches!(&s.document, Some(Document::Media(media)) if media.ended()) {
+                    s.step_file(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|s, _: &ChapterPrevious, _, cx| media_view::chapter(s, false, cx)))
+            .on_action(cx.listener(|s, _: &ChapterNext, _, cx| media_view::chapter(s, true, cx)))
+            .on_action(cx.listener(|s, _: &SpeedDown, _, cx| media_view::speed(s, -1, cx)))
+            .on_action(cx.listener(|s, _: &SpeedUp, _, cx| media_view::speed(s, 1, cx)))
+            .on_action(cx.listener(|s, _: &SpeedReset, _, cx| media_view::speed(s, 0, cx)))
+            .on_action(cx.listener(|s, _: &ToggleLoop, _, cx| media_view::loop_playback(s, cx)))
+            .on_action(cx.listener(|s, _: &VolumeUp, _, cx| media_view::volume(s, true, cx)))
+            .on_action(cx.listener(|s, _: &VolumeDown, _, cx| media_view::volume(s, false, cx)))
+            .on_action(cx.listener(|s, _: &ToggleMute, _, cx| media_view::mute(s, cx)))
+            .on_action(cx.listener(|s, _: &CycleSubtitle, _, cx| media_view::cycle_subtitle(s, cx)))
+            .on_action(cx.listener(|s, _: &CycleAudio, _, cx| media_view::cycle_audio(s, cx)))
             .on_action(cx.listener(|s, _: &ToggleGrid, w, cx| s.toggle_grid(w, cx)))
             .on_action(cx.listener(|s, _: &PreviousFile, _, cx| s.step_file(false, cx)))
             .on_action(cx.listener(|s, _: &NextFile, _, cx| s.step_file(true, cx)))

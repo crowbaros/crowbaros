@@ -49,9 +49,14 @@
     Version 4 adds minimize_window and unminimize_window, and adds the
     crowbar_windows_list_v1.window_minimized event (0 or 1) for clients
     bound at version 4 or newer.
+
+    Version 5 adds inhibit_idle. Fulcrum selects the one mapped top-level
+    owned by the caller process and thread, and keeps its output awake until
+    the returned operation is destroyed. It accepts no window, surface or
+    process identifier from the caller.
   </description>
 
-  <interface name="crowbar_windows_v1" version="4">
+  <interface name="crowbar_windows_v1" version="5">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -143,9 +148,19 @@
       <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
       <arg name="window" type="string"/>
     </request>
+
+    <request name="inhibit_idle" since="5">
+      <description summary="keep the caller's mapped window awake">
+        Selects the caller's one mapped top-level window, requiring the
+        caller process and thread to match it. The returned operation owns the
+        idle inhibitor until it is destroyed. Refused when the desktop is
+        locked or the caller has no unique eligible window.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_windows_list_v1" version="4">
+  <interface name="crowbar_windows_list_v1" version="5">
     <description summary="the answer to one list request">
       Fulcrum sends a window event for each window and then done, or sends
       refused, and nothing after.
@@ -195,7 +210,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_windows_op_v1" version="4">
+  <interface name="crowbar_windows_op_v1" version="5">
     <description summary="the answer to one action">
       Fulcrum sends exactly one of done, refused, closed, or still_open.
       closed and still_open answer close_window alone, from version 3.

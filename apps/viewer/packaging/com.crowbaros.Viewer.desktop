@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=Viewer
-Comment=View images and PDF documents
+Comment=View images, documents, video and audio
 Exec=crowbaros-viewer %F
 Icon=com.crowbaros.Viewer
 StartupWMClass=com.crowbaros.Viewer
 Terminal=false
 Categories=Graphics;Viewer;
-MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;image/heif;image/heic;image/avif;image/jxl;application/pdf;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/svg+xml;image/heif;image/heic;image/avif;image/jxl;application/pdf;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/webm;

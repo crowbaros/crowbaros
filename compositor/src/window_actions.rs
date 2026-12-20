@@ -51,7 +51,7 @@ use crate::{
     identity::Identity,
     log,
     model::{
-        ids::{ClientId, SurfaceId, parse_window_id, window_id},
+        ids::{ClientId, InhibitorId, SurfaceId, parse_window_id, window_id},
         window_actions::PendingClose,
         workspaces::WORKSPACES,
         xdg::XdgRole,
@@ -59,7 +59,7 @@ use crate::{
 };
 
 /// The version of `crowbar_windows_v1` Fulcrum speaks.
-pub(crate) const WINDOWS_VERSION: u32 = 4;
+pub(crate) const WINDOWS_VERSION: u32 = crowbar_windows_v1::VERSION;
 
 /// The version from which a close is answered with what became of the
 /// window.
@@ -341,14 +341,20 @@ impl State {
         Ok(())
     }
 
-    fn make_windows_op(&mut self, client_id: ClientId, version: u32, id: NewId) -> Result<u32, ProtocolError> {
+    fn make_windows_op(
+        &mut self,
+        client_id: ClientId,
+        version: u32,
+        id: NewId,
+        inhibitor: Option<InhibitorId>,
+    ) -> Result<u32, ProtocolError> {
         if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_windows_op_v1::NAME),
                 Some(&crowbar_windows_op_v1::INFO),
                 version,
-                ObjectKind::WindowsOp,
+                ObjectKind::WindowsOp(inhibitor),
             )?;
         }
         Ok(id.0)
@@ -392,7 +398,7 @@ impl State {
         if client
             .objects
             .get(&object)
-            .is_some_and(|object| matches!(object.kind, ObjectKind::WindowsOp))
+            .is_some_and(|object| matches!(object.kind, ObjectKind::WindowsOp(_)))
         {
             client.send(object, event);
         }
@@ -405,6 +411,35 @@ impl State {
         for close in self.window_actions.take_closes_answered_on(client, object) {
             self.cancel_timer(close.timer);
         }
+    }
+
+    fn sole_owned_window(&self, client_id: ClientId) -> Option<SurfaceId> {
+        let caller = self.client(client_id)?.pid.filter(|pid| *pid > 0)?;
+        let thread = self.window_actions_thread(client_id);
+        let mut owned = self.window_stack().iter().filter(|window| {
+            window.thread == thread
+                && self
+                    .surface(window.surface)
+                    .and_then(|surface| self.client(surface.client))
+                    .and_then(|client| client.pid)
+                    == Some(caller)
+                && self.reachable_window(window.surface)
+        });
+        let surface = owned.next()?.surface;
+        owned.next().is_none().then_some(surface)
+    }
+
+    fn inhibit_idle(&mut self, client_id: ClientId, version: u32, id: NewId) -> Result<(), ProtocolError> {
+        let target = if self.locked() {
+            Err(LOCKED)
+        } else {
+            self.sole_owned_window(client_id).ok_or(NO_WINDOW)
+        };
+        let grant = target.map(|surface| (self.next_resource(), surface));
+        let object = self.make_windows_op(client_id, version, id, grant.ok().map(|(inhibitor, _)| inhibitor))?;
+        let answer = grant.map(|(inhibitor, surface)| self.inhibit_surface(inhibitor, surface));
+        self.answer_windows_op(client_id, object, answer);
+        Ok(())
     }
 
     /// A close's time ran out with its window still open and no dialog.
@@ -527,7 +562,7 @@ impl State {
     /// person's apps that maps while they type does not take their keyboard
     /// (`mapping.rs`). Answered done, locked or not: it changes no window.
     fn starting_app(&mut self, client_id: ClientId, version: u32, id: NewId) -> Result<(), ProtocolError> {
-        let object = self.make_windows_op(client_id, version, id)?;
+        let object = self.make_windows_op(client_id, version, id, None)?;
         let who = self
             .window_actions_thread(client_id)
             .unwrap_or_else(|| "the person".to_string());
@@ -549,6 +584,9 @@ impl State {
             Request::Destroy => return Ok(()),
             Request::List { id } => return self.list_windows(client_id, version, id),
             Request::StartingApp { id } => return self.starting_app(client_id, version, id),
+            Request::InhibitIdle { id } => {
+                return self.inhibit_idle(client_id, version, id);
+            }
             Request::ShowWorkspace { id, workspace } => (id, Self::workspace_argument(workspace).map(Action::Show)),
             Request::MoveWindow { id, window, workspace } => (
                 id,
@@ -561,7 +599,7 @@ impl State {
             Request::MinimizeWindow { id, window } => (id, self.window_argument(&window).map(Action::Minimize)),
             Request::UnminimizeWindow { id, window } => (id, self.window_argument(&window).map(Action::Unminimize)),
         };
-        let object = self.make_windows_op(client_id, version, id)?;
+        let object = self.make_windows_op(client_id, version, id, None)?;
         let closing = match action {
             Ok(Action::Close(window)) => Some((window, version >= CLOSE_ANSWER_VERSION)),
             _ => None,

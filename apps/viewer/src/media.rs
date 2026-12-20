@@ -17,6 +17,15 @@ use std::{
 pub(crate) enum Control {
     Pause(bool),
     Seek(u64),
+    Relative(i64),
+    FrameStep(bool),
+    SetVolume(f64),
+    ToggleMute,
+    SetSpeed(f64),
+    SetLoop(bool),
+    AudioTrack(Option<u32>),
+    SubtitleTrack(Option<u32>),
+    AddSubtitle(crate::playback_state::SubtitleFile),
 }
 
 pub(crate) struct Update {
@@ -223,6 +232,15 @@ fn play(
             match cmd {
                 Control::Pause(paused) => player.pause(paused)?,
                 Control::Seek(ms) => player.seek(ms)?,
+                Control::Relative(ms) => player.seek_relative(ms)?,
+                Control::FrameStep(forward) => player.frame_step(forward)?,
+                Control::SetVolume(value) => player.volume(value)?,
+                Control::ToggleMute => player.toggle_mute()?,
+                Control::SetSpeed(value) => player.speed(value)?,
+                Control::SetLoop(enabled) => player.loop_file(enabled)?,
+                Control::AudioTrack(track) => player.select_audio(track)?,
+                Control::SubtitleTrack(track) => player.select_subtitle(track)?,
+                Control::AddSubtitle(subtitle) => player.add_subtitle(&subtitle.file, subtitle.demuxer)?,
             }
         }
         let previous = state;

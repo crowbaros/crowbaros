@@ -902,7 +902,10 @@ class Desktop(BuildFixture):
         defaults = (rootfs.HERE / 'desktop/mimeapps.list').read_text()
         for mime in ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff',
                      'image/svg+xml', 'image/heif', 'image/heic', 'image/avif', 'image/jxl',
-                     'application/pdf'):
+                     'application/pdf', 'video/mp4', 'video/x-matroska', 'video/webm',
+                     'video/quicktime', 'video/x-msvideo', 'video/mpeg', 'video/ogg',
+                     'audio/mpeg', 'audio/flac', 'audio/ogg', 'audio/opus', 'audio/wav',
+                     'audio/x-wav', 'audio/mp4', 'audio/aac', 'audio/webm'):
             self.assertIn(mime + ';', entry)
             self.assertIn(mime + '=com.crowbaros.Viewer.desktop', defaults)
         self.assertIn('apps/viewer/packaging/com.crowbaros.Viewer.desktop',
@@ -2441,7 +2444,7 @@ class SessionBusChecks(unittest.TestCase):
         bus = [i for i, name in enumerate(names) if 'session bus' in name]
         self.assertEqual(len(bus), 5)
         for before in ('PipeWire and WirePlumber serve a working audio graph for the person',
-                       'mpv runs cleanly as the person and handles video and audio MIME defaults',
+                       'Viewer handles video and audio MIME defaults and its media runtime loads',
                        "Lever runs as the person, in an app's environment, with its state theirs alone"):
             self.assertLess(names.index(before), bus[0], before)
         self.assertEqual(names[bus[-1]], 'the launcher starts the session bus again after a kill, and logs it')
@@ -4109,16 +4112,19 @@ class AudioBluetoothAndMpv(unittest.TestCase):
 
     def test_mpv_defaults_ready_checks_mime_version_conf_and_libs(self):
         good = (
-            "video mpv.desktop\n"
-            "audio mpv.desktop\n"
+            "video com.crowbaros.Viewer.desktop\n"
+            "audio com.crowbaros.Viewer.desktop\n"
             "mpv mpv v0.42.0 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects\n"
             "conf yes\n"
+            "libmpv yes\n"
             "\tlibpipewire-0.3.so.0 => /usr/lib/libpipewire-0.3.so.0 (0x00007f00)\n"
         )
         self.assertTrue(boot_checks.mpv_defaults_ready(good))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("video mpv.desktop", "video vlc.desktop")))
-        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("audio mpv.desktop", "audio ")))
+        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("video com.crowbaros.Viewer.desktop", "video vlc.desktop")))
+        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("audio com.crowbaros.Viewer.desktop", "audio ")))
         self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("conf yes", "conf no")))
+        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("libmpv yes", "libmpv no")))
+        self.assertFalse(boot_checks.mpv_defaults_ready(good.replace("com.crowbaros.Viewer.desktop", "mpv.desktop")))
         self.assertFalse(boot_checks.mpv_defaults_ready(good + "\tlibfoo.so => not found\n"))
         self.assertFalse(boot_checks.mpv_defaults_ready(
             good.replace("mpv mpv v0.42.0 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects",

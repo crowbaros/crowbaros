@@ -1046,9 +1046,16 @@ A caller that is not the shell has the actions on windows and workspaces:
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`,
 `windows minimize`, `windows unminimize`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 4. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 5. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
+
+Viewer uses version 5's `inhibit_idle` on a separate connection. Fulcrum
+requires an unlocked session and exactly one mapped app window whose
+kernel peer PID is positive and matches the caller's, with the same Lever
+thread attribution. The caller supplies no identifiers. Only outputs showing
+that surface stay awake. Destroying the operation or disconnecting releases
+the inhibitor. There is no command-line action for this request.
 
 **How `crowbar` reaches Fulcrum.** One protocol, on two sockets:
 

@@ -165,6 +165,12 @@ impl WindowsClient {
 
     /// Reads the one answer to the action whose object is `id`.
     pub(crate) fn answer(&mut self, id: u32) -> Result<Answer, WireFailure> {
+        let answer = self.read_answer(id)?;
+        self.destroy_op(id)?;
+        Ok(answer)
+    }
+
+    fn read_answer(&mut self, id: u32) -> Result<Answer, WireFailure> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -177,7 +183,6 @@ impl WindowsClient {
             let mut reader = ArgReader::new(&msg.body, self.raw.fds());
             let event = crowbar_windows_op_v1::Event::decode(msg.header.opcode, &mut reader)
                 .map_err(|e| WireFailure::Connection(ConnectionError::Decode(e)))?;
-            self.raw.send(id, crowbar_windows_op_v1::Request::Destroy)?;
             return Ok(match event {
                 crowbar_windows_op_v1::Event::Done => Answer::Done,
                 crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused { reason, message },
@@ -185,6 +190,13 @@ impl WindowsClient {
                 crowbar_windows_op_v1::Event::StillOpen { dialog } => Answer::StillOpen { dialog },
             });
         }
+    }
+
+    pub(crate) fn inhibit_idle(&mut self) -> Result<(u32, Answer), WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw
+            .send(self.windows, crowbar_windows_v1::Request::InhibitIdle { id: NewId(id) })?;
+        Ok((id, self.read_answer(id)?))
     }
 
     pub(crate) fn show_workspace(&mut self, workspace: u32) -> Result<Answer, WireFailure> {

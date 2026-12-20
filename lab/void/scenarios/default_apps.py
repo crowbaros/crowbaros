@@ -1,5 +1,4 @@
 """Exercise the default package manager and media player through their desktop entry points."""
-import json
 import shlex
 import subprocess
 import time
@@ -118,51 +117,39 @@ if xbps-query {PACKAGE} >/dev/null 2>&1; then xbps-remove -y {PACKAGE}; fi
 rm -r {repo}""")
 
 
-def playback_sample(session, socket, path, kind):
-    """Read the selected track and two positions from the player Files launched."""
-    if socket not in session.guest.ssh('ss -xlH').stdout:
+MPRIS = 'org.mpris.MediaPlayer2.crowbaros_viewer'
+
+
+def bus_call(session, destination, path, method, *args):
+    person, _ = session.person()
+    return session.run(shlex.join(['chpst', '-u', person, 'crowbar-launcher', 'as-app',
+                                   'dbus-send', '--session', '--print-reply=literal', '--reply-timeout=3000',
+                                   '--dest=' + destination, path, method, *args])).strip()
+
+
+def player_absent(session):
+    result = bus_call(session, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                      'org.freedesktop.DBus.NameHasOwner', 'string:' + MPRIS)
+    return result.split() == ['boolean', 'false']
+
+
+def player_property(session, key):
+    return bus_call(session, MPRIS, '/org/mpris/MediaPlayer2', 'org.freedesktop.DBus.Properties.Get',
+                    'string:org.mpris.MediaPlayer2.Player', 'string:' + key)
+
+
+def playback_sample(session, name):
+    if name not in player_property(session, 'Metadata') or 'Playing' not in player_property(session, 'PlaybackStatus'):
         return None
-    output_property = 'current-ao' if kind == 'audio' else 'current-vo'
-    result = session.python(f"""
-import json, socket, time
-sock = socket.socket(socket.AF_UNIX)
-sock.settimeout(3)
-sock.connect({socket!r})
-stream = sock.makefile('rwb', buffering=0)
-def command(*args):
-    stream.write((json.dumps({{'command': args}}) + '\\n').encode())
-    while True:
-        reply = json.loads(stream.readline())
-        if 'error' in reply:
-            return reply.get('data')
-path = command('get_property', 'path')
-tracks = command('get_property', 'track-list') or []
-driver = command('get_property', {output_property!r})
-start = command('get_property', 'time-pos')
-time.sleep(0.7)
-end = command('get_property', 'time-pos')
-ok = (path == {path!r} and driver and driver != 'null'
-      and any(t['type'] == {kind!r} and t.get('selected') for t in tracks)
-      and start is not None and end is not None and end > start)
-if ok:
-    stream.write(b'{{"command":["quit"]}}\\n')
-print(json.dumps([bool(ok), start, end, driver]))
-""", session.person()[0])
-    ok, start, end, driver = json.loads(result)
-    return (start, end, driver) if ok else None
+    start = int(player_property(session, 'Position').split()[-1])
+    time.sleep(0.7)
+    end = int(player_property(session, 'Position').split()[-1])
+    return (start, end) if 0 <= start < end else None
 
 
 def playback(session):
-    person, home = session.person()
-    with session.backup_config(('mpv/mpv.conf', 'crowbaros/files.json'), prefix='media-check-') as work:
-        socket = work + '/mpv.sock'
-        session.python(f"""
-from pathlib import Path
-conf = Path({home!r})/'.config/mpv/mpv.conf'
-conf.parent.mkdir(parents=True, exist_ok=True)
-with conf.open('a') as stream:
-    print('\\ninput-ipc-server=' + {socket!r}, file=stream)
-""", person)
+    person, _ = session.person()
+    with session.backup_config(('crowbaros/files.json',), prefix='media-check-') as work:
         for kind, name, source, codec in (
             ('audio', 'Tone.wav', 'sine=frequency=440:sample_rate=16000', 'pcm_s16le'),
             ('video', 'Motion.webm', 'testsrc2=size=160x90:rate=12', 'libvpx'),
@@ -184,6 +171,7 @@ with conf.open('a') as stream:
             session.key('meta_l', 'left')
             time.sleep(0.5)
             session.capture('files-' + kind)
+            session.wait('No Viewer player before opening ' + name, lambda: player_absent(session))
             # Move pointer off-window first so pointer focus enters the tiled window before double-clicking row 1.
             session.qmp.pointer(0.75, 0.5)
             session.qmp.pointer(290 / 1280, 94 / 960)
@@ -191,8 +179,17 @@ with conf.open('a') as stream:
                 session.qmp.command('input-send-event', events=[
                     {'type': 'btn', 'data': {'down': down, 'button': 'left'}}])
                 time.sleep(0.05)
-            positions = session.wait('mpv plays ' + name, lambda: playback_sample(session, socket, path, kind))
-            session.check(f'double-clicking {name} in Files plays the selected {kind} track in mpv',
-                          True, f'{positions[0]:.2f}s to {positions[1]:.2f}s via {positions[2]}')
-            session.wait('mpv exits', lambda: socket not in session.guest.ssh('ss -xlH').stdout)
+            session.wait('Viewer opens ' + name,
+                         lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Viewer')
+            session.check(f'double-clicking {name} in Files opens Viewer as the default {kind} app',
+                          session.snapshot()['active'].get('class') == 'com.crowbaros.Viewer')
+            session.wait('Viewer loads ' + name, lambda: name in player_property(session, 'Metadata'))
+            session.key('space')
+            start, end = session.wait('Viewer plays ' + name, lambda: playback_sample(session, name))
+            session.check(f'Viewer advances the selected {kind} track', end > start,
+                          f'{start / 1e6:.2f}s to {end / 1e6:.2f}s')
+            session.capture('viewer-' + kind + '-playback')
+            session.key('ctrl', 'q')
+            session.wait('Viewer releases MPRIS after ' + name, lambda: player_absent(session))
+            session.wait('Files regains focus', lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Files')
             session.key('ctrl', 'q')

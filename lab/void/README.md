@@ -34,7 +34,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
-| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
+| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
 | [Shell launcher opening](#measure-launch-performance) | `lab/void/launch_timing.py --only launcher` | Idle and stalled service timings in `launch-timing.json` |
 | [Typing, clicks and scrolling](#measure-interaction-performance) | `lab/void/interaction_timing.py` | Editor captures and input, sample and movement times in `interaction-timing.json` |
@@ -865,8 +865,9 @@ and playback from Files. Packages searches a local XBPS repository with a
 single fixture, previews an install, update and removal, and confirms each
 through Fulcrum. The check reads the installed version and payload after each
 transaction and restores the guest's repository configuration. Files opens
-a WAV and a WebM by double-click. The check reads mpv's selected track,
-filename and advancing playback position over its IPC socket. The host needs
+a WAV and a WebM by double-click. The check starts playback with Space,
+reads the file title, status and advancing position from Viewer's MPRIS
+player, and checks that the player exits with its window. The host needs
 `ffmpeg` to generate the media. Both scenarios also run in the full suite.
 
 `desktop_check.py --only portal` boots the same image, unlocks, and runs the

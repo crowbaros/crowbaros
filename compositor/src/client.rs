@@ -118,7 +118,7 @@ pub(crate) enum ObjectKind {
     /// The answer to one list of windows (`crowbar_windows_list_v1`).
     WindowsList,
     /// The answer to one action on a window or a workspace (`crowbar_windows_op_v1`).
-    WindowsOp,
+    WindowsOp(Option<crate::model::ids::InhibitorId>),
     /// `zwp_virtual_keyboard_manager_v1`, on a thread's socket.
     VirtualKeyboardManager,
     /// A `zwp_virtual_keyboard_v1`, for its device.

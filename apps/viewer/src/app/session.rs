@@ -95,7 +95,7 @@ pub(super) enum Request {
 
 pub(super) enum Outcome {
     Folder(Collection),
-    Media(Collection, PathBuf, String),
+    Media(Collection, PathBuf, String, Option<watch::Subscription>),
     Document(Collection, Result<Box<Loaded>, String>, String),
 }
 
@@ -112,7 +112,8 @@ impl Request {
         let path = &collection.paths[index];
         if media::is_media(path) {
             let path = path.clone();
-            return Ok(Outcome::Media(collection, path, status));
+            let watch = watch::Subscription::new(&path).ok();
+            return Ok(Outcome::Media(collection, path, status, watch));
         }
         let document = Loaded::read(path, page, turns, width, scale_factor, motion).map(Box::new);
         Ok(Outcome::Document(collection, document, status))

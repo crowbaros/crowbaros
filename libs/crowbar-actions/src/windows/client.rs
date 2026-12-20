@@ -20,6 +20,7 @@ const CLOSE_ANSWER_VERSION: u32 = 3;
 /// The version of `crowbar_windows_v1` from which windows can be minimized,
 /// unminimized, and listed with their minimized state.
 const MINIMIZE_VERSION: u32 = 4;
+const INHIBIT_IDLE_VERSION: u32 = 5;
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -59,6 +60,38 @@ impl SocketWindows {
             )),
             SocketMode::FromEnv => resolve_door(|name| std::env::var_os(name)),
         }
+    }
+
+    /// Keeps the output showing this process's sole mapped window awake until the guard is dropped.
+    pub fn inhibit_idle(&self) -> Result<IdleInhibitor, ActionError> {
+        let door = self.door()?;
+        let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
+        let windows = client.bind_windows()?;
+        if client.windows_version < INHIBIT_IDLE_VERSION {
+            return Err(ActionError::unavailable(
+                "Fulcrum is too old to inhibit idle during media playback.",
+            ));
+        }
+        let op = client.session.alloc_id();
+        client.send(windows, crowbar_windows_v1::Request::InhibitIdle { id: NewId(op) })?;
+        super::settle(client.action_answer(op)?)?;
+        Ok(IdleInhibitor { client, op, windows })
+    }
+}
+
+/// A playback inhibitor owned by a dedicated connection to Fulcrum.
+#[must_use]
+pub struct IdleInhibitor {
+    client: Client,
+    op: u32,
+    windows: u32,
+}
+
+impl Drop for IdleInhibitor {
+    fn drop(&mut self) {
+        self.client.deadline = Instant::now() + WAIT_SLICE;
+        let _ = self.client.send(self.op, crowbar_windows_op_v1::Request::Destroy);
+        let _ = self.client.send(self.windows, crowbar_windows_v1::Request::Destroy);
     }
 }
 
@@ -159,19 +192,7 @@ impl WindowsPort for SocketWindows {
             }
         };
         client.send(windows, request)?;
-        let msg = client.next_for(op_id)?;
-        let mut reader = ArgReader::new(&msg.body, client.session.fds());
-        let event = crowbar_windows_op_v1::Event::decode(msg.header.opcode, &mut reader)
-            .map_err(|e| ActionError::unavailable(format!("Fulcrum sent an answer that could not be read: {e}")))?;
-        let answer = match event {
-            crowbar_windows_op_v1::Event::Done => Answer::Done(()),
-            crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused(Refusal { reason, message }),
-            crowbar_windows_op_v1::Event::Closed | crowbar_windows_op_v1::Event::StillOpen { .. } => {
-                return Err(ActionError::unavailable(
-                    "Fulcrum answered an action with what became of a closed window.",
-                ));
-            }
-        };
+        let answer = client.action_answer(op_id)?;
         client.finish(op_id, crowbar_windows_op_v1::Request::Destroy, windows);
         Ok(answer)
     }
@@ -348,6 +369,23 @@ impl Client {
         let id = self.sent(bound)?;
         self.windows_version = version;
         Ok(id)
+    }
+
+    fn action_answer(&mut self, op_id: u32) -> Result<Answer<()>, ActionError> {
+        let msg = self.next_for(op_id)?;
+        let mut reader = ArgReader::new(&msg.body, self.session.fds());
+        let event = crowbar_windows_op_v1::Event::decode(msg.header.opcode, &mut reader)
+            .map_err(|e| ActionError::unavailable(format!("Fulcrum sent an answer that could not be read: {e}")))?;
+        let answer = match event {
+            crowbar_windows_op_v1::Event::Done => Answer::Done(()),
+            crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused(Refusal { reason, message }),
+            crowbar_windows_op_v1::Event::Closed | crowbar_windows_op_v1::Event::StillOpen { .. } => {
+                return Err(ActionError::unavailable(
+                    "Fulcrum answered an action with what became of a closed window.",
+                ));
+            }
+        };
+        Ok(answer)
     }
 
     /// Destroys the answer object and the windows object, as a courtesy: the

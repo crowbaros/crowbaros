@@ -288,9 +288,8 @@ impl State {
                 ObjectKind::WindowsList => {
                     crowbar_windows_list_v1::Request::decode(opcode, &mut args).map(Request::WindowsList)
                 }
-                ObjectKind::WindowsOp => {
-                    crowbar_windows_op_v1::Request::decode(opcode, &mut args).map(Request::WindowsOp)
-                }
+                ObjectKind::WindowsOp(inhibitor) => crowbar_windows_op_v1::Request::decode(opcode, &mut args)
+                    .map(|request| Request::WindowsOp(*inhibitor, request)),
                 ObjectKind::AgentClipboardRead => {
                     crowbar_agent_clipboard_read_v1::Request::decode(opcode, &mut args).map(Request::AgentClipboardRead)
                 }
@@ -465,7 +464,12 @@ impl State {
             Request::AgentTree(crowbar_agent_tree_v1::Request::Destroy) => self.agent_tree_request(client_id, id),
             Request::Windows(request) => self.windows_request(client_id, version, request)?,
             Request::WindowsList(crowbar_windows_list_v1::Request::Destroy) => {}
-            Request::WindowsOp(crowbar_windows_op_v1::Request::Destroy) => self.windows_op_destroyed(client_id, id),
+            Request::WindowsOp(inhibitor, crowbar_windows_op_v1::Request::Destroy) => {
+                if let Some(inhibitor) = inhibitor {
+                    self.forget_inhibitor(inhibitor);
+                }
+                self.windows_op_destroyed(client_id, id);
+            }
             Request::ForeignToplevelList(list_id, request) => self.foreign_toplevel_list_request(list_id, request),
             Request::ForeignToplevelHandle(handle_id, request) => {
                 self.foreign_toplevel_handle_request(handle_id, request);
@@ -622,7 +626,7 @@ enum Request {
     AgentTree(crowbar_agent_tree_v1::Request),
     Windows(crowbar_windows_v1::Request),
     WindowsList(crowbar_windows_list_v1::Request),
-    WindowsOp(crowbar_windows_op_v1::Request),
+    WindowsOp(Option<crate::model::ids::InhibitorId>, crowbar_windows_op_v1::Request),
     ForeignToplevelList(crate::model::ids::ToplevelListId, ext_foreign_toplevel_list_v1::Request),
     ForeignToplevelHandle(
         crate::model::ids::ToplevelHandleId,

@@ -80,6 +80,8 @@ pub(crate) struct Stream {
     #[serde(default)]
     disposition: Disposition,
     #[serde(default)]
+    tags: StreamTags,
+    #[serde(default)]
     side_data_list: Vec<SideData>,
 }
 
@@ -89,6 +91,11 @@ struct Disposition {
     attached_pic: u8,
     #[serde(default)]
     default: u8,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StreamTags {
+    language: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +130,38 @@ impl Info {
             .iter()
             .filter(|stream| stream.codec_type == "video" && stream.disposition.attached_pic == 0)
             .max_by_key(|stream| (stream.disposition.default, std::cmp::Reverse(stream.index)))
+    }
+
+    pub(crate) fn audio_tracks(&self) -> impl Iterator<Item = &Stream> {
+        self.streams.iter().filter(|s| s.codec_type == "audio")
+    }
+    pub(crate) fn stream_language(stream: &Stream) -> Option<&str> {
+        stream.tags.language.as_deref()
+    }
+    pub(crate) fn subtitle_tracks(&self) -> impl Iterator<Item = &Stream> {
+        self.streams.iter().filter(|s| s.codec_type == "subtitle")
+    }
+    pub(crate) fn default_audio(&self) -> usize {
+        self.audio_tracks()
+            .position(|s| s.disposition.default != 0)
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn text_subtitles(&self) -> impl Iterator<Item = (u32, &Stream)> {
+        self.subtitle_tracks()
+            .enumerate()
+            .filter_map(|(index, stream)| (!Self::bitmap(stream)).then_some((index as u32 + 1, stream)))
+    }
+
+    fn bitmap(stream: &Stream) -> bool {
+        matches!(
+            stream.codec_name.as_deref(),
+            Some("hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub")
+        )
+    }
+
+    pub(crate) fn bitmap_subtitles(&self) -> bool {
+        self.subtitle_tracks().any(Self::bitmap)
     }
 
     pub(crate) fn demuxer(&self) -> &str {
@@ -216,7 +255,7 @@ impl Source {
             "-show_entries",
             concat!(
                 "format=format_name,start_time,duration:stream=index,codec_name,codec_type,width,height:",
-                "stream_disposition=attached_pic,default:stream_side_data=rotation:",
+                "stream_disposition=attached_pic,default:stream_tags=language:stream_side_data=rotation:",
                 "chapter=start_time,end_time:chapter_tags=title"
             ),
             "-i",
@@ -259,7 +298,7 @@ impl Source {
 
     pub(crate) fn strip(&self, cancelled: &AtomicBool) -> Result<Vec<(u64, image::RgbaImage)>, String> {
         let duration = self.info.duration().ok_or("No duration for previews.")?;
-        let count = duration.div_ceil(1000).min(6);
+        let count = duration.div_ceil(1000).clamp(3, 6).min(duration);
         (0..count)
             .map(|i| {
                 let at = i * duration / count;
@@ -367,4 +406,48 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     let mut decoder = reader();
     decoder.limits(limits);
     Ok(decoder.decode().map_err(|e| e.to_string())?.into_rgba8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Info;
+
+    #[test]
+    fn skipping_bitmap_subtitles_preserves_player_ids_and_default_audio() {
+        let info = Info::parse(
+            br#"{
+            "streams":[
+                {"index":0,"codec_type":"audio"},
+                {"index":1,"codec_type":"subtitle","codec_name":"dvd_subtitle"},
+                {"index":2,"codec_type":"audio","disposition":{"default":1}},
+                {"index":3,"codec_type":"subtitle","codec_name":"ass"}
+            ],
+            "format":{"format_name":"matroska","duration":"10"}
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(info.default_audio(), 1);
+        assert!(info.bitmap_subtitles());
+        assert_eq!(info.text_subtitles().map(|(id, _)| id).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn ffprobe_global_indices_are_mapped_to_type_local_player_ids() {
+        let info = Info::parse(
+            br#"{"streams":[{"index":0,"codec_type":"audio"},{"index":4,"codec_type":"subtitle"},{"index":7,"codec_type":"audio"}],"format":{"format_name":"matroska","duration":"10"}}"#,
+        )
+        .unwrap();
+        let audio = info
+            .audio_tracks()
+            .enumerate()
+            .map(|(id, _)| id as u32 + 1)
+            .collect::<Vec<_>>();
+        let subtitles = info
+            .subtitle_tracks()
+            .enumerate()
+            .map(|(id, _)| id as u32 + 1)
+            .collect::<Vec<_>>();
+        assert_eq!(audio, [1, 2]);
+        assert_eq!(subtitles, [1]);
+    }
 }

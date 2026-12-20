@@ -142,6 +142,10 @@ impl Collection {
     pub(super) fn position(&self) -> Option<(usize, usize)> {
         Some((self.order.binary_search(&self.current?).ok()?, self.order.len()))
     }
+    pub(super) fn is_playlist(&self) -> bool {
+        self.group == Group::Playlist
+    }
+
     pub(super) fn end(&self, last: bool) -> Option<usize> {
         if last { self.order.last() } else { self.order.first() }.copied()
     }
