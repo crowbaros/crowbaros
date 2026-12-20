@@ -913,6 +913,7 @@ mod tests {
     #[test]
     fn failed_reverts_remain_protected_and_retry_until_the_backend_can_restore_the_mode() {
         let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
         let before = state.outputs()[0].mode();
         state.control_request(0, fixture!("trial_output.request"));
         let pending = state.outputs()[0].trial.as_ref().unwrap();
@@ -924,6 +925,8 @@ mod tests {
         assert!(state.control_request(0, &revert).contains("error"));
         let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
         assert!(!state.timer_is_set(first_timer));
+        assert!(state.timer_is_set(retry));
+        state.output_mode_shown(number);
         assert!(state.timer_is_set(retry));
         state.backend = backend;
         assert!(state.control_request(0, &keep).contains("error"));
@@ -986,7 +989,51 @@ mod tests {
         state.recover_failed_modeset(number, applied, Some(deadline), &[]);
         assert_eq!(state.outputs()[0].mode(), before);
         assert!(!state.timer_is_set(timer));
+        let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+        state.output_mode_shown(state.outputs()[1].number);
+        assert!(state.timer_is_set(retry));
+        state.output_mode_shown(number);
+        assert!(!state.timer_is_set(retry));
+        assert!(!state.output_trial_active());
         assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+    }
+
+    #[test]
+    fn reverting_retries_the_frame_until_the_display_commits_the_restored_mode() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns.to_string();
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline);
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline);
+        state.set_backend(DeferredDisplay);
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        assert_eq!(state.outputs()[0].mode(), before);
+        state.turn(Some(Duration::ZERO)).unwrap();
+        for _ in 0..2 {
+            let trial = state.outputs()[0]
+                .trial
+                .as_ref()
+                .expect("the restored frame is still pending");
+            assert!(trial.reverting);
+            let retry = trial.timer;
+            assert!(state.timer_is_set(retry));
+            assert!(state.control_request(0, &keep).contains("error"));
+            let passes = state.drawing().1;
+            state.cancel_timer(retry);
+            state.output_trial_expired(number);
+            assert_eq!(state.outputs()[0].redraw, crate::model::redraw::Redraw::Queued);
+            state.turn(Some(Duration::ZERO)).unwrap();
+            assert_eq!(state.drawing().1, passes + 1);
+        }
+        let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+        state.set_backend(Headless::default());
+        state.cancel_timer(retry);
+        state.output_trial_expired(number);
+        assert!(!state.output_trial_active());
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
     }
 
     #[test]

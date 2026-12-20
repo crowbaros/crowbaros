@@ -429,7 +429,10 @@ impl Tty {
         if let Some(mode) = switch_to {
             let mode = mode_triple(&mode);
             match crate::state::Backend::set_mode(self, state, output, mode) {
-                Ok(()) => state.set_output_mode(output, mode, None),
+                Ok(()) => {
+                    state.set_output_mode(output, mode, None);
+                    state.finish_output_trial(output, true);
+                }
                 Err(error) => log::warning!("could not show {} in its new mode: {error}", connector.name()),
             }
         }

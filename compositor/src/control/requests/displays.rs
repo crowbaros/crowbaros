@@ -167,33 +167,40 @@ impl State {
     }
 
     fn revert_output_trial(&mut self, number: u64) -> Result<(), String> {
-        let Some(trial) = self
+        let Some((output, trial)) = self
             .outputs
             .iter()
             .find(|o| o.number == number)
-            .and_then(|o| o.trial.as_ref())
+            .and_then(|o| o.trial.as_ref().map(|trial| (o, trial)))
         else {
             return Ok(());
         };
         let previous = trial.previous;
         let timer = trial.timer;
-        if let Err(error) = self.switch_output_mode(number, previous, None) {
-            self.cancel_timer(timer);
-            let retry = self.set_timer(Instant::now() + Duration::from_secs(1), TimerKey::OutputTrial(number));
-            if let Some(trial) = self
-                .outputs
-                .iter_mut()
-                .find(|o| o.number == number)
-                .and_then(|o| o.trial.as_mut())
-            {
-                trial.timer = retry;
-                trial.reverting = true;
-            } else {
-                self.cancel_timer(retry);
-            }
-            return Err(error);
+        let result = if output.mode() == previous {
+            self.queue_redraw(number);
+            Ok(())
+        } else {
+            self.switch_output_mode(number, previous, None)
+        };
+        if result.is_ok() && self.backend.as_ref().is_some_and(|backend| backend.mode_ready(number)) {
+            self.finish_output_trial(number, true);
+            return Ok(());
         }
-        Ok(())
+        self.cancel_timer(timer);
+        let retry = self.set_timer(Instant::now() + Duration::from_secs(1), TimerKey::OutputTrial(number));
+        if let Some(trial) = self
+            .outputs
+            .iter_mut()
+            .find(|o| o.number == number)
+            .and_then(|o| o.trial.as_mut())
+        {
+            trial.timer = retry;
+            trial.reverting = true;
+        } else {
+            self.cancel_timer(retry);
+        }
+        result
     }
 
     fn switch_output_mode(&mut self, number: u64, mode: (i32, i32, i32), scale: Option<u32>) -> Result<(), String> {
@@ -226,6 +233,9 @@ impl State {
             return;
         }
         if deadline.is_some() {
+            if output.trial.as_ref().is_some_and(|trial| trial.reverting) {
+                return;
+            }
             if let Err(error) = self.revert_output_trial(number) {
                 crate::log::warning!("could not revert the refused display mode: {error}");
             }

@@ -819,6 +819,9 @@ impl Backend for Tty {
                             continue;
                         }
                         monitor.flip_pending = false;
+                        if !monitor.needs_modeset {
+                            state.output_mode_shown(monitor.output);
+                        }
                         let shown = crate::presentation::Shown::flip(flip.seconds, flip.microseconds, flip.sequence);
                         let pace = matches!(monitor.buffers, Buffers::Gpu(_));
                         state.frame_shown_at(monitor.output, shown, pace);

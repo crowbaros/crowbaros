@@ -208,11 +208,20 @@ impl State {
                 output.set_scale(scale, requested_scale.is_some());
             }
         });
-        self.finish_output_trial(number, true);
     }
 
     pub(crate) fn output_trial_active(&self) -> bool {
         self.outputs.iter().any(|output| output.trial.is_some())
+    }
+
+    pub(crate) fn output_mode_shown(&mut self, number: u64) {
+        if let Some(output) = self.outputs.iter().find(|output| output.number == number)
+            && let Some(trial) = &output.trial
+            && trial.reverting
+            && output.mode() == trial.previous
+        {
+            self.finish_output_trial(number, true);
+        }
     }
 
     pub(crate) fn finish_output_trial(&mut self, number: u64, restore_positions: bool) {
