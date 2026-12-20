@@ -166,7 +166,15 @@ pub(crate) fn load_image_until(path: &Path, cancelled: Arc<AtomicBool>) -> Resul
     };
     let source = crate::large_image::Original::open(file, native_format, &cancelled)
         .map_err(|why| format!("Cannot open {format}. {why}"))?;
-    overview(source, format, native_format, size, &cancelled)
+    let mut loaded = overview(source, format, native_format, size, &cancelled)?;
+    if matches!(
+        native_format,
+        Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Tiff | ImageFormat::WebP)
+    ) && let Ok(exif) = exif::Reader::new().read_from_container(&mut Cursor::new(&head))
+    {
+        append_fields(&exif, &mut loaded.metadata);
+    }
+    Ok(loaded)
 }
 
 fn overview(
@@ -358,6 +366,10 @@ fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
     let Ok(exif) = exif::Reader::new().read_raw(bytes.to_vec()) else {
         return;
     };
+    append_fields(&exif, metadata);
+}
+
+fn append_fields(exif: &exif::Exif, metadata: &mut Vec<(String, String)>) {
     // Allowlist bounded EXIF fields instead of dumping arbitrary tags or binary maker notes.
     for (tag, label) in [
         (exif::Tag::Make, "Camera make"),
@@ -372,7 +384,7 @@ fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
         if let Some(field) = exif.get_field(tag, exif::In::PRIMARY) {
             let value: String = field
                 .display_value()
-                .with_unit(&exif)
+                .with_unit(exif)
                 .to_string()
                 .chars()
                 .take(256)
@@ -672,6 +684,65 @@ mod tests {
             let loaded = load_image(&path).unwrap();
             assert_eq!((loaded.width, loaded.height), (3, 2), "{extension}");
             assert_eq!(loaded.rgba.len(), 3 * 2 * 4);
+        }
+    }
+
+    #[test]
+    fn the_same_photo_keeps_its_camera_and_orientation_across_the_inline_threshold() {
+        use image::ImageEncoder as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("portrait.jpg");
+        let mut raw = b"II\x2a\x00\x08\x00\x00\x00\x02\x00".to_vec();
+        for (tag, kind, count, value) in [(0x010fu16, 2u16, 6u32, 38u32), (0x0112, 3, 1, 6)] {
+            raw.extend_from_slice(&tag.to_le_bytes());
+            raw.extend_from_slice(&kind.to_le_bytes());
+            raw.extend_from_slice(&count.to_le_bytes());
+            raw.extend_from_slice(&value.to_le_bytes());
+        }
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(b"Maker\0");
+        let mut file = File::create(&path).unwrap();
+        let pixels = image::RgbImage::from_fn(2304, 32, |x, y| {
+            image::Rgb([if x < 1152 { 255 } else { 0 }, if y < 16 { 255 } else { 0 }, 30])
+        });
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut file);
+        encoder.set_exif_metadata(raw).unwrap();
+        encoder.encode_image(&pixels).unwrap();
+        let small = load_image(&path).unwrap();
+        file.set_len(65 << 20).unwrap();
+        let large = load_image(&path).unwrap();
+        for photo in [&small, &large] {
+            assert_eq!(photo.dimensions(), (32, 2304));
+            assert!(
+                photo
+                    .metadata
+                    .iter()
+                    .any(|(k, v)| k == "Camera make" && v.contains("Maker")),
+                "{:?}",
+                photo.metadata
+            );
+        }
+        let area = crowbar_markup::PixelRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 2304,
+        };
+        let native = large
+            .original
+            .unwrap()
+            .region(area, (32, 2304), &Arc::default())
+            .unwrap();
+        for (x, y) in [(4, 4), (27, 4), (4, 2299), (27, 2299)] {
+            let offset = ((y * 32 + x) * 4) as usize;
+            let actual = native[(x, y)].0;
+            assert!(
+                actual
+                    .iter()
+                    .zip(&small.rgba[offset..])
+                    .all(|(a, b)| a.abs_diff(*b) <= 3)
+            );
         }
     }
 
