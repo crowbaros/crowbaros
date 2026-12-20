@@ -174,8 +174,9 @@ def offered_jump(stub, tid, address, wid):
                   b'Viewer - page 12' in session.clipboard('text/plain;charset=utf-8'))
     documents.close_document(session, 'Viewer', 'q')
     session.key(*AGENT_SUMMON)
-    session.wait('The original thread returns', lambda: (v := session.agent_view()) and v['drawer_up']
-                 and v['state']['thread'] == tid and not v['state']['loading'])
+    picker = session.wait('The original thread returns', lambda: (v := session.agent_view()) and v['drawer_up']
+                          and v['state']['thread'] == tid and not v['state']['loading'] and stub.control(v, 'picker'))
+    session.click(picker['x'] + 32, picker['y'] - 20)
 
 
 def inspect(stub, tid):
