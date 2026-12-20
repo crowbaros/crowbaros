@@ -82,6 +82,24 @@ fn cancelling_an_index_scan_reopens_the_cursor_on_the_same_file() {
 }
 
 #[test]
+fn indexing_delays_never_decodes_a_later_damaged_webp_frame() {
+    let mut bytes = webp(2);
+    let frame = bytes.windows(4).rposition(|s| s == b"VP8L").unwrap();
+    bytes[frame + 9] = 1;
+    let (first, pixels) = from_bytes(&bytes, Kind::WebP, limits()).unwrap().unwrap();
+    assert_eq!(pixels, RED);
+    assert_eq!(first.summary.count, 4);
+    assert_eq!(first.summary.duration, Duration::from_millis(400));
+    let (last_good, pixels) = first.frame(2, Arc::default()).unwrap();
+    assert_eq!(pixels, RED);
+    assert!(matches!(
+        last_good.frame(3, Arc::default()),
+        Err(error) if error.contains("does not match its dimensions")
+    ));
+    assert_eq!(last_good.frame(1, Arc::default()).unwrap().1, BLUE);
+}
+
+#[test]
 fn webp_limits_the_frame_payload_without_counting_trailing_chunks() {
     let padding = 96u32 << 20;
     let mut bytes = webp(1);

@@ -71,7 +71,7 @@ impl Headers {
                     return Ok(Some((Summary::new(dimensions, repeats), headers)));
                 }
                 b"ANIM" | b"ANMF" => break,
-                _ => headers.reader.seek_relative((len + (len & 1)) as i64)?,
+                _ => headers.reader.seek_relative(padded(len) as i64)?,
             }
         }
         Err(io::Error::other("Missing WebP animation header."))
@@ -85,62 +85,74 @@ impl Headers {
         let len = u64::from(u32::from_le_bytes(size));
         self.position = self
             .position
-            .checked_add(8 + len + (len & 1))
+            .checked_add(8 + padded(len))
             .filter(|pos| *pos <= self.end)
             .ok_or_else(|| io::Error::other("Invalid WebP chunk size."))?;
         Ok((name, len))
     }
 
     pub(super) fn next_delay(&mut self) -> Result<Option<Duration>, String> {
-        Ok(self.next().map_err(decode_error)?.map(|patch| patch.delay))
+        let Some((frame, bytes)) = self.frame_header().map_err(decode_error)? else {
+            return Ok(None);
+        };
+        self.reader.seek_relative(padded(bytes) as i64).map_err(decode_error)?;
+        Ok(Some(delay(&frame)))
     }
 
-    fn next(&mut self) -> io::Result<Option<Patch>> {
+    fn frame_header(&mut self) -> io::Result<Option<([u8; 16], u64)>> {
         while self.position < self.end {
-            let start = self.position + 8;
             let (chunk, len) = self.chunk()?;
-            let padded = len + (len & 1);
             if &chunk != b"ANMF" {
-                self.reader.seek_relative(padded as i64)?;
+                self.reader.seek_relative(padded(len) as i64)?;
                 continue;
             }
-            if len < 32 {
+            if len < 16 {
                 return Err(io::Error::other("Incomplete WebP frame."));
             }
             let mut frame = [0; 16];
             self.reader.read_exact(&mut frame)?;
-            let rect = PixelRect {
-                x: le24(&frame[..]) * 2,
-                y: le24(&frame[3..]) * 2,
-                width: le24(&frame[6..]) + 1,
-                height: le24(&frame[9..]) + 1,
-            };
-            if !rect.fits_inside(self.dimensions.0, self.dimensions.1) || rect.width.max(rect.height) > 16_384 {
-                return Err(io::Error::other("Invalid WebP frame dimensions."));
-            }
-            let (consumed, bytes, alpha_chunk) = self.bitstream(len - 16, rect)?;
-            self.reader.seek_relative((padded - 16 - consumed) as i64)?;
-            return Ok(Some(Patch {
-                delay: frame_delay((le24(&frame[12..]), 1)),
-                rect,
-                offset: start + 16,
-                bytes,
-                alpha_chunk,
-                blend: frame[15] & 2 == 0,
-                dispose: frame[15] & 1 != 0,
-            }));
+            return Ok(Some((frame, len - 16)));
         }
         Ok(None)
+    }
+
+    fn next(&mut self) -> io::Result<Option<Patch>> {
+        let Some((frame, payload)) = self.frame_header()? else {
+            return Ok(None);
+        };
+        let rect = PixelRect {
+            x: le24(&frame[..]) * 2,
+            y: le24(&frame[3..]) * 2,
+            width: le24(&frame[6..]) + 1,
+            height: le24(&frame[9..]) + 1,
+        };
+        if !rect.fits_inside(self.dimensions.0, self.dimensions.1) || rect.width.max(rect.height) > 16_384 {
+            return Err(io::Error::other("Invalid WebP frame dimensions."));
+        }
+        let (consumed, bytes, alpha_chunk) = self.bitstream(payload, rect)?;
+        self.reader.seek_relative((padded(payload) - consumed) as i64)?;
+        Ok(Some(Patch {
+            delay: delay(&frame),
+            rect,
+            offset: self.position - padded(payload),
+            bytes,
+            alpha_chunk,
+            blend: frame[15] & 2 == 0,
+            dispose: frame[15] & 1 != 0,
+        }))
     }
 
     fn bitstream(&mut self, bytes: u64, rect: PixelRect) -> io::Result<(u64, u64, bool)> {
         let mut consumed = 0;
         loop {
+            if consumed + 8 > bytes {
+                return Err(io::Error::other("Incomplete WebP frame."));
+            }
             let mut subchunk = [0; 8];
             self.reader.read_exact(&mut subchunk)?;
             let len = u64::from(le32(&subchunk[4..]));
             consumed += 8;
-            let end = consumed + len + (len & 1);
+            let end = consumed + padded(len);
             if end > bytes {
                 return Err(io::Error::other("Invalid WebP frame size."));
             }
@@ -312,6 +324,14 @@ impl Patch {
         let pixels = crate::vips::read_region(&file, dimensions, crop, output, &cancelled)?;
         Ok((pixels, true))
     }
+}
+
+fn padded(len: u64) -> u64 {
+    len + (len & 1)
+}
+
+fn delay(frame: &[u8; 16]) -> Duration {
+    frame_delay((le24(&frame[12..]), 1))
 }
 
 fn le24(data: &[u8]) -> u32 {
