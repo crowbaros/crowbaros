@@ -172,6 +172,142 @@ fn a_first_reply_is_required_in_both_menus_and_escape_returns_to_the_composer(cx
 }
 
 #[gpui::test]
+fn finishing_a_reply_keeps_the_streaming_width_and_line_breaks(cx: &mut TestAppContext) {
+    for width in [360., 427., 640.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        let text = "Follow the shoreline back to the old pier. ".repeat(8);
+        receive(
+            &view,
+            win,
+            json!({"event":"text","thread":"source","turn":3,"text":text}),
+        );
+        let prose = |win: &mut VisualTestContext| {
+            view.read_with(win, |v, _| {
+                let frame = v.quotes.last_frame.borrow();
+                let answer = frame.scope_segments("md-3")[0];
+                let breaks = answer.layout.line_layouts()[0].wrap_boundaries().to_vec();
+                (answer.bounds.size, breaks)
+            })
+        };
+        let live = prose(win);
+        assert!(!live.1.is_empty());
+        view.read_with(win, |v, _| {
+            assert!(!v.frame.borrow().controls.iter().any(|(id, _, _)| id == "reply-copy:3"));
+        });
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        let finished = prose(win);
+        assert_eq!(finished.0, live.0);
+        assert_eq!(finished.1, live.1);
+        click_drawer_control(&view, win, "reply-copy:3");
+        assert_eq!(
+            win.read_from_clipboard().unwrap().text().unwrap(),
+            format!("Still looking{text}")
+        );
+        click_drawer_control(&view, win, "message-menu:3:reply");
+        check_action(win, "Branch from here", true);
+        check_action(win, "Copy link", false);
+    }
+}
+
+#[gpui::test]
+fn messages_share_the_right_gutter_and_keep_more_in_the_footer(cx: &mut TestAppContext) {
+    for width in [360., 427., 960.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        for message in [
+            "Quick question".to_owned(),
+            "Please check the schedule for Monday. ".repeat(5),
+        ] {
+            receive(
+                &view,
+                win,
+                json!({"reply":"resumed","thread":"source","turns":[
+                    {"turn":1,"message":message,"started":1,"answer":"Monday","ended":2,"state":"done","steered":[
+                        {"text":"Please check","at":2,"created_at":2}
+                    ]}
+                ]}),
+            );
+            let composer = win.debug_bounds("composer-surround").unwrap();
+            let bubble = win.debug_bounds("bubble-turn-user-1").unwrap();
+            assert!(
+                (composer.right() - bubble.right()).abs() <= px(1.),
+                "{composer:?} {bubble:?}"
+            );
+            let control = |win: &mut VisualTestContext, key: &str| {
+                view.read_with(win, |v, _| {
+                    v.frame.borrow().controls.iter().find(|(id, _, _)| id == key).unwrap().1
+                })
+            };
+            for (point, key, selector) in [
+                ("message", "1", "message-time-1"),
+                ("steer-0", "1:steer-0", "message-time-1:steer-0"),
+            ] {
+                let more = control(win, &format!("message-menu:1:{point}"));
+                let copy = control(win, &format!("message-copy:{key}"));
+                let time = win.debug_bounds(selector).unwrap();
+                assert!(
+                    more.top() >= bubble.bottom() && (more.center().y - copy.center().y).abs() <= px(1.),
+                    "{more:?} {copy:?}"
+                );
+                assert!(
+                    copy.right() <= more.left() && more.right() <= time.left(),
+                    "{copy:?} {more:?} {time:?}"
+                );
+                assert!(
+                    (time.right() - composer.right()).abs() <= px(1.),
+                    "{time:?} {composer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn taking_back_a_queued_message_leaves_the_draft_ready_for_typing(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let (view, win) = drawer(cx, 428., "source", Some(2));
+        let event = |state: &str| {
+            json!({"event":"queued","thread":"source","turn":3,"queued":"q-1",
+                "state":state,"text":"Check the light"})
+        };
+        receive(&view, win, event("queued"));
+        win.simulate_keystrokes("end");
+        if keyboard {
+            activate(win, "Take back");
+        } else {
+            click_drawer_control(&view, win, "unqueue:q-1");
+        }
+        receive(&view, win, event("removed"));
+        assert!(
+            win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)),
+            "{keyboard}"
+        );
+        win.simulate_input(" here");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(v.input.read(cx).text(), "Keep this draft here");
+            assert_eq!(agent.current_draft(), "Keep this draft here");
+            assert!(!agent.state().has_pending_follow_up());
+            assert!(!agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn clicking_copy_keeps_the_caret_in_the_draft_for_paste(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 420., "source", Some(2));
+    win.simulate_keystrokes("end");
+    let before = view.read_with(win, |v, cx| v.input.read(cx).text());
+    click_drawer_control(&view, win, "reply-copy:2");
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("ctrl-v");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.input.read(cx).text(), format!("{before}Tuesday"));
+    });
+}
+
+#[gpui::test]
 fn a_message_menu_branches_at_the_earlier_reply_and_never_at_streaming_text(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
     view.read_with(win, |v, _| {
@@ -431,6 +567,40 @@ fn an_attached_side_offers_neither_fork_nor_branch_from_here_until_it_is_indepen
 }
 
 #[gpui::test]
+fn an_active_root_allowance_can_be_ended_from_the_keyboard(cx: &mut TestAppContext) {
+    for (width, key) in [(360., "enter"), (1100., "space")] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        let model = view.read_with(win, |v, _| v.model.clone());
+        model.update(win, |m, cx| {
+            m.agent.handle_intent(AgentIntent::RootState {
+                yolo: false,
+                until: None,
+                allowances: vec!["source".into()],
+            });
+            cx.notify();
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let label = "End root access for this thread";
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+        );
+        assert!(!tree.nodes.iter().any(|(_, node)| node.label() == Some("Act as root")));
+        tab_to(win, label);
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "Keep this draft");
+            assert!(m.agent.state().thread_has_root_allowance());
+        });
+    }
+}
+
+#[gpui::test]
 fn choosing_a_thread_menu_item_by_mouse_keeps_the_keyboard_in_the_drawer(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
     click_drawer_control(&view, win, "thread-more");
@@ -458,6 +628,33 @@ fn press(win: &mut VisualTestContext, keys: &str) -> Option<String> {
     win.simulate_keystrokes(keys);
     win.run_until_parked();
     focused_label(win)
+}
+
+#[gpui::test]
+fn holding_more_never_takes_a_thread_action_or_reopens_the_menu(cx: &mut TestAppContext) {
+    for key in ["enter", "space"] {
+        for (reply, item) in [(None, "Act as root"), (Some(2), "Fork · Through reply 2")] {
+            let (view, win) = drawer(cx, 360., "source", reply);
+            focus_more(&view, win);
+            super::press_and_hold(win, key);
+            assert!(header_menu_open(&view, win), "{key} {item}");
+            assert_eq!(focused_label(win).as_deref(), Some(item));
+            view.read_with(win, |v, cx| {
+                let agent = &v.model.read(cx).agent;
+                assert!(!agent.render_snapshot().forking);
+                assert_eq!(agent.current_draft(), "Keep this draft");
+            });
+            if reply.is_some() {
+                super::press_and_hold(win, key);
+                assert!(!header_menu_open(&view, win));
+                assert_eq!(focused_label(win).as_deref(), Some("More for this thread"));
+                check_fork(&view, win, 2, json!("reply"));
+            } else {
+                press(win, "escape");
+                assert!(!header_menu_open(&view, win));
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -1119,6 +1316,7 @@ fn a_digit_or_page_key_stays_with_an_open_header_menu(cx: &mut TestAppContext) {
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"which","prompt":"Which day?","options":[{"id":"first","label":"Monday"}]}]}]}]}),
     );
+    click_drawer_control(&view, win, "answer-question");
     let chosen = |view: &Entity<AgentSurface>, win: &mut VisualTestContext| {
         view.read_with(win, |v, cx| {
             let question = v.model.read(cx).agent.pending_question().unwrap();
@@ -1128,6 +1326,7 @@ fn a_digit_or_page_key_stays_with_an_open_header_menu(cx: &mut TestAppContext) {
     click_drawer_control(&view, win, "thread-more");
     assert!(header_menu_open(&view, win));
     press(win, "1");
+    press(win, "alt-1");
     press(win, "pagedown");
     assert!(header_menu_open(&view, win));
     assert!(!chosen(&view, win));
@@ -1135,6 +1334,78 @@ fn a_digit_or_page_key_stays_with_an_open_header_menu(cx: &mut TestAppContext) {
     assert!(!header_menu_open(&view, win));
     press(win, "1");
     assert!(chosen(&view, win));
+}
+
+#[gpui::test]
+fn permission_shortcuts_wait_for_the_header_and_edit_menus_to_close(cx: &mut TestAppContext) {
+    for header in [false, true] {
+        let (view, win) = drawer(cx, 360., "child", Some(2));
+        receive(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"child","working":true,"cwd":"/work/site",
+                "turns":[{"turn":1,"state":"working","message":"Check the build",
+                    "requests":[{"request":"ask","kind":"command","state":"waiting","detail":"printf HARBOR",
+                        "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]}]}]}),
+        );
+        let sent = |win: &mut VisualTestContext| {
+            view.read_with(win, |v, cx| {
+                v.model.read(cx).agent.state().turns()[0].requests[0].sending.clone()
+            })
+        };
+        if header {
+            click_drawer_control(&view, win, "thread-more");
+            assert!(header_menu_open(&view, win));
+        } else {
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            press(win, "shift-f10");
+            assert!(view.read_with(win, |v, cx| v.input.read(cx).has_context_menu()));
+        }
+        win.update(gpui::Window::simulate_next_frame);
+        press(win, "alt-1");
+        assert_eq!(sent(win), None, "header menu {header}");
+        press(win, "escape");
+        assert!(!header_menu_open(&view, win));
+        assert!(!view.read_with(win, |v, cx| v.input.read(cx).has_context_menu()));
+        win.update(gpui::Window::simulate_next_frame);
+        press(win, "alt-2");
+        assert_eq!(sent(win).as_deref(), Some("no"));
+    }
+}
+
+#[gpui::test]
+fn typing_in_the_split_list_cannot_select_an_answer_in_the_thread(cx: &mut TestAppContext) {
+    for rename in [false, true] {
+        let (view, win) = drawer(cx, 1024., "child", Some(2));
+        receive(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"child","working":true,"cwd":"/work/site",
+                "turns":[{"turn":1,"state":"working","message":"When?",
+                    "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
+                        "questions":[{"id":"which","prompt":"Which day?","options":[{"id":"first","label":"Monday"}]}]}]}]}),
+        );
+        click_drawer_control(&view, win, "answer-question");
+        if rename {
+            press(win, "ctrl-l f2");
+            assert!(view.read_with(win, |v, _| v.renaming.is_some()));
+        } else {
+            click_drawer_control(&view, win, "filter");
+            win.update(|w, cx| assert!(view.read(cx).filter_input.focus_handle(cx).is_focused(w)));
+        }
+        for stroke in ["1", "alt-1"] {
+            press(win, stroke);
+            view.read_with(win, |v, cx| {
+                let question = v.model.read(cx).agent.pending_question().unwrap();
+                assert!(
+                    v.question_advance_task.is_none() && !question.is_complete,
+                    "{rename} {stroke}"
+                );
+                let field = if rename { &v.rename_input } else { &v.filter_input };
+                assert!(field.read(cx).text().contains('1'), "{rename} {stroke}");
+            });
+        }
+    }
 }
 
 #[gpui::test]
@@ -1319,18 +1590,27 @@ fn person_message_footer_shows_time_and_runs_copy_link_and_edit_in_fork(cx: &mut
     win.run_until_parked();
 
     let expected_time = crate::drawer::render::turn::format_message_time(same_day_ts, now).unwrap();
-    assert_eq!(expected_time, "4:18 PM");
+    assert_eq!(expected_time, "16:18");
     let earlier_day = same_day_ts - 86_400 * 2;
     let earlier_day_text = crate::drawer::render::turn::format_message_time(earlier_day, now).unwrap();
     assert!(
-        earlier_day_text.ends_with("4:18 PM") && earlier_day_text.contains(','),
+        earlier_day_text.ends_with("16:18") && earlier_day_text.contains(','),
         "{earlier_day_text}"
     );
     let earlier_year = same_day_ts - 86_400 * 400;
     let earlier_year_text = crate::drawer::render::turn::format_message_time(earlier_year, now).unwrap();
     assert!(earlier_year_text.matches(',').count() == 2, "{earlier_year_text}");
 
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Draft ");
     click_drawer_control(&view, win, "message-copy:2");
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("ctrl-v");
+    assert_eq!(
+        view.read_with(win, |v, cx| v.input.read(cx).text()),
+        "Draft Second prompt"
+    );
+    win.simulate_keystrokes("ctrl-a backspace");
     assert_eq!(
         win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
         Some("Second prompt".to_string())
@@ -1338,11 +1618,20 @@ fn person_message_footer_shows_time_and_runs_copy_link_and_edit_in_fork(cx: &mut
     assert!(view.read_with(win, |v, _| v.is_copied("message-copy:t-source:2")));
 
     click_drawer_control(&view, win, "message-link:2");
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
     assert_eq!(
         win.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
         Some("crowbar-thread://t-source#turn-2".to_string())
     );
     assert!(view.read_with(win, |v, _| v.is_copied("message-link:t-source:2")));
+
+    click_drawer_control(&view, win, "message-menu:2:reply");
+    check_action(win, "Copy link", true);
+    click_drawer_control(&view, win, "thread-menu:copy-message-link");
+    assert_eq!(
+        win.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("crowbar-thread://t-source#turn-2-reply")
+    );
 
     click_drawer_control(&view, win, "message-link:1:steer-0");
     assert_eq!(

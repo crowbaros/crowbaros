@@ -886,13 +886,27 @@ mod tests {
         })
     }
 
+    pub(super) fn change_primary_display(win: &mut gpui::VisualTestContext) -> gpui::DisplayId {
+        let source = win.update(|w, cx| w.display(cx).unwrap().id());
+        let other = gpui::DisplayId::new(7);
+        win.simulate_display_added(other, None);
+        win.simulate_display_removed(source);
+        win.simulate_display_added(source, None);
+        win.run_until_parked();
+        win.update(|w, cx| {
+            assert_eq!(cx.primary_display().unwrap().id(), other);
+            assert_eq!(w.display(cx).unwrap().id(), source);
+        });
+        source
+    }
+
     pub(super) fn start_clone(model: &Entity<Model>, cx: &mut gpui::TestAppContext) -> crate::agent::types::CloneJob {
         use crate::agent::{
             AgentIntent, ThreadAction,
             controller::{CloneStep, ProjectPanel},
         };
 
-        cx.update(|cx| crate::drawer::open_to_target(model, None, "Virtual-1".into(), 1280., cx));
+        cx.update(|cx| crate::drawer::open_to_target(model, None, "Virtual-1".into(), 1280., None, cx));
         model.update(cx, |m, _| {
             for intent in [
                 AgentIntent::Action(ThreadAction::AddProject),

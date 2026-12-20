@@ -55,6 +55,17 @@ impl InstanceUnusable {
         !matches!(self, Self::Removed { .. })
     }
 
+    pub(crate) fn fixed_harness_hint(&self) -> &'static str {
+        match self {
+            Self::Removed { .. } => "This harness was removed. Start a new thread",
+            Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
+            Self::NotSignedIn { .. } => "Sign in to this harness in Lever Settings",
+            Self::NotInstalled { .. } | Self::Locked { .. } | Self::UnsupportedVersion { .. } => {
+                "Check this harness in Lever Settings"
+            }
+        }
+    }
+
     /// Short status word shown in parentheses on the muted composer chip.
     pub(crate) fn badge_tag(&self) -> &'static str {
         match self {
@@ -120,6 +131,17 @@ fn serialize_efforts<S: serde::Serializer>(
         }
     }
     map.end()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Outgoing {
+    message: Option<std::sync::Arc<str>>,
+}
+
+impl Serialize for Outgoing {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(self.message.is_some())
+    }
 }
 
 pub(crate) use super::types::ReviewTargetsKey;
@@ -331,7 +353,7 @@ pub(crate) struct AgentState {
     /// signed-in/configured provider).
     models_chosen: bool,
     no_harness: bool,
-    sending: bool,
+    sending: Outgoing,
     model: Option<String>,
     missing_model: Option<String>,
     thread: Option<String>,
@@ -619,14 +641,17 @@ impl AgentState {
                 if turn.is_background_compaction() {
                     return true;
                 }
-                if !turn.has_waiting_ask() && footer_open && turn.live_footer().is_some_and(|footer| footer.has_rows())
+                if !turn.has_waiting_ask()
+                    && !turn.sending_answer()
+                    && footer_open
+                    && turn.live_footer().is_some_and(|footer| footer.has_rows())
                 {
                     return true;
                 }
             }
             let live_compaction_in_hidden_or_blocked_footer = matches!(turn.state, TurnState::Working)
                 && !turn.is_background_compaction()
-                && (!footer_open || turn.has_waiting_ask());
+                && (!footer_open || turn.has_waiting_ask() || turn.sending_answer());
             !live_compaction_in_hidden_or_blocked_footer
                 && turn
                     .compactions
@@ -636,16 +661,10 @@ impl AgentState {
     }
 
     fn child_work(&self, owner: Option<&str>) -> bool {
-        self.threads.iter().any(|child| {
-            (child.working || child.waiting)
-                && (child
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| !parent.independent && Some(parent.thread.as_str()) == owner)
-                    || child
-                        .side
-                        .as_ref()
-                        .is_some_and(|side| !side.independent && Some(side.thread.as_str()) == owner))
+        owner.is_some_and(|owner| {
+            self.threads
+                .iter()
+                .any(|child| (child.working || child.waiting) && super::types::attached_to(child) == Some(owner))
         })
     }
 
@@ -666,6 +685,10 @@ impl AgentState {
 
     pub(crate) fn turn_to_stop(&self) -> Option<u64> {
         self.current_turn().filter(|_| !self.attached_work())
+    }
+
+    pub(crate) fn stopping(&self, threads: &std::collections::HashSet<String>) -> bool {
+        self.thread().is_some_and(|id| threads.contains(id)) && (self.working() || self.waiting())
     }
 
     pub(crate) fn can_stop_listed(&self, id: &str) -> bool {
@@ -764,6 +787,14 @@ impl AgentState {
             return Some(InstanceUnusable::Removed { name });
         }
         None
+    }
+
+    pub(crate) fn fixed_harness_problem(&self) -> Option<InstanceUnusable> {
+        if self.in_side() || self.task_parent().is_some() {
+            self.instance_unusable()
+        } else {
+            None
+        }
     }
 
     /// Whether at least one enabled harness instance other than the active target exists.
@@ -889,7 +920,7 @@ impl AgentState {
     /// the message into it where the harness can, and otherwise has it wait.
     pub(crate) fn can_send(&self) -> bool {
         self.connected
-            && !self.sending
+            && !self.sending()
             && !self.loading
             && !self.no_harness
             && !self.needs_model_choice()
@@ -985,6 +1016,22 @@ impl AgentState {
                 .filter(|t| matches!(t.state, TurnState::Working))
                 .map(|t| t.turn)
         })
+    }
+
+    pub(crate) fn has_pending_follow_up(&self) -> bool {
+        use super::types::QueuedState;
+        self.turns.iter().any(|t| {
+            t.queued.iter().any(|q| {
+                matches!(
+                    q.state,
+                    QueuedState::Queued | QueuedState::Steering | QueuedState::Confirming
+                )
+            })
+        })
+    }
+
+    pub(crate) fn queues_follow_up(&self) -> bool {
+        (self.current_turn().is_some() && self.offer_known() && !self.steering()) || self.has_pending_follow_up()
     }
 
     /// A request (or inline Share request) of the drawer's thread waits for the person.
@@ -1161,7 +1208,7 @@ impl AgentState {
     }
 
     fn apply_resumed(&mut self, resumed: ResumedThread, drawer_up: bool) {
-        self.sending = false;
+        self.sending.message = None;
         self.loading = false;
         self.title = if resumed.title.is_empty() {
             None
@@ -1298,7 +1345,7 @@ impl AgentState {
         self.acknowledge_done()
     }
 
-    fn acknowledge_done(&mut self) -> bool {
+    pub(super) fn acknowledge_done(&mut self) -> bool {
         let before = self.mark;
         if self.thread_mark == Mark::Done {
             self.thread_mark = Mark::Idle;
@@ -1316,11 +1363,11 @@ impl AgentState {
     }
 
     pub(crate) fn sending(&self) -> bool {
-        self.sending
+        self.sending.message.is_some()
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.sending || self.loading
+        self.sending() || self.loading
     }
 
     pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
@@ -1348,6 +1395,20 @@ impl AgentState {
         &self.threads
     }
 
+    pub(crate) fn open_thread_summary(&self) -> Option<&ThreadSummary> {
+        if self.list_view() {
+            return None;
+        }
+        let id = self.thread()?;
+        self.threads().iter().find(|thread| thread.thread == id)
+    }
+
+    pub(crate) fn movable_thread(&self) -> Option<&ThreadSummary> {
+        self.open_thread_summary().filter(|thread| {
+            !thread.archived && thread.project_choices.is_empty() && thread.parent.is_none() && thread.side.is_none()
+        })
+    }
+
     pub(crate) fn list_revision(&self) -> u64 {
         self.list_received
     }
@@ -1367,6 +1428,9 @@ impl AgentState {
         if self.draft_project().is_some()
             && let Some(reason) = self.instance_unusable()
         {
+            if reason == InstanceUnusable::NoInstanceOn {
+                return Some("Draft not sent. Turn on a harness in Lever Settings.".into());
+            }
             return Some(format!(
                 "{}. Choose another harness or check Project settings.",
                 reason.chip_label()
@@ -1705,6 +1769,10 @@ impl AgentState {
         self.mark
     }
 
+    pub(super) fn watched_threads(&self) -> Option<(&[String], &[String])> {
+        self.watching.then_some((&self.working_threads, &self.waiting_threads))
+    }
+
     pub(crate) fn active_allowances(&self) -> &[ShareAllowance] {
         &self.active_allowances
     }
@@ -1722,6 +1790,27 @@ impl AgentState {
         self.list_view = true;
     }
 
+    pub(crate) fn return_from_list(&mut self, thread: &str) -> bool {
+        if !self.list_view || self.thread() != Some(thread) || !self.connected || self.is_busy() || self.error.is_some()
+        {
+            return false;
+        }
+        let Some(row) = self.threads.iter().find(|t| t.thread == thread && !t.archived) else {
+            return false;
+        };
+        if !self.thread_options_available()
+            || row.turns > self.turns.last().map_or(0, |t| t.turn)
+            || row.working != self.working()
+            || row.queued != self.has_pending_follow_up()
+            || row.waiting
+            || self.waiting()
+        {
+            return false;
+        }
+        self.list_view = false;
+        true
+    }
+
     pub(crate) fn clear_error(&mut self) {
         self.error = None;
     }
@@ -1735,8 +1824,8 @@ impl AgentState {
         self.error = None;
     }
 
-    pub(crate) fn begin_sending(&mut self) {
-        self.sending = true;
+    pub(crate) fn begin_sending(&mut self, message: &str) {
+        self.sending.message = Some(message.into());
         self.error = None;
     }
 

@@ -166,11 +166,11 @@ pub fn access_label(id: &str) -> Option<&'static str> {
 
 pub fn mode_description(id: &str) -> String {
     match id {
-        "ask-first" => "Asks before a command or an edit",
-        "accept-edits" => "Accepts file edits, asks for commands",
-        "auto" => "Decides what needs asking",
-        "full-access" => "Asks nothing your account can do",
-        "plan" => "Reads and plans, and changes nothing",
+        "ask-first" => "Asks before commands and edits unless already allowed.",
+        "accept-edits" => "Can edit files without asking. May ask to run commands.",
+        "auto" => "Decides which actions need your approval.",
+        "full-access" => "Can run commands and edit files without asking.",
+        "plan" => "Plans the work. This mode alone cannot prevent edits.",
         _ => return AccessMode::parse(id).map_or_default(AccessMode::description),
     }
     .to_string()
@@ -219,6 +219,31 @@ pub(super) mod tests {
             .filter(|mode| is_canonical(*mode))
             .map(|mode| (mode, mode.id()))
             .collect()
+    }
+
+    #[test]
+    fn harness_modes_explain_when_actions_can_run_without_a_prompt() {
+        assert_eq!(
+            mode_description("ask-first"),
+            "Asks before commands and edits unless already allowed."
+        );
+        assert_eq!(
+            mode_description("accept-edits"),
+            "Can edit files without asking. May ask to run commands."
+        );
+        assert_eq!(mode_description("auto"), "Decides which actions need your approval.");
+        assert_eq!(
+            mode_description("plan"),
+            "Plans the work. This mode alone cannot prevent edits."
+        );
+        assert_eq!(
+            mode_description("full-access"),
+            "Can run commands and edit files without asking."
+        );
+        for (access, id) in canonical_modes() {
+            assert_eq!(mode_description(&id), access.description(), "{id}");
+        }
+        assert!(mode_description("unknown").is_empty());
     }
 
     #[test]

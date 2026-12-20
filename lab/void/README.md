@@ -19,7 +19,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
-| [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
+| [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
@@ -193,7 +193,7 @@ Open `drawer-*.png` in order in the printed run directory.
 | Enter, type the repository subfolder, Enter | 01b | The picker offers the CrowbarOS repository above the parent folder. Enter visits the repository and Ctrl+Enter opens it. |
 | Open Manuscript, then Add folder and choose Drawings | 01c → 01d | The current folder is clear before confirmation. Check the primary and additional paths. |
 | Reopen through an alias, open the other Manuscript, then choose Create folder | 01e → 01f | The destination is visible before Enter. Check the two Manuscript paths and the single entry for the original folder. |
-| Clone a Git repository, review, Escape, review again, Ctrl+Enter, Cancel clone | 01f1 | Cancellation returns to the editable remote and destination. |
+| Clone a Git repository, review, Escape, review again, Ctrl+Enter, Cancel clone | 01f1 | A status confirms cancellation above the editable remote and destination. |
 | Try an occupied destination, then a missing source | 01f2 → 01f3 | The errors distinguish an existing folder from a failed clone. Both attempts leave the fields ready to edit. |
 | Correct the remote, Enter, Clone and open | 01f4 → 01f5 | The review shows the local CrowbarOS remote and full destination. The Reading project shows that destination as its primary folder. |
 | Restart Lever, Ctrl+P, click the original Manuscript | 01g | Both folders are still present. No thread or Model has started. |
@@ -206,8 +206,8 @@ Open `drawer-*.png` in order in the printed run directory.
 | Ctrl+L, click **+** beside CrowbarOS | 11 | Type `/model spare`, press Enter, choose High effort and type the first message. Check the destination and choices. |
 | Ctrl+Shift+P, search by path, Enter, try to send | 12 → 13 | One Manuscript lacks Spare One. The other folder is temporarily missing. Each refusal explains the problem and keeps the message. |
 | Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
-| Ctrl+L, Down to the **+**, Enter, then repeat by pointer twice | 15 | Three more threads have finished while the first is still working. Each runs `pwd` as its first task. The folded heading shows activity and Stop all stays visible. |
-| Click the CrowbarOS heading and the original row's chevron | 15a | Four single-line rows appear. Check the full title, Model, effort and folder under the original. Its Stop and details controls are separate. |
+| Ctrl+L, Down to **1 working**, Enter. Return to the list, Down to **+**, Enter, then repeat by pointer twice | 15 | The count opens the original thread. Three more threads finish while the first still works. Each runs `pwd` as its first task. The folded heading shows activity and Stop all stays visible. |
+| Click the CrowbarOS heading and the original row's chevron | 15a | Four rows appear. Check the project path and the original thread's full title, state, Model and effort. The details show a folder when it differs from the project path. Stop and details are separate controls. |
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
 | Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
@@ -215,7 +215,7 @@ Open `drawer-*.png` in order in the printed run directory.
 | Press **2 waiting**, then choose Manuscript | 21 → 22 | Two choices name their sources. The selected thread offers a decision on `echo PROJECT_REQUEST_OK`. |
 | Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
 | Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
-| Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, the stopped thread in the list and the return to the terminal. |
+| Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, **Stopped** on the row that was waiting and the return to the terminal. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
 compares pixels on the right, checks that all five project IDs survive
@@ -272,7 +272,8 @@ in order in the printed run directory.
 | Turn off OpenCode, then Work. Restart Lever and the shell, edit all three drafts and turn OpenCode back on. | 04 → 05 | The draft stays readable and editable. Enter on the unavailable harness starts nothing. The home draft keeps **No project** and follows the available harness. Both project drafts keep their explicit choices. |
 | Stage a clipboard allowance. Disconnect before delivery, edit the draft, then send again. | 06 | The text remains ready for editing. The clipboard chip is gone. |
 | Lose the saved reply, restart the disconnected shell, reconnect, then disconnect after a fresh message's reply. | 07 → 08 | Both home threads use OpenCode. Each has one first turn and one answer, with no repeated question or restored allowance. |
-| Return to **Threads** and unfold Manuscript after the restart. | 09 | Both project drafts remain beside the two home threads. |
+| Type a follow-up in the second home thread, restart the shell and type one more letter. | 09 | The draft reads **Check the references**. The thread still has a single turn and no live permission. |
+| Return to **Threads** and unfold Manuscript after the restart. | 10 | Both project drafts remain beside the two home threads. |
 
 The guest's [relay](scenarios/draft_relay.py) pauses the shell's surface
 connection at each boundary. The check compares draft IDs, staged items
@@ -343,8 +344,9 @@ It uses fixed records on a private headless display. It runs without a
 Provider, a guest or a connection to Lever.
 
 Inspect the 24 numbered captures in order. Each group starts with a
-generated image between the request and the answer. Shift+Tab twice
-from the composer outlines **Reveal in Files**. Shift+Tab once more
+generated image between the request and the answer. Shift+Tab three times
+from the composer passes the reply menu and **Copy reply**, then
+outlines **Reveal in Files**. Shift+Tab once more
 outlines the preview and **Open in Viewer** together. The fourth frame
 shows a portrait preview whose original is missing. Check the
 dimensions, format, Model, Provider or Harness, and notice for wrapping,
@@ -377,8 +379,8 @@ that the two Manuscript folders have different labels and that the full
 title and request sources wrap. Look for the focus outline on the
 heading, the row and the first choice. The next five show Shift+F10,
 the icon choices, focus on Manuscript, older threads and F2. Check the
-pin and current icon, the way back to all projects, the focus outline
-on the first older thread and “Second edition” in the name field.
+pin and current icon, the way back to all projects, all three older threads
+above the footer with focus on the first, and “Second edition” in the name field.
 The driver repeats those ten steps in a 360-pixel drawer at the default
 text size, then with larger interface text in a 760-pixel drawer and a
 1,024 × 760 separate window, first in Dark and then in Light.
@@ -414,8 +416,9 @@ Run `lab/void/desktop_check.py --only thread-links`. The
 scripted Model. It echoes a message with two thread links. The person's
 message keeps the Markdown. In the answer, check the title and status of
 the first link and the muted missing thread in `drawer-links-01-answer.png`.
-The first title changes while the answer stays open. In 02, Shift+Tab
-from a draft should outline that link. Enter opens the target in 03.
+The first title changes while the answer stays open. In 02, press Shift+Tab
+three times from the draft to pass the reply menu and **Copy reply**.
+Check the outline on the link. Enter opens the target in 03.
 The check returns to the draft, clicks the link and verifies the same
 target. In 04, both links should be muted after deletion. Check
 `results.json` for the saved draft, original Markdown in the transcript

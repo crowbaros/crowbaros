@@ -465,7 +465,9 @@ pub(crate) fn format_permission_request(
     display_name: Option<&str>,
 ) -> FormattedTool {
     let mut formatted = format_tool_call(raw_tool_name, input, home, display_name);
-    if let Some(tool) = crowbar_mcp_tool_name(raw_tool_name) {
+    if raw_tool_name == "Bash" {
+        formatted.detail = input_str(input, &["command"]).map(str::to_owned);
+    } else if let Some(tool) = crowbar_mcp_tool_name(raw_tool_name) {
         if tool == mcp::TOOL_GENERATE_IMAGE {
             formatted.kind = mcp::TOOL_GENERATE_IMAGE;
             formatted.detail = None;

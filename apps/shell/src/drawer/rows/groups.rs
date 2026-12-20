@@ -1,67 +1,141 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Stand, project_name, row_title_or_untitled};
-use crate::agent::{AgentRenderSnapshot, UnsentThreadDraft, display_folder_path};
+use super::{attached_to, display_title, project_name, row_title_or_untitled};
+use crate::agent::{
+    AgentRenderSnapshot, UnsentThreadDraft, display_folder_path,
+    types::{FinishedTurn, format_local_time},
+};
 use crate::drawer::style::thread_matches;
 use crowbar_protocol::lever::{ProjectSummary, RequestLink, ThreadState, ThreadSummary};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const PAGE_SIZE: usize = 5;
 
-#[derive(Default)]
-pub(crate) struct Activity {
-    pub(crate) waiting: usize,
-    pub(crate) working: usize,
-    pub(crate) links: Vec<RequestLink>,
-    failed: usize,
-    unread: usize,
-    drafts: usize,
-    queued: usize,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ActivityTarget {
+    Request(RequestLink),
+    Thread(String, u64),
+    Finished(String, FinishedTurn),
 }
 
-impl Activity {
-    fn include(&mut self, thread: &ThreadSummary, shown: bool) {
-        if thread.waiting {
-            self.waiting += thread.pending.len().max(1);
-            self.links
-                .extend(thread.pending.iter().map(|request| request.link.clone()));
-        } else if thread.working {
-            self.working += 1;
-        } else if thread.state == ThreadState::Failed {
-            self.failed += 1;
-        } else if thread.unread && !shown {
-            self.unread += 1;
-        }
-        if thread.queued {
-            self.queued += 1;
+impl ActivityTarget {
+    fn finished(row: &ThreadSummary) -> Option<Self> {
+        FinishedTurn::of(row).map(|result| Self::Finished(row.thread.clone(), result))
+    }
+
+    pub(crate) fn outcome(&self) -> Option<&ThreadState> {
+        match self {
+            Self::Finished(_, result) => Some(&result.state),
+            _ => None,
         }
     }
 
-    pub(crate) fn all(threads: &[ThreadSummary]) -> Self {
+    pub(crate) fn thread(&self) -> &str {
+        match self {
+            Self::Request(link) => &link.thread,
+            Self::Thread(id, _) | Self::Finished(id, _) => id,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Activity {
+    pub(crate) waiting: Vec<ActivityTarget>,
+    pub(crate) working: Vec<ActivityTarget>,
+    pub(crate) stopping: Vec<ActivityTarget>,
+    pub(crate) queued: Vec<ActivityTarget>,
+    pub(crate) failed: Vec<ActivityTarget>,
+    pub(crate) unread: Vec<ActivityTarget>,
+    pub(crate) finished: Vec<ActivityTarget>,
+    drafts: usize,
+}
+
+impl Activity {
+    fn include(&mut self, thread: &ThreadSummary, shown: bool, stopping: &HashSet<String>) {
+        let target = || ActivityTarget::Thread(thread.thread.clone(), thread.turns);
+        if stopping.contains(&thread.thread) && (thread.working || thread.waiting) {
+            self.stopping.push(target());
+        } else if thread.waiting {
+            if thread.pending.is_empty() {
+                self.waiting.push(target());
+            } else {
+                self.waiting
+                    .extend(thread.pending.iter().map(|r| ActivityTarget::Request(r.link.clone())));
+            }
+        } else if thread.working {
+            self.working.push(target());
+        } else if thread.state == ThreadState::Failed {
+            self.failed
+                .push(ActivityTarget::finished(thread).unwrap_or_else(target));
+        } else if thread.unread && !shown {
+            self.unread
+                .push(ActivityTarget::finished(thread).unwrap_or_else(target));
+        }
+        if thread.queued {
+            self.queued.push(target());
+        }
+    }
+
+    pub(crate) fn all<'a>(threads: impl IntoIterator<Item = &'a ThreadSummary>, stopping: &HashSet<String>) -> Self {
         let mut activity = Self::default();
-        for thread in threads.iter().filter(|thread| !thread.archived) {
-            activity.include(thread, false);
+        for thread in threads.into_iter().filter(|thread| !thread.archived) {
+            activity.include(thread, false, stopping);
         }
         activity
     }
 
-    pub(crate) fn urgent(&self) -> Option<(Stand, String)> {
-        [
-            (self.waiting, Stand::Waiting, "waiting"),
-            (self.failed, Stand::Failed, "failed"),
-            (self.working, Stand::Working, "working"),
-            (self.queued, Stand::Queued, "queued"),
-            (self.unread, Stand::Done, "unread"),
-            (
-                self.drafts,
-                Stand::Draft,
-                if self.drafts == 1 { "draft" } else { "drafts" },
-            ),
-        ]
-        .into_iter()
-        .find(|(count, _, _)| *count > 0)
-        .map(|(count, stand, label)| (stand, format!("{count} {label}")))
+    pub(crate) fn live<'a>(threads: impl IntoIterator<Item = &'a ThreadSummary>, stopping: &HashSet<String>) -> Self {
+        Self::all(
+            threads.into_iter().filter(|t| t.working || t.waiting || t.queued),
+            stopping,
+        )
     }
+
+    pub(crate) fn finished<'a>(threads: impl IntoIterator<Item = &'a ThreadSummary>) -> Self {
+        Self {
+            finished: threads.into_iter().filter_map(ActivityTarget::finished).collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn in_list(controller: &AgentRenderSnapshot, observed: &mut HashSet<String>) -> Self {
+        let mut activity = Self::default();
+        for thread in controller.state.threads() {
+            let id = &thread.thread;
+            if thread.archived {
+                observed.remove(id);
+            } else if thread.working || thread.waiting || thread.queued {
+                if !observed.contains(id) {
+                    observed.insert(id.clone());
+                }
+                activity.include(thread, false, &controller.stopping);
+            } else if !thread.unread || controller.looked_at.as_ref() == Some(id) {
+                observed.remove(id);
+            } else if observed.contains(id) {
+                activity.include(thread, false, &controller.stopping);
+            }
+        }
+        if activity.has_live_work() {
+            activity.failed.clear();
+            activity.unread.clear();
+        }
+        activity
+    }
+
+    pub(crate) fn has_live_work(&self) -> bool {
+        !self.waiting.is_empty() || !self.working.is_empty() || !self.queued.is_empty() || !self.stopping.is_empty()
+    }
+
+    pub(crate) fn draft_count(&self) -> Option<String> {
+        let unit = if self.drafts == 1 { "draft" } else { "drafts" };
+        (self.drafts > 0).then(|| format!("{} {unit}", self.drafts))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TitleHint {
+    pub(crate) number: usize,
+    pub(crate) detail: String,
 }
 
 #[derive(Default)]
@@ -71,9 +145,12 @@ pub(crate) struct Group<'a> {
     pub(crate) drafts: Vec<&'a UnsentThreadDraft>,
     pub(crate) threads: Vec<&'a ThreadSummary>,
     pub(crate) activity: Activity,
-    pub(crate) current: Option<String>,
+    pub(crate) current: Option<(&'a str, String)>,
     pub(crate) selected: Option<&'a str>,
+    pub(crate) more: Option<(&'a str, &'a str)>,
+    attached: HashMap<&'a str, &'a str>,
     keep: HashSet<&'a str>,
+    unfiltered_matches: Option<Vec<Vec<(i64, &'a str)>>>,
 }
 
 impl<'a> Group<'a> {
@@ -89,13 +166,70 @@ impl<'a> Group<'a> {
         self.id.unwrap_or_default()
     }
 
-    pub(crate) fn page(
-        &mut self,
-        pages: Option<usize>,
-        targets: &[(usize, String)],
-        restoring: Option<&str>,
-    ) -> Option<&'a str> {
+    fn matching_titles(&self) -> Vec<Vec<(i64, &'a str)>> {
+        if self.threads.len() + self.drafts.len() < 2 {
+            return Vec::new();
+        }
+        let drafts: Vec<_> = self.drafts.iter().map(|d| (d.title(), d.id.as_str())).collect();
+        let rows = self
+            .threads
+            .iter()
+            .map(|t| (display_title(&t.title), t.started, t.thread.as_str()))
+            .chain(drafts.iter().map(|(title, id)| (title.as_str(), 0, *id)));
+        let mut first = HashMap::new();
+        let mut matches = HashMap::new();
+        for (title, at, id) in rows {
+            let row = (at, id);
+            if let Some(earlier) = first.insert(title, row) {
+                matches.entry(title).or_insert_with(|| vec![earlier]).push(row);
+            }
+        }
+        matches
+            .into_values()
+            .map(|mut group| {
+                group.sort_unstable();
+                group
+            })
+            .collect()
+    }
+
+    pub(crate) fn title_hints(&self, now: i64) -> HashMap<&'a str, TitleHint> {
+        let mut hints = HashMap::new();
+        let local;
+        let matches = if let Some(matches) = &self.unfiltered_matches {
+            matches
+        } else {
+            local = self.matching_titles();
+            &local
+        };
+        for group in matches {
+            let mut starts = HashMap::new();
+            for (index, &(at, id)) in group.iter().enumerate() {
+                let time = if at > 0 { format_local_time(at, now) } else { None };
+                let start = time.map(|time| format!("Started {time}:{:02}", at % 60));
+                starts.entry(start).or_insert_with(Vec::new).push((id, index + 1));
+            }
+            for (start, ids) in starts {
+                let unique = start.filter(|_| ids.len() == 1);
+                for (id, number) in ids {
+                    let detail = unique.clone().unwrap_or_else(|| format!("ID {id}"));
+                    hints.insert(id, TitleHint { number, detail });
+                }
+            }
+        }
+        hints
+    }
+
+    pub(crate) fn row_for<'b>(&'b self, target: &'b ActivityTarget) -> &'b str {
+        self.attached
+            .get(target.thread())
+            .copied()
+            .unwrap_or_else(|| target.thread())
+    }
+
+    pub(crate) fn page(&mut self, pages: Option<usize>, targets: &[(usize, String)], restoring: Option<&str>) {
         let mut hidden = None;
+        let mut remaining = PAGE_SIZE;
         let mut extra = pages.map_or(usize::MAX, |count| count.saturating_mul(PAGE_SIZE));
         let mut recent = 0;
         self.threads.retain(|thread| {
@@ -109,7 +243,11 @@ impl<'a> Group<'a> {
             } else if restoring == Some(id) || targets.iter().any(|(_, key)| key == id) {
                 true
             } else {
-                hidden.get_or_insert(id);
+                if remaining > 0 {
+                    let (_, last) = hidden.get_or_insert((id, id));
+                    *last = id;
+                    remaining -= 1;
+                }
                 false
             }
         });
@@ -123,11 +261,23 @@ impl<'a> Group<'a> {
         for (index, thread) in held {
             self.threads.insert(index.min(self.threads.len()), thread);
         }
-        hidden
+        self.more = hidden;
     }
 }
 
 pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Vec<Group<'a>> {
+    groups_for(controller, query, controller.focused_project.as_deref())
+}
+
+pub(crate) fn thread_numbers(controller: &AgentRenderSnapshot) -> HashMap<&str, usize> {
+    groups_for(controller, "", None)
+        .into_iter()
+        .flat_map(|group| group.matching_titles())
+        .flat_map(|rows| rows.into_iter().enumerate().map(|(index, (_, id))| (id, index + 1)))
+        .collect()
+}
+
+fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Option<&str>) -> Vec<Group<'a>> {
     let state = &controller.state;
     let mut groups: HashMap<_, Group<'a>> = HashMap::new();
     let mut order = Vec::new();
@@ -172,26 +322,12 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
     for draft in drafts {
         if let Some(group) = groups.get_mut(&draft_project(draft)) {
             if controller.active_unsent.as_ref() == Some(&draft.id) {
-                group.current = Some(draft.title());
+                group.current = Some((&draft.id, draft.title()));
             }
             group.activity.drafts += 1;
             group.drafts.push(draft);
         }
     }
-    let attached_to = |thread: &'a ThreadSummary| {
-        let task = thread
-            .parent
-            .as_ref()
-            .filter(|p| !p.independent)
-            .map(|p| p.thread.as_str());
-        task.or_else(|| {
-            thread
-                .side
-                .as_ref()
-                .filter(|s| !s.independent)
-                .map(|s| s.thread.as_str())
-        })
-    };
     let owners: HashMap<_, _> = state
         .threads()
         .iter()
@@ -210,20 +346,27 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
             let row = attached_to(thread)
                 .filter(|parent| query.is_empty() && owners.contains_key(parent))
                 .unwrap_or(id);
+            if row != id {
+                group.attached.insert(id, row);
+            }
             if controller.selected_thread.as_deref() == Some(id) {
-                group.current = Some(row_title_or_untitled(&thread.title));
+                group.current = Some((id, row_title_or_untitled(&thread.title)));
                 group.selected = Some(row);
             }
             if thread.waiting
+                || thread.working
+                || thread.queued
                 || group.selected == Some(row)
                 || beside == Some(row)
                 || controller.draft_threads.contains(id)
             {
                 group.keep.insert(row);
             }
-            group
-                .activity
-                .include(thread, controller.looked_at.as_deref() == Some(thread.thread.as_str()));
+            group.activity.include(
+                thread,
+                controller.looked_at.as_deref() == Some(id),
+                &controller.stopping,
+            );
             group.activity.drafts += usize::from(controller.draft_threads.contains(&thread.thread));
         }
     }
@@ -235,7 +378,7 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
     let home = controller.project.browse_home.as_deref();
     order
         .into_iter()
-        .filter(|key| controller.focused_project.as_deref().is_none_or(|id| *key == Some(id)))
+        .filter(|key| focused.is_none_or(|id| *key == Some(id)))
         .filter_map(|key| {
             let mut group = groups.remove(&key)?;
             let name_matches = query.is_empty()
@@ -245,6 +388,7 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
                     query,
                 );
             if !name_matches {
+                group.unfiltered_matches = Some(group.matching_titles());
                 group
                     .drafts
                     .retain(|d| thread_matches(&d.title(), d.folder().unwrap_or_default(), query));
@@ -256,4 +400,18 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
                 .then_some(group)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Activity;
+
+    #[test]
+    fn live_activity_is_present_only_for_work_that_can_change() {
+        let mut activity = Activity::default();
+        assert!(!activity.has_live_work());
+
+        activity.queued.push(super::ActivityTarget::Thread("next".into(), 1));
+        assert!(activity.has_live_work());
+    }
 }

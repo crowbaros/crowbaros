@@ -43,6 +43,32 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(crate) fn action_card(&self, app_name: impl Fn(&str) -> Option<String>) -> Option<ActionRequest> {
+        if self.kind == "command" {
+            return None;
+        }
+        action_request(&self.title, &self.detail, app_name)
+    }
+
+    pub(super) fn covers_act_detail(&self, detail: &str) -> bool {
+        let detail = detail.trim();
+        let full = self.detail.trim();
+        if detail.is_empty() || full == detail {
+            return true;
+        }
+        if self.kind == "command"
+            && let Some((preview, notice)) = detail.rsplit_once('\n')
+            && let Some(rest) = full.strip_prefix(preview).and_then(|s| s.strip_prefix('\n'))
+        {
+            return notice == omitted_lines(rest.lines().count());
+        }
+        false
+    }
+
+    pub(crate) fn declined(&self) -> bool {
+        self.state == RequestState::Answered && matches!(self.answer.as_deref(), Some("no" | "never"))
+    }
+
     /// The name of the answer given, from the answers the request offered.
     pub(crate) fn answer_name(&self, answer: &str) -> String {
         if let Some(found) = self.answers.iter().find(|a| a.answer == answer) {
@@ -364,6 +390,10 @@ pub(crate) enum DetailLine {
     Added,
 }
 
+fn omitted_lines(count: usize) -> String {
+    format!("… {count} more lines")
+}
+
 /// Splits a request's detail into lines for the drawer.
 pub(crate) fn request_detail_lines(kind: &str, detail: &str) -> Vec<(DetailLine, String)> {
     const MAX_LINES: usize = 402;
@@ -386,7 +416,7 @@ pub(crate) fn request_detail_lines(kind: &str, detail: &str) -> Vec<(DetailLine,
         })
         .collect();
     if lines.len() > MAX_LINES {
-        out.push((DetailLine::Plain, format!("… {} more lines", lines.len() - MAX_LINES)));
+        out.push((DetailLine::Plain, omitted_lines(lines.len() - MAX_LINES)));
     }
     out
 }

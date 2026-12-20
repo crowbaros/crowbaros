@@ -5333,6 +5333,65 @@ fn a_reconnect_that_cannot_resume_leaves_no_cached_subagent_working_or_its_reque
 }
 
 #[test]
+fn only_a_new_turn_receipt_uses_the_outgoing_message_and_the_echo_has_the_last_word() {
+    for event in ["sent", "queued", "steered", "error", "disconnected", "other thread"] {
+        let mut state = connected_state(true);
+        state.select_thread(Some("bay".into()));
+        state.begin_sending("Follow up");
+        let received = match event {
+            "queued" => AgentEvent::QueueTaken {
+                thread: "bay".into(),
+                turn: 1,
+            },
+            "steered" => AgentEvent::SteerTaken {
+                thread: "bay".into(),
+                turn: 1,
+            },
+            "error" => AgentEvent::Error {
+                code: ErrorCode::Working,
+                message: "Busy".into(),
+                request: None,
+            },
+            "disconnected" => AgentEvent::Disconnected,
+            "other thread" => AgentEvent::Sent {
+                thread: "elsewhere".into(),
+                turn: 2,
+            },
+            _ => AgentEvent::Sent {
+                thread: "bay".into(),
+                turn: 2,
+            },
+        };
+        state.apply(received, true);
+        assert!(!state.sending());
+        if event != "sent" {
+            assert!(state.turns().is_empty(), "{event}");
+            continue;
+        }
+        assert_eq!(state.turns()[0].message, "Follow up");
+        state.apply(
+            AgentEvent::Text {
+                thread: "bay".into(),
+                turn: 2,
+                text: "Reply".into(),
+            },
+            true,
+        );
+        state.apply(
+            lever_event(serde_json::json!({
+                "event":"message", "thread":"bay", "turn":2, "text":"Stored message"
+            })),
+            true,
+        );
+        let [turn] = state.turns() else {
+            panic!("the same turn appeared twice")
+        };
+        assert_eq!(turn.message, "Stored message");
+        assert_eq!(turn.answer, "Reply");
+    }
+}
+
+#[test]
 fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
     let mut state = connected_state(true);
     state.apply(
@@ -9175,6 +9234,147 @@ fn waiting_command_classification_distinguishes_waiting_commands_from_normal_run
 }
 
 #[test]
+fn an_answer_applies_only_to_its_own_agent_and_act_in_a_summary() {
+    use super::types::WorkEntry;
+    let mut turn = parse_turn(&serde_json::json!({
+        "turn":1, "state":"stopped", "message":"Check the result",
+        "acts":[{"act":"one","kind":"command","title":"printf A","state":"failed"},
+            {"act":"two","kind":"command","title":"printf B","state":"failed"}],
+        "requests":[{"request":"ask","kind":"command","act":"one","state":"answered","answer":"no",
+            "title":"Run","detail":"printf A","answers":[{"answer":"no","name":"Reject"}]}]
+    }))
+    .unwrap();
+    for source in [None, Some("one"), Some("two")] {
+        turn.requests[0].subagent = source.map(str::to_owned);
+        for target in [None, Some("one"), Some("two")] {
+            for act in &turn.acts {
+                let (_, summary, running) = turn.burst_summary(&[WorkEntry::Act(act)], target);
+                assert!(!running);
+                assert_eq!(
+                    summary,
+                    if source == target && act.id == "one" {
+                        "Command declined"
+                    } else {
+                        "Ran 1 command"
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_early_tool_update_cannot_promote_an_unapproved_command_to_a_running_wait() {
+    use super::types::WorkEntry;
+
+    let mut turn = parse_turn(&serde_json::json!({
+        "turn":1,"state":"working","message":"Wait for the test","mode":"ask-first",
+        "acts":[{"act":"a","kind":"command","state":"working","title":"Running sleep 4"}],
+        "requests":[{"request":"permission","kind":"command","state":"answered","answer":"once",
+            "act":"a","title":"Run a command","detail":"sleep 4","answers":[{"answer":"once","name":"Allow once"}]}]
+    }))
+    .unwrap();
+    for kind in ["command", "execute", "shell", "bash"] {
+        turn.acts[0].kind = kind.into();
+        for (scope, id, answer) in [
+            (None, "other", "once"),
+            (Some("child"), "a", "always"),
+            (None, "a", "once"),
+            (None, "a", "always"),
+        ] {
+            turn.requests[0].subagent = scope.map(str::to_owned);
+            turn.requests[0].act = Some(id.into());
+            turn.requests[0].answer = Some(answer.into());
+            for state in [ActState::Pending, ActState::Working] {
+                turn.acts[0].state = state;
+                let act = &turn.acts[0];
+                let running = scope.is_none() && id == "a" && state == ActState::Working;
+                let footer = turn.live_footer().unwrap();
+                assert_eq!(
+                    footer.waiting_commands.len(),
+                    usize::from(running),
+                    "{kind} {scope:?} {id} {state:?}"
+                );
+                assert_eq!(footer.act.is_none(), running);
+                assert_eq!(turn.waiting_commands(), footer.waiting_commands);
+                assert!(turn.timeline_settled(Some(&footer), None).is_empty());
+                let (_, summary, active) = turn.burst_summary(&[WorkEntry::Act(act)], None);
+                assert_eq!(active, running);
+                assert_eq!(summary, if running { "Running 1 command…" } else { "Command" });
+            }
+        }
+    }
+}
+
+#[test]
+fn overlapping_command_updates_keep_the_finished_count_separate_from_the_unconfirmed_commands() {
+    use super::types::WorkEntry;
+    let turn = parse_turn(&serde_json::json!({
+        "turn":1,"state":"working","message":"Check the output","mode":"ask-first",
+        "acts":[{"act":"a","kind":"command","state":"done","title":"ls"},
+            {"act":"b","kind":"command","state":"working","title":"Running date"},
+            {"act":"c","kind":"command","state":"pending","title":"Run pwd"}],
+        "subagents":[{"subagent":"child","title":"Helper","state":"working","acts":[
+            {"act":"a","kind":"command","state":"working","title":"Running uname"}]}],
+        "requests":[{"request":"permission","kind":"command","state":"answered","answer":"once",
+            "act":"a","title":"Run a command","detail":"ls","answers":[{"answer":"once","name":"Allow once"}]}]
+    }))
+    .unwrap();
+    let entries = turn.acts.iter().map(WorkEntry::Act).collect::<Vec<_>>();
+    for (slice, expected) in [
+        (&entries[..2], "Ran 1 command · 1 other command"),
+        (&entries[1..], "2 commands"),
+        (&entries[..], "Ran 1 command · 2 other commands"),
+    ] {
+        let (_, summary, running) = turn.burst_summary(slice, None);
+        assert_eq!(summary, expected);
+        assert!(!running);
+    }
+    assert_eq!(turn.subagents[0].preview(&turn).as_deref(), Some("uname"));
+}
+
+#[test]
+fn only_an_approved_or_unrelated_wait_command_enters_the_waiting_bar() {
+    let mut turn = parse_turn(&serde_json::json!({
+        "turn":1, "state":"working", "message":"Check the result",
+        "acts":[{"act":"timer","kind":"command","title":"Running sleep 4","state":"working"}],
+        "requests":[{"request":"permission","kind":"command","act":"timer","state":"waiting",
+            "title":"sleep 4","detail":"sleep 4","answers":[{"answer":"once","name":"Allow once"}]}]
+    }))
+    .unwrap();
+    for (state, sending, answer, label) in [
+        (RequestState::Waiting, None, None, Some("Wants to run sleep 4")),
+        (RequestState::Waiting, Some("once"), None, Some("Sending decision…")),
+        (RequestState::Answered, None, Some("no"), Some("Request declined")),
+        (RequestState::Answered, None, Some("never"), Some("Request declined")),
+        (RequestState::Withdrawn, None, None, Some("Request withdrawn")),
+        (RequestState::Answered, None, Some("once"), None),
+        (RequestState::Answered, None, Some("always"), None),
+    ] {
+        let req = &mut turn.requests[0];
+        req.state = state;
+        req.sending = sending.map(str::to_owned);
+        req.answer = answer.map(str::to_owned);
+        assert_eq!(turn.sending_answer(), sending.is_some());
+        for (id, subagent) in [("timer", None), ("other", None), ("timer", Some("helper"))] {
+            turn.requests[0].act = Some(id.into());
+            turn.requests[0].subagent = subagent.map(str::to_owned);
+            let expected = label.filter(|_| id == "timer" && subagent.is_none());
+            let footer = turn.live_footer().unwrap();
+            assert_eq!(turn.approval_label(&turn.acts[0]).as_deref(), expected);
+            assert_eq!(
+                turn.unconfirmed_command(&turn.acts[0], None),
+                expected.map(|_| "sleep 4")
+            );
+            assert_eq!(footer.act.is_some(), expected.is_some());
+            assert_eq!(footer.waiting_commands.len(), usize::from(expected.is_none()));
+            assert_eq!(footer.waiting_commands, turn.waiting_commands());
+            assert!(turn.timeline_settled(Some(&footer), None).is_empty());
+        }
+    }
+}
+
+#[test]
 fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
@@ -9217,7 +9417,7 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
     assert_eq!(footer.waiting_commands.len(), 1);
     assert_eq!(footer.waiting_commands[0].id, "a-wait");
 
-    let settled = turn.timeline_settled();
+    let settled = turn.timeline_settled(Some(&footer), None);
     assert!(
         settled
             .iter()
@@ -9288,11 +9488,14 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
     );
     assert_eq!(stale_footer.act.map(|a| a.id.as_str()), Some("a-2"));
     assert!(
-        stale_turn.timeline_settled().iter().any(|item| matches!(
-            item,
-            TimelineItem::WorkBurst { entries, .. }
-                if entries.iter().any(|e| matches!(e, WorkEntry::Thought(t) if t.id == "th-early"))
-        )),
+        stale_turn
+            .timeline_settled(Some(&stale_footer), None)
+            .iter()
+            .any(|item| matches!(
+                item,
+                TimelineItem::WorkBurst { entries, .. }
+                    if entries.iter().any(|e| matches!(e, WorkEntry::Thought(t) if t.id == "th-early"))
+            )),
         "settled earlier thought remains inside its chronological burst"
     );
 
@@ -9341,10 +9544,13 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
         "thought before a delegated task must stay settled above the task row"
     );
     assert!(
-        task_turn.timeline_settled().iter().any(|item| matches!(
-            item,
-            TimelineItem::Thought(t) if t.id == "th-before-task"
-        )),
+        task_turn
+            .timeline_settled(Some(&task_footer), None)
+            .iter()
+            .any(|item| matches!(
+                item,
+                TimelineItem::Thought(t) if t.id == "th-before-task"
+            )),
         "thought before a delegated task remains in settled timeline"
     );
 }

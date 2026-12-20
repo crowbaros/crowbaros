@@ -175,12 +175,13 @@ impl CatalogFetches {
         }
     }
 
-    pub(super) fn review_icons(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn ask_for_thread_instances(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
         if state.configured()
             && state.connected()
             && !self.asked_instances
             && state.instances().is_empty()
-            && (state.task_parent().is_some()
+            && (state.in_side()
+                || state.task_parent().is_some()
                 || !state.earlier_tasks().is_empty()
                 || state.threads().iter().any(|t| t.parent.is_some())
                 || state.turns().iter().any(|turn| !turn.tasks.is_empty()))

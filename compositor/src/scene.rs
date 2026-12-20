@@ -147,7 +147,7 @@ impl State {
                 for layer in self
                     .layers
                     .iter()
-                    .filter(|layer| layer.output == number && layer.mapped && layer.layer() == *kind)
+                    .filter(|layer| layer.output == number && layer.layer() == *kind && self.layer_is_shown(layer))
                 {
                     self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), elements, 0);
                 }

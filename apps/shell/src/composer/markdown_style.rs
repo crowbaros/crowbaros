@@ -464,7 +464,7 @@ pub(super) fn build_styled_composer(
     spell_marks: &[Range<usize>],
     skip_markdown: bool,
 ) -> StyledComposer {
-    let mono_font = palette.mono.font();
+    let mono_font = crate::theme::literal_font(palette.mono);
     let colors = style_colors(palette, text_color);
 
     if text.is_empty() {

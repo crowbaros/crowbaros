@@ -173,6 +173,52 @@ fn the_agents_surface_comes_up_on_the_display_the_pointer_was_on_at_the_summon()
 
 const KEY_A: u32 = 30;
 
+#[test]
+fn resizing_the_drawer_keeps_its_visible_right_edge_and_pointer_target_in_place() {
+    use fulcrum_wire::protocol::wayland::wl_surface;
+    let compositor = two_displays();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    compositor.pointer(800, 100);
+    compositor.chord(&[KEY_SUPER, KEY_L]);
+    let drawer = drawer(&mut shell, 900);
+    let check = |width: i32| {
+        let screen = compositor.screen(1);
+        assert_eq!(screen.pixel(899, 300), Some(DRAWER));
+        assert_eq!(screen.pixel(900 - width, 300), Some(DRAWER));
+        assert_ne!(screen.pixel(899 - width, 300), Some(DRAWER));
+        assert_eq!(
+            compositor.with(|state| state.layer_rects_by_namespace()),
+            [(AGENT_NAMESPACE.into(), Rect::new(1540 - width, 0, width, 600))]
+        );
+    };
+    let mut current = 300;
+    check(current);
+    for width in [348, 300, 252, 501] {
+        shell.layer_sizes.remove(&drawer.layer_surface);
+        shell
+            .request(
+                drawer.layer_surface,
+                zwlr_layer_surface_v1::Request::SetSize { width, height: 0 },
+            )
+            .unwrap();
+        shell.request(drawer.surface, wl_surface::Request::Commit).unwrap();
+        shell.roundtrip().unwrap();
+        assert_eq!(shell.layer_sizes.remove(&drawer.layer_surface), Some((width, 600)));
+        check(current);
+        compositor.pointer(1539, 100);
+        assert!(shell.take_pointer_events().unwrap().iter().any(|e| e.name == "enter"));
+        compositor.pointer(800, 100);
+        assert!(shell.take_pointer_events().unwrap().iter().any(|e| e.name == "leave"));
+        current = width as i32;
+        let buffer = shell.shm_buffer((current, 600), DRAWER).unwrap();
+        shell.show(drawer.surface, Some(&buffer)).unwrap();
+        shell.roundtrip().unwrap();
+        assert!(!shell.layer_sizes.contains_key(&drawer.layer_surface));
+        check(current);
+    }
+}
+
 fn tap(compositor: &Compositor, key: u32) {
     compositor.key(key, true);
     compositor.key(key, false);

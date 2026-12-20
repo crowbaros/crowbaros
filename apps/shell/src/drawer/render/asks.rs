@@ -2,17 +2,18 @@
 use super::shares::trusted_share_request_label;
 use super::*;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
+use std::sync::Arc;
 
 struct QuestionDismiss {
-    thread: String,
     request: String,
     interactive: bool,
 }
 
 struct DockedAskHeader {
     toggle_id: String,
-    lead: Option<AnyElement>,
+    lead: AnyElement,
     label: String,
+    topic: Option<String>,
     collapsed: bool,
     collapsed_summary: Option<String>,
     badges: Vec<String>,
@@ -20,47 +21,34 @@ struct DockedAskHeader {
 }
 
 struct DockedChoiceRow<'a> {
-    element_id: String,
-    tracked_id: String,
+    id: String,
     label: String,
     answer_key: &'a str,
-    owner: &'a str,
+    shown: &'a Arc<agent::PendingAskSnapshot>,
     index: usize,
     waiting: bool,
-    target: DockedChoiceTarget,
 }
 
-#[derive(Clone)]
-enum DockedChoiceTarget {
-    Request { request: String, answer: String },
-    Share { request: String, answer: String },
+struct ChoiceColors {
+    fill: u32,
+    hover: u32,
+    name: u32,
+    warning: u32,
+    note: u32,
+    key: u32,
 }
 
-impl DockedChoiceTarget {
-    fn current(&self, owner: &str, surface: &AgentSurface, cx: &App) -> bool {
-        let Some(ask) = surface.answering_ask(owner, cx) else {
-            return false;
-        };
-        match (self, ask.kind) {
-            (Self::Request { request, .. }, agent::PendingAskKind::Request { sending: None, .. })
-            | (Self::Share { request, .. }, agent::PendingAskKind::Share { sending: None, .. }) => {
-                *request == ask.id && !ask.collapsed
-            }
-            _ => false,
-        }
-    }
-
-    fn to_intent(&self) -> AgentIntent {
-        match self {
-            DockedChoiceTarget::Request { request, answer } => AgentIntent::AnswerRequest {
-                request: request.clone(),
-                answer: answer.clone(),
-            },
-            DockedChoiceTarget::Share { request, answer } => AgentIntent::AnswerShare {
-                request: request.clone(),
-                answer: answer.clone(),
-            },
-        }
+fn choice_colors(p: Palette, once: bool) -> ChoiceColors {
+    let fill = style::mix(style::block_fill(p), p.text, if once { 0.15 } else { 0.055 });
+    let hover = style::mix(fill, p.text, 0.07);
+    let ink = |color| crowbar_theme::ensure_contrast(color, hover, 4.5);
+    ChoiceColors {
+        fill,
+        hover,
+        name: ink(p.text),
+        warning: ink(p.warning()),
+        note: ink(p.muted),
+        key: crowbar_theme::ensure_contrast(p.muted, p.canvas, 4.5),
     }
 }
 
@@ -76,6 +64,74 @@ fn request_kind_label(kind: &str) -> &'static str {
         "plan" => "Plan",
         _ => "Act",
     }
+}
+
+pub(super) fn ask_border(p: Palette, interactive: bool) -> u32 {
+    if interactive {
+        style::mix(style::block_fill(p), p.warning(), 0.48)
+    } else {
+        p.line
+    }
+}
+
+fn choice_warning(label: &str) -> Option<(&str, &str)> {
+    let (choice, warning) = label.trim().split_once('\n')?;
+    let (choice, warning) = (choice.trim(), warning.trim());
+    (!choice.is_empty() && !warning.is_empty()).then_some((choice, warning))
+}
+
+fn warning_in_details(note: &str, compact: bool) -> bool {
+    compact || note.contains('\n') || note.chars().count() > 64
+}
+
+fn long_choice_name(label: &str, compact: bool) -> bool {
+    let name = label.lines().next().unwrap_or_default();
+    name.chars().nth(if compact { 24 } else { 64 }).is_some()
+}
+
+fn choice_details(label: &str, compact: bool, shortcut: Option<usize>) -> Option<String> {
+    if long_choice_name(label, compact) {
+        return Some(shortcut.map_or_else(|| label.to_owned(), |key| format!("Alt+{key} · {label}")));
+    }
+    let (name, warning) = choice_warning(label)?;
+    warning_in_details(warning, compact).then(|| format!("{name} — {warning}"))
+}
+
+fn permission_label(kind: &str, choice: &agent::types::RequestAnswer) -> String {
+    let label = choice.label();
+    if choice.answer != "always"
+        || !(label.eq_ignore_ascii_case("Always allow") || label.eq_ignore_ascii_case("Allow always"))
+    {
+        return label;
+    }
+    let warning = match kind {
+        "command" => "Future commands may run without asking.",
+        "edit" => "Future edits may happen without asking.",
+        _ => "The Agent may do this again without asking.",
+    };
+    format!("{label}\n{warning}")
+}
+
+fn repeated_command(controller: &AgentRenderSnapshot, request: &agent::Request) -> bool {
+    if request.detail.trim().is_empty() {
+        return false;
+    }
+    controller
+        .state
+        .turns()
+        .iter()
+        .rev()
+        .find(|turn| turn.requests.contains(request))
+        .is_some_and(|turn| {
+            turn.requests.iter().any(|other| {
+                other.state == agent::types::RequestState::Answered
+                    && other.id != request.id
+                    && other.kind == request.kind
+                    && other.subagent == request.subagent
+                    && other.path == request.path
+                    && other.detail == request.detail
+            })
+        })
 }
 
 fn request_card_heading(
@@ -121,10 +177,11 @@ fn share_request_choices(req: &agent::ShareRequest) -> [(&'static str, &'static 
     }
 }
 
-fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::ShareRequest, p: Palette) -> Div {
+fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::ShareRequest, p: Palette) -> Stateful<Div> {
     let trusted_label = trusted_share_request_label(controller, req);
     let display_label = trusted_label.as_deref().or(req.label.as_deref());
-    if matches!(
+    let prompt = req.prompt_copy_with_label(trusted_label.as_deref());
+    let body = if matches!(
         req.kind.as_str(),
         SHARE_KIND_WINDOW | SHARE_KIND_DISPLAY | SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY
     ) && let Some(lbl) = display_label
@@ -148,8 +205,8 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
                     .w_full()
                     .flex()
                     .items_center()
-                    .text_size(px(style::UI))
-                    .line_height(px(20.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(20.))
                     .text_color(rgb(p.muted))
                     .child(verb)
                     .child(
@@ -162,10 +219,10 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
             .when_some(detail.filter(|d| !d.is_empty()), |col, path| {
                 col.child(
                     div()
+                        .debug_selector(|| "window-share-detail".into())
                         .w_full()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.px(18.))
                         .text_color(rgb(p.muted))
                         .child(path.to_string()),
                 )
@@ -173,11 +230,14 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
     } else {
         div()
             .w_full()
-            .text_size(px(style::UI))
-            .line_height(px(20.))
+            .text_size(p.interface.px(style::UI))
+            .line_height(p.interface.px(20.))
             .text_color(rgb(p.text))
-            .child(req.prompt_copy_with_label(trusted_label.as_deref()))
-    }
+            .child(prompt.clone())
+    };
+    body.id(SharedString::from(format!("share-prompt:{}", req.id)))
+        .role(Role::Label)
+        .aria_label(prompt)
 }
 
 fn question_indicator(is_selected: bool, multi: bool, p: Palette) -> Div {
@@ -266,13 +326,13 @@ impl AgentSurface {
 
     /// The card for a request for one of the OS actions, or none.
     fn action_request(&self, req: &agent::Request) -> Option<agent::ActionRequest> {
-        agent::action_request(&req.title, &req.detail, |id| self.app_names.get(id).cloned())
+        req.action_card(|id| self.app_names.get(id).cloned())
     }
 
     fn append_request_meta_and_body<E: ParentElement>(&self, mut container: E, req: &agent::Request, p: Palette) -> E {
         use crowbar_protocol::lever::{TOOL_DELEGATE, names_tool};
         let title = req.title.trim().to_ascii_lowercase();
-        if title == TOOL_DELEGATE || names_tool(&title, TOOL_DELEGATE) {
+        if req.kind != "command" && (title == TOOL_DELEGATE || names_tool(&title, TOOL_DELEGATE)) {
             container = container.child(
                 div()
                     .id(SharedString::from(format!("delegation-effect-{}", req.id)))
@@ -280,8 +340,8 @@ impl AgentSurface {
                     .aria_label("A Model can receive the brief and files it reads. You can’t recall them.")
                     .flex_none()
                     .w_full()
-                    .text_size(px(style::UI))
-                    .line_height(px(19.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(19.))
                     .text_color(rgb(p.warning()))
                     .child("A Model can receive the brief and files it reads. You can’t recall them."),
             );
@@ -291,15 +351,15 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(style::UI))
-                    .line_height(px(19.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(19.))
                     .text_color(rgb(p.text))
                     .child(action.heading),
             );
             if !action.fields.is_empty() {
                 container = container.child(Self::render_action_fields_box(&action.fields, p));
             } else if action.shows_detail
-                && let Some(detail) = Self::render_request_detail_box(&req.kind, &req.detail, p)
+                && let Some(detail) = Self::render_request_detail_box(req, p)
             {
                 container = container.child(detail);
             }
@@ -314,6 +374,8 @@ impl AgentSurface {
                     .first()
                     .is_some_and(|q| q.header.as_deref() == Some(title) || q.prompt.trim() == title));
         if !title.is_empty()
+            && !title.eq_ignore_ascii_case(request_kind_label(&req.kind))
+            && !(req.kind == "plan" && title.eq_ignore_ascii_case("Approve plan"))
             && !redundant_question_title
             && title != req.detail.trim()
             && Some(title) != req.path.as_deref()
@@ -323,8 +385,8 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(style::UI))
-                    .line_height(px(19.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(19.))
                     .text_color(rgb(p.text))
                     .child(title.to_string()),
             );
@@ -334,9 +396,9 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .min_w_0()
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::SMALL))
-                    .line_height(px(18.))
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::SMALL))
+                    .line_height(p.mono.px(18.))
                     .text_color(rgb(p.text))
                     .child(display_folder_path(path, self.home.as_deref())),
             );
@@ -346,7 +408,7 @@ impl AgentSurface {
             container = container.child(Self::render_answered_question_summary(req, p));
         } else if req.kind == "plan" && !req.detail.trim().is_empty() {
             container = container.child(Self::render_plan_card_body(&req.detail, p));
-        } else if let Some(detail) = Self::render_request_detail_box(&req.kind, &req.detail, p) {
+        } else if let Some(detail) = Self::render_request_detail_box(req, p) {
             container = container.child(detail);
         }
         container
@@ -356,6 +418,7 @@ impl AgentSurface {
     /// is shown in.
     fn render_action_fields_box(fields: &[agent::ActionField], p: Palette) -> Div {
         let mut box_div = div()
+            .flex_none()
             .w_full()
             .px(px(10.))
             .py(px(6.))
@@ -365,8 +428,8 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .text_size(px(style::SMALL))
-            .line_height(px(18.));
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.px(18.));
         for field in fields {
             let mut value = div().flex_1().min_w_0().flex().flex_col().text_color(rgb(p.text));
             for line in &field.lines {
@@ -374,7 +437,9 @@ impl AgentSurface {
                     div()
                         .w_full()
                         .min_w_0()
-                        .font_family("IBM Plex Mono")
+                        .font(literal_font(p.mono))
+                        .text_size(p.mono.px(style::SMALL))
+                        .line_height(p.mono.px(18.))
                         .child(line.clone()),
                 );
             }
@@ -396,12 +461,14 @@ impl AgentSurface {
         box_div
     }
 
-    fn render_request_detail_box(kind: &str, detail: &str, p: Palette) -> Option<Div> {
-        let lines = agent::request_detail_lines(kind, detail);
-        if lines.is_empty() {
+    fn render_request_detail_box(req: &agent::Request, p: Palette) -> Option<Stateful<Div>> {
+        if req.detail.is_empty() {
             return None;
         }
-        let mut box_div = div()
+        let container = div()
+            .id(SharedString::from(format!("request-detail:{}", req.id)))
+            .role(Role::Label)
+            .flex_none()
             .w_full()
             .py(px(6.))
             .rounded(px(style::RADIUS_S))
@@ -409,9 +476,30 @@ impl AgentSurface {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .font_family("IBM Plex Mono")
-            .text_size(px(style::SMALL))
-            .line_height(px(18.));
+            .font(literal_font(p.mono))
+            .text_size(p.mono.px(style::SMALL))
+            .line_height(p.mono.px(18.));
+        if req.kind == "command" && req.state == agent::types::RequestState::Waiting {
+            return Some(
+                container
+                    .debug_selector(|| "requested-command".into())
+                    .aria_label(req.detail.clone())
+                    .px(px(10.))
+                    .text_color(rgb(p.text))
+                    .child(req.detail.clone()),
+            );
+        }
+        let lines = agent::request_detail_lines(&req.kind, &req.detail);
+        if lines.is_empty() {
+            return None;
+        }
+        let mut box_div = container.aria_label(
+            lines
+                .iter()
+                .map(|(_, line)| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         for (tone, line) in lines {
             let row = div()
                 .w_full()
@@ -434,6 +522,7 @@ impl AgentSurface {
     fn render_plan_card_body(detail: &str, p: Palette) -> Div {
         const MAX_LINES: usize = 402;
         let mut box_div = div()
+            .flex_none()
             .w_full()
             .px(px(12.))
             .py(px(10.))
@@ -456,8 +545,8 @@ impl AgentSurface {
                     box_div = box_div.child(
                         div()
                             .w_full()
-                            .text_size(px(style::UI))
-                            .line_height(px(20.))
+                            .text_size(p.interface.px(style::UI))
+                            .line_height(p.interface.px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(heading.to_string()),
@@ -468,8 +557,8 @@ impl AgentSurface {
             box_div = box_div.child(
                 div()
                     .w_full()
-                    .text_size(px(style::UI))
-                    .line_height(px(20.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(20.))
                     .text_color(rgb(p.text))
                     .child((*line).to_string()),
             );
@@ -477,7 +566,7 @@ impl AgentSurface {
         if raw_lines.len() > MAX_LINES {
             box_div = box_div.child(
                 div()
-                    .text_size(px(style::META))
+                    .text_size(p.interface.px(style::META))
                     .text_color(rgb(p.muted))
                     .child(format!("… ({} more lines)", raw_lines.len() - MAX_LINES)),
             );
@@ -513,86 +602,96 @@ impl AgentSurface {
             toggle_id,
             lead,
             label,
+            topic,
             collapsed,
             collapsed_summary,
             badges,
             dismiss,
         } = header;
         let toggle = if collapsed { "Expand" } else { "Collapse" };
+        let mut description = format!("{toggle} {label}");
+        if let Some(topic) = &topic {
+            description.push_str(" · ");
+            description.push_str(topic);
+        }
         let mut left = div()
-            .id(SharedString::from(toggle_id))
+            .id(SharedString::from(toggle_id.clone()))
+            .relative()
+            .child(tracked(&self.frame, toggle_id, false))
             .role(Role::Button)
-            .aria_label(format!("{toggle} {label}"))
+            .aria_label(description)
             .aria_expanded(!collapsed)
             .tab_index(0)
+            .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.heading))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
-            .focus(move |s| s.border_color(rgb(p.focus)))
+            .focus(style::button_focus(p))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06))))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(toggle, p)).into())
-            .on_click(cx.listener(|this, _, w, cx| {
-                this.cancel_question_auto_advance();
-                this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                this.cancel_question_auto_advance();
-                this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
-            }))
+            .map(|button| {
+                activate_button(
+                    button,
+                    |this, w, cx| {
+                        this.cancel_question_auto_advance();
+                        this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
+                    },
+                    cx,
+                )
+            })
             .min_h(px(26.))
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(disclosure_icon(!collapsed, p.muted))
-            .when_some(lead, gpui::ParentElement::child)
+            .child(lead)
             .child(
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .flex_shrink(1.0)
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::UI))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .child(label),
+                    .text_color(rgb(p.text))
+                    .child(topic.unwrap_or(label)),
             );
         if collapsed && let Some(summary) = collapsed_summary.filter(|s| !s.trim().is_empty()) {
             left = left
-                .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child("·"))
+                .child(
+                    div()
+                        .text_size(p.interface.px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child("·"),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(summary),
                 );
         }
 
+        left = left.child(disclosure_icon(!collapsed, p.muted).flex_none().ml_auto());
         let mut right = div().flex_none().flex().items_center().gap(px(6.));
         for badge in badges {
             right = right.child(
                 div()
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::META))
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::META))
                     .text_color(rgb(p.muted))
                     .child(badge),
             );
         }
-        if let Some(QuestionDismiss {
-            thread,
-            request,
-            interactive,
-        }) = dismiss
-        {
+        if let Some(QuestionDismiss { request, interactive }) = dismiss {
             let id = format!("pending-question-dismiss:{request}");
             let decline = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-                if interactive && this.reachable && this.answering_thread(&thread, cx) {
+                if this.reachable && this.answering_question(cx) {
                     this.cancel_question_auto_advance();
                     this.dispatch_intent(
                         AgentIntent::QuestionDismiss {
@@ -604,7 +703,6 @@ impl AgentSurface {
                     this.focus_composer(w, cx);
                 }
             };
-            let click = decline.clone();
             right = right.child(
                 div()
                     .id(SharedString::from(id))
@@ -612,14 +710,14 @@ impl AgentSurface {
                     .h(px(24.))
                     .px(px(6.))
                     .text_color(rgb(p.muted))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .role(Role::Button)
                     .aria_label("Decline to answer")
                     .aria_disabled(!interactive)
                     .rounded(px(style::RADIUS_S))
                     .border_1()
                     .border_color(transparent_black())
-                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .focus(style::button_focus(p))
                     .bg(rgb(style::mix(style::block_fill(p), p.text, 0.045)))
                     .flex()
                     .items_center()
@@ -632,11 +730,7 @@ impl AgentSurface {
                     .when(!interactive, |d| d.opacity(0.45))
                     .child("Decline to answer")
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Send no answer to this request", p)).into())
-                    .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
-                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        decline(this, w, cx);
-                    })),
+                    .when(interactive, |button| activate_once(button, decline, cx)),
             );
         }
 
@@ -645,7 +739,7 @@ impl AgentSurface {
             .flex_none()
             .w_full()
             .px(px(12.))
-            .py(px(7.))
+            .py(px(6.))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -653,109 +747,273 @@ impl AgentSurface {
             .child(right)
     }
 
-    fn docked_choice_row(&self, row: DockedChoiceRow<'_>, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn docked_choice_row(
+        &self,
+        row: DockedChoiceRow<'_>,
+        compact: bool,
+        tight: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let DockedChoiceRow {
-            element_id,
-            tracked_id,
+            id,
             label,
             answer_key,
-            owner,
+            shown,
             index,
             waiting,
-            target,
         } = row;
         let answerable = waiting && self.reachable;
-        let primary = index == 0;
-        let reject = matches!(answer_key, "no" | "never");
-        let owner = owner.to_owned();
-        let owner_click = owner.clone();
-        let target_click = target.clone();
-        let target_enter = target;
-
+        let once = answer_key == "once";
+        let (name, warning) = choice_warning(&label).map_or((label.as_str(), None), |(name, note)| (name, Some(note)));
+        let long = long_choice_name(&label, compact);
+        let separate = long || warning.is_some_and(|note| warning_in_details(note, compact));
+        let caption = long.then_some(match answer_key {
+            "once" | "always" => "Allow as shown",
+            "no" | "never" => "Reject as shown",
+            _ => "Choose",
+        });
+        let colors = choice_colors(p, once);
+        let shown = Arc::clone(shown);
+        let answer = answer_key.to_owned();
+        let choose = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            if !waiting || !this.reachable || !this.decision_focus().is_some_and(DecisionFocus::ready) {
+                return;
+            }
+            let Some(ask) = this.answering_ask(&shown.link.thread, cx) else {
+                return;
+            };
+            if !shown.same_request(&ask) || ask.collapsed {
+                return;
+            }
+            let request = ask.link.request;
+            let answer = answer.clone();
+            let intent = match ask.kind {
+                agent::PendingAskKind::Request { sending: None, .. } => AgentIntent::AnswerRequest { request, answer },
+                agent::PendingAskKind::Share { sending: None, .. } => AgentIntent::AnswerShare { request, answer },
+                _ => return,
+            };
+            this.cancel_question_auto_advance();
+            this.dispatch_intent(intent, w, cx);
+            this.focus_composer(w, cx);
+        };
         let mut row_btn = div()
-            .id(SharedString::from(element_id))
+            .id(SharedString::from(id.clone()))
             .role(Role::Button)
             .aria_label(label.clone())
             .aria_disabled(!answerable)
             .relative()
             .when(answerable, |d| d.tab_index(0))
-            .w_full()
-            .px(px(10.))
-            .py(px(6.))
+            .when(!compact, |d| d.w_full().min_h(px(36.)).px(px(10.)).gap(px(8.)))
+            .when(compact, |d| d.flex_1().min_w_0().flex_col().px(px(4.)).gap(px(2.)))
+            .py(px(if compact { 4. } else { 6. }))
+            .when(tight, |d| d.p(px(2.)).gap_0())
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
-            .when(primary && answerable, |b| {
-                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.16)))
-            })
             .when(answerable, |b| {
                 b.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06))))
-                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .bg(rgb(colors.fill))
+                    .hover(move |s| s.bg(rgb(colors.hover)))
+                    .focus(style::button_focus(p))
             })
             .when(!answerable, |b| b.opacity(0.45))
             .flex()
             .items_center()
-            .gap(px(8.))
             .child(
                 div()
-                    .flex_1()
+                    .when(!compact, gpui::Styled::flex_1)
+                    .when(compact, Styled::text_center)
+                    .line_height(p.interface.px(if compact { 18. } else { 22. }))
+                    .when_some(caption, |text, caption| {
+                        text.debug_selector(move || format!("decision-caption:{caption}"))
+                    })
                     .min_w_0()
-                    .text_size(px(style::SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(if reject {
-                        style::mix(p.muted, p.text, 0.72)
+                    .text_size(p.interface.px(if tight {
+                        style::SMALL
+                    } else if compact {
+                        style::UI
                     } else {
-                        p.text
+                        style::BODY
                     }))
-                    .child(label),
+                    .font_weight(if once && answerable {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if separate { colors.warning } else { colors.name }))
+                    .child(caption.unwrap_or(name).to_owned())
+                    .when_some(warning.filter(|_| !separate), |d, note| {
+                        d.child(
+                            div()
+                                .text_size(p.interface.px(style::SMALL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_height(p.interface.px(18.))
+                                .text_color(rgb(colors.note))
+                                .child(note.to_owned()),
+                        )
+                    }),
             );
 
         if answerable && index < 9 {
             row_btn = row_btn.child(
                 div()
                     .flex_none()
+                    .when(compact, Styled::mt_auto)
+                    .line_height(p.interface.px(16.))
                     .px(px(5.))
                     .py(px(1.))
                     .rounded(px(4.))
                     .bg(rgb(p.canvas))
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::META))
-                    .text_color(rgb(p.muted))
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::META))
+                    .text_color(rgb(colors.key))
                     .child(format!("Alt+{}", index + 1)),
             );
         }
 
-        row_btn
-            .child(tracked(&self.frame, tracked_id, false))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if !this.reachable || !waiting || !target_click.current(&owner_click, this, cx) {
-                    return;
-                }
-                this.cancel_question_auto_advance();
-                this.dispatch_intent(target_click.to_intent(), w, cx);
-                this.focus_composer(w, cx);
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if !this.reachable || !waiting || !target_enter.current(&owner, this, cx) {
-                    return;
-                }
-                this.cancel_question_auto_advance();
-                this.dispatch_intent(target_enter.to_intent(), w, cx);
-                this.focus_composer(w, cx);
-            }))
+        activate_once(row_btn.child(tracked(&self.frame, id, false)), choose, cx)
+    }
+
+    fn request_details(body: Stateful<Div>, scroll: ScrollHandle, p: Palette) -> Div {
+        controls::scroll_panel(body.role(Role::Group).aria_label("Request details"), scroll, px(20.), p)
     }
 
     pub(super) fn pending_ask_panel(
         &self,
         controller: &AgentRenderSnapshot,
-        ask: &agent::PendingAskSnapshot,
+        ask: &Arc<agent::PendingAskSnapshot>,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
+        let key = self.decision_focus().map_or_else(
+            || {
+                let index = match &ask.kind {
+                    agent::PendingAskKind::Question(pq) => pq.question_index,
+                    _ => 0,
+                };
+                ElementId::from(format!("ask:{}:{index}", thread_list::request_control(&ask.link)))
+            },
+            |focus| ElementId::from(&focus.panel),
+        );
+        let scroll = window
+            .use_keyed_state(key.clone(), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let compact = window.viewport_size().height < px(620.);
+        let tight = chrome::short_display(window);
+        let (choice_gap, tray_bottom, detail_gap) = if tight {
+            (4., 4., 2.)
+        } else if compact {
+            (6., 6., 4.)
+        } else {
+            (8., 10., 8.)
+        };
+        let decision = |interactive| {
+            div()
+                .id(key.clone())
+                .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.panel))
+                .w_full()
+                .rounded(px(style::RADIUS_L))
+                .border_1()
+                .border_color(rgb(ask_border(p, interactive)))
+                .bg(rgb(style::block_fill(p)))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+        };
+        let choices = || {
+            div()
+                .w_full()
+                .flex()
+                .when(!compact, gpui::Styled::flex_col)
+                .gap(px(choice_gap))
+        };
+        let tray = |buttons| {
+            div()
+                .w_full()
+                .flex_none()
+                .px(px(if tight { 6. } else { 12. }))
+                .pt(px(if compact { 4. } else { 6. }))
+                .pb(px(tray_bottom))
+                .child(buttons)
+        };
         match &ask.kind {
-            agent::PendingAskKind::Question(pq) => self.pending_question_panel(pq, ask.pending_count, p, cx),
+            agent::PendingAskKind::QuestionPrompt { prompt } => {
+                let shown = Arc::clone(ask);
+                let ink = crowbar_theme::ensure_contrast(p.warning(), style::block_fill(p), 4.5);
+                let name = if ask.pending_count == 1 {
+                    "Answer".to_owned()
+                } else {
+                    format!("Answer 1/{}", ask.pending_count)
+                };
+                let button = div()
+                    .id("answer-question")
+                    .relative()
+                    .role(Role::Button)
+                    .aria_label("Answer question")
+                    .aria_description(prompt.clone())
+                    .aria_disabled(!self.reachable)
+                    .when(self.reachable, |d| {
+                        d.tab_index(0)
+                            .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.heading))
+                            .focus(style::button_focus(p))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    })
+                    .border_1()
+                    .border_color(transparent_black())
+                    .rounded(px(style::RADIUS_M))
+                    .w_full()
+                    .min_h(px(32.))
+                    .py(px(4.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(18.))
+                    .text_color(rgb(p.text))
+                    .child(tracked(&self.frame, "answer-question".into(), false))
+                    .child(icon("clock", ink, 15.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(if compact { 1 } else { 2 })
+                            .child(prompt.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(ink))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(disclosure_icon(false, ink).flex_none())
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| style::Tip::new("Keep this draft and answer the question", p))
+                            .into()
+                    });
+                decision(self.reachable).p(px(3.)).child(activate_once(
+                    button,
+                    move |this, w, cx| {
+                        if this.reachable
+                            && this
+                                .answering_ask(&shown.link.thread, cx)
+                                .is_some_and(|ask| shown.same_request(&ask))
+                        {
+                            this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
+                        }
+                    },
+                    cx,
+                ))
+            }
+            agent::PendingAskKind::Question(pq) => self
+                .pending_question_panel(pq, ask.pending_count, scroll, window, p, cx)
+                .id(key)
+                .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.panel)),
             agent::PendingAskKind::Request {
                 request,
                 subagent_title,
@@ -763,14 +1021,21 @@ impl AgentSurface {
             } => {
                 let waiting = sending.is_none();
                 let interactive = self.reachable && waiting;
-                let dot_color = if interactive { p.warning() } else { p.muted };
-                let lead = div().size(px(6.)).rounded(px(3.)).bg(rgb(dot_color)).into_any_element();
-                let label = request_card_heading(
-                    request,
-                    subagent_title.as_deref(),
-                    request_kind_label(&request.kind),
-                    false,
-                );
+                let glyph = if request.kind == "command" { "terminal" } else { "clock" };
+                let lead = icon(glyph, if interactive { p.warning() } else { p.muted }, 15.).into_any_element();
+                let question = match request.kind.as_str() {
+                    "command" if repeated_command(controller, request) => "Allow the same command?",
+                    "command" => "Allow this command?",
+                    "edit" => "Allow this edit?",
+                    "delete" => "Allow this deletion?",
+                    "move" => "Allow this move?",
+                    "read" => "Allow reading this file?",
+                    "fetch" => "Allow this request?",
+                    "plan" => "Approve this plan?",
+                    "question" => "Question",
+                    _ => "Allow this action?",
+                };
+                let label = request_card_heading(request, subagent_title.as_deref(), question, false);
                 let summary = request
                     .path
                     .as_deref()
@@ -795,18 +1060,13 @@ impl AgentSurface {
                     badges.push(format!("Ask 1/{}", ask.pending_count));
                 }
 
-                let mut panel = div()
-                    .w_full()
-                    .rounded(px(style::RADIUS_L))
-                    .bg(rgb(style::block_fill(p)))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(self.docked_ask_header(
+                let mut panel = decision(interactive).child(
+                    self.docked_ask_header(
                         DockedAskHeader {
                             toggle_id: format!("pending-ask-toggle:{}", request.id),
-                            lead: Some(lead),
+                            lead,
                             label,
+                            topic: None,
                             collapsed: ask.collapsed,
                             collapsed_summary: summary,
                             badges,
@@ -814,7 +1074,9 @@ impl AgentSurface {
                         },
                         p,
                         cx,
-                    ));
+                    )
+                    .when(tight, |d| d.py(px(3.))),
+                );
 
                 if ask.collapsed {
                     return panel;
@@ -826,36 +1088,66 @@ impl AgentSurface {
                     .max_h(px(220.))
                     .overflow_y_scroll()
                     .px(px(12.))
-                    .pb(px(8.))
+                    .pb(px(if tight { 0. } else { 8. }))
                     .flex()
                     .flex_col()
-                    .gap(px(8.));
+                    .gap(px(detail_gap));
                 body = self.append_request_meta_and_body(body, request, p);
-                panel = panel.child(body);
+                let labels = request
+                    .answers
+                    .iter()
+                    .map(|choice| permission_label(&request.kind, choice))
+                    .collect::<Vec<_>>();
+                for (index, label) in labels.iter().enumerate() {
+                    let shortcut = (interactive && index < 9).then_some(index + 1);
+                    if let Some(details) = choice_details(label, compact, shortcut) {
+                        body = body.child(
+                            div()
+                                .debug_selector(|| "permission-warning".into())
+                                .w_full()
+                                .flex_none()
+                                .flex()
+                                .items_start()
+                                .gap(px(6.))
+                                .child(div().flex_none().pt(px(2.)).child(icon("alert", p.warning(), 14.)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(p.interface.px(style::SMALL))
+                                        .line_height(p.interface.px(18.))
+                                        .text_color(rgb(crowbar_theme::ensure_contrast(
+                                            p.warning(),
+                                            style::block_fill(p),
+                                            4.5,
+                                        )))
+                                        .child(details),
+                                ),
+                        );
+                    }
+                }
+                panel = panel.child(Self::request_details(body, scroll, p));
 
                 if !request.answers.is_empty() {
-                    let mut choices_col = div().w_full().flex().flex_col().gap(px(6.));
-                    for (i, choice) in request.answers.iter().enumerate() {
+                    let mut choices_col = choices();
+                    for (i, (choice, label)) in request.answers.iter().zip(labels).enumerate() {
                         let id = format!("answer:{}:{}", request.id, choice.answer);
                         choices_col = choices_col.child(self.docked_choice_row(
                             DockedChoiceRow {
-                                element_id: id.clone(),
-                                owner: controller.state.thread().unwrap_or_default(),
-                                tracked_id: id,
-                                label: choice.label(),
+                                id,
+                                shown: ask,
+                                label,
                                 answer_key: &choice.answer,
                                 index: i,
                                 waiting,
-                                target: DockedChoiceTarget::Request {
-                                    request: request.id.clone(),
-                                    answer: choice.answer.clone(),
-                                },
                             },
+                            compact,
+                            tight,
                             p,
                             cx,
                         ));
                     }
-                    panel = panel.child(div().w_full().px(px(12.)).pt(px(6.)).pb(px(10.)).child(choices_col));
+                    panel = panel.child(tray(choices_col));
                 }
                 panel
             }
@@ -877,18 +1169,13 @@ impl AgentSurface {
                     badges.push(format!("Ask 1/{}", ask.pending_count));
                 }
 
-                let mut panel = div()
-                    .w_full()
-                    .rounded(px(style::RADIUS_L))
-                    .bg(rgb(style::block_fill(p)))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(self.docked_ask_header(
+                let mut panel = decision(interactive).child(
+                    self.docked_ask_header(
                         DockedAskHeader {
                             toggle_id: format!("pending-ask-toggle:{}", request.id),
-                            lead: Some(lead),
+                            lead,
                             label: heading,
+                            topic: None,
                             collapsed: ask.collapsed,
                             collapsed_summary: summary,
                             badges,
@@ -896,20 +1183,21 @@ impl AgentSurface {
                         },
                         p,
                         cx,
-                    ));
+                    )
+                    .when(tight, |d| d.py(px(3.))),
+                );
 
                 if ask.collapsed {
                     return panel;
                 }
 
-                let choices = share_request_choices(request);
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
                     .max_h(px(220.))
                     .overflow_y_scroll()
                     .px(px(12.))
-                    .pb(px(8.))
+                    .pb(px(if tight { 0. } else { 8. }))
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -919,36 +1207,38 @@ impl AgentSurface {
                     body = body.child(
                         div()
                             .w_full()
-                            .text_size(px(style::SMALL))
-                            .line_height(px(18.))
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.px(18.))
                             .text_color(rgb(p.danger()))
                             .child(err.to_string()),
                     );
                 }
-                panel = panel.child(body);
+                panel = panel.child(Self::request_details(body, scroll, p));
 
-                let mut choices_col = div().w_full().flex().flex_col().gap(px(6.));
-                for (i, (answer_key, label)) in choices.iter().enumerate() {
+                let mut choices_col = choices();
+                for (i, (answer_key, label)) in share_request_choices(request).iter().enumerate() {
                     let id = format!("share-answer:{}:{answer_key}", request.id);
-                    choices_col = choices_col.child(self.docked_choice_row(
-                        DockedChoiceRow {
-                            element_id: id.clone(),
-                            owner: controller.state.thread().unwrap_or_default(),
-                            tracked_id: id,
-                            label: (*label).to_string(),
-                            answer_key,
-                            index: i,
-                            waiting,
-                            target: DockedChoiceTarget::Share {
-                                request: request.id.clone(),
-                                answer: (*answer_key).to_string(),
+                    choices_col = choices_col.child(
+                        self.docked_choice_row(
+                            DockedChoiceRow {
+                                id,
+                                shown: ask,
+                                label: (*label).to_string(),
+                                answer_key,
+                                index: i,
+                                waiting,
                             },
-                        },
-                        p,
-                        cx,
-                    ));
+                            compact,
+                            tight,
+                            p,
+                            cx,
+                        )
+                        .when(tight && !request.is_use() && *answer_key == "allowance", |b| {
+                            b.flex_basis(px(30.))
+                        }),
+                    );
                 }
-                panel = panel.child(div().w_full().px(px(12.)).pt(px(6.)).pb(px(10.)).child(choices_col));
+                panel = panel.child(tray(choices_col));
                 panel
             }
         }
@@ -958,9 +1248,12 @@ impl AgentSurface {
         input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
         focused: bool,
+        short: bool,
+        actions: Option<Div>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let tight = actions.is_some();
         let entered = !q.custom_answer.trim().is_empty();
         let label = if entered {
             "Custom answer"
@@ -976,37 +1269,45 @@ impl AgentSurface {
             .w_full()
             .p(px(12.))
             .pt(px(10.))
+            .when(short, |row| row.py(px(6.)))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .when(!q.active_question.options.is_empty(), |col| {
+            .gap(px(if short { 4. } else { 8. }))
+            .when(tight, |row| row.py_0().px(px(6.)).gap(px(2.)))
+            .when(tight || !q.active_question.options.is_empty(), |col| {
                 col.child(
                     div()
-                        .id("custom-answer")
-                        .role(Role::RadioButton)
-                        .aria_label(label)
-                        .tab_index(0)
-                        .rounded(px(style::RADIUS_S))
-                        .focus(move |s| {
-                            s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18)))
-                                .text_color(rgb(p.text))
-                        })
-                        .aria_toggled(if entered { Toggled::True } else { Toggled::False })
-                        .pl(px(8.))
+                        .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .text_size(px(style::UI))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(tone))
-                        .child(question_indicator(entered, false, p))
-                        .child(label)
-                        .cursor_text()
-                        .on_click(cx.listener(move |this, _, w, cx| focus_answer(this, w, cx)))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            focus_answer(this, w, cx);
-                        })),
+                        .justify_between()
+                        .when(!q.active_question.options.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .id("custom-answer")
+                                    .role(Role::RadioButton)
+                                    .aria_label(label)
+                                    .tab_index(0)
+                                    .rounded(px(style::RADIUS_S))
+                                    .focus(move |s| {
+                                        s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18)))
+                                            .text_color(rgb(p.text))
+                                    })
+                                    .aria_toggled(if entered { Toggled::True } else { Toggled::False })
+                                    .pl(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .text_size(px(style::UI))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(tone))
+                                    .child(question_indicator(entered, false, p))
+                                    .child(if tight { "Other answer" } else { label })
+                                    .cursor_text()
+                                    .map(|button| activate_button(button, focus_answer, cx)),
+                            )
+                        })
+                        .children(actions),
                 )
             })
             .child(
@@ -1019,34 +1320,35 @@ impl AgentSurface {
                     .px(px(10.))
                     .py(px(6.))
                     .min_h(px(36.))
+                    .when(tight, |d| {
+                        d.flex()
+                            .flex_col()
+                            .py_0()
+                            .min_h(px(0.))
+                            .h(px(composer::ONE_LINE_HEIGHT + 2.))
+                    })
                     .child(input),
             )
     }
 
-    pub(super) fn pending_question_panel(
+    fn pending_question_panel(
         &self,
         pq: &agent::PendingQuestionSnapshot,
         pending_count: usize,
+        scroll: ScrollHandle,
+        window: &mut Window,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let tight = chrome::short_display(window);
         let interactive = self.reachable && !pq.sending;
         let q = &pq.active_question;
-        let header_label = q
+        let topic = q
             .header
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(
-                || "Question".into(),
-                |topic| {
-                    if topic.eq_ignore_ascii_case("question") {
-                        "Question".to_string()
-                    } else {
-                        format!("Question · {topic}")
-                    }
-                },
-            );
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("question"))
+            .map(str::to_owned);
 
         let mut badges = Vec::new();
         if !self.reachable {
@@ -1058,7 +1360,6 @@ impl AgentSurface {
             badges.push(format!("{}/{}", pq.question_index + 1, pq.question_count));
         }
         let dismiss = pq.dismissible.then(|| QuestionDismiss {
-            thread: pq.thread.clone(),
             request: pq.request_id.clone(),
             interactive,
         });
@@ -1070,23 +1371,27 @@ impl AgentSurface {
             .border_l_1()
             .border_r_1()
             .border_t_1()
-            .border_color(transparent_black())
+            .border_color(rgb(ask_border(p, interactive)))
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(self.docked_ask_header(
-                DockedAskHeader {
-                    toggle_id: format!("pending-question-toggle:{}", pq.request_id),
-                    lead: None,
-                    label: header_label,
-                    collapsed: pq.collapsed,
-                    collapsed_summary: Some(q.prompt.clone()),
-                    badges,
-                    dismiss,
-                },
-                p,
-                cx,
-            ));
+            .child(
+                self.docked_ask_header(
+                    DockedAskHeader {
+                        toggle_id: format!("pending-question-toggle:{}", pq.request_id),
+                        lead: icon("clock", if interactive { p.warning() } else { p.muted }, 15.).into_any_element(),
+                        label: "Question".to_string(),
+                        topic,
+                        collapsed: pq.collapsed,
+                        collapsed_summary: Some(q.prompt.clone()),
+                        badges,
+                        dismiss,
+                    },
+                    p,
+                    cx,
+                )
+                .when(tight, |d| d.py(px(2.))),
+            );
 
         if pq.collapsed {
             return panel;
@@ -1101,12 +1406,12 @@ impl AgentSurface {
             .pb(px(10.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(if tight { 2. } else { 8. }))
             .child(
                 div()
                     .w_full()
-                    .text_size(px(style::BODY))
-                    .line_height(px(style::BODY_LINE))
+                    .text_size(px(if tight { style::UI } else { style::BODY }))
+                    .line_height(px(if tight { 18. } else { style::BODY_LINE }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(q.prompt.clone()),
@@ -1125,7 +1430,6 @@ impl AgentSurface {
             let mut opts_col = div().w_full().flex().flex_col().gap(px(2.));
             for (opt_idx, opt) in q.options.iter().enumerate() {
                 let is_selected = pq.selected_options.iter().any(|s| s == &opt.label);
-                let owner = pq.thread.clone();
                 let req_id = pq.request_id.clone();
                 let q_id = q.id.clone();
                 let opt_label = opt.label.clone();
@@ -1155,8 +1459,8 @@ impl AgentSurface {
                                 .px(px(4.))
                                 .rounded(px(4.))
                                 .bg(rgb(p.canvas))
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(style::META))
+                                .font(literal_font(p.mono))
+                                .text_size(p.mono.px(style::META))
                                 .text_color(rgb(p.muted))
                                 .child(format!("Alt+{}", opt_idx + 1)),
                         )
@@ -1184,12 +1488,15 @@ impl AgentSurface {
                         pq.request_id, pq.question_index, opt_idx
                     )))
                     .role(if multi { Role::CheckBox } else { Role::RadioButton })
+                    .when(opt_idx == 0, |option| {
+                        option.debug_selector(|| "first-question-option".into())
+                    })
                     .aria_label(opt.label.clone())
                     .aria_disabled(!interactive)
                     .aria_toggled(if is_selected { Toggled::True } else { Toggled::False })
                     .w_full()
                     .px(px(8.))
-                    .py(px(6.))
+                    .py(px(if tight { 3. } else { 6. }))
                     .rounded(px(style::RADIUS_S))
                     .when(is_selected, |b| {
                         b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.14)))
@@ -1206,7 +1513,7 @@ impl AgentSurface {
                     .child(text_col);
 
                 let select = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-                    if !interactive || !this.answering_thread(&owner, cx) {
+                    if !this.answering_question(cx) {
                         return;
                     }
                     if multi {
@@ -1222,20 +1529,17 @@ impl AgentSurface {
                         cx,
                     );
                     if !multi {
-                        this.schedule_question_auto_advance(req_id.clone(), q_id.clone(), cx);
+                        this.schedule_question_auto_advance(cx);
                     }
                     this.focus_composer(w, cx);
                 };
-                let click = select.clone();
                 let row_btn = row_btn
-                    .when(interactive, |b| b.tab_index(0))
                     .focus(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18))))
-                    .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
-                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        select(this, w, cx);
-                    }));
+                    .when(interactive, |b| activate_once(b.tab_index(0), select, cx));
 
+                let row_btn = row_btn.when(interactive, |d| {
+                    super::super::focus::reveal_on_focus(d.relative(), &[&scroll], window, cx)
+                });
                 let mut opt_block = div().w_full().flex().flex_col().child(row_btn);
                 if let Some(preview) = opt.preview.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     opt_block = opt_block.child(
@@ -1246,9 +1550,9 @@ impl AgentSurface {
                                 .py(px(6.))
                                 .rounded(px(style::RADIUS_S))
                                 .bg(rgb(p.canvas))
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(style::META))
-                                .line_height(px(16.))
+                                .font(literal_font(p.mono))
+                                .text_size(p.mono.px(style::META))
+                                .line_height(p.mono.px(16.))
                                 .text_color(rgb(p.muted))
                                 .child(preview.to_string()),
                         ),
@@ -1259,7 +1563,7 @@ impl AgentSurface {
             body = body.child(opts_col);
         }
 
-        panel = panel.child(body);
+        panel = panel.child(Self::request_details(body, scroll, p));
         panel
     }
 
@@ -1331,5 +1635,36 @@ impl AgentSurface {
             );
         }
         card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choice_colors, style};
+    use crowbar_theme::contrast_ratio;
+
+    #[test]
+    fn one_time_choices_have_a_stronger_neutral_fill_and_all_choices_remain_legible() {
+        for (theme, p) in crate::theme::nullkeel_palettes() {
+            let once = choice_colors(p, true);
+            let other = choice_colors(p, false);
+            let panel = style::block_fill(p);
+            assert!(
+                contrast_ratio(once.fill, panel) > contrast_ratio(other.fill, panel),
+                "{theme}"
+            );
+            for colors in [once, other] {
+                assert_ne!(colors.fill, p.accent);
+                assert_ne!(colors.fill, p.focus);
+                assert!(contrast_ratio(colors.key, p.canvas) >= 4.5, "{theme}");
+                for background in [colors.fill, colors.hover] {
+                    assert!(contrast_ratio(p.focus, background) >= 3., "{theme}");
+                    for ink in [colors.name, colors.warning, colors.note] {
+                        let ratio = contrast_ratio(ink, background);
+                        assert!(ratio >= 4.5, "{theme} {ink:#08x} on {background:#08x} gives {ratio:.2}");
+                    }
+                }
+            }
+        }
     }
 }

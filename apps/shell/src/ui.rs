@@ -27,15 +27,24 @@ pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
-pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixels>> {
+pub(crate) fn display_extent(window: &Window, cx: &App) -> Option<Size<Pixels>> {
     let display = window.display(cx)?;
     let scale = window.scale_factor();
     if scale.fract() != 0.
         && let Some(physical) = display.physical_size()
     {
-        return Some(physical.to_pixels(scale).map(|side| side.floor()));
+        return Some(physical.to_pixels(scale));
     }
     Some(display.bounds().size)
+}
+
+pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixels>> {
+    let extent = display_extent(window, cx)?;
+    Some(if window.scale_factor().fract() == 0. {
+        extent
+    } else {
+        extent.map(|side| side.floor())
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +125,7 @@ impl AssetSource for Assets {
             "image" => include_bytes!("../assets/image.svg"),
             "quote" => include_bytes!("../assets/quote.svg"),
             "reply" => include_bytes!("../assets/reply.svg"),
+            "ask-side" => include_bytes!("../assets/ask-side.svg"),
             "pencil" => include_bytes!("../assets/pencil.svg"),
             "link" => include_bytes!("../assets/link.svg"),
             "more" => include_bytes!("../assets/more.svg"),

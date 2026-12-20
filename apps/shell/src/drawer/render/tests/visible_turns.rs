@@ -14,6 +14,69 @@ fn turns(numbers: std::ops::RangeInclusive<u64>) -> Vec<Value> {
         .collect()
 }
 
+#[test]
+fn messages_and_replies_keep_the_desktop_faces_and_independent_text_sizes() {
+    use crate::drawer::style;
+    use crowbar_theme::typography::{FontEdits, Size, Weight};
+
+    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let words = "Check `--version`\n\n```sh\nprintf HARBOR\n```";
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
+                {"turn":1,"state":"done","message":words,"answer":words}
+            ]}))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+    win.simulate_resize(size(px(428.), px(760.)));
+    for (words, code, weight, mono_weight) in [
+        (Size::Medium, Size::Medium, Weight::Bold, Weight::Semibold),
+        (Size::Large, Size::Small, Weight::Semibold, Weight::Regular),
+        (Size::Small, Size::Large, Weight::Regular, Weight::Bold),
+    ] {
+        model.update(win, |m, cx| {
+            FontEdits {
+                interface_size: Some(words),
+                interface_weight: Some(weight),
+                monospace_size: Some(code),
+                monospace_weight: Some(mono_weight),
+                ..Default::default()
+            }
+            .apply(&mut m.themes.as_mut().unwrap().active.typography);
+            cx.notify();
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let p = model.read(cx).palette();
+            let face = |choice: crowbar_ui::Typeface| {
+                let font = crate::theme::literal_font(choice);
+                assert_eq!(font.weight, choice.weight());
+                assert_eq!(font.family.as_ref(), choice.family);
+                assert_eq!(font.features.is_calt_enabled(), Some(false));
+                cx.text_system().resolve_font(&font)
+            };
+            let prose = face(p.interface);
+            let mono = face(p.mono);
+            let frame = v.quotes.last_frame.borrow();
+            for scope in ["turn-user-1", "md-1"] {
+                let pieces = frame.scope_segments(scope);
+                assert_eq!(pieces.len(), 2, "{scope}");
+                let text = &pieces[0].layout.line_layouts()[0].unwrapped_layout;
+                let block = &pieces[1].layout.line_layouts()[0].unwrapped_layout;
+                assert_eq!(text.font_size, p.interface.px(style::BODY), "{scope}");
+                assert_eq!(block.font_size, p.mono.px(style::SMALL), "{scope}");
+                assert_eq!(text.runs.first().unwrap().font_id, prose, "{scope}");
+                assert_eq!(text.runs.last().unwrap().font_id, mono, "{scope}");
+                assert_eq!(block.runs.first().unwrap().font_id, mono, "{scope}");
+            }
+        });
+    }
+}
+
 #[gpui::test]
 fn a_long_thread_builds_only_the_turns_around_the_view(cx: &mut TestAppContext) {
     let model = review_drawer(cx);
@@ -64,6 +127,60 @@ fn wheel_at(win: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixel
 fn next_frame(win: &mut gpui::VisualTestContext) {
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
+}
+
+#[test]
+fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
+    use crowbar_theme::typography::{FontEdits, Size};
+
+    for count in [8, 60] {
+        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        model.update(&mut cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","turns":turns(1..=count)
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+        win.simulate_resize(size(px(428.), px(760.)));
+        win.run_until_parked();
+        let place =
+            |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+        for following in [true, false] {
+            if !following {
+                wheel(&view, win, 780.);
+            }
+            for size in [Size::Small, Size::Large] {
+                let before = place(win);
+                assert_eq!(before.at_bottom, following);
+                model.update(win, |m, _| {
+                    FontEdits {
+                        interface_size: Some(size),
+                        ..Default::default()
+                    }
+                    .apply(&mut m.themes.as_mut().unwrap().active.typography);
+                });
+                view.update(win, AgentSurface::sync_palette);
+                win.run_until_parked();
+                let after = place(win);
+                assert_eq!(after.at_bottom, following, "{count} turns: {before:?} -> {after:?}");
+                if !following {
+                    assert_eq!(after.turn, before.turn, "{count} turns: {before:?} -> {after:?}");
+                    let expected = before.distance as f32 * after.height as f32 / before.height as f32;
+                    assert!(
+                        (after.distance as f32 - expected).abs() <= 2.,
+                        "{count} turns: {before:?} -> {after:?}"
+                    );
+                }
+                next_frame(win);
+                assert_eq!(place(win).turn, after.turn);
+                assert_eq!(place(win).distance, after.distance);
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -192,6 +309,112 @@ fn a_docked_answer_keeps_its_lines_as_it_streams_and_finishes(cx: &mut TestAppCo
             assert_eq!(layouts.len(), 102);
             assert!(!layouts[100].wrap_boundaries().is_empty());
             assert!(answer.bounds.size.height > answer.layout.line_height() * 102.);
+        });
+    }
+}
+
+#[gpui::test]
+fn growing_a_draft_keeps_the_latest_reply_or_the_passage_being_read(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for count in [1, 60] {
+        let model = review_drawer(cx);
+        let mut history = turns(1..=count);
+        history.last_mut().unwrap()["answer"] = json!("A line in the reply.\n".repeat(90));
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","turns":history
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        let place =
+            |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+        for following in [true, false] {
+            if !following {
+                wheel(&view, win, 360.);
+            }
+            let before = place(win);
+            assert_eq!(before.at_bottom, following);
+            for draft in ["A pasted line.\n".repeat(32), String::new()] {
+                win.update(|_, cx| {
+                    view.read(cx)
+                        .input
+                        .clone()
+                        .update(cx, |input, cx| input.set_text(draft, cx));
+                });
+                win.run_until_parked();
+                next_frame(win);
+                let after = place(win);
+                assert_eq!(after.at_bottom, following, "{count} turns: {before:?} -> {after:?}");
+                if !following {
+                    assert_eq!(after.distance, before.distance);
+                }
+                view.read_with(win, |v, _| {
+                    assert_eq!(
+                        v.frame.borrow().controls.iter().any(|(id, _, _)| id == "newest"),
+                        !following
+                    );
+                });
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_can_follow_a_live_or_finished_reply_without_sending_the_draft(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","working":true,
+            "turns":[{"turn":1,"state":"working","message":"Check the list","answer":"A line of the list.\n".repeat(80)}]
+        })).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(760.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("d r a f t");
+    for (label, key) in [("Jump to live reply", "enter"), ("Jump to latest", "space")] {
+        wheel(&view, win, 420.);
+        if key == "space" {
+            win.update(|w, cx| {
+                let effects = model.update(cx, |m, _| {
+                    m.agent
+                        .handle_event(parse_agent_event(&json!({"event":"done","thread":"parent","turn":1})).unwrap())
+                });
+                view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+            });
+        }
+        next_frame(win);
+        assert!(!view.read_with(win, |v, _| v.scroll.active.near_bottom()));
+        win.simulate_keystrokes("shift-tab");
+        next_frame(win);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, focused) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(focused.label(), Some(label));
+        assert_eq!(focused.role(), gpui::Role::Button);
+        super::repeat_and_release(win, key);
+        assert!(!view.read_with(win, |v, _| v.scroll.active.near_bottom()));
+        super::press_and_hold(win, key);
+        next_frame(win);
+        win.update(|w, cx| {
+            let surface = view.read(cx);
+            assert!(surface.scroll.active.near_bottom());
+            assert!(surface.input.focus_handle(cx).is_focused(w));
+            assert_eq!(surface.input.read(cx).text(), "draft");
+            assert!(!surface.model.read(cx).agent.state().sending());
+            assert!(!surface.frame.borrow().controls.iter().any(|(id, _, _)| id == "newest"));
         });
     }
 }
@@ -458,18 +681,22 @@ fn a_long_review_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppCo
     for width in [1280., 1450.] {
         win.simulate_resize(size(px(width), px(840.)));
         win.run_until_parked();
+        let check = |win: &mut gpui::VisualTestContext| {
+            view.read_with(win, |v, _| {
+                for (reading, expected) in [(&v.scroll.active, 55), (&v.scroll.beside, 24)] {
+                    let (_, place) = reading.position(false).unwrap();
+                    assert_eq!(place.turn, expected, "{place:?}");
+                    assert!(
+                        (place.distance as f32 / place.height as f32 + 0.2).abs() < 0.02,
+                        "{place:?}"
+                    );
+                    assert!((1..=12).contains(&reading.built.get()));
+                }
+            });
+        };
+        check(win);
         next_frame(win);
-        view.read_with(win, |v, _| {
-            for (reading, expected) in [(&v.scroll.active, 55), (&v.scroll.beside, 24)] {
-                let (_, place) = reading.position(false).unwrap();
-                assert_eq!(place.turn, expected, "{place:?}");
-                assert!(
-                    (place.distance as f32 / place.height as f32 + 0.2).abs() < 0.02,
-                    "{place:?}"
-                );
-                assert!((1..=12).contains(&reading.built.get()));
-            }
-        });
+        check(win);
     }
 }
 
@@ -603,6 +830,140 @@ fn a_wheel_over_the_margin_of_a_wide_thread_still_scrolls_it(cx: &mut TestAppCon
         let inset = crate::drawer::style::column_inset(f32::from(area.size.width));
         assert!((heading.bounds.left() - area.left() - px(inset)).abs() < px(2.));
     });
+}
+
+#[gpui::test]
+fn the_first_frame_of_a_reopened_answer_starts_at_the_saved_line(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "turns":[{
+                    "turn":1,"message":"What should I know?","state":"done",
+                    "answer":"A paragraph long enough to fill the window.\n\n".repeat(80)
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.run_until_parked();
+    wheel(&view, win, 760.);
+    let place =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    let before = place(win);
+    assert!(before.distance < -200 && !before.at_bottom, "{before:?}");
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.remember_place(Some(w), cx);
+            v.scroll.active = Default::default();
+            cx.notify();
+        });
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+    assert_eq!(place(win).distance, before.distance);
+    win.simulate_resize(size(px(427.), px(900.)));
+    next_frame(win);
+    assert_eq!(place(win).distance, before.distance);
+}
+
+#[gpui::test]
+fn resizing_the_drawer_as_a_reply_arrives_keeps_the_line_in_view(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    let lines = "A line of the reply.\n".repeat(80);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "working":true,
+                "turns":[{"turn":1,"message":"Tell me about sailing","state":"working","answer":lines}]
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.run_until_parked();
+    wheel(&view, win, 640.);
+    let place =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    let before = place(win);
+    assert!(before.distance < -200 && !before.at_bottom, "{before:?}");
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event":"text","thread":"parent","turn":1,"text":lines
+            }))
+            .unwrap(),
+        );
+    });
+    win.simulate_resize(size(px(427.), px(900.)));
+    win.run_until_parked();
+    next_frame(win);
+    win.update(|w, _| assert_eq!(w.viewport_size().height, px(900.)));
+    assert!(place(win).height > before.height + 800);
+    assert_eq!(place(win).distance, before.distance);
+}
+
+#[gpui::test]
+fn reopening_a_stream_keeps_the_passage_or_follows_the_end(cx: &mut TestAppContext) {
+    use crate::agent::{AgentEffect, AgentIntent};
+
+    fn open(
+        cx: &mut TestAppContext,
+        model: gpui::Entity<crate::model::Model>,
+    ) -> (gpui::Entity<AgentSurface>, &mut gpui::VisualTestContext) {
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(960.)));
+        win.run_until_parked();
+        (view, win)
+    }
+
+    for following in [false, true] {
+        let model = review_drawer(cx);
+        let prose = "A long line in a reply still being written.\n\n".repeat(48);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed", "thread":"parent", "working":true,
+                    "turns":[{"turn":1,"message":"Tell me about sailing","state":"working","answer":prose}]
+                }))
+                .unwrap(),
+            );
+        });
+        let (first, win) = open(cx, model.clone());
+        if !following {
+            wheel(&first, win, 460.);
+        }
+        let before = first.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+        assert_eq!(before.at_bottom, following);
+        win.update(|w, cx| first.update(cx, |v, cx| v.put_away(w, cx)));
+        let effects = model.update(cx, |m, _| {
+            assert_eq!(m.agent.render_snapshot().place.unwrap().distance, before.distance);
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "event":"text","thread":"parent","turn":1,"text":prose
+                }))
+                .unwrap(),
+            );
+            m.agent.handle_intent(AgentIntent::DrawerOpened)
+        });
+        let jumps = effects.contains(&AgentEffect::ScrollToBottom);
+        let (again, win) = open(cx, model.clone());
+        win.update(|w, cx| again.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx)));
+        win.run_until_parked();
+        next_frame(win);
+        next_frame(win);
+        let after = again.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+        assert_eq!(after.at_bottom, following, "{before:?} -> {after:?}");
+        if !following {
+            assert!(!jumps);
+            assert_eq!(after.distance, before.distance);
+            assert!(again.read_with(win, |v, _| v.scroll.active.show_newest));
+        }
+    }
 }
 
 #[gpui::test]

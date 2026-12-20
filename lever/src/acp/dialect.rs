@@ -9,8 +9,8 @@
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::McpServerSpec;
 use agent_client_protocol_schema::v1::{
-    ElicitationAction, ElicitationSchema, Error as AcpError, Implementation, PermissionOption, ToolCallUpdateFields,
-    ToolKind,
+    ElicitationAction, ElicitationSchema, Error as AcpError, Implementation, PermissionOption, ToolCall,
+    ToolCallUpdateFields, ToolKind,
 };
 use crowbar_protocol::lever::RequestQuestion;
 use serde_json::{Map, Value};
@@ -210,6 +210,14 @@ pub(crate) trait AcpDialect: Send + Sync {
     /// structured output metadata was omitted.
     fn extract_session_id_from_text(&self, _text: &str) -> Option<String> {
         None
+    }
+
+    fn empty_call_limit(&self, _call: &ToolCall) -> Option<(usize, &'static str)> {
+        None
+    }
+
+    fn empty_call_interrupted(&self, _fields: &ToolCallUpdateFields) -> bool {
+        false
     }
 
     /// Detects an endless provider transport retry loop from a raw update payload.

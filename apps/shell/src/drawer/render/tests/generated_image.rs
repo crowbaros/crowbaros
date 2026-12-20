@@ -1,4 +1,4 @@
-use super::{click_drawer_control, drawer_test_model};
+use super::{click_drawer_control, drawer_test_model, focus_button};
 use crate::{
     agent::{AgentEvent, AgentIntent, ThreadAction, connected_controller, types::ImageLaunch, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display, selection::generated_thumbnail},
@@ -32,40 +32,45 @@ fn generated_image_decoder_accepts_only_compact_pngs() {
     }
 }
 
-fn focus_button(win: &mut VisualTestContext, name: &str) {
-    for _ in 0..32 {
-        win.simulate_keystrokes("shift-tab");
-        win.update(gpui::Window::simulate_next_frame);
-        win.run_until_parked();
-        let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        if tree
-            .nodes
-            .iter()
-            .any(|(id, node)| *id == tree.focus && node.role() == Role::Button && node.label() == Some(name))
-        {
-            return;
-        }
-    }
-    panic!("Shift+Tab could not reach {name}");
-}
-
 #[gpui::test]
 fn generated_image_buttons_are_named_focusable_and_report_missing_files_in_place(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Size};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    for (width, popped, paragraphs) in [(360., false, 45), (880., false, 1), (1024., true, 1)] {
+    let mut compact = None;
+    for (width, popped, paragraphs, scale) in [
+        (360., false, 45, Size::Small),
+        (360., false, 45, Size::Medium),
+        (360., false, 45, Size::Large),
+        (880., false, 1, Size::Large),
+        (1024., true, 1, Size::Large),
+    ] {
         let answer = "A paragraph about the sunset.\n\n".repeat(paragraphs);
         let model = drawer_test_model(cx);
         model.update(cx, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            FontEdits {
+                interface_size: Some(scale),
+                ..Default::default()
+            }
+            .apply(&mut catalog.active.typography);
+            m.themes = Some(catalog);
             m.agent = connected_controller();
             m.agent.handle_intent(AgentIntent::DrawerOpened);
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "event":"threads","threads":[{"thread":"thread","title":"Sunset"}]
+                }))
+                .unwrap(),
+            );
             m.agent
                 .handle_intent(AgentIntent::Action(ThreadAction::Open("thread".into())));
             let thumbnail = base64::engine::general_purpose::STANDARD.encode(png(240, 160));
             m.agent.handle_event(
                 parse_agent_event(&json!({
                     "reply":"resumed", "thread":"thread","title":"Sunset",
-                    "turns":[{"turn":1,"state":"done","message":"Draw a sunset.","answer":answer,"acts":[{
+                    "turns":[{"turn":1,"state":"done","ended":2,"message":"Draw a sunset.","answer":answer,"acts":[{
                         "act":"act-picture", "kind":"generate_image", "title":"Generate image", "state":"done", "at":0,
                         "generated_image":{"id":"image-sunset","mime_type":"image/png","width":1200,"height":800,
                             "source":{"harness":"Studio"},"model":"landscape","thumbnail_base64":thumbnail}
@@ -87,11 +92,13 @@ fn generated_image_buttons_are_named_focusable_and_report_missing_files_in_place
         win.run_until_parked();
         let visible = |win: &mut VisualTestContext, id: &str| {
             view.read_with(win, |v, _| {
-                controls_on_display(&v.frame.borrow(), 0.).iter().any(|b| b.id == id)
+                controls_on_display(&v.frame.borrow(), 0.)
+                    .into_iter()
+                    .find(|b| b.id == id)
             })
         };
         if paragraphs > 1 {
-            assert!(!visible(win, "image-viewer:image-sunset"));
+            assert!(visible(win, "image-viewer:image-sunset").is_none());
         }
         let viewer = "Open in Viewer, generated image, 1200 by 800 pixels, Model landscape, Harness · Studio";
         let files = "Reveal in Files, generated image, 1200 by 800 pixels, Model landscape, Harness · Studio";
@@ -130,17 +137,30 @@ fn generated_image_buttons_are_named_focusable_and_report_missing_files_in_place
                     node.role() == Role::Status && node.label() == Some("The original image was moved or deleted.")
                 })
         };
-        focus_button(win, viewer);
-        assert!(visible(win, "image-viewer:image-sunset"));
+        assert_eq!(focus_button(win, files), 3, "{width}");
+        let file_width = visible(win, "image-files:image-sunset").unwrap().w;
+        assert_eq!(focus_button(win, viewer), 1);
+        let height = visible(win, "image-viewer:image-sunset").unwrap().h;
+        if paragraphs > 1 {
+            if let Some((files, image)) = compact {
+                assert!(
+                    file_width > files && height > image,
+                    "{scale:?}: {file_width} × {height} after {files} × {image}"
+                );
+            }
+            compact = Some((file_width, height));
+        }
         win.simulate_keystrokes("enter");
         launch(win, GeneratedImageLaunchStatus::Missing);
         assert!(missing(win));
         focus_button(win, files);
-        assert!(visible(win, "image-files:image-sunset"));
+        assert!(visible(win, "image-files:image-sunset").is_some());
         win.simulate_keystrokes("space");
         launch(win, GeneratedImageLaunchStatus::Opened);
         assert!(!missing(win));
+        assert_eq!(focus_button(win, viewer), 1);
         for control in ["image-viewer:image-sunset", "image-files:image-sunset"] {
+            assert!(visible(win, control).is_some(), "{control} at {width}");
             click_drawer_control(&view, win, control);
             launch(win, GeneratedImageLaunchStatus::Opened);
         }

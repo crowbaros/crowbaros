@@ -9,12 +9,8 @@
 //! tells the shell of each one. The shell then shows the surface, puts it
 //! away, or moves the keyboard, by asking (see `control/requests.rs`).
 
-pub use crate::model::agent::{AGENT_APP_ID, AGENT_NAMESPACE};
+pub use crate::model::agent::{AGENT_APP_ID, AGENT_NAMESPACE, MARK_NAMESPACE};
 use crate::{State, json::quote, log, model::ids::SurfaceId};
-
-/// The namespace of the shell's floating Agent mark overlay over a fullscreen
-/// window.
-pub const MARK_NAMESPACE: &str = "crowbaros-mark";
 
 /// The namespace (and prefix) of any ask-card layer surface omitted from visual
 /// captures alongside the Agent's surface and mark overlay.

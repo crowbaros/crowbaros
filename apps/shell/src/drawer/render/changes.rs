@@ -5,43 +5,6 @@ use super::*;
 use agent::controller::{ChangeRead, OpenChanges};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary};
 
-const FADE: f32 = 12.;
-
-pub(super) fn overflow(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let hidden = scroll.max_offset().y;
-            let offset = scroll.offset().y;
-            let Some((top, height)) = quotes::scroll_thumb(bounds.size.height.into(), hidden.into(), offset.into())
-            else {
-                return;
-            };
-            if hidden + offset > px(1.) {
-                let fade = Bounds::new(
-                    point(bounds.left(), bounds.bottom() - px(FADE)),
-                    size(bounds.size.width, px(FADE)),
-                );
-                window.paint_quad(fill(
-                    fade,
-                    linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(p.canvas << 8), 0.),
-                        linear_color_stop(rgb(p.canvas), 1.),
-                    ),
-                ));
-            }
-            let thumb = Bounds::new(
-                point(bounds.right() - px(8.), bounds.top() + px(top)),
-                size(px(4.), px(height)),
-            );
-            window.paint_quad(fill(thumb, rgb(style::mix(p.canvas, p.text, 0.45))).corner_radii(px(2.)));
-        },
-    )
-    .absolute()
-    .inset_0()
-}
-
 pub(super) fn label(summary: ChangeSummary) -> String {
     let count = match summary.files {
         0 if summary.incomplete => return "File changes unavailable".into(),
@@ -216,7 +179,7 @@ impl AgentSurface {
         if previous.is_none() && later.is_none() {
             return row.child(number);
         }
-        let mut face = style::face();
+        let mut face = literal_font(p.interface);
         std::sync::Arc::make_mut(&mut face.features.0).push(("tnum".into(), 1));
         let total = state.turns().len();
         let number = if state.earlier_before().is_none()

@@ -83,7 +83,7 @@ impl State {
                     self.layers
                         .iter()
                         .rev()
-                        .filter(|surface| surface.mapped && surface.layer() == kind)
+                        .filter(|surface| surface.layer() == kind && self.layer_is_shown(surface))
                         .find_map(|surface| self.tree_hit(surface.surface, (surface.rect.x, surface.rect.y), point, 0))
                 })
                 .map(Hit::from)

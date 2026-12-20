@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::ThreadState;
 use gpui::{prelude::*, *};
 
-use crate::{agent, theme, ui::icon};
+use crate::{agent, model::Model, theme, ui::icon};
 
 pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
     if preferences.studio {
@@ -13,7 +14,120 @@ pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
     }
 }
 
-pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Palette) -> Option<Stateful<Div>> {
+pub(crate) fn activity_mark(
+    model: &Entity<Model>,
+    output: &str,
+    bar_width: Option<f32>,
+    cx: &App,
+) -> Option<Stateful<Div>> {
+    let m = model.read(cx);
+    let state = m.agent.state();
+    let mark = state.mark();
+    let p = m.palette();
+    if m.agent.stopping() {
+        return Some(
+            div()
+                .id("agent-mark-stopping")
+                .role(Role::Status)
+                .aria_label("Agent stopping")
+                .h(px(18.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(p.muted))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child("Stopping"),
+        );
+    }
+    let revision = m.agent.mark_revision();
+    let result = if mark == agent::Mark::Done && state.connected() {
+        let mut threads = m.agent.finished_away();
+        match (threads.next(), threads.next()) {
+            (Some(t), None) => Results::One(&t.state),
+            (Some(_), Some(_)) => Results::Several,
+            _ if !m.agent.drawer_up() => Results::Pending,
+            _ => Results::None,
+        }
+    } else {
+        Results::None
+    };
+    let pill = render_mark_pill(mark, state.mark_highlighted(), p, result, revision)?;
+    let label = match mark {
+        agent::Mark::Waiting if !state.ask_threads().is_empty() || m.agent.has_marked_threads() => {
+            "Open waiting requests"
+        }
+        agent::Mark::Working if m.agent.has_marked_threads() => "Open working threads",
+        agent::Mark::Done if matches!(result, Results::One(_)) => "Open finished thread",
+        agent::Mark::Done if matches!(result, Results::Several) => "Choose a finished thread",
+        _ => {
+            let label = match (mark, result) {
+                (agent::Mark::Idle, _) => "looking",
+                (_, Results::Pending) => "finished",
+                _ => mark.label(),
+            };
+            return Some(pill.role(Role::Status).aria_label(format!("Agent {label}")));
+        }
+    };
+    let model = model.clone();
+    let output = output.to_owned();
+    let ink = if mark == agent::Mark::Waiting {
+        p.warning()
+    } else {
+        p.focus
+    };
+    let highlighted = mark == agent::Mark::Done || mark == agent::Mark::Working && state.mark_highlighted();
+    let hover = crowbar_theme::mix(p.surface, ink, 0.15);
+    Some(
+        pill.role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .hover(move |s| {
+                if highlighted {
+                    s.underline()
+                } else {
+                    s.bg(rgb(hover))
+                        .text_color(rgb(crowbar_theme::ensure_contrast(p.text, hover, 4.5)))
+                }
+            })
+            .on_click(move |event, window, cx| {
+                if event.click_count() <= 1
+                    && let Some(width) =
+                        bar_width.or_else(|| crate::ui::layer_display_size(window, cx).map(|s| s.width.into()))
+                {
+                    let model = model.clone();
+                    let output = output.clone();
+                    let display = window.display(cx).map(|d| d.id());
+                    cx.defer(move |cx| {
+                        if model.read(cx).agent.mark_revision() == revision {
+                            super::open_from_mark(&model, mark, output, width, display, cx);
+                        }
+                    });
+                }
+            }),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Results<'a> {
+    None,
+    Pending,
+    One(&'a ThreadState),
+    Several,
+}
+
+fn render_mark_pill(
+    mark: agent::Mark,
+    highlight: bool,
+    p: theme::Palette,
+    result: Results<'_>,
+    revision: u64,
+) -> Option<Stateful<Div>> {
     match mark {
         agent::Mark::Idle if highlight => Some(
             div()
@@ -34,7 +148,7 @@ pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Pal
         agent::Mark::Idle => None,
         agent::Mark::Working => Some(
             div()
-                .id("agent-mark")
+                .id(("agent-mark-working", revision))
                 .h(px(18.))
                 .px(px(7.))
                 .flex()
@@ -95,38 +209,60 @@ pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Pal
         ),
         agent::Mark::Waiting => Some(
             div()
-                .id("agent-mark")
+                .id(("agent-mark-waiting", revision))
                 .h(px(18.))
-                .px(px(7.))
+                .px(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(4.))
                 .rounded(px(4.))
                 .bg(rgb(p.surface))
                 .border_1()
-                .border_color(rgb(p.accent))
+                .border_color(rgb(p.warning()))
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
-                .child(div().size(px(7.)).rounded_full().border_2().border_color(rgb(p.accent)))
+                .child(p.icon(crowbar_ui::Icon::Clock, p.warning(), 10.).flex_none())
                 .child("Waiting"),
         ),
-        agent::Mark::Done => Some(
-            div()
-                .id("agent-mark")
-                .h(px(18.))
-                .px(px(7.))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .rounded(px(4.))
-                .bg(rgb(p.accent))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.on_accent))
-                .child(div().size(px(6.)).rounded_full().bg(rgb(p.on_accent)))
-                .child("Done"),
-        ),
+        agent::Mark::Done => {
+            let (title, outline) = match result {
+                Results::One(ThreadState::Failed) => ("Failed", Some(p.danger())),
+                Results::One(ThreadState::Interrupted) => ("Review", Some(p.danger())),
+                Results::One(ThreadState::Stopped) => ("Stopped", Some(p.muted)),
+                Results::Several => ("Results", None),
+                Results::Pending => ("Finished", Some(p.muted)),
+                _ => ("Done", None),
+            };
+            Some(
+                div()
+                    .id(("agent-mark-finished", revision))
+                    .h(px(18.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(4.))
+                    .bg(rgb(if outline.is_some() { p.surface } else { p.accent }))
+                    .when_some(outline, |d, ink| d.border_1().border_color(rgb(ink)))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if outline.is_some() { p.text } else { p.on_accent }))
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(rgb(outline.unwrap_or(p.on_accent))),
+                    )
+                    .child(
+                        div()
+                            .id("agent-result")
+                            .role(Role::Label)
+                            .aria_label(title)
+                            .child(title),
+                    ),
+            )
+        }
     }
 }
 
@@ -238,6 +374,10 @@ pub(crate) fn render_mark_stop(
     let hover_bg = crowbar_theme::mix(p.surface, danger, 0.16);
     div()
         .id("agent-mark-stop")
+        .role(Role::Button)
+        .aria_label("Stop")
+        .aria_description("Stop the Agent across all threads")
+        .aria_keyshortcuts("Meta+Escape")
         .relative()
         .h(px(18.))
         .px(px(6.))
@@ -309,11 +449,18 @@ mod tests {
         for (name, p) in crate::theme::nullkeel_palettes() {
             for state in [Mark::Working, Mark::Looking, Mark::Using, Mark::Waiting, Mark::Done] {
                 for highlight in [false, true] {
-                    assert!(super::render_mark_pill(state, highlight, p).is_some());
+                    assert!(super::render_mark_pill(state, highlight, p, super::Results::None, 0).is_some());
                 }
             }
             assert!(contrast_ratio(p.focus, p.surface) >= 3.0, "{name} working");
             assert!(contrast_ratio(p.accent, p.surface) >= 3.0, "{name} waiting");
+            assert!(contrast_ratio(p.warning(), p.surface) >= 3.0, "{name} waiting clock");
+            for ink in [p.focus, p.warning()] {
+                assert!(
+                    contrast_ratio(ink, mix(p.surface, ink, 0.15)) >= 3.0,
+                    "{name} activity hover"
+                );
+            }
             let (amber, hover) = super::yolo_fills(p.warning(), p.canvas);
             for (label, ink, ground) in [
                 ("state", p.text, p.surface),
@@ -359,9 +506,9 @@ mod tests {
     #[test]
     fn render_mark_pill_produces_using_pill_and_hides_unhighlighted_idle() {
         let palette = crate::theme::Palette::default();
-        assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette).is_none());
-        assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette).is_some());
-        assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette).is_some());
-        assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, false, palette, super::Results::None, 0).is_none());
+        assert!(super::render_mark_pill(crate::agent::Mark::Idle, true, palette, super::Results::None, 0).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, false, palette, super::Results::None, 0).is_some());
+        assert!(super::render_mark_pill(crate::agent::Mark::Using, true, palette, super::Results::None, 0).is_some());
     }
 }

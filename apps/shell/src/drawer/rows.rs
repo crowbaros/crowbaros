@@ -5,10 +5,23 @@
 //! reader are told what the row shows.
 
 mod groups;
-pub(crate) use groups::{Activity, Group, groups};
+pub(crate) use groups::{Activity, ActivityTarget, Group, TitleHint, groups, thread_numbers};
 
+pub(super) use crate::agent::types::attached_to;
 use crate::agent::{UnsentThreadDraft, types::ThreadSummary};
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ProjectSummary, ThreadState};
+
+pub(super) fn result_label(state: &ThreadState) -> &'static str {
+    match state {
+        ThreadState::Working => "Working",
+        ThreadState::Failed => "Failed",
+        ThreadState::Interrupted => "Interrupted",
+        ThreadState::Stopped => "Stopped",
+        ThreadState::Done => "Done",
+        ThreadState::Idle => "Idle",
+        ThreadState::Other(_) => "Unknown",
+    }
+}
 
 /// What the right of a row's first line says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,11 +29,15 @@ pub(crate) enum Stand {
     /// A request of the thread waits for the person.
     Waiting,
     Working,
+    Stopping,
     Queued,
     /// The thread's newest turn failed.
     Failed,
     /// A turn ended that the person has not looked at.
     Done,
+    Stopped,
+    Interrupted,
+    Unread,
     /// The thread has unsent text or staged quotes waiting in its composer.
     Draft,
     /// Nothing to say but how long ago the thread last changed.
@@ -29,7 +46,7 @@ pub(crate) enum Stand {
 
 impl Stand {
     pub(super) fn active(&self) -> bool {
-        matches!(self, Self::Waiting | Self::Working | Self::Queued)
+        matches!(self, Self::Waiting | Self::Working | Self::Stopping | Self::Queued)
     }
 
     /// What the row shows, and the tree says.
@@ -37,9 +54,13 @@ impl Stand {
         match self {
             Stand::Waiting => "Waiting for you",
             Stand::Working => "Working",
+            Stand::Stopping => "Stopping",
             Stand::Queued => "Queued",
             Stand::Failed => "Failed",
             Stand::Done => "Done",
+            Stand::Stopped => "Stopped",
+            Stand::Interrupted => "Interrupted",
+            Stand::Unread => "Unread",
             Stand::Draft => "Draft",
             Stand::Ago(ago) => ago,
         }
@@ -97,8 +118,7 @@ pub(crate) struct ThreadRow {
     pub(crate) has_project: bool,
     pub(crate) title: String,
     pub(crate) stand: Stand,
-    /// The thread's Model, or its harness where it has yet to take one.
-    pub(crate) model: String,
+    pub(crate) model: Option<String>,
     /// How many subagents and waits the thread has.
     pub(crate) notes: Option<String>,
     pub(crate) reviews: Vec<(Stand, String)>,
@@ -128,10 +148,14 @@ fn name_letters(name: &str) -> String {
 
 /// A thread's title, or that it has none yet.
 pub(crate) fn row_title_or_untitled(title: &str) -> String {
+    display_title(title).to_owned()
+}
+
+fn display_title(title: &str) -> &str {
     if title.trim().is_empty() {
-        "Untitled thread".to_string()
+        "Untitled thread"
     } else {
-        title.to_string()
+        title
     }
 }
 
@@ -274,6 +298,18 @@ fn harness_mark(thread: &ThreadSummary, instances: &[HarnessInstanceStatus]) -> 
     }
 }
 
+fn row_model(name: Option<String>, id: Option<&str>) -> Option<String> {
+    name.filter(|name| !name.trim().is_empty()).or_else(|| {
+        id.filter(|id| !id.trim().is_empty()).map(|id| {
+            id.rsplit('/')
+                .next()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(id)
+                .to_owned()
+        })
+    })
+}
+
 /// What `thread`'s row says. `model_name` is the name of its Model where the
 /// shell knows it, `waits` what its waits come to, and `shown` whether the
 /// drawer is showing the thread itself, which the person is then looking at.
@@ -299,28 +335,22 @@ pub(crate) fn thread_row(
     let unread = thread.unread && !shown;
     let stand = if thread.waiting {
         Stand::Waiting
-    } else if thread.queued {
-        Stand::Queued
     } else if thread.working {
         Stand::Working
-    } else if thread.state == ThreadState::Failed {
-        Stand::Failed
-    } else if unread {
-        Stand::Done
+    } else if thread.queued {
+        Stand::Queued
     } else {
-        Stand::Ago(super::style::ago(now, thread.updated))
+        match thread.state {
+            ThreadState::Failed => Stand::Failed,
+            ThreadState::Stopped => Stand::Stopped,
+            ThreadState::Interrupted => Stand::Interrupted,
+            ThreadState::Done if unread => Stand::Done,
+            _ if unread => Stand::Unread,
+            _ => Stand::Ago(super::style::ago(now, thread.updated)),
+        }
     };
     let harness = harness_mark(thread, instances);
-    let model = model_name
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| {
-            thread
-                .model
-                .as_deref()
-                .filter(|id| !id.trim().is_empty())
-                .map(|id| id.rsplit('/').next().unwrap_or(id).to_string())
-        })
-        .unwrap_or_else(|| harness.name.clone());
+    let model = row_model(model_name, thread.model.as_deref());
     let subagents = match thread.subagents {
         0 => None,
         1 => Some("1 subagent".to_string()),
@@ -337,7 +367,7 @@ pub(crate) fn thread_row(
                 .filter(|p| p.independent)
                 .map(|_| "Independent".to_owned())
         });
-    let queued = (thread.queued && thread.waiting).then(|| "Queued".to_owned());
+    let queued = (thread.queued && stand != Stand::Queued).then(|| Stand::Queued.label().to_owned());
     let notes: Vec<String> = [independent, subagents, waits, queued].into_iter().flatten().collect();
     ThreadRow {
         project,
@@ -376,16 +406,7 @@ pub(crate) fn draft_row(
             },
             |inst| instance_mark(inst, instances),
         );
-    let model = model_name
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| {
-            draft
-                .model
-                .as_deref()
-                .filter(|id| !id.trim().is_empty())
-                .map(|id| id.rsplit('/').next().unwrap_or(id).to_string())
-        })
-        .unwrap_or_else(|| harness.name.clone());
+    let model = row_model(model_name, draft.model.as_deref());
     ThreadRow {
         project: project.map_or_else(|| "No project".to_string(), |p| p.name.clone()),
         has_project: project.is_some(),
@@ -407,6 +428,7 @@ pub(crate) struct ReviewActivity {
     updated: i64,
     waiting: usize,
     working: usize,
+    stopping: usize,
     failed: usize,
     drafts: usize,
 }
@@ -414,22 +436,23 @@ pub(crate) struct ReviewActivity {
 pub(crate) fn review_activity<'a>(
     threads: &'a [ThreadSummary],
     drafts: &std::collections::HashSet<String>,
+    stopping: &std::collections::HashSet<String>,
 ) -> std::collections::HashMap<&'a str, ReviewActivity> {
     let mut activity = std::collections::HashMap::new();
     for child in threads.iter().filter(|t| !t.archived) {
-        let task = child.parent.as_deref().filter(|p| !p.independent);
-        let side = child.side.as_deref().filter(|p| !p.independent);
-        let Some(parent) = task
-            .map(|t| t.thread.as_str())
-            .or_else(|| side.map(|s| s.thread.as_str()))
-        else {
+        let Some(parent) = attached_to(child) else {
             continue;
         };
         let entry = activity.entry(parent).or_insert_with(ReviewActivity::default);
-        entry.has_other_tasks |= task.is_some_and(|parent| !parent.kind.is_review());
-        entry.has_side |= side.is_some();
+        entry.has_other_tasks |= child
+            .parent
+            .as_ref()
+            .is_some_and(|task| !task.independent && !task.kind.is_review());
+        entry.has_side |= child.side.as_ref().is_some_and(|side| !side.independent);
         entry.updated = entry.updated.max(child.updated);
-        if child.waiting {
+        if stopping.contains(&child.thread) && (child.waiting || child.working) {
+            entry.stopping += 1;
+        } else if child.waiting {
             entry.waiting += 1;
         } else if child.working {
             entry.working += 1;
@@ -444,15 +467,24 @@ pub(crate) fn review_activity<'a>(
 }
 
 impl ThreadRow {
+    pub(crate) fn with_stop(mut self, stopping: bool) -> Self {
+        if stopping && matches!(self.stand, Stand::Working | Stand::Waiting) {
+            self.stand = Stand::Stopping;
+        }
+        self
+    }
+
     pub(crate) fn with_reviews(mut self, activity: Option<&ReviewActivity>, updated: i64, now: i64) -> Self {
         let Some(a) = activity else { return self };
-        if self.stand == Stand::Queued && (a.waiting > 0 || a.working > 0) {
+        if self.stand == Stand::Queued && (a.waiting > 0 || a.working > 0 || a.stopping > 0) {
             self.prepend_note("Queued");
         }
         if a.waiting > 0 {
             self.stand = Stand::Waiting;
         } else if a.working > 0 && self.stand != Stand::Waiting {
             self.stand = Stand::Working;
+        } else if a.stopping > 0 && !matches!(self.stand, Stand::Waiting | Stand::Working) {
+            self.stand = Stand::Stopping;
         } else if a.failed > 0 && !self.stand.active() {
             self.stand = Stand::Failed;
         } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
@@ -469,6 +501,7 @@ impl ThreadRow {
         for (count, stand, label) in [
             (a.waiting, Stand::Waiting, "waiting"),
             (a.working, Stand::Working, "working"),
+            (a.stopping, Stand::Stopping, "stopping"),
             (a.failed, Stand::Failed, "failed"),
         ] {
             if count > 0 {
@@ -490,10 +523,17 @@ impl ThreadRow {
         if !has_draft {
             return self;
         }
-        if matches!(self.stand, Stand::Ago(_)) {
-            self.stand = Stand::Draft;
-        } else {
-            self.prepend_note("Draft");
+        match self.stand {
+            Stand::Ago(_) => self.stand = Stand::Draft,
+            Stand::Stopped | Stand::Interrupted if !self.unread => {
+                self.prepend_note(if self.stand == Stand::Stopped {
+                    "Last turn stopped"
+                } else {
+                    "Last turn interrupted"
+                });
+                self.stand = Stand::Draft;
+            }
+            _ => self.prepend_note("Draft"),
         }
         self
     }
@@ -520,16 +560,17 @@ impl ThreadRow {
             } else {
                 self.project.to_lowercase()
             },
-            format!("Model {}", self.model),
-            harness,
-            match &self.stand {
-                Stand::Ago(ago) if ago == "now" => "changed just now".to_string(),
-                Stand::Ago(ago) => format!("changed {ago} ago"),
-                Stand::Done => "done, unread".to_string(),
-                stand => stand.label().to_lowercase(),
-            },
         ];
-        if self.unread && !matches!(self.stand, Stand::Done) {
+        if let Some(model) = &self.model {
+            parts.push(format!("Model {model}"));
+        }
+        parts.push(harness);
+        parts.push(match &self.stand {
+            Stand::Ago(ago) if ago == "now" => "changed just now".to_string(),
+            Stand::Ago(ago) => format!("changed {ago} ago"),
+            stand => stand.label().to_lowercase(),
+        });
+        if self.unread && self.stand != Stand::Unread {
             parts.push("unread".into());
         }
         if self.titling {
@@ -751,8 +792,8 @@ pub(crate) fn message_menu(enabled: bool, edit: bool, copy: bool, link: bool, is
     if !is_reply {
         primary.push(entry(MenuItem::EditMessage, "Edit in fork", enabled && edit));
         primary.push(entry(MenuItem::CopyMessage, "Copy message", copy));
-        primary.push(entry(MenuItem::CopyMessageLink, "Copy link", link));
     }
+    primary.push(entry(MenuItem::CopyMessageLink, "Copy link", link));
     vec![primary]
 }
 
@@ -899,7 +940,7 @@ mod tests {
             child("three", "failed"),
         ];
         let drafts = std::collections::HashSet::from(["one".into()]);
-        let activity = review_activity(&entries, &drafts);
+        let activity = review_activity(&entries, &drafts, &Default::default());
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Waiting);
         assert_eq!(view.reviews.len(), 4);
@@ -912,27 +953,31 @@ mod tests {
         ] {
             assert!(view.name().contains(label), "{label} missing in {}", view.name());
         }
-        let activity = review_activity(&entries[..1], &drafts);
+        let activity = review_activity(&entries[..1], &drafts, &Default::default());
         assert_eq!(
             row(&parent)
                 .with_reviews(activity.get("t-1"), parent.updated, NOW)
                 .stand,
             Stand::Working
         );
-        let activity = review_activity(&entries[2..], &drafts);
+        let activity = review_activity(&entries[2..], &drafts, &Default::default());
         assert_eq!(
             row(&parent)
                 .with_reviews(activity.get("t-1"), parent.updated, NOW)
                 .stand,
             Stand::Failed
         );
-        parent.working = true;
         parent.queued = true;
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Queued);
         assert!(view.name().contains("1 review failed"));
+        parent.working = true;
+        let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
+        assert_eq!(view.stand, Stand::Working);
+        assert!(view.name().contains("1 review failed"));
+        assert_eq!(view.name().to_lowercase().matches("queued").count(), 1);
         for (children, stand) in [(&entries[..1], Stand::Working), (&entries[..2], Stand::Waiting)] {
-            let activity = review_activity(children, &drafts);
+            let activity = review_activity(children, &drafts, &Default::default());
             let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
             assert_eq!(view.stand, stand);
             assert!(view.notes.as_deref().unwrap().contains("Queued"), "{}", view.name());
@@ -942,19 +987,19 @@ mod tests {
         parent.queued = false;
         let mut mixed = entries;
         mixed[0].parent.as_mut().unwrap().kind = crowbar_protocol::lever::TaskKind::Research;
-        let activity = review_activity(&mixed, &drafts);
+        let activity = review_activity(&mixed, &drafts, &Default::default());
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert!(view.name().contains("1 task working"));
         assert!(view.name().contains("1 task draft"));
         for entry in &mut mixed {
             entry.parent.as_mut().unwrap().independent = true;
         }
-        assert!(review_activity(&mixed, &drafts).is_empty());
+        assert!(review_activity(&mixed, &drafts, &Default::default()).is_empty());
         assert!(row(&mixed[0]).name().contains("Independent"));
         let mut done = child("four", "done");
         done.updated = NOW - 120;
         let entries = [done];
-        let activity = review_activity(&entries, &drafts);
+        let activity = review_activity(&entries, &drafts, &Default::default());
         assert_eq!(
             row(&parent)
                 .with_reviews(activity.get("t-1"), parent.updated, NOW)
@@ -990,7 +1035,7 @@ mod tests {
         assert!(row.has_project);
         assert_eq!(row.title, "Fix the drawer flicker");
         assert_eq!(row.stand, Stand::Ago("1h".into()));
-        assert_eq!(row.model, "Sonnet 5.5");
+        assert_eq!(row.model.as_deref(), Some("Sonnet 5.5"));
         assert_eq!(
             row.harness,
             HarnessMark {
@@ -1007,6 +1052,33 @@ mod tests {
             row.name(),
             "Fix the drawer flicker, project crowbaros, Model Sonnet 5.5, on Claude Work, changed 1h ago"
         );
+    }
+
+    #[test]
+    fn title_hints_are_unique_and_stable_across_activity_order_and_unusable_times() {
+        let starts = [i64::MIN, -1, 0, 1, NOW - 10, NOW - 1, NOW, i64::MAX];
+        for first in starts {
+            for second in starts {
+                let mut a = thread("", "");
+                a.started = first;
+                let mut b = thread("Untitled thread", "");
+                b.thread = "t-2".into();
+                b.started = second;
+                let mut c = thread("Other", "");
+                c.thread = "t-3".into();
+                let mut group = Group::default();
+                group.threads = vec![&a, &b, &c];
+                let hints = group.title_hints(NOW);
+                assert_eq!(hints.len(), 2);
+                assert_ne!(hints["t-1"].detail, hints["t-2"].detail);
+                assert_eq!(hints["t-1"].number, if first <= second { 1 } else { 2 });
+                assert_eq!(hints["t-2"].number, if first <= second { 2 } else { 1 });
+                group.threads.reverse();
+                assert_eq!(group.title_hints(NOW), hints);
+                group.threads.pop();
+                assert!(group.title_hints(NOW).is_empty());
+            }
+        }
     }
 
     #[test]
@@ -1121,6 +1193,76 @@ mod tests {
     }
 
     #[test]
+    fn a_follow_up_never_hides_a_request_or_live_work_and_is_announced_once() {
+        for flags in 0..16 {
+            let mut t = thread("Check chapter two", "");
+            t.waiting = flags & 1 != 0;
+            t.working = flags & 2 != 0;
+            t.queued = flags & 4 != 0;
+            let draft = flags & 8 != 0;
+            let view = row(&t).with_draft(draft);
+            assert_eq!(view.stand == Stand::Waiting, t.waiting, "{view:?}");
+            assert_eq!(view.stand == Stand::Working, t.working && !t.waiting, "{view:?}");
+            assert_eq!(
+                view.stand == Stand::Queued,
+                t.queued && !t.waiting && !t.working,
+                "{view:?}"
+            );
+            let name = view.name().to_lowercase();
+            assert_eq!(name.matches("queued").count(), usize::from(t.queued), "{name}");
+            assert_eq!(name.matches("draft").count(), usize::from(draft), "{name}");
+        }
+    }
+
+    #[test]
+    fn unread_is_independent_of_whether_a_turn_completed_successfully() {
+        for (state, expected) in [
+            ("done", "Done"),
+            ("failed", "Failed"),
+            ("stopped", "Stopped"),
+            ("interrupted", "Interrupted"),
+            ("idle", "Unread"),
+            ("unknown", "Unread"),
+        ] {
+            let mut thread = thread("Check", "");
+            thread.state = state.into();
+            thread.unread = true;
+            for draft in [false, true] {
+                let view = row(&thread).with_draft(draft);
+                assert_eq!(view.stand.label(), expected, "{state}");
+                let name = view.name();
+                assert_eq!(name.matches("unread").count(), 1, "{name}");
+                assert_eq!(name.contains("done"), state == "done", "{name}");
+                assert_eq!(name.contains("Draft"), draft, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stopped_or_interrupted_turn_keeps_its_outcome_alongside_a_follow_up() {
+        for state in ["stopped", "interrupted"] {
+            let mut entry = thread("Check", "");
+            entry.state = state.into();
+            for unread in [false, true] {
+                entry.unread = unread;
+                for shown in [false, true] {
+                    for draft in [false, true] {
+                        let view = thread_row(&entry, &instances(), None, &[], None, shown, NOW).with_draft(draft);
+                        let name = view.name().to_lowercase();
+                        assert_eq!(name.matches(state).count(), 1, "{name}");
+                        assert_eq!(name.matches("unread").count(), usize::from(unread && !shown), "{name}");
+                        assert_eq!(name.matches("draft").count(), usize::from(draft), "{name}");
+                        assert_eq!(view.stand == Stand::Draft, draft && !view.unread, "{name}");
+                        if draft && !view.unread {
+                            assert!(name.ends_with(&format!("draft, last turn {state}")), "{name}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_right_of_line_one_says_how_the_thread_stands_before_how_long_ago() {
         let base = thread("x", "/home/crowbar/site");
         let stand = |change: fn(&mut ThreadSummary)| {
@@ -1155,7 +1297,7 @@ mod tests {
         t.subagents = 2;
         t.titling = true;
         let row = thread_row(&t, &instances(), None, &[], Some("3 waits, 1 held".into()), false, NOW);
-        assert_eq!(row.model, "claude-sonnet-5-5");
+        assert_eq!(row.model.as_deref(), Some("claude-sonnet-5-5"));
         assert_eq!(row.notes.as_deref(), Some("2 subagents  ·  3 waits, 1 held"));
         assert!(
             row.name()
@@ -1165,7 +1307,10 @@ mod tests {
         );
         t.model = None;
         let none = thread_row(&t, &instances(), None, &[], None, false, NOW);
-        assert_eq!(none.model, "Claude Work");
+        assert_eq!(none.model, None);
+        assert_eq!(none.harness.name, "Claude Work");
+        assert!(none.name().contains("on Claude Work"));
+        assert!(!none.name().contains("Model Claude Work"), "{}", none.name());
     }
 
     #[test]
@@ -1385,7 +1530,7 @@ mod tests {
         assert_eq!(drow.title, "First line of draft");
         assert_eq!(drow.project, "No project");
         assert_eq!(drow.stand, Stand::Draft);
-        assert_eq!(drow.model, "Claude Sonnet 5.5");
+        assert_eq!(drow.model.as_deref(), Some("Claude Sonnet 5.5"));
 
         let menu = draft_menu();
         assert_eq!(menu.len(), 1);

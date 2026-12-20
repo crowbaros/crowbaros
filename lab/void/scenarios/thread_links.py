@@ -61,10 +61,11 @@ def exercise(stub):
     draft = 'keep these notes'
     session.type(draft)
     session.wait('the source has an unsent draft', lambda: session.agent_view()['draft'] == draft)
-    session.key('shift', 'tab')
+    for _ in range(3):
+        session.key('shift', 'tab')
     focused = frame(session, 'links-02-focused')
     session.key('ret')
-    session.wait('Shift+Tab and Enter open the named thread', at_target)
+    session.wait('moving past the reply actions and pressing Enter opens the named thread', at_target)
     frame(session, 'links-03-open', previous=focused)
     session.check('returning to the source restores its draft', open_source()['draft'] == draft)
     stub.click_control(control, click=session.click)

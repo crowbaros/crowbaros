@@ -389,6 +389,27 @@ fn always_allow_drops_set_mode_and_forces_session_destination() {
 }
 
 #[test]
+fn a_shell_permission_keeps_every_line_of_the_command_including_its_last_line() {
+    let home = Path::new("/home/person");
+    for lines in [1, 399, 400, 401, 402, 450] {
+        for tail in ["", "  \n"] {
+            let command = format!("{}printf '終わり'{tail}", "printf 'start'\n".repeat(lines - 1));
+            let input = json!({"command":command,"description":"Show the result"});
+            let request = format_permission_request("Bash", &input, home, None);
+            assert_eq!(request.kind, "command");
+            assert_eq!(request.title, "Show the result");
+            assert_eq!(
+                request.detail.as_deref(),
+                Some(command.as_str()),
+                "{lines} lines ending in {tail:?}"
+            );
+            let act = format_tool_call("Bash", &input, home, None);
+            assert!(act.detail.unwrap().lines().count() <= 400);
+        }
+    }
+}
+
+#[test]
 fn only_the_image_tool_can_request_image_permission() {
     let home = std::path::Path::new("/home/person");
     let command = format_permission_request(

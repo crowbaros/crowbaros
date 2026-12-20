@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -79,7 +80,43 @@ def display(log):
             yield env
 
 
-def changed_frame(ppm, width, height, theme, previous, *, channels=8000):
+def older_threads_visible(before, after, width):
+    edge = width if width == 360 else 288
+    controls = slice((edge - 36) * 3, (edge - 4) * 3)
+    titles = slice(40 * 3, (edge - 80) * 3)
+
+    def has_ink(line):
+        return max(line) - min(line) >= 48
+
+    def centers(rows):
+        marks = []
+        for y, row in enumerate(rows):
+            if not has_ink(row[controls]):
+                continue
+            if not marks or marks[-1][-1] + 1 != y:
+                marks.append([])
+            marks[-1].append(y)
+        return [band[len(band) // 2] for band in marks if 3 <= len(band) <= 12]
+
+    old, new = centers(before), centers(after)
+    if len(new) != len(old) + 3:
+        return False
+    scroll = old[-1] - new[-4] if old else 0
+    if scroll < 0 or any(a - b not in (0, scroll) for a, b in zip(old, new[:-3], strict=True)):
+        return False
+    if any(b - a != 30 for a, b in pairwise(new[-4:])):
+        return False
+    for center in new[-3:]:
+        if center < 9 or center + scroll + 9 > len(before):
+            return False
+        label = [r[titles] for r in after[center - 9:center + 9]]
+        previous = [r[titles] for r in before[center + scroll - 9:center + scroll + 9]]
+        if sum(map(has_ink, label)) < 5 or not frames_differ(previous, label):
+            return False
+    return True
+
+
+def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=False):
     stride = width * 3
     header = f'P6\n{width} {height}\n255\n'.encode()
     if not ppm.startswith(header) or len(ppm) != len(header) + stride * height:
@@ -87,6 +124,8 @@ def changed_frame(ppm, width, height, theme, previous, *, channels=8000):
     rows = [ppm[i:i + stride] for i in range(len(header), len(ppm), stride)]
     if previous is None:
         return rows if canvas_fraction(rows, theme) > 0.25 else None
+    if older:
+        return rows if older_threads_visible(previous, rows, width) else None
     return rows if frames_differ(previous, rows, channels=channels) else None
 
 
@@ -111,7 +150,8 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
 
             def settled():
                 nonlocal candidate
-                pixels = changed_frame(run(*grab, '-t', 'ppm', '-'), width, height, theme, previous, channels=channels)
+                pixels = changed_frame(run(*grab, '-t', 'ppm', '-'), width, height, theme, previous,
+                                       channels=channels, older=name == 'older')
                 ready = pixels is not None and candidate == pixels
                 candidate = pixels
                 return pixels if ready else None
@@ -157,7 +197,7 @@ def exercise(*args):
 def generated_images(*args):
     with gallery_scene('generated-image', *args) as (run, capture, _, _):
         capture(0, 'inline')
-        run('wtype', '-M', 'shift', '-s', '80', '-k', 'Tab', '-s', '100', '-k', 'Tab', '-m', 'shift')
+        run('wtype', '-M', 'shift', *(['-s', '100', '-k', 'Tab'] * 3), '-m', 'shift')
         capture(1, 'files', channels=300)
         run('wtype', '-M', 'shift', '-s', '80', '-k', 'Tab', '-m', 'shift')
         capture(2, 'viewer', channels=300)

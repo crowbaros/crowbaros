@@ -650,7 +650,13 @@ ACP today:
 - **How a turn ends.** `end_turn` is `done`. `cancelled`, or the JSON-RPC
   error for a cancelled request (`-32800`), is `stopped`. Any other stop
   reason, and any other error, is `failed`, whether or not a stop was asked
-  for.
+  for. When Lever cancels a stuck prompt itself, the cancellation is a
+  failure with a reason. A person’s Stop takes precedence.
+- **Empty shell calls.** If OpenCode starts more than 64 distinct pending
+  shell calls in a row with no command or output, Lever cancels that
+  prompt. A tool update, a populated call, a permission request or text
+  from the Agent resets the count. This applies to the main prompt only.
+  Lever does not retry or change the Model on its own.
 - **Updates.** A piece of the agent's message is `text`, a tool call and its
   updates are an `act`, a session's new title is `thread-updated`,
   `config_option_update` refreshes the harness's Models and the thread's

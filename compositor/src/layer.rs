@@ -129,6 +129,7 @@ impl State {
             namespace,
             pending: placement,
             current: placement,
+            configure_size: (0, 0),
             rect: Rect::default(),
             sent: Vec::new(),
             configured: false,
@@ -260,7 +261,7 @@ impl State {
             }
             layer.initial_commit = true;
             let output = layer.output;
-            self.arrange(output);
+            self.arrange(output, false);
             self.configure_layer(surface);
             return Ok(());
         }
@@ -294,11 +295,7 @@ impl State {
                 }
             }
         }
-        let before = self.layer_rects(output);
-        self.arrange(output);
-        if self.layer_rects(output) != before {
-            self.configure_changed_layers(output, &before);
-        }
+        self.rearrange(output);
         if !has_buffer {
             self.drop_focus_from(surface);
             self.shares_agent_surface_check();
@@ -319,37 +316,7 @@ impl State {
     /// Places an output's layer surfaces again after the output changed, and
     /// configures each one whose size that changed.
     pub(crate) fn rearrange(&mut self, output: u64) {
-        let before = self.layer_rects(output);
-        self.arrange(output);
-        if self.layer_rects(output) != before {
-            self.configure_changed_layers(output, &before);
-        }
-    }
-
-    fn layer_rects(&self, output: u64) -> Vec<(SurfaceId, Rect)> {
-        self.layers
-            .iter()
-            .filter(|layer| layer.output == output)
-            .map(|layer| (layer.surface, layer.rect))
-            .collect()
-    }
-
-    fn configure_changed_layers(&mut self, output: u64, before: &[(SurfaceId, Rect)]) {
-        let changed: Vec<SurfaceId> = self
-            .layers
-            .iter()
-            .filter(|layer| layer.output == output && layer.configured)
-            .filter(|layer| {
-                before
-                    .iter()
-                    .find(|(surface, _)| *surface == layer.surface)
-                    .is_none_or(|(_, rect)| (rect.width, rect.height) != (layer.rect.width, layer.rect.height))
-            })
-            .map(|layer| layer.surface)
-            .collect();
-        for surface in changed {
-            self.configure_layer(surface);
-        }
+        self.arrange(output, true);
     }
 
     fn configure_layer(&mut self, surface: SurfaceId) {
@@ -358,22 +325,18 @@ impl State {
             return;
         };
         layer.sent.push(serial);
-        let (client, object, rect) = (layer.client, layer.object, layer.rect);
+        let (client, object, (width, height)) = (layer.client, layer.object, layer.configure_size);
         if let Some(client) = self.client_mut(client) {
             client.send(
                 object,
-                zwlr_layer_surface_v1::Event::Configure {
-                    serial,
-                    width: rect.width.max(0) as u32,
-                    height: rect.height.max(0) as u32,
-                },
+                zwlr_layer_surface_v1::Event::Configure { serial, width, height },
             );
         }
     }
 
     /// Places every layer surface of an output, and works out its usable
     /// area.
-    pub(crate) fn arrange(&mut self, output: u64) {
+    fn arrange(&mut self, output: u64, configure_changes: bool) {
         let Some(full) = self
             .outputs()
             .iter()
@@ -383,6 +346,7 @@ impl State {
             return;
         };
         let mut usable = full;
+        let mut changed = Vec::new();
         for kind in 0..=zwlr_layer_shell_v1::layer::OVERLAY {
             for layer in self
                 .layers
@@ -392,6 +356,19 @@ impl State {
                 let placement = layer.current;
                 let bounds = if placement.exclusive_zone == -1 { full } else { usable };
                 layer.rect = place(&placement, bounds);
+                let size = (layer.rect.width as u32, layer.rect.height as u32);
+                if configure_changes && layer.configured && size != layer.configure_size {
+                    changed.push(layer.surface);
+                }
+                layer.configure_size = size;
+                if layer.mapped
+                    && placement.anchor & (edge::LEFT | edge::RIGHT) == edge::RIGHT
+                    && let Some(surface) = self.surfaces.get(&layer.surface)
+                {
+                    let width = surface.current.size().0;
+                    layer.rect.x += layer.rect.width - width;
+                    layer.rect.width = width;
+                }
                 if placement.exclusive_zone > 0 {
                     usable = reserve(usable, &placement);
                 }
@@ -403,6 +380,9 @@ impl State {
         let windows: Vec<SurfaceId> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
+        }
+        for surface in changed {
+            self.configure_layer(surface);
         }
     }
 
@@ -421,7 +401,7 @@ impl State {
         self.drop_focus_from(surface);
         self.shares_agent_surface_check();
         self.forget_popups_of(surface);
-        self.arrange(layer.output);
+        self.arrange(layer.output, false);
         self.queue_redraw(layer.output);
     }
 

@@ -131,12 +131,27 @@ fn live_side_has_back_parent_and_list_at_the_drawers_existing_breakpoints(cx: &m
 
 #[gpui::test]
 fn pressing_side_and_back_without_typing_discards_the_empty_draft(cx: &mut TestAppContext) {
+    assert!(
+        gpui::AssetSource::load(&crate::ui::Assets, "ask-side")
+            .unwrap()
+            .is_some()
+    );
     let model = setup(cx, false);
     let surface = model.clone();
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(800.)));
     win.run_until_parked();
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let side = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some("Ask in Side"))
+        .unwrap();
+    assert_eq!(
+        side.1.description(),
+        Some("Ask a read-only question alongside this conversation")
+    );
     click_drawer_control(&view, win, "side");
     model.read_with(win, |m, _| assert_eq!(m.agent.state().side_parent(), Some("parent")));
     let draft = crowbar_ui::capture_window_tree(win).unwrap();

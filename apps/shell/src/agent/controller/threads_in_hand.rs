@@ -1,10 +1,66 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
+use crate::agent::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, FinishedTurn, Mark, ThreadSummary};
 use crowbar_protocol::lever::RequestLink;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ActiveTurn {
+    turn: Option<u64>,
+    reported: Option<Mark>,
+    listed: Option<Mark>,
+    requests: HashSet<RequestLink>,
+}
+
+impl ActiveTurn {
+    fn continues(&self, earlier: &Self) -> bool {
+        let waiting = |work: &Self| {
+            work.reported == Some(Mark::Waiting) || work.listed == Some(Mark::Waiting) || !work.requests.is_empty()
+        };
+        (!waiting(self) || waiting(earlier))
+            && self.turn.zip(earlier.turn).is_none_or(|(a, b)| a == b)
+            && self.requests.is_subset(&earlier.requests)
+    }
+}
+
+fn active_turns(state: &AgentState, asks: &super::Asks) -> HashMap<String, ActiveTurn> {
+    let mut active = HashMap::<String, ActiveTurn>::new();
+    let watched = state.watched_threads();
+    if let Some((working, waiting)) = watched {
+        for thread in working {
+            active.entry(thread.clone()).or_default().reported = Some(Mark::Working);
+        }
+        for thread in waiting {
+            active.entry(thread.clone()).or_default().reported = Some(Mark::Waiting);
+        }
+    }
+    for t in state
+        .threads()
+        .iter()
+        .filter(|t| !t.archived && (t.working || t.waiting))
+    {
+        let entry = active.entry(t.thread.clone()).or_default();
+        entry.turn = Some(t.turns);
+        entry.listed = Some(if t.waiting { Mark::Waiting } else { Mark::Working });
+        if watched.is_none() {
+            entry.reported = entry.listed;
+        }
+        if t.waiting {
+            entry.requests = t.pending.iter().map(|r| r.link.clone()).collect();
+        }
+    }
+    if let Some(thread) = state.thread()
+        && (state.current_turn().is_some() || state.waiting())
+    {
+        let work = active.entry(thread.to_owned()).or_default();
+        work.turn = work.turn.max(state.turns().last().map(|t| t.turn));
+        work.requests
+            .extend(asks.thread_queue(state).iter().map(|ask| ask.link(state)));
+    }
+    active
+}
 
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
@@ -12,8 +68,9 @@ pub(super) struct ThreadsInHand {
     pub(super) forks: super::forks::Forks,
     pub(super) history: super::types::DrawerHistory,
     pub(super) opening_request: Option<RequestLink>,
-    pub(super) before_request: Option<(ThreadAction, Option<ReadingPlace>)>,
+    pub(super) before_visit: Option<(ThreadAction, Option<ReadingPlace>)>,
     pub(super) before_list: Option<ThreadAction>,
+    pub(super) covered: bool,
     confirm_delete: bool,
     /// The thread the delete question is about, when it was asked from a
     /// row of the list and not of the thread in front.
@@ -30,6 +87,12 @@ pub(super) struct ThreadsInHand {
     /// The thread Lever was last told the person looked at, until its list
     /// says so too.
     seen_sent: Option<String>,
+    finished_away: HashMap<String, FinishedTurn>,
+    pub(super) result_revision: u64,
+    active: HashMap<String, ActiveTurn>,
+    pub(super) live_revision: u64,
+    pub(super) stopping: HashSet<String>,
+    awaiting_summary: bool,
 }
 
 impl ThreadsInHand {
@@ -39,14 +102,21 @@ impl ThreadsInHand {
             forks: Default::default(),
             history: Default::default(),
             opening_request: None,
-            before_request: None,
+            before_visit: None,
             before_list: None,
+            covered: false,
             confirm_delete: false,
             delete_target: None,
             copying: HashSet::new(),
             kept_unread: None,
             opened: None,
             seen_sent: None,
+            finished_away: HashMap::new(),
+            result_revision: 0,
+            active: HashMap::new(),
+            live_revision: 0,
+            stopping: HashSet::new(),
+            awaiting_summary: false,
         }
     }
 
@@ -101,9 +171,34 @@ impl ThreadsInHand {
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
         self.forks.on_event(event, effects);
+        match event {
+            AgentEvent::Error {
+                code, request: None, ..
+            } if matches!(
+                code,
+                ErrorCode::StorageError | ErrorCode::NoThread | ErrorCode::Refused | ErrorCode::Error
+            ) || code.as_str() == DISCONNECTED =>
+            {
+                self.stopping.clear();
+            }
+            AgentEvent::Sent { thread, .. } => {
+                self.stopping.remove(thread);
+            }
+            _ => {}
+        }
         // Re-announce seen state across reconnects in case the prior command was lost.
         if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
             self.seen_sent = None;
+            self.clear_results();
+            self.stopping.clear();
+            self.active.clear();
+            self.live_revision += 1;
+            self.awaiting_summary = false;
+        }
+        if let AgentEvent::Lifecycle { thread, .. } = event
+            && self.finished_away.remove(thread).is_some()
+        {
+            self.result_revision += 1;
         }
         // Clear `opened` offline so turns finishing while disconnected wait until Lever re-delivers the thread.
         if matches!(event, AgentEvent::Disconnected) {
@@ -122,6 +217,151 @@ impl ThreadsInHand {
             && self.copying.remove(thread)
         {
             effects.push(AgentEffect::Copy(markdown.clone()));
+        }
+    }
+
+    pub(super) fn stop_all(&mut self) {
+        self.stopping.extend(self.active.keys().cloned());
+        self.live_revision += 1;
+    }
+
+    pub(super) fn stop(&mut self, state: &AgentState, thread: &str, turn: Option<u64>) {
+        if self
+            .active
+            .get(thread)
+            .is_some_and(|work| turn.zip(work.turn).is_none_or(|(a, b)| a == b))
+        {
+            self.stopping.insert(thread.to_owned());
+        }
+        if turn.is_none() {
+            self.stopping.extend(
+                state
+                    .threads()
+                    .iter()
+                    .filter(|child| {
+                        self.active.contains_key(&child.thread)
+                            && crate::agent::types::attached_to(child) == Some(thread)
+                    })
+                    .map(|child| child.thread.clone()),
+            );
+        }
+        self.live_revision += 1;
+    }
+
+    pub(super) fn all_stopping(&self) -> bool {
+        let mut reported = self
+            .active
+            .iter()
+            .filter(|(_, work)| work.reported.is_some())
+            .peekable();
+        reported.peek().is_some() && reported.all(|(id, _)| self.stopping.contains(id))
+    }
+
+    fn marked(&self, id: &str, work: &ActiveTurn, mark: Mark) -> bool {
+        work.reported == Some(mark)
+            && work.listed == Some(mark)
+            && (mark == Mark::Waiting || !self.stopping.contains(id))
+    }
+
+    pub(super) fn has_marked_threads(&self, mark: Mark) -> bool {
+        self.active.iter().any(|(id, work)| self.marked(id, work, mark))
+    }
+
+    pub(super) fn marked_threads<'a>(&'a self, state: &'a AgentState) -> impl Iterator<Item = &'a ThreadSummary> {
+        state.threads().iter().filter(move |t| {
+            self.active
+                .get(&t.thread)
+                .is_some_and(|work| self.marked(&t.thread, work, state.mark()))
+        })
+    }
+
+    pub(super) fn update_activity(&mut self, state: &AgentState, asks: &super::Asks) {
+        let active = active_turns(state, asks);
+        if active == self.active {
+            return;
+        }
+        let awaiting = active.values().any(|t| t.listed.is_some());
+        if self.awaiting_summary != awaiting {
+            self.awaiting_summary = awaiting;
+            self.result_revision += 1;
+        }
+        self.stopping.retain(|id| {
+            active
+                .get(id)
+                .zip(self.active.get(id))
+                .is_some_and(|(current, old)| current.continues(old))
+        });
+        self.active = active;
+        self.live_revision += 1;
+    }
+
+    pub(super) fn clear_results(&mut self) {
+        if !self.finished_away.is_empty() {
+            self.finished_away.clear();
+            self.result_revision += 1;
+        }
+    }
+
+    pub(super) fn finished_away<'a>(&'a self, state: &'a AgentState) -> impl Iterator<Item = &'a ThreadSummary> {
+        state
+            .threads()
+            .iter()
+            .filter(move |t| !self.awaiting_summary && self.finished_away.contains_key(&t.thread))
+    }
+
+    pub(super) fn results_empty(&self) -> bool {
+        self.finished_away.is_empty()
+    }
+
+    pub(super) fn update_results(&mut self, state: &AgentState, event: &AgentEvent) {
+        let (rows, removed, finished) = match event {
+            AgentEvent::Threads { threads, finished } => (threads, None, *finished),
+            AgentEvent::ThreadChanges {
+                threads,
+                removed,
+                finished,
+            } => (threads, Some(removed), *finished),
+            _ => return,
+        };
+        let mut updates: HashMap<_, _> = rows.iter().map(|t| (t.thread.as_str(), t)).collect();
+        let before = self.finished_away.len();
+        let mut changed = false;
+        self.finished_away.retain(|id, result| {
+            let Some(t) = updates.get(id.as_str()) else {
+                return removed.is_some_and(|ids| !ids.contains(id));
+            };
+            let Some(next) = FinishedTurn::of(t).filter(|next| next.turn == result.turn) else {
+                return false;
+            };
+            changed |= next != *result;
+            *result = next;
+            true
+        });
+        changed |= self.finished_away.len() != before;
+        for old in state.threads() {
+            let Some(t) = updates.remove(old.thread.as_str()) else {
+                continue;
+            };
+            if t.turns >= old.turns
+                && (old.working || old.waiting || finished && t.turns > old.turns)
+                && let Some(result) = FinishedTurn::of(t)
+            {
+                self.finished_away.insert(t.thread.clone(), result);
+                changed = true;
+            }
+        }
+        if finished && removed.is_some() {
+            for t in updates.values() {
+                if t.unread
+                    && let Some(result) = FinishedTurn::of(t)
+                {
+                    self.finished_away.insert(t.thread.clone(), result);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.result_revision += 1;
         }
     }
 
@@ -164,10 +404,16 @@ impl ThreadsInHand {
         let thread = state.thread()?;
         // The question before a delete takes the thread's place on screen.
         (!state.list_view()
+            && !self.covered
+            && self.opening_request.is_none()
             && !self.confirm_delete
-            && self.opened.as_deref() == Some(thread)
+            && self.has_opened(thread)
             && self.kept_unread.as_deref() != Some(thread))
         .then_some(thread)
+    }
+
+    pub(super) fn has_opened(&self, thread: &str) -> bool {
+        self.opened.as_deref() == Some(thread)
     }
 
     pub(super) fn cancel_delete(&mut self) {
@@ -176,7 +422,8 @@ impl ThreadsInHand {
     }
 
     pub(super) fn leave_thread(&mut self) {
-        self.before_request = None;
+        self.covered = false;
+        self.before_visit = None;
         self.before_list = None;
         self.opening_request = None;
         self.review.clear();

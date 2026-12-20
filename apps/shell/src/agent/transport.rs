@@ -63,6 +63,19 @@ impl CommandSender {
     }
 
     #[cfg(test)]
+    pub(crate) fn capture_commands() -> (Self, mpsc::Receiver<AgentCommand>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Self {
+                tx,
+                drafts: None,
+                projects: ProjectActions::new(Path::new("/dev/null")),
+            },
+            rx,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn select(&self, thread: Option<String>) {
         self.dispatch(AgentCommand::Select { thread });
     }

@@ -189,6 +189,69 @@ fn super_f_makes_the_window_with_the_keyboard_cover_the_bar_and_keep_its_frame()
 }
 
 #[test]
+fn the_fullscreen_mark_yields_the_pixels_and_pointer_as_soon_as_the_bar_returns() {
+    const MARK: u32 = 0xffaa_6500;
+    const BTN_LEFT: u32 = 0x110;
+    const KEY_1: u32 = 2;
+    const KEY_2: u32 = 3;
+    const KEY_M: u32 = 50;
+    let compositor = Compositor::start();
+    let mut bar = bar(&compositor);
+    bar.listen_to_pointer().unwrap();
+    let mut app = compositor.app();
+    let window = app.open_toplevel("app", "test.app", (200, 100), WINDOW).unwrap();
+    compositor.chord(&[KEY_SUPER, KEY_F]);
+    app.roundtrip().unwrap();
+    app.redraw(&window, (1, 1), WINDOW).unwrap();
+    let mut mark = compositor.shell();
+    mark.listen_to_pointer().unwrap();
+    mark.open_layer(
+        LayerRequest {
+            namespace: crowbar_compositor::agent::MARK_NAMESPACE,
+            layer: 3,
+            anchor: TOP | RIGHT,
+            size: (120, 28),
+            exclusive_zone: -1,
+            keyboard: 0,
+        },
+        MARK,
+    )
+    .unwrap();
+    let x = OUTPUT_SIZE.0 - 20;
+    compositor.pointer(x, 14);
+    let buttons = |client: &mut Client| {
+        client
+            .take_pointer_events()
+            .unwrap()
+            .iter()
+            .filter(|event| event.name == "button")
+            .count()
+    };
+    let mut sample = || {
+        let pixel = compositor.screen(0).pixel(x, 14);
+        compositor.with(|state| {
+            state.pointer_button(BTN_LEFT, true, 1);
+            state.pointer_button(BTN_LEFT, false, 2);
+        });
+        (pixel, buttons(&mut mark), buttons(&mut bar))
+    };
+    assert_eq!(sample(), (Some(MARK), 2, 0));
+    compositor.chord(&[KEY_SUPER, KEY_F]);
+    assert_eq!(sample(), (Some(BAR_COLOUR), 0, 2));
+    compositor.chord(&[KEY_SUPER, KEY_F]);
+    assert_eq!(sample(), (Some(MARK), 2, 0));
+    compositor.chord(&[KEY_SUPER, KEY_2]);
+    assert_eq!(sample(), (Some(BAR_COLOUR), 0, 2));
+    compositor.chord(&[KEY_SUPER, KEY_1]);
+    assert_eq!(sample(), (Some(MARK), 2, 0));
+    compositor.click(100, 100);
+    compositor.pointer(x, 14);
+    compositor.chord(&[KEY_SUPER, KEY_M]);
+    assert!(compositor.with(|state| state.window_rects().is_empty()));
+    assert_eq!(sample(), (Some(BAR_COLOUR), 0, 2));
+}
+
+#[test]
 fn super_left_snaps_the_window_to_the_left_half() {
     let compositor = Compositor::start();
     let mut client = compositor.app();

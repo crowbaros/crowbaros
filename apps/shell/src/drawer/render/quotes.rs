@@ -291,8 +291,8 @@ impl AgentSurface {
                                 .bg(rgb(style::block_fill(p)))
                                 .border_1()
                                 .border_color(rgb(style::hairline(p)))
-                                .font_family("IBM Plex Mono")
-                                .text_size(px(style::META))
+                                .font(literal_font(p.mono))
+                                .text_size(p.mono.px(style::META))
                                 .text_color(rgb(p.muted))
                                 .child(key),
                         )
@@ -447,8 +447,8 @@ impl AgentSurface {
                                         .py(px(1.))
                                         .rounded(px(4.))
                                         .bg(rgb(style::block_fill(p)))
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(style::META))
+                                        .font(literal_font(p.mono))
+                                        .text_size(p.mono.px(style::META))
                                         .text_color(rgb(p.muted))
                                         .child(l),
                                 )
@@ -811,9 +811,8 @@ impl AgentSurface {
         let Some(image) = quote.images.first() else {
             let mark = match (&quote.code_language, quote.is_code) {
                 (Some(language), _) => div()
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::META))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::META))
                     .text_color(rgb(p.muted))
                     .child(preview_snippet(language, 5))
                     .into_any_element(),
@@ -916,8 +915,8 @@ impl AgentSurface {
                             .w_full()
                             .text_ellipsis()
                             .when(wraps, |d| d.line_clamp(2))
-                            .when(mono, |d| d.font_family("IBM Plex Mono"))
-                            .text_size(px(if mono { style::META } else { style::SMALL }))
+                            .text_size(p.interface.px(style::SMALL))
+                            .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
                             .line_height(px(16.))
                             .text_color(rgb(p.muted))
                             .child(words),
@@ -1143,8 +1142,8 @@ impl AgentSurface {
                                     .px(px(5.))
                                     .rounded(px(4.))
                                     .bg(rgb(tray_fill(p, 0.14)))
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(style::META))
+                                    .font(literal_font(p.mono))
+                                    .text_size(p.mono.px(style::META))
                                     .text_color(rgb(p.muted))
                                     .child(language),
                             )
@@ -1159,8 +1158,10 @@ impl AgentSurface {
                         .pl(px(10.))
                         .border_l_2()
                         .border_color(rgb(p.line))
-                        .when(quote.is_code, |d| d.font_family("IBM Plex Mono"))
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
+                        .when(quote.is_code, |d| {
+                            d.font(literal_font(p.mono)).text_size(p.mono.px(style::SMALL))
+                        })
                         .line_height(px(18.))
                         .text_color(rgb(p.text))
                         .line_clamp(4)
@@ -1265,8 +1266,8 @@ impl AgentSurface {
                     )
                     .child(
                         div()
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(style::META))
+                            .font(literal_font(p.mono))
+                            .text_size(p.mono.px(style::META))
                             .text_color(rgb(p.muted))
                             .px(px(4.))
                             .child(format!("{} / {total}", lb.index + 1)),

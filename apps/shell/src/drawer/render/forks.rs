@@ -18,6 +18,13 @@ fn active(state: &agent::AgentState) -> Option<&ThreadSummary> {
         .find(|row| !row.archived && Some(row.thread.as_str()) == state.thread())
 }
 
+pub(super) fn message_source(controller: &AgentRenderSnapshot) -> Option<(&ThreadSummary, bool)> {
+    let state = &controller.state;
+    let current = active(state).filter(|t| t.parent.is_none() && t.side.as_ref().is_none_or(|s| s.independent))?;
+    let enabled = state.connected() && !state.is_busy() && current.project_choices.is_empty() && !controller.forking;
+    Some((current, enabled))
+}
+
 fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.to_owned()))
@@ -38,7 +45,7 @@ fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div>
         .when(enabled, |d| {
             d.tab_index(0)
                 .cursor_pointer()
-                .focus(move |s| s.border_color(rgb(p.focus)))
+                .focus(style::button_focus(p))
                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
         })
         .child(div().flex_1().min_w_0().text_ellipsis().child(label))
@@ -46,35 +53,70 @@ fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div>
 }
 
 impl AgentSurface {
-    pub(super) fn branch_message(
+    fn copy_reply_button(
         &self,
-        controller: &AgentRenderSnapshot,
+        thread: &str,
+        turn: &agent::Turn,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let number = turn.turn;
+        let id = format!("reply-copy:{number}");
+        let feedback = format!("reply-copy:{thread}:{number}");
+        let copied = self.is_copied(&feedback);
+        let owner = thread.to_owned();
+        let title = if copied {
+            "Copied"
+        } else if turn.next_answer_offset().is_some() {
+            "Copy visible reply"
+        } else {
+            "Copy reply"
+        };
+        let copy = move |this: &mut Self, cx: &mut Context<Self>| {
+            this.copy_reply(&owner, number, &feedback, cx);
+        };
+        let click = copy.clone();
+        let button = style::icon_button(
+            SharedString::from(id.clone()),
+            if copied { "check" } else { "copy" },
+            title,
+            true,
+            p,
+        )
+        .size(px(26.))
+        .child(self.thread_control(id))
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            click(this, cx);
+        }))
+        .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+            cx.stop_propagation();
+            copy(this, cx);
+        }));
+        self.reveal_thread_button(button, window, cx)
+    }
+
+    pub(super) fn message_menu_button(
+        &self,
+        (current, enabled): (&ThreadSummary, bool),
         point: ForkPoint,
-        row: Div,
         view: &TurnView<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let p = view.palette;
         let scroll = &view.reading.handle;
-        let state = &controller.state;
-        let Some(current) =
-            active(state).filter(|t| t.parent.is_none() && t.side.as_ref().is_none_or(|s| s.independent))
-        else {
-            return row;
-        };
         let thread = current.thread.clone();
-        let right = thread.clone();
         let keyboard = thread.clone();
-        let enabled =
-            state.connected() && !state.is_busy() && current.project_choices.is_empty() && !controller.forking;
         let name = match point.message {
             ForkMessage::Reply => "reply".into(),
             ForkMessage::Message => "message".into(),
             ForkMessage::Steer(index) => format!("steer-{index}"),
         };
         let id = format!("message-menu:{}:{name}", point.turn);
-        let button = div()
+        div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
             .aria_label(format!("More for {}", source_label(point)))
@@ -91,7 +133,7 @@ impl AgentSurface {
             .when(enabled, |d| {
                 reveal_on_focus(d, &[scroll], window, cx)
                     .cursor_pointer()
-                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .focus(style::button_focus(p))
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             })
             .child(icon("more", p.muted, 15.))
@@ -108,30 +150,49 @@ impl AgentSurface {
                     cx.stop_propagation();
                     this.open_message_menu(thread.clone(), point, event.position(), w, cx);
                 }
-            }));
-        let mut group = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .gap(px(4.))
-                    .when(point.message == ForkMessage::Reply, Styled::flex_row_reverse)
-                    .child(button)
-                    .child(row.min_w_0().flex_1()),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                    if enabled {
-                        cx.stop_propagation();
-                        this.open_message_menu(right.clone(), point, event.position, w, cx);
-                    }
-                }),
-            );
+            }))
+    }
+
+    pub(super) fn branch_message(
+        &self,
+        controller: &AgentRenderSnapshot,
+        (turn, message): (&agent::Turn, ForkMessage),
+        row: Div,
+        view: &TurnView<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let point = ForkPoint {
+            turn: turn.turn,
+            message,
+        };
+        let p = view.palette;
+        let scroll = &view.reading.handle;
+        let state = &controller.state;
+        let Some(source @ (current, enabled)) = message_source(controller) else {
+            return view.reading.message(point, row);
+        };
+        let right = current.thread.clone();
+        let content = if point.message == ForkMessage::Reply {
+            let tools = div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(self.copy_reply_button(&current.thread, turn, p, window, cx))
+                .child(self.message_menu_button(source, point, view, window, cx));
+            div().w_full().flex().flex_col().gap(px(6.)).child(row).child(tools)
+        } else {
+            row
+        };
+        let mut group = div().w_full().flex().flex_col().child(content).on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                if enabled {
+                    cx.stop_propagation();
+                    this.open_message_menu(right.clone(), point, event.position, w, cx);
+                }
+            }),
+        );
         for child in state.threads().iter().filter(|child| {
             !child.archived
                 && child
@@ -160,7 +221,7 @@ impl AgentSurface {
                 .on_click(cx.listener(move |this, _, w, cx| this.open_thread_link(thread.clone(), None, w, cx))),
             );
         }
-        group
+        view.reading.message(point, group)
     }
 
     pub(super) fn fork_origin(

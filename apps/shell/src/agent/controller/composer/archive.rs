@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-use super::{AgentEffect, AgentState, Composer, UNSENT_DRAFT_PREFIX, UnsentThreadDraft};
+use super::{AgentEffect, AgentState, Composer, UNSENT_DRAFT_PREFIX, UnsentThreadDraft, has_meaningful_draft_text};
 use crate::agent::controller::{DraftArchive, Submission, ThreadsInHand};
+use crate::agent::types::AgentCommand;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -8,7 +9,6 @@ use std::sync::Arc;
 pub(in crate::agent::controller) struct Archive {
     latest: Arc<DraftArchive>,
     next_key: u128,
-    followups: HashSet<String>,
 }
 
 impl Composer {
@@ -20,6 +20,7 @@ impl Composer {
         self.unsent_threads.clone_from(&archive.drafts);
         self.drafts.clone_from(&archive.followups);
         self.drafts.retain(|_, text| !text.is_empty());
+        self.rechecks.clone_from(&archive.rechecks);
         for draft in &archive.drafts {
             if !draft.text.is_empty() {
                 self.drafts.insert(draft.id.clone(), draft.text.clone());
@@ -32,7 +33,6 @@ impl Composer {
         self.submitted.clone_from(&archive.pending);
         self.archive = Some(Archive {
             next_key: seed,
-            followups: archive.followups.keys().cloned().collect(),
             latest: Arc::new(archive),
         });
     }
@@ -46,6 +46,50 @@ impl Composer {
             .as_ref()
             .filter(|s| s.key.is_some())
             .map(|s| s.owner.as_str())
+    }
+
+    pub(in crate::agent::controller) fn receipt_for_other_draft(&self, state: &AgentState) -> bool {
+        self.pending_owner().is_some_and(|owner| {
+            self.active_unsent.as_deref() != Some(owner) || state.thread().is_some() || state.list_view()
+        })
+    }
+
+    fn receipt_key(&self, state: &AgentState) -> Option<&str> {
+        self.pending_key()
+            .filter(|_| state.connected() && !self.checking_receipt && self.waiting_for_save.is_none())
+    }
+
+    pub(in crate::agent::controller) fn retryable_receipt(&self, state: &AgentState) -> Option<&str> {
+        self.receipt_key(state).filter(|_| !state.is_busy())
+    }
+
+    pub(in crate::agent::controller) fn retry_receipt(
+        &mut self,
+        state: &mut AgentState,
+        expected: Option<&str>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        let Some(key) = self.retryable_receipt(state) else {
+            return false;
+        };
+        if expected.is_some_and(|id| id != key) {
+            return false;
+        }
+        if !self.receipt_for_other_draft(state) {
+            state.clear_error();
+        }
+        self.request_receipt(state, effects);
+        effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+        true
+    }
+
+    pub(in crate::agent::controller) fn request_receipt(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        if let Some(key) = self.receipt_key(state) {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
+                key: key.to_owned(),
+            }));
+            self.checking_receipt = true;
+        }
     }
 
     pub(in crate::agent::controller) fn next_key(&mut self, owner: &str) -> Option<String> {
@@ -62,14 +106,38 @@ impl Composer {
         Some(format!("{key:032x}"))
     }
 
-    pub(in crate::agent::controller) fn saved_followup(&self, thread: &str) -> Option<&String> {
-        self.archive.as_ref()?.latest.followups.get(thread)
+    pub(in crate::agent::controller) fn draft_thread_ids(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for (key, text) in &self.drafts {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && has_meaningful_draft_text(text) {
+                out.insert(key.clone());
+            }
+        }
+        for (key, quotes) in &self.quotes {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !quotes.is_empty() {
+                out.insert(key.clone());
+            }
+        }
+        for (key, images) in &self.attached_images {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !images.is_empty() {
+                out.insert(key.clone());
+            }
+        }
+        for (key, docs) in &self.attached_documents {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !docs.is_empty() {
+                out.insert(key.clone());
+            }
+        }
+        for key in self.delegates.keys() {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) {
+                out.insert(key.clone());
+            }
+        }
+        out
     }
 
-    pub(in crate::agent::controller) fn keep_followup(&mut self, thread: &str) {
-        if let Some(archive) = &mut self.archive {
-            archive.followups.insert(thread.to_owned());
-        }
+    pub(in crate::agent::controller) fn saved_followup(&self, thread: &str) -> Option<&String> {
+        self.archive.as_ref()?.latest.followups.get(thread)
     }
 
     pub(in crate::agent::controller) fn save_changes(
@@ -78,17 +146,13 @@ impl Composer {
         in_hand: &ThreadsInHand,
         effects: &mut Vec<AgentEffect>,
     ) {
+        let followups = self.draft_thread_ids();
         let Some(archive) = &mut self.archive else {
             return;
         };
-        if state.side().is_some()
-            && let Some(thread) = state.thread()
-        {
-            archive.followups.insert(thread.to_owned());
-        }
         let last = &archive.latest;
         let history = &in_hand.history;
-        let transient = in_hand.before_request.is_some()
+        let transient = in_hand.before_visit.is_some()
             || (!state.connected() && state.list_view() && in_hand.before_list.is_none());
         let active = if transient { &last.active } else { &self.active_unsent };
         let active = active
@@ -105,27 +169,21 @@ impl Composer {
                     || !history.list.expanded.is_empty())
         };
         let pending = self.submitted.as_ref().filter(|submission| submission.key.is_some());
-        archive.followups.retain(|id| {
-            self.drafts.contains_key(id)
-                || self.quotes.contains_key(id)
-                || self.attached_images.contains_key(id)
-                || self.attached_documents.contains_key(id)
-                || self.delegates.contains_key(id)
-        });
-        let owners = || self.unsent_threads.iter().map(|d| &d.id).chain(&archive.followups);
+        let owners = || self.unsent_threads.iter().map(|d| &d.id).chain(&followups);
         if &last.history == history
             && last.active.as_ref() == active
             && last.listed == listed
             && last.pending.as_ref() == pending
             && last.drafts == self.unsent_threads
-            && last.followups.len() == archive.followups.len()
-            && archive.followups.iter().all(|id| {
+            && last.followups.len() == followups.len()
+            && followups.iter().all(|id| {
                 last.followups
                     .get(id)
                     .is_some_and(|t| Some(t).filter(|s| !s.is_empty()) == self.drafts.get(id))
             })
             && owners().all(|id| {
-                self.quotes.get(id) == last.quotes.get(id)
+                self.rechecks.get(id) == last.rechecks.get(id)
+                    && self.quotes.get(id) == last.quotes.get(id)
                     && self.attached_images.get(id) == last.images.get(id)
                     && self.attached_documents.get(id) == last.documents.get(id)
                     && self.delegates.get(id) == last.delegates.get(id)
@@ -150,6 +208,7 @@ impl Composer {
                 drafts
                     .followups
                     .insert(id.clone(), self.drafts.get(id).cloned().unwrap_or_default());
+                copy_owner(id, &self.rechecks, &mut drafts.rechecks);
             }
             copy_owner(id, &self.quotes, &mut drafts.quotes);
             copy_owner(id, &self.attached_images, &mut drafts.images);

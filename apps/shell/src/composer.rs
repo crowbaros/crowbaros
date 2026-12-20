@@ -65,6 +65,8 @@ actions!(
 /// The size of the box's text, and the height of each of its lines.
 const TEXT_SIZE: f32 = 14.;
 const LINE_HEIGHT: f32 = 22.;
+pub(crate) const ONE_LINE_HEIGHT: f32 = LINE_HEIGHT + 6.;
+pub(crate) const TWO_LINE_HEIGHT: f32 = 2. * LINE_HEIGHT + 6.;
 /// The most lines the box grows to before it scrolls.
 pub(crate) const MAX_LINES: usize = 8;
 const MAX_PASTE_TEXT_BYTES: usize = 256 * 1024;
@@ -703,13 +705,12 @@ impl Composer {
         }
     }
 
-    fn text_height(&self, window: &Window) -> Pixels {
-        px(self.rows.clamp(1, self.line_limit(window)) as f32 * LINE_HEIGHT)
-    }
-
-    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(bounds) = self.laid.bounds else {
+            return;
+        };
         let delta = event.delta.pixel_delta(px(LINE_HEIGHT)).y;
-        let max_scroll = px(self.rows as f32 * LINE_HEIGHT) - self.text_height(window);
+        let max_scroll = px(self.rows as f32 * LINE_HEIGHT) - bounds.size.height;
         if max_scroll <= px(0.) {
             return;
         }
@@ -869,6 +870,8 @@ struct ComposerElement {
 
 struct ComposerText {
     text: SharedString,
+    font_size: Pixels,
+    inset: Pixels,
     runs: Vec<TextRun>,
     fenced_blocks: Vec<Range<usize>>,
     wrap: Option<Pixels>,
@@ -900,7 +903,7 @@ impl ComposerText {
         let skip_markdown = is_empty || crate::agent::slash::is_drawer_command(&display_text);
         let styled = markdown_style::build_styled_composer(
             &display_text,
-            style.font(),
+            crate::theme::literal_font(input.palette.interface),
             text_color,
             input.palette,
             marked,
@@ -909,6 +912,8 @@ impl ComposerText {
         );
         Self {
             text: display_text,
+            font_size: input.palette.interface.px(TEXT_SIZE),
+            inset: px(if is_empty { 4. } else { 0. }),
             runs: styled.runs,
             fenced_blocks: styled.fenced_blocks,
             wrap: None,
@@ -917,12 +922,12 @@ impl ComposerText {
     }
 
     fn lines(&mut self, width: Option<Pixels>, window: &Window) -> &mut Vec<WrappedLine> {
-        let wrap = width.map(|width| (width - px(2.)).max(px(20.)));
+        let wrap = width.map(|width| (width - self.inset - px(2.)).max(px(20.)));
         if self.lines.is_empty() || self.wrap != wrap {
             self.wrap = wrap;
             self.lines = window
                 .text_system()
-                .shape_text(self.text.clone(), px(TEXT_SIZE), &self.runs, wrap, None)
+                .shape_text(self.text.clone(), self.font_size, &self.runs, wrap, None)
                 .unwrap_or_default()
                 .into_vec();
         }
@@ -965,16 +970,19 @@ impl Element for ComposerElement {
         let measure = text.clone();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
+        style.min_size.height = px(0.).into();
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
             let mut text = measure.borrow_mut();
+            let inset = text.inset;
             let lines = text.lines(width, window);
             let rows = lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>();
-            let width = width
-                .unwrap_or_else(|| lines.iter().map(|line| line.width()).max().unwrap_or_default().ceil() + px(2.));
+            let width = width.unwrap_or_else(|| {
+                lines.iter().map(|line| line.width()).max().unwrap_or_default().ceil() + inset + px(2.)
+            });
             size(width, px(rows.clamp(1, limit) as f32 * LINE_HEIGHT))
         });
         (layout, text)
@@ -1120,13 +1128,15 @@ impl Element for ComposerElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
+        let inset = request_layout.borrow().inset.min(bounds.size.width);
+        let ink = Bounds::from_corners(bounds.origin + point(inset, px(0.)), bounds.bottom_right());
         let line_height = px(LINE_HEIGHT);
         let scroll_y = prepaint.scroll_y;
         let lines = std::mem::take(&mut prepaint.lines);
@@ -1141,7 +1151,7 @@ impl Element for ComposerElement {
             let mut bg_top = bounds.top() - scroll_y;
             for line in &lines {
                 let _ = line.paint_background(
-                    point(bounds.left(), bg_top),
+                    point(ink.left(), bg_top),
                     line_height,
                     TextAlign::Left,
                     None,
@@ -1155,14 +1165,7 @@ impl Element for ComposerElement {
             }
             let mut top = bounds.top() - scroll_y;
             for line in &lines {
-                let _ = line.paint(
-                    point(bounds.left(), top),
-                    line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+                let _ = line.paint(point(ink.left(), top), line_height, TextAlign::Left, None, window, cx);
                 top += px((line.wrap_boundaries().len() + 1) as f32 * LINE_HEIGHT);
             }
             if focused && let Some(caret) = caret {
@@ -1177,7 +1180,7 @@ impl Element for ComposerElement {
             input.laid = Laid {
                 lines,
                 starts,
-                bounds: Some(bounds),
+                bounds: Some(ink),
             };
             input.rows = rows;
         });
@@ -1196,6 +1199,7 @@ impl Render for Composer {
                 "Quote comment"
             })
             .aria_value(self.state.text().to_owned())
+            .min_h_0()
             .when_some(self.writing.description(&self.state), |row, detail| {
                 row.aria_description(detail)
             })
@@ -1240,11 +1244,14 @@ impl Render for Composer {
             .on_scroll(cx.listener(Self::on_scroll))
             .text_color(rgb(self.palette.text))
             .line_height(px(LINE_HEIGHT))
-            .text_size(px(TEXT_SIZE))
+            .text_size(self.palette.interface.px(TEXT_SIZE))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .pl(px(2.))
                     .py(px(3.))
                     .overflow_hidden()
                     .child(ComposerElement { input: cx.entity() }),
@@ -1342,12 +1349,64 @@ mod tests {
             input.read_with(window, |input, _| {
                 let visible = rows.min(super::MAX_LINES);
                 assert_eq!(input.rows, rows);
+                let ink = input.laid.bounds.unwrap();
+                assert_eq!(ink.left(), px(if draft.is_empty() { 6. } else { 2. }));
+                assert_eq!(ink.right(), px(width));
                 assert_eq!(
                     input.laid.bounds.unwrap().size.height,
                     px(visible as f32 * super::LINE_HEIGHT)
                 );
                 assert_eq!(input.scroll_y, px((rows - visible) as f32 * super::LINE_HEIGHT));
             });
+        }
+    }
+
+    #[gpui::test]
+    fn a_draft_beside_an_approval_scrolls_to_the_last_line_in_the_space_available(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, ParentElement, Styled, div, point, px, size};
+        let window = cx.add_empty_window();
+        window.simulate_resize(size(px(360.), px(480.)));
+        let input = window.new(|cx| {
+            let mut input = super::Composer::new("", 4096, cx);
+            input.is_thread_input = true;
+            input.set_text("One\nTwo\nThree\nFour\nFive\nSix", cx);
+            input
+        });
+        let render = |window: &mut gpui::VisualTestContext| {
+            window.draw(point(px(0.), px(0.)), size(px(300.), px(480.)), |_, _| {
+                div()
+                    .w(px(300.))
+                    .flex()
+                    .flex_col()
+                    .max_h(px(super::TWO_LINE_HEIGHT))
+                    .child(input.clone())
+            });
+        };
+        render(window);
+        let last = px(4. * super::LINE_HEIGHT);
+        for (delta, expected) in [(1000., px(0.)), (-1000., last)] {
+            window.update(|w, cx| {
+                input.update(cx, |input, cx| {
+                    let bounds = input.laid.bounds.unwrap();
+                    assert_eq!(bounds.size.height, px(2. * super::LINE_HEIGHT));
+                    if !input.manual_scroll {
+                        assert_eq!(input.scroll_y, last);
+                    }
+                    input.on_scroll(
+                        &gpui::ScrollEvent {
+                            position: bounds.center(),
+                            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+                            modifiers: Default::default(),
+                            touch_phase: gpui::TouchPhase::Moved,
+                            source: gpui::ScrollSource::Pointer,
+                        },
+                        w,
+                        cx,
+                    );
+                });
+            });
+            render(window);
+            assert_eq!(input.read_with(window, |input, _| input.scroll_y), expected);
         }
     }
 

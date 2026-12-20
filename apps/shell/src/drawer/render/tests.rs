@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, act_outcomes, bar_offers_new_thread, code_spans, instance_trouble, model_matches,
+    View, WaitTone, bar_offers_new_thread, code_spans, failure_summary, instance_trouble, model_matches,
     offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon,
     wait_line, wait_title,
 };
@@ -8,9 +8,11 @@ use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
 
+mod asks;
 mod changes;
 mod forks;
 mod generated_image;
+mod placement;
 mod side;
 mod thread_links;
 mod visible_turns;
@@ -137,9 +139,14 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         steered: Vec::new(),
         queued: Vec::new(),
     };
-    let outcomes = act_outcomes(&[turn]);
-    assert_eq!(outcomes.len(), 1);
-    assert_eq!(outcomes["a1"], "Allow once");
+    assert_eq!(
+        turn.requests
+            .iter()
+            .map(|req| super::turn::request_in_act(&turn, req))
+            .collect::<Vec<_>>(),
+        [true, false, false, false]
+    );
+    assert_eq!(super::turn::act_outcome(&turn, "a1", None).unwrap().1, "Allow once");
 }
 
 #[test]
@@ -278,6 +285,19 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         ..failed.clone()
     };
     assert!(!offers_send_again(&done, true, true, ""));
+}
+
+#[test]
+fn failure_summary_keeps_short_errors_and_hides_internal_diagnostics() {
+    assert_eq!(failure_summary("Session ended"), "Session ended");
+    assert_eq!(
+        failure_summary("delegation failed at /home/person/.cache/crowbar/session\nstack trace"),
+        "The Agent could not start delegated work."
+    );
+    assert_eq!(
+        failure_summary("The selected harness timed out after a long diagnostic at /tmp/run"),
+        "The turn timed out before it finished."
+    );
 }
 
 #[test]
@@ -782,7 +802,7 @@ fn send_again_is_hidden_while_confirming_or_answering() {
     snap.state.set_thread_for_test(Some("t-1".into()));
     snap.state.set_connected_for_test(true);
     snap.state.set_models_chosen_for_test(true);
-    assert!(can_offer_send_again(true, &snap));
+    assert!(can_offer_send_again(&snap));
 
     snap.pending_question = Some(PendingQuestionSnapshot {
         thread: "thread".into(),
@@ -810,13 +830,13 @@ fn send_again_is_hidden_while_confirming_or_answering() {
         sending: false,
         dismissible: true,
     });
-    assert!(!can_offer_send_again(true, &snap));
+    assert!(!can_offer_send_again(&snap));
 
     snap.pending_question = None;
     snap.confirm_promotion = true;
-    assert!(!can_offer_send_again(true, &snap));
+    assert!(!can_offer_send_again(&snap));
     snap.confirm_promotion = false;
-    assert!(can_offer_send_again(true, &snap));
+    assert!(can_offer_send_again(&snap));
     snap.staged_quotes.push(crate::agent::StagedQuote {
         id: 1,
         preview: "excerpt".into(),
@@ -827,16 +847,22 @@ fn send_again_is_hidden_while_confirming_or_answering() {
         source: None,
         images: Vec::new(),
     });
-    assert!(!can_offer_send_again(true, &snap));
+    assert!(!can_offer_send_again(&snap));
     snap.staged_quotes.clear();
-    assert!(can_offer_send_again(true, &snap));
+    assert!(can_offer_send_again(&snap));
+    snap.clipboard_share = agent::ClipboardShareMode::Once;
+    assert!(!can_offer_send_again(&snap));
+    snap.clipboard_share = agent::ClipboardShareMode::Off;
+    snap.visual_share = agent::VisualShareMode::Once(agent::VisualShareTarget::Display("display".into()));
+    assert!(!can_offer_send_again(&snap));
+    snap.visual_share = agent::VisualShareMode::Off;
     snap.staged_delegate = Some(crowbar_protocol::lever::TurnDelegate {
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
         effort: "high".into(),
     });
-    assert!(!can_offer_send_again(true, &snap));
+    assert!(!can_offer_send_again(&snap));
 }
 
 #[test]
@@ -1432,6 +1458,425 @@ fn new_thread_before_inventory(cx: &mut gpui::TestAppContext) -> gpui::Entity<cr
     model
 }
 
+fn large_text_drawer(
+    setup: fn(&mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model>,
+) -> (gpui::TestAppContext, gpui::Entity<crate::model::Model>) {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx =
+        gpui::TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = setup(&mut cx);
+    model.update(&mut cx, |m, _| {
+        let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+        catalog.active = crate::theme::embedded(&m.preferences);
+        crowbar_theme::typography::FontEdits {
+            interface_size: Some(crowbar_theme::typography::Size::Large),
+            ..Default::default()
+        }
+        .apply(&mut catalog.active.typography);
+        m.themes = Some(catalog);
+    });
+    (cx, model)
+}
+
+#[test]
+fn a_short_new_thread_shows_the_heading_and_the_last_share_action() {
+    use gpui::{Role, px, size};
+    let (mut cx, model) = large_text_drawer(new_thread_before_inventory);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    for width in [360., 427.] {
+        win.simulate_resize(size(px(width), px(480.)));
+        win.run_until_parked();
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let area = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+        let scroll = view.read_with(win, |v, _| v.scroll.active.handle.max_offset().y);
+        assert!(scroll <= px(1.), "{width} scrolls by {scroll:?}");
+        for (role, label) in [
+            (Role::Heading, "Start a thread"),
+            (Role::Button, "Share a window or display"),
+        ] {
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            assert!(
+                bounds.y0 >= f64::from(f32::from(area.top())) * scale
+                    && bounds.y1 <= f64::from(f32::from(area.bottom())) * scale,
+                "{label} {bounds:?} outside {area:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_live_drawer_restores_the_current_draft_before_placeholder_changes(cx: &mut gpui::TestAppContext) {
+    use crate::agent::AgentIntent;
+    use gpui::{Focusable, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = new_thread_before_inventory(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::DraftChanged("Check the next page".into()));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(400.), px(900.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    assert_eq!(
+        view.read_with(win, |v, cx| v.input.read(cx).text()),
+        "Check the next page"
+    );
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.apply_view_effect(
+                crate::drawer::effects::ViewEffect::SetComposerPlaceholder("Write a follow-up".into()),
+                Some(w),
+                cx,
+            );
+        });
+    });
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Check the next page"
+    );
+    win.simulate_input(" too");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Check the next page too"
+    );
+}
+
+#[gpui::test]
+fn a_first_send_replaces_the_getting_started_controls_with_delivery_status(cx: &mut gpui::TestAppContext) {
+    use crate::agent::AgentIntent;
+    use gpui::{Role, px, size};
+
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(400.), px(900.)));
+    win.run_until_parked();
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let bottom_hint = |win: &mut gpui::VisualTestContext| {
+        crowbar_ui::capture_window_tree(win)
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == Role::Button && node.label() == Some("Share a window or display"))
+                    .then(|| node.bounds())
+                    .flatten()
+                    .filter(|b| b.width() > 200. * scale)
+            })
+    };
+    let area = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+    let hint = bottom_hint(win).unwrap();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let start = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Heading && node.label() == Some("Start a thread"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    let top = start.y0 / scale - f64::from(f32::from(area.top()));
+    let bottom = f64::from(f32::from(area.bottom())) - hint.y1 / scale;
+    let mut edge = px((start.y1 / scale) as f32);
+    for name in [
+        "empty-commands",
+        "empty-model",
+        "empty-mode",
+        "thread-privacy",
+        "empty-hint-clipboard",
+        "empty-hint-window",
+    ] {
+        let bounds = win.debug_bounds(name).unwrap();
+        let gap = bounds.top() - edge;
+        assert!((px(0.)..=px(24.)).contains(&gap), "{name} gap {gap:?}");
+        edge = bounds.bottom();
+    }
+    assert!(top > 0. && bottom > 0. && (top - bottom).abs() <= 12., "{top} {bottom}");
+    model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::DraftChanged("Check the lights".into()));
+        m.agent.handle_intent(AgentIntent::Enter);
+        assert!(m.agent.state().sending());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(bottom_hint(win).is_none());
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Status && n.label() == Some("Sending message…"))
+    );
+}
+
+#[gpui::test]
+fn a_receipt_keeps_the_sent_words_visible_until_the_message_arrives(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, AgentIntent};
+    use gpui::{px, size};
+
+    let model = new_thread_before_inventory(cx);
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    let text = "Check the lights\nUse no tools.";
+    model.update(win, |m, _| {
+        m.agent.handle_intent(AgentIntent::DraftChanged(text.into()));
+        m.agent.handle_intent(AgentIntent::Enter);
+        m.agent
+            .handle_intent(AgentIntent::DraftChanged(format!("{text}\nOne more thing")));
+        assert!(m.agent.state().turns().is_empty());
+        m.agent.handle_event(AgentEvent::Sent {
+            thread: "lamps".into(),
+            turn: 1,
+        });
+        assert_eq!(m.agent.current_draft(), "One more thing");
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let sent = win
+        .debug_bounds("bubble-turn-user-1")
+        .expect("the accepted message is still on screen");
+    model.update(win, |m, _| {
+        assert_eq!(m.agent.state().turns()[0].message, text);
+        m.agent.handle_event(AgentEvent::Message {
+            thread: "lamps".into(),
+            turn: 1,
+            text: text.into(),
+            origin: None,
+            images: vec![],
+            documents: vec![],
+            delegate: None,
+        });
+        assert_eq!(m.agent.state().turns().len(), 1);
+        assert_eq!(m.agent.current_draft(), "One more thing");
+        m.agent.handle_event(
+            crate::agent::wire::parse_agent_event(&serde_json::json!({
+                "event":"threads", "threads":[{"thread":"lamps","title":"Check the lights","working":true}]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert_eq!(win.debug_bounds("bubble-turn-user-1"), Some(sent));
+}
+
+#[gpui::test]
+fn the_commands_shortcut_opens_a_reversible_prefix_and_respects_written_text(cx: &mut gpui::TestAppContext) {
+    use crate::agent::slash::MenuKind;
+    use gpui::{Focusable, Role, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "empty-commands");
+    win.update(|w, cx| {
+        assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        let agent = &model.read(cx).agent;
+        assert_eq!(agent.current_draft(), "/");
+        assert_eq!(agent.menu().unwrap().kind, MenuKind::Commands);
+    });
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.menu().is_none()
+        && m.agent.current_draft().is_empty()));
+    win.simulate_input("/");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.menu().is_none() && m.agent.current_draft() == "/"));
+    win.simulate_keystrokes("backspace");
+    win.run_until_parked();
+    click_drawer_control(&view, win, "empty-commands");
+    win.simulate_input("mod");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Button && n.label() == Some("Browse commands") && n.is_disabled())
+    );
+    click_drawer_control(&view, win, "empty-commands");
+    model.update(win, |m, _| {
+        assert!(
+            m.agent
+                .handle_intent(crate::agent::AgentIntent::BrowseCommands)
+                .is_empty()
+        );
+        assert_eq!(m.agent.current_draft(), "/mod");
+        assert!(m.agent.menu().is_none() && !m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
+fn a_new_thread_with_no_mode_focuses_ask_first_without_selecting_it(cx: &mut gpui::TestAppContext) {
+    use gpui::{Toggled, px, size};
+    cx.update(crate::ui::bind_keys);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.state().shown_mode().is_none()));
+    click_drawer_control(&view, win, "empty-mode");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let node = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+    assert_eq!(node.label(), Some("Ask first"));
+    assert_eq!(node.toggled(), Some(Toggled::False));
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(win, |m, _| m.agent.state().shown_mode().is_none()
+        && m.agent.current_draft().is_empty()));
+}
+
+#[gpui::test]
+fn new_thread_shortcuts_work_by_tab_and_pointer_without_replacing_a_draft(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, slash::Run};
+    use gpui::{Role, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = new_thread_before_inventory(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Pick(Run::PickMode("ask-first".into())));
+        assert_eq!(m.agent.state().shown_mode().as_deref(), Some("ask-first"));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| view.update(cx, |v, cx| v.focus_composer(w, cx)));
+    win.simulate_input("Keep this draft");
+    for (action, label, target) in [
+        ("empty-model", "Choose a model", "Search Models"),
+        ("empty-mode", "Choose a permission mode", "Ask first"),
+    ] {
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (id, button) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        assert!(!button.is_disabled());
+        assert!(
+            tree.nodes.iter().any(|_| {
+                win.simulate_keystrokes("tab");
+                crowbar_ui::capture_window_tree(win).unwrap().focus == *id
+            }),
+            "{label}"
+        );
+        for keyboard in [true, false] {
+            if keyboard {
+                win.simulate_keystrokes("enter");
+            } else {
+                click_drawer_control(&view, win, action);
+            }
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            let opened = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(
+                opened
+                    .nodes
+                    .iter()
+                    .any(|(i, n)| *i == opened.focus && n.label() == Some(target)),
+                "{label} by keyboard {keyboard}"
+            );
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+            model.read_with(win, |m, _| {
+                assert_eq!(m.agent.current_draft(), "Keep this draft");
+                assert!(!m.agent.state().sending() && m.agent.state().turns().is_empty());
+                assert_eq!(m.agent.state().shown_mode().as_deref(), Some("ask-first"));
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn both_file_buttons_open_from_the_keyboard_and_return_to_the_unsent_draft(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, Role, px, size};
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Read ");
+    win.run_until_parked();
+    for (name, prompt, key, insert) in [
+        ("Attach files", "Attach", "enter", false),
+        ("Insert file paths only", "Insert path", "space", false),
+        ("Attach files", "Attach", "space", false),
+        ("Insert file paths only", "Insert path", "enter", true),
+    ] {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (button, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name) && !node.is_disabled())
+            .unwrap_or_else(|| panic!("Missing {name}"));
+        assert!(
+            tree.nodes.iter().any(|_| {
+                win.simulate_keystrokes("tab");
+                crowbar_ui::capture_window_tree(win).unwrap().focus == *button
+            }),
+            "{name}"
+        );
+        repeat_and_release(win, key);
+        assert!(!win.did_prompt_for_paths(), "held {key} on {name}");
+        press_and_hold(win, key);
+        assert!(win.did_prompt_for_paths(), "{key} on {name}");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for label in ["Attach files", "Insert file paths only"] {
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Button && node.label() == Some(label) && node.is_disabled()
+                })
+            );
+        }
+        win.simulate_path_prompt_response(|options| {
+            assert!(options.files && options.multiple && !options.directories);
+            assert_eq!(options.prompt.as_deref(), Some(prompt));
+            insert.then(|| vec!["/work/Notes and plans".into()])
+        });
+        win.run_until_parked();
+        assert!(!win.did_prompt_for_paths());
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        model.read_with(win, |m, _| {
+            assert_eq!(
+                m.agent.current_draft(),
+                if insert {
+                    "Read @\"/work/Notes and plans\" "
+                } else {
+                    "Read "
+                }
+            );
+            assert!(m.agent.state().turns().is_empty() && !m.agent.state().sending());
+        });
+    }
+}
+
 #[gpui::test]
 fn a_new_thread_offers_the_same_share_menus_by_keyboard_and_pointer(cx: &mut gpui::TestAppContext) {
     use super::{ClipboardShareMode, ShareMenuKind};
@@ -1496,7 +1941,17 @@ fn a_new_thread_offers_the_same_share_menus_by_keyboard_and_pointer(cx: &mut gpu
                 assert!(snapshot.draft.is_empty());
             });
         }
-        let b = node.bounds().unwrap();
+        let pointer_tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, pointer_node) = pointer_tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button
+                    && node.label() == Some(label)
+                    && node.bounds().is_some_and(|b| b.width() > 200. * scale)
+            })
+            .unwrap_or_else(|| panic!("Missing {label} after keyboard use"));
+        let b = pointer_node.bounds().unwrap();
         let middle = |a: f64, b: f64| px((a.midpoint(b) / scale) as f32);
         win.simulate_click(gpui::point(middle(b.x0, b.x1), middle(b.y0, b.y1)), Default::default());
         win.run_until_parked();
@@ -1523,17 +1978,77 @@ fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut
     );
 }
 
+fn focus_button(win: &mut gpui::VisualTestContext, name: &str) -> usize {
+    for step in 1..=32 {
+        win.simulate_keystrokes("shift-tab");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.role() == gpui::Role::Button && node.label() == Some(name))
+        {
+            return step;
+        }
+    }
+    panic!("Shift+Tab could not reach {name}");
+}
+
+fn press_and_hold(win: &mut gpui::VisualTestContext, key: &'static str) {
+    win.simulate_keystrokes(key);
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    repeat_and_release(win, key);
+}
+
+fn repeat_and_release(win: &mut gpui::VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    win.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    win.simulate_event(gpui::KeyUpEvent { keystroke });
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+}
+
+fn assert_settings_opens_once(
+    model: &gpui::Entity<crate::model::Model>,
+    win: &mut gpui::VisualTestContext,
+    key: &'static str,
+) {
+    let (tx, rx) = crate::events::channel();
+    let previous = model.update(win, |m, _| std::mem::replace(&mut m.tx, tx));
+    press_and_hold(win, key);
+    model.update(win, |m, _| m.tx = previous);
+    let mut launches = 0;
+    while let Ok(event) = rx.recv_blocking() {
+        if matches!(event, crate::events::Event::SettingsLaunch(_)) {
+            launches += 1;
+        }
+    }
+    assert_eq!(launches, 1);
+}
+
+fn picker_instances(work_enabled: bool) -> agent::AgentEvent {
+    let status = if work_enabled { "signed-in" } else { "off" };
+    let snapshot = serde_json::json!({"instances":[
+        {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":work_enabled,"state":status},
+        {"id":"target","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+    ]});
+    agent::AgentEvent::Instances(serde_json::from_value(snapshot).unwrap())
+}
+
 fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentSurface>, &mut gpui::VisualTestContext) {
-    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use crate::agent::wire::parse_agent_event;
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
-        m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
-            {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"},
-            {"id":"target","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
-        ]})).unwrap()));
+        m.agent.handle_event(picker_instances(true));
         let models = (1..=18)
             .map(|i| {
                 json!({
@@ -1565,6 +2080,245 @@ fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentS
         });
     });
     (view, win)
+}
+
+#[gpui::test]
+fn keyboard_picker_controls_open_once_and_announce_the_active_section(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, Role, px, size};
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.simulate_keystrokes("escape");
+    win.simulate_input("Keep these notes");
+    let model = "Work · Example · Medium";
+    let mode = "Accept edits";
+    for (label, key) in [(mode, "enter"), (mode, "space"), (model, "space"), (model, "enter")] {
+        focus_button(win, label);
+        press_and_hold(win, key);
+        assert!(view.read_with(win, |v, _| v.picker_open), "{label} {key}");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for name in [model, mode] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.role() == Role::Button
+                    && n.label() == Some(name)
+                    && n.is_expanded() == Some(name == label)),
+                "{label} {key} {name}"
+            );
+        }
+        if label == mode {
+            assert!(tree.nodes.iter().any(|(id, n)| *id == tree.focus
+                && n.label() == Some(mode)
+                && n.toggled() == Some(gpui::Toggled::True)));
+        } else {
+            win.update(|w, cx| assert!(view.read(cx).picker_search.focus_handle(cx).is_focused(w)));
+            win.simulate_input("Local example");
+            assert_eq!(
+                view.read_with(win, |v, cx| v.picker_search.read(cx).text().to_string()),
+                "Local example"
+            );
+        }
+        win.simulate_keystrokes("escape");
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let controller = &v.model.read(cx).agent;
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(controller.current_draft(), "Keep these notes");
+            assert_eq!(controller.state().shown_mode().as_deref(), Some("accept-edits"));
+            assert!(!controller.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn keyboard_picker_can_leave_a_harness_that_was_turned_off(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.simulate_input("Save this note");
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(picker_instances(false));
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    focus_button(win, "Work (Off)");
+    press_and_hold(win, "space");
+    assert!(view.read_with(win, |v, _| v.picker_open));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Work (Off)") && node.is_expanded() == Some(true))
+    );
+    win.simulate_keystrokes("tab");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some("OpenCode") && !node.is_disabled())
+    );
+    press_and_hold(win, "space");
+    assert!(view.read_with(win, |v, _| v.picker_harness.id.as_deref() == Some("target")));
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, cx| {
+        let controller = &v.model.read(cx).agent;
+        assert_eq!(controller.current_draft(), "Save this note");
+        assert_eq!(controller.state().thread_instance(), Some("work"));
+        assert!(!controller.state().sending());
+    });
+}
+
+#[gpui::test]
+fn keyboard_picker_holding_a_key_only_toggles_current_settings_once(cx: &mut gpui::TestAppContext) {
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(gpui::size(gpui::px(880.), gpui::px(800.)));
+    focus_button(win, "Current settings · Medium effort · Accept edits");
+    for (key, expanded) in [("shift-space", false), ("enter", true), ("space", false)] {
+        press_and_hold(win, key);
+        assert_eq!(
+            view.read_with(win, |v, _| v.picker_harness.show_current_settings),
+            expanded,
+            "{key}"
+        );
+    }
+    focus_button(win, "Local");
+    press_and_hold(win, "space");
+    assert!(view.read_with(win, |v, _| v.picker_harness.provider.as_deref() == Some("local")));
+}
+
+#[gpui::test]
+fn both_mode_pickers_explain_what_can_run_before_a_permission_is_chosen(cx: &mut gpui::TestAppContext) {
+    use crowbar_protocol::lever::mode_description;
+    use gpui::{Role, px, size};
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    let accept = mode_description("accept-edits");
+    let ask = mode_description("ask-first");
+    for (width, height) in [(360., 480.), (427., 960.), (700., 720.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        click_drawer_control(&view, win, "mode");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for (label, meaning, count) in [("Accept edits", &accept, 2), ("Ask first", &ask, 1)] {
+            let matches = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| {
+                    n.role() == Role::Button && n.label() == Some(label) && n.description() == Some(meaning)
+                })
+                .count();
+            assert_eq!(matches, count, "{label} at {width}");
+        }
+        let panel = win.debug_bounds("picker-panel").unwrap();
+        let detail = win
+            .debug_bounds("picker-mode-description")
+            .expect("selected mode explanation");
+        assert!(
+            detail.left() >= panel.left() && detail.right() <= panel.right(),
+            "{detail:?} in {panel:?}"
+        );
+        win.simulate_keystrokes("escape");
+        win.simulate_input("/mode ");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let item = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Ask first") && n.description() == Some(&ask));
+        assert!(item.is_some(), "Ask first missing from /mode at {width}");
+        let composer = win.debug_bounds("composer-surround").unwrap();
+        let bounds = win.debug_bounds("mode-options").expect("modes above the draft");
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= composer.top() && composer.bottom() <= px(height),
+            "{bounds:?} {composer:?} at {width}"
+        );
+        win.simulate_keystrokes("escape ctrl-a backspace");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let controller = &v.model.read(cx).agent;
+            assert_eq!(controller.current_draft(), "");
+            assert_eq!(controller.state().shown_mode().as_deref(), Some("accept-edits"));
+        });
+    }
+}
+
+#[gpui::test]
+fn the_permission_mode_opens_at_the_current_choice_without_changing_the_draft(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, Role, px, size};
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.simulate_input("Keep these notes");
+    for (width, height) in [(360., 480.), (427., 960.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        click_drawer_control(&view, win, "mode");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let node = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+        assert_eq!(node.label(), Some("Accept edits"));
+        assert_eq!(node.role(), Role::Button);
+        assert_eq!(node.toggled(), Some(gpui::Toggled::True));
+        let panel = win.debug_bounds("picker-panel").unwrap();
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let bounds = node.bounds().unwrap();
+        assert!(
+            bounds.y0 >= f64::from(f32::from(panel.top())) * scale
+                && bounds.y1 <= f64::from(f32::from(panel.bottom())) * scale,
+            "{bounds:?} outside {panel:?}"
+        );
+        win.simulate_keystrokes("escape");
+        click_drawer_control(&view, win, "picker");
+        win.update(|w, cx| assert!(view.read(cx).picker_search.focus_handle(cx).is_focused(w)));
+        win.simulate_keystrokes("escape");
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(v.model.read(cx).agent.current_draft(), "Keep these notes");
+            assert_eq!(
+                v.model.read(cx).agent.state().shown_mode().as_deref(),
+                Some("accept-edits")
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn a_mode_that_disappears_while_focused_leaves_the_picker_on_search(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::Focusable;
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    click_drawer_control(&view, win, "mode");
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({
+                    "reply":"models", "instance":"work", "supported":true,
+                    "models":[{"id":"example","name":"Example"}],
+                    "modes":[{"id":"ask-first","name":"Ask first"}]
+                }))
+                .unwrap(),
+            );
+            assert_eq!(m.agent.state().picker_modes(), ["ask-first"]);
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).picker_search.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.picker_open);
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert_eq!(
+            v.model.read(cx).agent.state().shown_mode().as_deref(),
+            Some("accept-edits")
+        );
+    });
 }
 
 #[gpui::test]
@@ -1930,6 +2684,17 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
+    let catalog = |name: &str| {
+        parse_agent_event(&json!({
+                "reply":"models","instance":"work","supported":true,
+                "models":[{"id":"gpt-6.1-terra","name":name}],
+                "modes":[
+                    {"id":"read-only+automatic","name":"Read only · auto review"},
+                    {"id":"workspace-write+automatic+network+no-tmp","name":"Workspace write + network · limited temp files · auto review"}
+                ]
+            }))
+            .unwrap()
+    };
     let model = review_drawer(&mut cx);
     model.update(&mut cx, |m, _| {
         let ctrl = &mut m.agent;
@@ -1940,17 +2705,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
             .unwrap(),
         ));
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
-        ctrl.handle_event(
-            parse_agent_event(&json!({
-                "reply":"models","instance":"work","supported":true,
-                "models":[{"id":"gpt-6.1-terra","name":"GPT-6.1 Terra"}],
-                "modes":[
-                    {"id":"read-only+automatic","name":"Read only · auto review"},
-                    {"id":"workspace-write+automatic+network+no-tmp","name":"Workspace write + network · limited temp files · auto review"}
-                ]
-            }))
-            .unwrap(),
-        );
+        ctrl.handle_event(catalog("GPT-6.1 Terra"));
         ctrl.handle_event(
             parse_agent_event(&json!({
                 "reply":"efforts","instance":"work","model":"gpt-6.1-terra",
@@ -1995,7 +2750,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     let check = |win: &mut gpui::VisualTestContext,
                  widths: &[f32],
                  working: bool,
-                 children: bool,
+                 _children: bool,
                  quotes: bool,
                  inline_at: f32| {
         for &width in widths {
@@ -2024,13 +2779,30 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 );
                 right = text.right();
             }
+            let effort_end = win.debug_bounds("composer-effort").unwrap().right();
+            let chevron = win.debug_bounds("composer-model-chevron");
+            assert_eq!(chevron.is_some(), width >= 400.);
+            if let Some(arrow) = chevron {
+                assert!(
+                    (px(0.)..=px(6.)).contains(&(arrow.left() - effort_end)),
+                    "{width} {arrow:?} {effort_end:?}"
+                );
+            }
+            if let Some(settings) = win.debug_bounds("composer-settings-row") {
+                let gap = win.debug_bounds("composer-actions-row").unwrap().top() - settings.bottom();
+                assert!(gap >= px(8.), "{width} leaves only {gap:?} below Mode");
+            }
             view.read_with(win, |v, _| {
                 let frame = v.frame.borrow();
                 let control = |id: &str| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
+                let picker = control("picker");
+                let separation = control("share-clipboard").left() - control("reference-files").right();
+                assert!(separation >= px(8.), "{width} leaves {separation:?} before sharing");
+                assert!(picker.right() >= chevron.map_or(effort_end, |arrow| arrow.right()));
                 assert!(control("mode").left() >= control("picker").right());
                 assert!(control("mode").right() >= right && right <= px(width));
                 if working {
-                    assert_eq!(control("stop").size.width > px(32.), children);
+                    assert_eq!(control("stop").size.width > px(32.), _children || width < 580.);
                 }
                 assert_eq!(control("send").size.width > px(32.), quotes);
                 let separate = control("attach-files").top() >= control("mode").bottom();
@@ -2088,12 +2860,48 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 639., 640., 663., 664.,
     ];
     check(win, &widths, false, false, false, 580.);
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.run_until_parked();
+    let controls = |win: &mut gpui::VisualTestContext| {
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            ["picker", "mode"].map(|id| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1)
+        })
+    };
+    let original = controls(win);
+    for label in ["Spare / Spare One", "GPT-6.1 Terra"] {
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                m.agent.handle_event(catalog(label));
+                assert_eq!(m.agent.state().model_label("gpt-6.1-terra"), label);
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+        let needed = win.update(|w, _| {
+            let run = TextRun {
+                font: font(crowbar_ui::FONT_UI),
+                len: label.len(),
+                ..Default::default()
+            };
+            w.text_system()
+                .shape_line(label.into(), px(crate::drawer::style::SMALL), &[run], None)
+                .width()
+        });
+        let rendered = win.debug_bounds("composer-model").unwrap();
+        let effort = win.debug_bounds("composer-effort").unwrap();
+        assert!(
+            rendered.size.width >= needed && rendered.right() <= effort.left(),
+            "{label} needs {needed:?}, got {rendered:?}"
+        );
+        assert_eq!(controls(win), original);
+    }
     stage(win, 2);
     check(win, &[520., 600., 639., 640.], false, false, true, 640.);
     stage(win, 12);
-    check(win, &[639., 640., 651., 652.], false, false, true, 652.);
+    check(win, &[639., 640., 651., 652.], false, false, true, 640.);
     stage(win, 100);
-    check(win, &[640., 652., 663., 664.], false, false, true, 664.);
+    check(win, &[639., 640., 652., 663., 664.], false, false, true, 640.);
     resume(win, "read-only+automatic");
     check(win, &widths, true, false, false, 616.);
     win.update(|w, cx| {
@@ -2113,7 +2921,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     win.run_until_parked();
     check(win, &[600., 639., 640., 663., 664.], true, true, false, 664.);
     stage(win, 12);
-    check(win, &[663., 664., 723., 724., 735., 736.], true, true, true, 736.);
+    check(win, &[663., 664., 723., 724., 735., 736.], true, true, true, 724.);
     resume(win, "workspace-write+automatic+network+no-tmp");
     win.simulate_resize(size(px(360.), px(960.)));
     win.run_until_parked();
@@ -3140,6 +3948,9 @@ fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut
     };
 
     let popped_model = drawer_test_model(cx);
+    popped_model.update(cx, |m, _| {
+        m.agent.handle_intent(crate::agent::AgentIntent::DrawerOpened)
+    });
     let (_, popped_cx) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(popped_model, "Virtual-1".into(), 0., 1280., true, cx));
     popped_cx.run_until_parked();
@@ -3168,6 +3979,9 @@ fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut
     }
 
     let drawer_model = drawer_test_model(cx);
+    drawer_model.update(cx, |m, _| {
+        m.agent.handle_intent(crate::agent::AgentIntent::DrawerOpened)
+    });
     let (_, drawer_cx) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(drawer_model, "Virtual-1".into(), 850., 1280., false, cx));
     drawer_cx.run_until_parked();
@@ -3229,7 +4043,7 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
         }];
     });
 
-    cx.update(|cx| crate::drawer::toggle_from_bar(&model, 1280., cx));
+    cx.update(|cx| crate::drawer::toggle_from_bar(&model, 1280., None, cx));
     assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
 
     cx.update(|cx| crate::model::close_window(&model, "0xagent", crate::drawer::put_agent_surface_away, cx));
@@ -3243,7 +4057,7 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
         m.agent_window = Some(window);
         m.snapshot.clients[0].minimized = false;
     });
-    cx.update(|cx| crate::drawer::toggle_from_bar(&model, 1280., cx));
+    cx.update(|cx| crate::drawer::toggle_from_bar(&model, 1280., None, cx));
     assert!(model.read_with(cx, |m, _| m.agent_window.is_none()));
 }
 
@@ -3349,10 +4163,373 @@ fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mo
 }
 
 #[gpui::test]
-fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui::TestAppContext) {
+fn visiting_threads_or_starting_a_draft_needs_a_new_key_press(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (name, key) in [("New thread (Ctrl+N)", "space"), ("Threads", "enter")] {
+        let model = review_drawer(cx);
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(840.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Continue here");
+        win.run_until_parked();
+        focus_button(win, name);
+        repeat_and_release(win, key);
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("parent"));
+            assert!(!m.agent.state().list_view(), "{name}");
+            assert_eq!(m.agent.current_draft(), "Continue here");
+        });
+        press_and_hold(win, key);
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().list_view(), name == "Threads");
+            if name != "Threads" {
+                assert!(m.agent.state().thread().is_none());
+                assert!(m.agent.current_draft().is_empty());
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn send_explains_its_action_as_the_draft_changes_under_the_pointer(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.run_until_parked();
+    let send = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "send")
+            .unwrap()
+            .1
+    });
+    win.simulate_mouse_move(send.center(), None, Default::default());
+    for (draft, tip, shortcut) in [
+        ("", "Tip: Write a message first", None),
+        ("Hello", "Tip: Send message · Enter", Some("Enter")),
+        ("/", "Tip: Choose an item or press Escape", None),
+        ("Hello", "Tip: Send message · Enter", Some("Enter")),
+    ] {
+        win.update(|_, cx| {
+            view.read(cx)
+                .input
+                .clone()
+                .update(cx, |input, cx| input.set_text(draft, cx));
+        });
+        win.executor().advance_clock(std::time::Duration::from_millis(800));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let node = &tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+            .unwrap()
+            .1;
+        assert_eq!(node.is_disabled(), shortcut.is_none());
+        assert_eq!(node.keyboard_shortcut(), shortcut);
+        assert_eq!(node.description(), tip.strip_prefix("Tip: "));
+        assert!(win.debug_bounds(tip).is_some(), "{draft:?}: {tip}");
+    }
+}
+
+#[gpui::test]
+fn send_identifies_the_material_in_one_message_without_moving_as_quotes_are_added(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, StagedDocument, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(640.), px(800.)));
+    model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::DraftChanged("Check the references".into()));
+        m.agent.handle_intent(AgentIntent::StageAttachments {
+            target_key: "parent".into(),
+            images: Vec::new(),
+            documents: vec![StagedDocument {
+                id: 0,
+                name: "chapter.txt".into(),
+                path: "/work/chapter.txt".into(),
+                canonical_path: "/work/chapter.txt".into(),
+                size: Some(32),
+            }],
+            notice: None,
+        });
+    });
+    let mut start = None;
+    for (count, queued, expected) in [
+        (1, false, "Send message · 1 quote · 1 document · Enter"),
+        (10, false, "Send message · 10 quotes · 1 document · Enter"),
+        (10, true, "Queue a follow-up · 10 quotes · 1 document · Enter"),
+    ] {
+        win.update(|w, cx| {
+            model.update(cx, |m, _| {
+                let staged = m.agent.render_snapshot().staged_quotes.len();
+                if queued {
+                    m.agent.handle_event(
+                        parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                        "working":true, "turns":[{"turn":2,"message":"Draft","state":"working"}]}))
+                        .unwrap(),
+                    );
+                    m.agent.handle_event(
+                        parse_agent_event(&json!({"event":"queued","thread":"parent","turn":2,
+                        "queued":"first","text":"One more","state":"queued"}))
+                        .unwrap(),
+                    );
+                }
+                for n in staged..count {
+                    let text = format!("Excerpt {n}");
+                    m.agent.handle_intent(AgentIntent::AddQuote {
+                        preview: text.clone(),
+                        markdown: text,
+                        is_code: false,
+                        code_language: None,
+                        comment: String::new(),
+                    });
+                }
+                assert_eq!(m.agent.render_snapshot().staged_quotes.len(), count);
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, send) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+            .unwrap();
+        assert_eq!(send.description(), Some(expected));
+        assert_eq!(send.keyboard_shortcut(), Some("Enter"));
+        let bounds = view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == "send")
+                .unwrap()
+                .1
+        });
+        if !queued {
+            assert_eq!(*start.get_or_insert(bounds), bounds);
+        }
+    }
+}
+
+#[gpui::test]
+fn send_waits_for_an_access_choice_after_a_harness_change(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Role, px, size};
     use serde_json::json;
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(720.)));
+    win.update(|_, cx| {
+        view.read(cx)
+            .input
+            .clone()
+            .update(cx, |input, cx| input.set_text("Continue", cx));
+    });
+    for (mode, tip, shortcut) in [
+        ("choose-access", "Choose access before sending", None),
+        ("ask-first", "Send message · Enter", Some("Enter")),
+    ] {
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let event = parse_agent_event(&json!({
+                    "event":"thread-updated","thread":"parent","instance":"opencode","mode":mode,
+                    "pending_move":{"from_instance":"work","to_instance":"opencode",
+                        "mode_changed_to":"choose-access","pre_pending_mode":"unrestricted"}
+                }))
+                .unwrap();
+                let effects = model.update(cx, |m, _| m.agent.handle_event(event));
+                v.apply_effects(effects, Some(w), cx);
+                cx.notify();
+            });
+        });
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().shown_mode().as_deref(), Some(mode));
+            assert_eq!(m.agent.current_draft(), "Continue");
+            assert!(!m.agent.state().sending());
+            assert_eq!(
+                super::can_offer_send_again(&m.agent.render_snapshot()),
+                shortcut.is_some()
+            );
+        });
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, send) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+            .unwrap();
+        assert_eq!(send.is_disabled(), shortcut.is_none());
+        assert_eq!(send.keyboard_shortcut(), shortcut);
+        assert_eq!(send.description(), Some(tip));
+    }
+}
+
+#[gpui::test]
+fn queued_follow_ups_show_their_delivery_state_and_only_waiting_messages_can_be_taken_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::AgentCommand, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    let update = |win: &mut gpui::VisualTestContext, event| {
+        win.update(|w, cx| {
+            let effects = model.update(cx, |m, _| m.agent.handle_event(event));
+            view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+            w.refresh();
+        });
+        win.run_until_parked();
+    };
+    update(
+        win,
+        parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,
+        "turns":[{"turn":1,"message":"Check the work","state":"working"}]}))
+        .unwrap(),
+    );
+    win.update(|_, cx| {
+        view.read(cx)
+            .input
+            .clone()
+            .update(cx, |input, cx| input.set_text("Check the fuse", cx));
+    });
+    for (state, label, take) in [
+        ("steering", "Sending to this turn…", None),
+        ("confirming", "Waiting for delivery confirmation…", None),
+        (
+            "uncertain",
+            "Delivery uncertain. Lever won't resend this message.",
+            None,
+        ),
+        ("dropped", "Not sent. The turn was stopped.", None),
+        ("held", "Delivery status unavailable", None),
+        ("queued", "Queued for a later turn", Some(true)),
+        ("going", "Starting a new turn…", None),
+        ("sent", "", None),
+        ("queued", "Queued for a later turn", Some(true)),
+        ("removed", "", None),
+        ("queued", "Queued for a later turn", Some(true)),
+        ("offline", "Queued for a later turn", Some(false)),
+    ] {
+        let event = if state == "offline" {
+            AgentEvent::Disconnected
+        } else {
+            parse_agent_event(&json!({"event":"queued","thread":"parent","turn":1,"queued":"q-1",
+                "state":state,"text":"Check the lights"}))
+            .unwrap()
+        };
+        update(win, event);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert_eq!(
+            win.debug_bounds("bubble-turn-queued-q-1").is_some(),
+            !label.is_empty(),
+            "{state}"
+        );
+        if !label.is_empty() {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == Role::Status && n.label() == Some(label)),
+                "{state}"
+            );
+        }
+        let button = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Take back"));
+        assert_eq!(button.map(|(_, n)| !n.is_disabled()), take, "{state}");
+        let send = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+            .unwrap();
+        if take == Some(true) {
+            assert_eq!(send.1.description(), Some("Queue a follow-up · Enter"));
+        }
+        if state == "offline" {
+            assert!(send.1.is_disabled());
+        }
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Check the fuse"
+        );
+        let requested = model.update(win, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Unqueue("q-1".into())))
+                .contains(&crate::agent::AgentEffect::SendLeverCommand(AgentCommand::Unqueue {
+                    thread: "parent".into(),
+                    queued: "q-1".into(),
+                }))
+        });
+        assert_eq!(requested, take == Some(true), "{state}");
+    }
+}
+
+#[gpui::test]
+fn reviewing_a_turns_shares_by_keyboard_does_not_reopen_or_grant_them(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for width in [360., 960.] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed", "thread":"parent","turns":[{"turn":1,
+                    "state":"done","message":"Describe this","answer":"A landscape.",
+                    "shares":[{"kind":"clipboard","mime":"image/png","bytes":4096,"timestamp":1700000000}]}]
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(820.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this");
+        win.run_until_parked();
+        focus_button(win, if width < 520. { "1 shared" } else { "Shared: Clipboard" });
+        for (key, expanded) in [("enter", true), ("space", false)] {
+            press_and_hold(win, key);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let (_, focus) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+            assert_eq!(focus.is_expanded(), Some(expanded));
+            model.read_with(win, |m, _| {
+                let state = m.agent.render_snapshot();
+                assert_eq!(state.expanded_context.contains(&1), expanded);
+                assert!(state.share_menu.is_none());
+                assert_eq!(m.agent.current_draft(), "Keep this");
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -3430,6 +4607,17 @@ fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui
                 .any(|(_, n)| n.role() == Role::Button && n.label() == Some(action))
         );
     }
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Save this");
+    focus_button(win, "Stop");
+    repeat_and_release(win, "enter");
+    win.update(|w, cx| assert!(!view.read(cx).input.focus_handle(cx).is_focused(w)));
+    press_and_hold(win, "enter");
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Save this");
+    });
 }
 
 #[gpui::test]
@@ -3626,6 +4814,75 @@ fn inline_review_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn failed_turn_keeps_the_whole_diagnostic_and_offers_only_usable_actions(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let error = "Cannot read /tmp/example";
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","turns":[
+                    {"turn":1,"message":"Read this","state":"failed","error":error}
+                ]
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.run_until_parked();
+    let has = |win: &mut gpui::VisualTestContext, label: &str| {
+        crowbar_ui::capture_window_tree(win)
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(label))
+    };
+    assert!(has(win, "Show technical details"));
+    assert!(has(win, "Send again"));
+    assert!(has(win, "Choose model"));
+    assert!(!has(win, error));
+    click_drawer_control(&view, win, "failure-details:1");
+    assert!(has(win, "Hide technical details"));
+    assert!(has(win, error));
+    click_drawer_control(&view, win, "failure-details:1");
+    assert!(!has(win, error));
+    focus_button(win, "Show technical details");
+    press_and_hold(win, "enter");
+    assert!(has(win, "Hide technical details"));
+    assert!(has(win, error));
+    press_and_hold(win, "space");
+    assert!(!has(win, error));
+    focus_button(win, "Choose model");
+    press_and_hold(win, "space");
+    assert!(view.read_with(win, |v, _| v.picker_open));
+    win.simulate_keystrokes("escape");
+    assert!(!view.read_with(win, |v, _| v.picker_open));
+    click_drawer_control(&view, win, "choose-model:1");
+    assert!(view.read_with(win, |v, _| v.picker_open));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.close_picker(false, w, cx);
+            v.input.update(cx, |i, cx| i.set_text("A new question", cx));
+        });
+    });
+    win.run_until_parked();
+    assert!(!has(win, "Send again"));
+    assert!(!has(win, "Choose model"));
+    assert!(has(win, "Show technical details"));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| v.send_again(Some("parent"), 1, w, cx));
+        let controller = &view.read(cx).model.read(cx).agent;
+        assert_eq!(controller.current_draft(), "A new question");
+        assert!(!controller.state().sending());
+    });
+}
+
+#[gpui::test]
 fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
@@ -3662,6 +4919,13 @@ fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mu
                 .iter()
                 .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some("Send again")),
             turn == 2
+        );
+        assert!(!tree.nodes.iter().any(|(_, node)| node.label() == Some("Choose model")));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Choose a different model"))
         );
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
@@ -3710,6 +4974,13 @@ fn send_again_preserves_persisted_delegate_on_failed_turn(cx: &mut gpui::TestApp
 
     let scale = win.update(|w, _| f64::from(w.scale_factor()));
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(!tree.nodes.iter().any(|(_, node)| node.label() == Some("Choose model")));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Choose a different model"))
+    );
     let (_, button) = tree
         .nodes
         .iter()
@@ -3851,6 +5122,118 @@ fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContex
         } else {
             assert!(result.is_none());
         }
+    }
+}
+
+#[gpui::test]
+fn a_side_or_assignment_with_a_missing_harness_offers_only_possible_recovery(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for side in [true, false] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+            let mut child = json!({"reply":"resumed","thread":"child","instance":"work","harness_name":"Work",
+                "model":"example","effort":"high","mode":"read-only+never",
+                "turns":[{"turn":1,"message":"Check","state":"done","answer":"Done"}]});
+            if side {
+                child["side"] = json!({"thread":"parent","turn":1,"independent":false,"context":"handoff"});
+            } else {
+                child["parent"] = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+            }
+            m.agent.handle_event(parse_agent_event(&child).unwrap());
+            m.agent.handle_event(picker_instances(false));
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(540.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this note");
+        for (status, action, hint) in [
+            ("Work (Off)", "Lever Settings", "Turn on this harness in Lever Settings"),
+            (
+                "Work (Removed)",
+                "New thread",
+                "This harness was removed. Start a new thread",
+            ),
+        ] {
+            win.simulate_keystrokes("enter");
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            model.read_with(win, |m, _| {
+                let ctrl = &m.agent;
+                assert_eq!(ctrl.composer_placeholder(), hint);
+                assert_eq!(ctrl.render_snapshot().send_blocker(), Some(hint));
+                assert_eq!(ctrl.current_draft(), "Keep this note");
+                assert_eq!(ctrl.state().thread_instance(), Some("work"));
+                assert!(!ctrl.state().sending());
+            });
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let bounds = |role, label: &str| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, n)| n.role() == role && n.label() == Some(label))
+                    .and_then(|(_, n)| n.bounds())
+                    .unwrap_or_else(|| panic!("{label}"))
+            };
+            let reason = bounds(Role::Status, status);
+            let recover = bounds(Role::Button, action);
+            let send = bounds(Role::Button, "Send message");
+            assert!(reason.width() > 0. && reason.x1 <= recover.x0 && recover.x1 <= send.x0);
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.label() == Some("Send message")
+                    && n.is_disabled()
+                    && n.description() == Some(hint))
+            );
+            assert!(!view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .any(|(id, _, _)| id == "picker" || id == "mode")
+            }));
+            if action == "Lever Settings" {
+                focus_button(win, action);
+                assert_settings_opens_once(&model, win, "enter");
+                model.update(win, |m, _| {
+                    let AgentEvent::Instances(mut instances) = picker_instances(false) else {
+                        unreachable!()
+                    };
+                    instances.instances.retain(|inst| inst.config.id == "target");
+                    m.agent.handle_event(AgentEvent::Instances(instances));
+                });
+                win.update(|w, cx| {
+                    w.focus(&view.read(cx).input.focus_handle(cx), cx);
+                    w.refresh();
+                });
+            } else if side {
+                click_drawer_control(&view, win, "composer-new-thread");
+            } else {
+                focus_button(win, action);
+                press_and_hold(win, "space");
+            }
+        }
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), None);
+            assert!(m.agent.current_draft().is_empty());
+            assert_eq!(m.agent.draft_for("child"), Some("Keep this note"));
+            assert!(!m.agent.state().sending());
+        });
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| v.action(ThreadAction::Open("child".into()), w, cx));
+        });
+        win.run_until_parked();
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_input(" safe");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "Keep this note safe");
+            assert!(!m.agent.state().sending());
+        });
     }
 }
 
@@ -4090,8 +5473,16 @@ fn the_code_controls_wrap_and_copy_from_the_keyboard_without_sending_the_draft(c
             "{label}"
         );
     };
-    tab_to(win, "Let long lines run");
+    let wrapping = |win: &mut gpui::VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let node = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+        assert_eq!(node.label(), Some("Wrap long lines"));
+        node.toggled()
+    };
+    tab_to(win, "Wrap long lines");
+    assert_eq!(wrapping(win), Some(gpui::Toggled::True));
     win.simulate_keystrokes("enter");
+    assert_eq!(wrapping(win), Some(gpui::Toggled::False));
     assert_eq!(view.read_with(win, |v, _| v.unwrapped_code.len()), 1);
     tab_to(win, "Copy");
     win.simulate_keystrokes("enter");
@@ -4104,6 +5495,45 @@ fn the_code_controls_wrap_and_copy_from_the_keyboard_without_sending_the_draft(c
         assert_eq!(m.agent.current_draft(), "Note in this review");
         assert_eq!(m.agent.state().turns().len(), 1);
     });
+}
+
+#[gpui::test]
+fn clicking_code_controls_keeps_the_caret_ready_for_paste(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    cx.update(crowbar_ui::bind_text_input_keys);
+    let model = review_with_answer(cx, "```sh\nprintf 'test'\n```");
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(820.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("end");
+    let before = view.read_with(win, |v, cx| v.input.read(cx).text());
+    for prefix in ["wrap:", "copy:"] {
+        let id = view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(id, _, _)| id.starts_with(prefix))
+                .unwrap()
+                .0
+                .clone()
+        });
+        click_drawer_control(&view, win, &id);
+        assert!(
+            win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)),
+            "{id}"
+        );
+    }
+    win.simulate_keystrokes("ctrl-v");
+    assert_eq!(
+        view.read_with(win, |v, cx| v.input.read(cx).text()),
+        format!("{before}printf 'test'")
+    );
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().turns().len(), 1));
 }
 
 #[gpui::test]
@@ -4518,6 +5948,30 @@ fn click_drawer_control(view: &gpui::Entity<super::AgentSurface>, win: &mut gpui
 }
 
 #[gpui::test]
+fn a_key_held_while_reaching_hide_review_keeps_the_draft_open(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = open_review(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1600., false, cx));
+    win.simulate_resize(size(px(940.), px(860.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    focus_button(win, "Hide review");
+    repeat_and_release(win, "enter");
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("child"));
+        assert_eq!(agent.current_draft(), "Note in this review");
+    });
+    press_and_hold(win, "space");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+    });
+}
+
+#[gpui::test]
 fn asking_to_detach_cancels_a_single_choice_before_auto_submit(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
     let (view, win) = waiting_review_window(cx);
@@ -4687,6 +6141,8 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use gpui::{Focusable, px, size};
     use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
     let model = review_drawer(cx);
     let options: Vec<_> = (1..=9)
         .map(|i| {
@@ -4803,7 +6259,7 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
         w.focus_next(cx);
     });
     win.run_until_parked();
-    win.dispatch_action(super::SendMessage);
+    win.simulate_keystrokes("enter");
     win.run_until_parked();
     view.read_with(win, |v, cx| {
         let question = v.model.read(cx).agent.pending_question().unwrap();
@@ -4815,7 +6271,7 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
         w.focus_next(cx);
     });
     win.run_until_parked();
-    win.dispatch_action(super::SendMessage);
+    win.simulate_keystrokes("space");
     win.run_until_parked();
     view.read_with(win, |v, cx| {
         let question = v.model.read(cx).agent.pending_question().unwrap();
@@ -4851,7 +6307,7 @@ fn a_delayed_choice_cannot_answer_another_review_with_the_same_question(cx: &mut
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
     view.update(win, |v, cx| {
-        v.schedule_question_auto_advance("question".into(), "which".into(), cx);
+        v.schedule_question_auto_advance(cx);
     });
     win.run_until_parked();
     model.update(win, |m, _| select(m, "second"));
@@ -5085,6 +6541,79 @@ fn a_narrow_thread_list_prioritizes_a_disconnect_over_a_waiting_count(cx: &mut g
         };
         assert_eq!(badge("1 waiting"), !offline);
         assert_eq!(badge("Offline"), offline);
+    }
+}
+
+#[gpui::test]
+fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let model = review_with_answer(cx, "Check it");
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::DraftChanged(String::new()));
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"review-evidence","thread":"child",
+                "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":8},"checked":140}
+            }))
+            .unwrap(),
+        );
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::DraftRecheck("child".into())));
+        assert!(m.agent.render_snapshot().unedited_recheck);
+    });
+    let (_view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(600.)));
+    for (task, working, label, tip) in [
+        (
+            "test",
+            true,
+            "Recheck · Reviewer busy",
+            "Wait for this reviewer to finish, then send the recheck again.",
+        ),
+        ("test", false, "Recheck draft", "Send recheck · Enter"),
+        (
+            "next",
+            false,
+            "Recheck · Assignment unavailable",
+            "This assignment is no longer available.",
+        ),
+    ] {
+        model.update(win, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"child","working":working,
+                    "parent":{"thread":"parent","turn":1,"group":"check","task":task},
+                    "turns":[{"turn":1,"message":"Review brief","state":if working {"working"} else {"done"}}]
+                }))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let bounds = |name: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(name))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let (_, send) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+            .unwrap();
+        assert_eq!(send.description(), Some(tip));
+        let ready = !working && task == "test";
+        assert_eq!(send.is_disabled(), !ready);
+        assert_eq!(send.keyboard_shortcut(), ready.then_some("Enter"));
+        let status = bounds(label);
+        assert!(status.width() > 0. && status.x1 <= bounds("Clear the prepared recheck draft").x0);
     }
 }
 
@@ -5505,7 +7034,11 @@ fn leaving_the_composer_cancels_pending_and_ready_spelling_menus(cx: &mut gpui::
         win.simulate_resize(size(px(480.), px(800.)));
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         win.run_until_parked();
-        win.simulate_input("instalation");
+        win.simulate_input(" instalation");
+        assert_eq!(
+            view.read_with(win, |v, cx| v.input.read(cx).text()),
+            "Note in this review instalation"
+        );
         if ready {
             win.simulate_keystrokes("menu");
             assert!(
@@ -6113,7 +7646,7 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
                         "kind": "command",
                         "title": "cargo test",
                         "state": "done",
-                        "detail": "partial output",
+                        "detail": "partial\n".repeat(16),
                         "at": 0
                     }],
                     "cut": [{"text": "act", "act": "a-big", "bytes": 200}]
@@ -6144,8 +7677,7 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
         }
     }
     assert!(reached_burst, "Tab navigation should reach the work burst row");
-    win.simulate_keystrokes("enter");
-    win.run_until_parked();
+    press_and_hold(win, "enter");
     assert!(
         view.read_with(win, |v, _| v
             .frame
@@ -6171,8 +7703,7 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
         }
     }
     assert!(reached_act, "Tab navigation should reach the individual act row");
-    win.simulate_keystrokes("enter");
-    win.run_until_parked();
+    press_and_hold(win, "space");
     assert!(
         view.read_with(win, |v, _| v
             .frame
@@ -6180,8 +7711,16 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
             .controls
             .iter()
             .any(|(id, _, _)| id == "read-act:1:a-big")),
-        "Enter on focused act row should open detail and show Read more control"
+        "Space on focused act row should open detail and show Read more control"
     );
+
+    focus_button(win, "Show all of it");
+    repeat_and_release(win, "enter");
+    assert!(!model.read_with(win, |m, _| m.agent.render_snapshot().whole_acts.contains("a-big")));
+    press_and_hold(win, "space");
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().whole_acts.contains("a-big")));
+    press_and_hold(win, "enter");
+    assert!(!model.read_with(win, |m, _| m.agent.render_snapshot().whole_acts.contains("a-big")));
 
     let effects = model.update(win, |m, _| {
         m.agent.handle_intent(AgentIntent::Action(ThreadAction::ReadAct {
@@ -6198,7 +7737,7 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
             turn: 1,
             act,
             subagent: None,
-            offset: 14,
+            offset: 128,
         }) if thread == "parent" && act == "a-big"
     )));
 }
@@ -7220,6 +8759,7 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
     win.run_until_parked();
     view.read_with(win, |v, _| {
         assert!(!v.shimmer_ticking(), "closing the drawer must stop shimmer ticking");
+        assert!(v.frame.borrow().controls.is_empty());
     });
 
     model.update(win, |m, _| {
@@ -7464,15 +9004,21 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
     });
     win.update(|w, _| w.refresh());
     win.run_until_parked();
+    let opening = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        opening.nodes.iter().any(
+            |(_, n)| n.role() == gpui::Role::Status && n.label().is_some_and(|text| text.starts_with("Working · "))
+        )
+    );
     view.read_with(win, |v, _| {
         assert!(
-            v.frame
+            !v.frame
                 .borrow()
                 .controls
                 .iter()
-                .any(|(id, _, _)| id == "working-footer:4"),
-            "working turn with no live rows yet still exposes collapsible working-footer control"
+                .any(|(id, _, _)| id == "working-footer:4")
         );
+        assert!(!v.shimmer_ticking());
     });
 
     let long_answer = (1..=24)
@@ -7536,7 +9082,7 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
 fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_live(cx: &mut gpui::TestAppContext) {
     use crate::agent::controller::AgentIntent;
     use crate::agent::wire::parse_agent_event;
-    use gpui::{point, px, size};
+    use gpui::{Focusable, point, px, size};
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
@@ -7627,6 +9173,28 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
         );
         (entry.handle.clone(), max_y)
     });
+
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    for _ in 0..16 {
+        win.simulate_keystrokes("shift-tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.value() == Some(initial_output.as_str()))
+        {
+            break;
+        }
+    }
+    for (key, expected) in [("home", px(0.)), ("end", -px(max_y))] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(id, n)| *id == tree.focus
+            && n.label() == Some("Command details")
+            && n.value() == Some(initial_output.as_str())));
+        assert_eq!(handle.offset().y, expected);
+    }
 
     handle.set_offset(point(px(0.), px(0.)));
     win.update(|w, _| w.refresh());
@@ -7778,6 +9346,226 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
 }
 
 #[gpui::test]
+fn active_footer_tracks_the_latest_phase_without_repeating_the_action(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(420.), px(780.)));
+    for (seconds, answer, acts, phase) in [
+        (None, "", json!([]), "Working…"),
+        (Some(3), "", json!([]), "Working · "),
+        (Some(10), "", json!([]), "Waiting for first response · "),
+        (Some(65), "", json!([]), "Waiting for first response · 1m "),
+        (Some(65), "Here is the answer.", json!([]), "Replying · 1m "),
+        (
+            Some(65),
+            "",
+            json!([{"act":"a","kind":"command","title":"printf OK","state":"done","at":0}]),
+            "Working · 1m ",
+        ),
+        (
+            Some(65),
+            "",
+            json!([{"act":"a","kind":"command","title":"printf OK","state":"working","at":0}]),
+            "Working · 1m ",
+        ),
+    ] {
+        model.update(win, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,"turns":[{
+                        "turn":1,"state":"working","message":"Check the lights","answer":answer,
+                        "started":seconds.map(|s: i64| crate::agent::unix_now()-s),"acts":acts
+                    }]
+                }))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| matches!(n.role(), Role::Status | Role::Button)
+                    && n.label().is_some_and(|label| label.starts_with(phase))),
+            "{phase}: {labels:?}"
+        );
+        assert!(!labels.iter().any(|l| l.contains("Starting") || l.contains("for 0s")));
+        if acts[0]["state"] == "working" {
+            assert_eq!(
+                labels.iter().filter(|l| l.contains("printf OK")).count(),
+                1,
+                "{labels:?}"
+            );
+            click_drawer_control(&view, win, "working-footer:1");
+            let collapsed = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(
+                collapsed
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label().is_some_and(|l| l.contains("Running printf OK")))
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_declined_command_is_not_counted_as_executed_or_shown_as_approved(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    let labels = |win: &mut gpui::VisualTestContext| {
+        crowbar_ui::capture_window_tree(win)
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(String::from))
+            .collect::<Vec<_>>()
+    };
+    for (state, answer, mixed, summary, status) in [
+        ("answered", "no", false, "Command declined", "Declined"),
+        ("answered", "never", true, "Ran 1 command · 1 declined", "Declined"),
+        ("withdrawn", "", false, "Request withdrawn", "Withdrawn"),
+        ("answered", "once", true, "Ran 2 commands", "Allow once"),
+    ] {
+        let mut acts =
+            vec![json!({"act":"a","kind":"command","title":"printf OK","state":"failed","detail":"No output","at":0})];
+        if mixed {
+            acts.push(json!({"act":"b","kind":"command","title":"pwd","state":"done","at":0}));
+        }
+        model.update(win, |m, _| {
+            m.agent.handle_event(parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","turns":[{
+                    "turn":1,"state":"stopped","message":"Check the result","acts":acts,
+                    "requests":[{"request":"ask","act":"a","kind":"command","state":state,"answer":answer,
+                        "title":"Run a command","detail":"printf OK","answers":[{"answer":"once","name":"Allow once"},
+                        {"answer":"no","name":"Reject"},{"answer":"never","name":"Never allow"}]}]
+                }]
+            })).unwrap());
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let collapsed = labels(win);
+        assert!(collapsed.iter().any(|label| label == summary), "{collapsed:?}");
+        click_drawer_control(&view, win, "burst:a");
+        let expanded = labels(win);
+        assert!(
+            expanded
+                .iter()
+                .any(|label| label.contains("printf OK") && label.contains(status)),
+            "{expanded:?}"
+        );
+        click_drawer_control(&view, win, "burst:a");
+    }
+}
+
+#[gpui::test]
+fn approval_keeps_the_command_out_of_live_output_and_next_to_the_choices(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(420.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    for command in ["printf OK", "sleep 4"] {
+        model.update(win, |m, _| {
+            m.agent.handle_event(parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","working":true,"turns":[{
+                    "turn":1,"state":"working","message":"Check the lights","started":crate::agent::unix_now()-5,
+                    "acts":[{"act":"a","kind":"command","title":command,"state":"working","at":0}],
+                    "requests":[{"request":"ask","act":"a","kind":"command","state":"waiting","title":"Run a command","detail":command,
+                        "answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}]}]
+                }]
+            })).unwrap());
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(!labels.iter().any(|label| label.starts_with("Running ")), "{labels:?}");
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l.starts_with("Wants to run ") || *l == "Waiting for you"),
+            "{labels:?}"
+        );
+        let headings = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Button && n.label() == Some("Collapse Allow this command?"))
+            .count();
+        assert_eq!(headings, 1);
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Status && n.label() == Some("Waiting for permission"))
+                .count(),
+            1,
+            "{labels:?}"
+        );
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.label().or_else(|| n.value()) == Some(command))
+                .count(),
+            1,
+            "{labels:?}"
+        );
+        let bounds = |label| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let once = bounds("Allow once");
+        let always = bounds("Always allow\nFuture commands may run without asking.");
+        let reject = bounds("Reject");
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        assert!(once.y1 - once.y0 >= 36. * scale);
+        assert_eq!(always.y0 - once.y1, 8. * scale);
+        assert_eq!(reject.y0 - always.y1, 8. * scale);
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        view.read_with(win, |v, cx| {
+            assert!(v.model.read(cx).agent.state().turns()[0].waiting_commands().is_empty());
+            assert!(!v.frame.borrow().controls.iter().any(|(id, _, _)| id == "act:a"));
+        });
+        model.update(win, |m, _| {
+            m.agent.handle_intent(crate::agent::AgentIntent::AskToggleCollapsed);
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let collapsed = crowbar_ui::capture_window_tree(win).unwrap();
+        let labels: Vec<_> = collapsed.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(
+            labels.contains(&format!("Wants to run {command}").as_str()) && labels.contains(&"Waiting for you"),
+            "{labels:?}"
+        );
+        assert!(!labels.contains(&"Waiting for permission"));
+        assert!(!labels.contains(&"Allow once"));
+        model.update(win, |m, _| {
+            m.agent.handle_intent(crate::agent::AgentIntent::AskToggleCollapsed);
+        });
+    }
+}
+
+#[gpui::test]
 fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_redacts_shares(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -7848,7 +9636,7 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
         "settled burst stays above: {labels:?}"
     );
     assert!(
-        labels.iter().any(|l| l.starts_with("Working for ")),
+        labels.iter().any(|l| l.starts_with("Working · ")),
         "collapsible working footer header rendered: {labels:?}"
     );
     assert!(
@@ -7864,12 +9652,53 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
         "share read live row keeps safe title: {labels:?}"
     );
 
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    focus_button(win, "Formatting multiline code");
+    win.simulate_keystrokes("shift-tab");
+    for (key, expanded) in [("enter", false), ("space", true)] {
+        press_and_hold(win, key);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(id, node)| *id == tree.focus
+            && node.label().is_some_and(|label| label.starts_with("Working · "))
+            && node.is_expanded() == Some(expanded)));
+    }
+    for label in ["Formatting multiline code", "Reading clipboard"] {
+        focus_button(win, label);
+        for (key, expanded) in [("space", true), ("enter", false)] {
+            press_and_hold(win, key);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(tree.nodes.iter().any(|(id, node)| *id == tree.focus
+                && node.label() == Some(label)
+                && node.is_expanded() == Some(expanded)));
+        }
+    }
+
     click_drawer_control(&view, win, "thought:th-live");
     click_drawer_control(&view, win, "act:a-clip");
     view.read_with(win, |v, cx| {
         let snap = v.model.read(cx).agent.render_snapshot();
         assert!(snap.expanded_thoughts.contains("th-live"));
         assert!(snap.expanded_acts.contains("a-clip"));
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame
+            .segments
+            .iter()
+            .find(|s| s.scope == "thought-body:th-live")
+            .unwrap();
+        assert_eq!(
+            segment.display_text,
+            "Checking\nStep 1\n\nFormatting multiline code\nWrapping fixtures"
+        );
+        let (markdown, formatted) = crate::drawer::selection::reconstruct_inline_markdown(
+            &segment.display_text,
+            &segment.spans,
+            0..segment.display_text.len(),
+        );
+        assert!(formatted);
+        assert_eq!(
+            markdown,
+            "**Checking**\nStep 1\n\n**Formatting multiline code**\nWrapping fixtures"
+        );
     });
     let expanded_tree = crowbar_ui::capture_window_tree(win).unwrap();
     let all_text: String = expanded_tree
@@ -7984,6 +9813,14 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
         );
     }
 
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    focus_button(win, "Show waiting details");
+    repeat_and_release(win, "enter");
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().waits_folded));
+    press_and_hold(win, "space");
+    assert!(!model.read_with(win, |m, _| m.agent.render_snapshot().waits_folded));
+    press_and_hold(win, "enter");
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().waits_folded));
     click_drawer_control(&view, win, "waits");
     view.read_with(win, |v, cx| {
         assert!(!v.model.read(cx).agent.render_snapshot().waits_folded);
@@ -8373,3 +10210,141 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
 
 mod projects;
 mod spelling;
+
+#[gpui::test]
+fn each_focused_starter_action_is_visible_above_the_message_box_at_high_scale(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(340.), px(320.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for (label, key) in [
+        ("Browse commands", "empty-commands"),
+        ("Choose a model", "empty-model"),
+        ("Choose a permission mode", "empty-mode"),
+        ("Share clipboard", "empty-hint-clipboard"),
+        ("Share a window or display", "empty-hint-window"),
+    ] {
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+            .unwrap();
+        assert!(
+            tree.nodes.iter().any(|_| {
+                win.simulate_keystrokes("tab");
+                crowbar_ui::capture_window_tree(win).unwrap().focus == *id
+            }),
+            "{label}"
+        );
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let area = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+        let b = win
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("{label} is out of view"));
+        assert!(
+            b.top() >= area.top() && b.bottom() <= area.bottom(),
+            "{label} {b:?} outside {area:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_model_picker_keeps_keyboard_choices_in_the_scrolling_panel_at_high_scale(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    let (view, win) = picker_for_move(cx);
+    for height in [320., 384., 480.] {
+        win.simulate_resize(size(px(340.), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).picker_search.focus_handle(cx), cx));
+        win.run_until_parked();
+        let panel = win.debug_bounds("picker-panel").unwrap();
+        let composer = win.debug_bounds("composer-surround").unwrap();
+        assert!(panel.bottom() <= composer.top() && composer.bottom() <= px(height));
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let mut found = Vec::new();
+        let count = crowbar_ui::capture_window_tree(win).unwrap().nodes.len();
+        for _ in 0..count {
+            win.simulate_keystrokes("tab");
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let node = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+            let name = node.label().unwrap_or_default();
+            let b = node
+                .bounds()
+                .unwrap_or_else(|| panic!("{name} out of view at {height}"));
+            assert!(
+                b.y0 >= f64::from(f32::from(panel.top())) * scale - 1.
+                    && b.y1 <= f64::from(f32::from(panel.bottom())) * scale + 1.
+                    && b.height() >= 22. * scale
+                    && b.x0 >= 0.
+                    && b.x1 <= 340. * scale + 1.,
+                "{name} {b:?} in {panel:?} at {height}"
+            );
+            found.push(name.to_owned());
+            if name == "Lever Settings" {
+                break;
+            }
+        }
+        for required in [
+            "OpenCode",
+            "Model 1",
+            "Model 18",
+            "Free hosted Models for OpenCode",
+            "Lever Settings",
+        ] {
+            assert!(
+                found.iter().any(|name| name == required),
+                "{required} not reached in {found:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn an_overflowing_model_picker_shows_how_much_is_below_the_fold(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let (view, win) = picker_for_move(cx);
+    for (height, scrolls) in [(320., true), (960., false)] {
+        win.simulate_resize(size(px(340.), px(height)));
+        win.run_until_parked();
+        let panel = win.debug_bounds("picker-panel").unwrap();
+        win.update(|w, cx| {
+            let p = view.read(cx).model.read(cx).palette();
+            let ink = gpui::rgb(super::style::mix(p.elevated(), p.text, 0.45)).into();
+            let scale = w.scale_factor();
+            let thumb = w.painted_quads().iter().any(|quad| {
+                quad.background.as_solid() == Some(ink)
+                    && (quad.bounds.size.width.0 - 4. * scale).abs() < 1.
+                    && quad.bounds.size.height.0 > 12. * scale
+                    && (quad.bounds.right().0 - (f32::from(panel.right()) - 4.) * scale).abs() <= 1.
+            });
+            assert_eq!(thumb, scrolls, "{panel:?} at {height}");
+        });
+    }
+}
+
+#[test]
+fn inline_commands_stand_out_from_the_line_and_remain_readable_in_each_theme() {
+    use crowbar_theme::contrast_ratio;
+
+    for theme in crowbar_theme::builtin_themes() {
+        let mut p = crate::theme::Palette::from_colors(&theme.colors);
+        for on_message in [false, true] {
+            if on_message {
+                p.canvas = super::markdown_view::bubble_fill(p);
+            }
+            for ink in [p.text, p.focus] {
+                let (text, fill) = super::markdown_view::inline_code_colors(p, ink);
+                assert!(contrast_ratio(text, fill) >= 4.5, "{} text", theme.id);
+                assert!(contrast_ratio(fill, p.canvas) >= 1.25, "{} background", theme.id);
+            }
+        }
+    }
+}

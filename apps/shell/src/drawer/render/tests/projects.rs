@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 mod clone;
+mod mark;
 mod moves;
 mod organization;
 
 use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
 use crate::{
     agent::{AgentEvent, AgentIntent, controller::ProjectPanel, types::StatusInfo, wire::parse_agent_event},
-    drawer::{AgentSurface, ProjectStep},
+    drawer::{AgentSurface, ProjectStep, style},
 };
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -17,8 +18,11 @@ fn bind(cx: &mut TestAppContext) {
     cx.update(crowbar_ui::bind_text_input_keys);
 }
 
-fn deliver(view: &Entity<AgentSurface>, win: &mut VisualTestContext, message: Value) {
-    let event = parse_agent_event(&message).unwrap();
+pub(super) fn deliver(view: &Entity<AgentSurface>, win: &mut VisualTestContext, message: Value) {
+    deliver_event(view, win, parse_agent_event(&message).unwrap());
+}
+
+fn deliver_event(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: AgentEvent) {
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             let effects = v.model.update(cx, |m, _| m.agent.handle_event(event));
@@ -26,6 +30,13 @@ fn deliver(view: &Entity<AgentSurface>, win: &mut VisualTestContext, message: Va
             cx.notify();
         });
     });
+    win.run_until_parked();
+}
+
+fn show_tip(win: &mut VisualTestContext) {
+    win.executor().advance_clock(std::time::Duration::from_millis(800));
+    win.run_until_parked();
+    win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
 }
 
@@ -71,6 +82,21 @@ fn before_first_model(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
         m.agent.handle_intent(AgentIntent::DrawerOpened);
     });
     model
+}
+
+#[gpui::test]
+fn the_first_run_settings_button_opens_just_once_per_keypress(cx: &mut TestAppContext) {
+    bind(cx);
+    for key in ["enter", "space"] {
+        let model = before_first_model(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(720.)));
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        win.run_until_parked();
+        super::focus_button(win, "Open Lever Settings");
+        super::assert_settings_opens_once(&model, win, key);
+    }
 }
 
 #[gpui::test]
@@ -623,6 +649,27 @@ fn restored_drafts_keep_their_place_and_keyboard_after_a_request_without_a_harne
         assert_eq!(m.agent.render_snapshot().active_unsent.as_ref(), Some(&second.id));
         assert!(!m.agent.state().harness_started());
     });
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let settings = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Button && n.label() == Some("Open Lever Settings"))
+        .count();
+    assert_eq!(settings, 1);
+    assert!(has(win, Role::Heading, "No harness is on"));
+    assert!(control_bounds(&view, win, "open-lever-settings").is_some());
+    win.simulate_keystrokes("enter");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Review notes!x");
+        assert!(!m.agent.state().sending());
+        assert!(
+            !m.agent
+                .state()
+                .draft_problem()
+                .unwrap()
+                .contains("Choose another harness")
+        );
+    });
     win.simulate_keystrokes("ctrl-l");
     click_drawer_control(&view, win, &first.id);
     win.simulate_input("?");
@@ -655,7 +702,9 @@ fn keyboard_navigation_keeps_a_folded_projects_plus_visible_below_the_first_scre
         view.read_with(win, |v, _| {
             let area = v.list_scroll().bounds();
             v.frame.borrow().controls.iter().any(|(id, bounds, _)| {
-                id == "new-thread-in:p-23" && bounds.top() >= area.top() && bounds.bottom() <= area.bottom()
+                id == "new-thread-in:p-23"
+                    && bounds.top() - px(2.) >= area.top()
+                    && bounds.bottom() + px(2.) <= area.bottom()
             })
         })
     };
@@ -926,6 +975,998 @@ fn request_source(owner: &str) -> Value {
 }
 
 #[gpui::test]
+fn thread_list_reports_only_outstanding_activity_and_preserves_focus_when_all_withdraw(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("ctrl-l");
+    for mask in 0..8 {
+        let waiting = mask & 1 != 0;
+        let working = mask & 2 != 0;
+        let queued = mask & 4 != 0;
+        let mut threads = waiting_threads(waiting, false);
+        threads["threads"][3]["working"] = json!(working);
+        threads["threads"][3]["queued"] = json!(queued);
+        deliver(&view, win, threads);
+        for (show, label) in [(waiting, "waiting"), (working, "working"), (queued, "queued")] {
+            assert_eq!(has(win, Role::Status, &format!("1 {label}")), show, "{mask} {label}");
+            assert!(!has(win, Role::Status, &format!("0 {label}")));
+        }
+        assert_eq!(
+            control_bounds(&view, win, "stop-all").is_some(),
+            waiting || working || queued
+        );
+        let start = control_bounds(&view, win, "new-thread").unwrap();
+        assert!(start.size.width > px(80.) && start.right() <= px(360.), "{start:?}");
+    }
+    deliver(&view, win, waiting_threads(true, true));
+    click_drawer_control(&view, win, "waiting");
+    win.simulate_keystrokes("down");
+    let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
+    deliver(&view, win, waiting_threads(false, false));
+    assert!(has(win, Role::Status, "No requests waiting"));
+    assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+}
+
+#[gpui::test]
+fn the_activity_hint_cannot_cover_its_chooser_or_report_a_stale_count(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    deliver(&view, win, waiting_threads(true, true));
+    win.simulate_keystrokes("ctrl-l");
+    let first = crowbar_ui::capture_window_tree(win).unwrap().focus;
+    let pointer = control_bounds(&view, win, "waiting").unwrap().center();
+    const TWO: &str = "Tip: Open 2 waiting requests (Ctrl+Shift+L)";
+    const ONE: &str = "Tip: Open 1 waiting request (Ctrl+Shift+L)";
+    win.simulate_mouse_move(pointer, None, Default::default());
+    click_drawer_control(&view, win, "waiting");
+    show_tip(win);
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    assert!(win.debug_bounds(TWO).is_none(), "the pending hint covers the chooser");
+    win.simulate_keystrokes("escape");
+    assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, first);
+    win.simulate_mouse_move(pointer, None, Default::default());
+    show_tip(win);
+    assert!(win.debug_bounds(TWO).is_some());
+    deliver(&view, win, waiting_threads(false, true));
+    show_tip(win);
+    assert!(win.debug_bounds(TWO).is_none(), "the hint still offers two requests");
+    assert!(win.debug_bounds(ONE).is_some());
+}
+
+#[gpui::test]
+fn activity_opens_one_matching_thread_even_outside_the_filter(cx: &mut TestAppContext) {
+    bind(cx);
+    for (kind, title) in [
+        ("working", "1 working"),
+        ("queued", "1 queued"),
+        ("waiting", "1 waiting"),
+    ] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep my draft");
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(false, false);
+        threads["threads"][3]["working"] = json!(false);
+        threads["threads"][2][kind] = json!(true);
+        threads["threads"][0][kind] = json!(true);
+        threads["threads"][0]["archived"] = json!(true);
+        deliver(&view, win, threads);
+        win.simulate_keystrokes("ctrl-l");
+        click_drawer_control(&view, win, "filter");
+        win.simulate_input("Other work");
+        win.run_until_parked();
+        assert!(has(win, Role::Status, title));
+        assert!(control_bounds(&view, win, "thread:second").is_none());
+        click_drawer_control(&view, win, kind);
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("second"), "{kind}");
+            assert!(!m.agent.state().list_view());
+            assert!(
+                m.agent
+                    .render_snapshot()
+                    .unsent_threads
+                    .iter()
+                    .any(|d| d.text == "Keep my draft")
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn activity_choices_preserve_the_target_when_work_finishes_and_new_work_arrives(cx: &mut TestAppContext) {
+    bind(cx);
+    for (kind, heading) in [("working", "Working threads"), ("queued", "Queued threads")] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(600.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(false, false);
+        threads["threads"][3]["working"] = json!(false);
+        for i in [1, 2] {
+            threads["threads"][i][kind] = json!(true);
+        }
+        deliver(&view, win, threads.clone());
+        win.simulate_keystrokes("ctrl-l");
+        click_drawer_control(&view, win, "filter");
+        click_drawer_control(&view, win, kind);
+        assert!(has(win, Role::Dialog, heading));
+        assert!(has(win, Role::Button, "Review chapter, work/Books · Parent of review"));
+        win.simulate_keystrokes("end");
+        let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
+        threads["threads"][2][kind] = json!(false);
+        threads["threads"][3][kind] = json!(true);
+        deliver(&view, win, threads);
+        assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
+        assert!(control_bounds(&view, win, &format!("{kind}:other")).is_none());
+        assert!(has(win, Role::Status, &format!("{heading} · 1")));
+        win.simulate_keystrokes("enter");
+        click_drawer_control(&view, win, &format!("{kind}:second"));
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        win.simulate_keystrokes("escape");
+        win.update(|w, cx| assert!(view.read(cx).filter_input.focus_handle(cx).is_focused(w)));
+        click_drawer_control(&view, win, kind);
+        assert!(control_bounds(&view, win, &format!("{kind}:other")).is_some());
+        win.simulate_keystrokes("home enter");
+        assert!(!has(win, Role::Dialog, heading));
+        assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("child")));
+    }
+}
+
+#[gpui::test]
+fn tab_reaches_lever_settings_and_a_single_key_opens_it_once(cx: &mut TestAppContext) {
+    bind(cx);
+    for (width, key) in [(360., "enter"), (360., "space"), (760., "enter"), (760., "space")] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(720.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep the draft");
+        win.simulate_keystrokes("ctrl-l");
+        click_drawer_control(&view, win, "filter");
+        let focused = |win: &mut VisualTestContext| {
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            tree.nodes
+                .iter()
+                .any(|(id, n)| *id == tree.focus && n.role() == Role::Button && n.label() == Some("Lever Settings"))
+        };
+        for _ in 0..24 {
+            win.simulate_keystrokes("tab");
+            if focused(win) {
+                break;
+            }
+        }
+        assert!(focused(win), "{width} {key}");
+        super::assert_settings_opens_once(&model, win, key);
+        assert!(model.read_with(win, |m, _| !m.agent.state().sending()
+            && m.agent.state().thread().is_none()));
+        assert!(model.read_with(win, |m, _| m.agent.current_draft() == "Keep the draft"));
+    }
+}
+
+#[gpui::test]
+fn the_key_that_opens_an_activity_chooser_never_takes_the_first_item(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Do not send");
+    deliver(&view, win, waiting_threads(true, true));
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "filter");
+    win.simulate_keystrokes("tab");
+    for key in ["enter", "space"] {
+        super::press_and_hold(win, key);
+        assert!(has(win, Role::Dialog, "Waiting for you"), "{key}");
+        assert!(!model.read_with(win, |m, _| m.agent.opening_request()), "{key}");
+        win.simulate_keystrokes("escape");
+    }
+    win.simulate_keystrokes("alt-left");
+    assert!(model.read_with(win, |m, _| m.agent.current_draft() == "Do not send"));
+}
+
+#[gpui::test]
+fn tab_reaches_each_global_activity_shortcut_on_the_way_to_stop_all(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let mut threads = waiting_threads(true, false);
+    threads["threads"][2]["queued"] = json!(true);
+    deliver(&view, win, threads);
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "filter");
+    for expected in [
+        "Open 1 waiting request",
+        "Open 1 working thread",
+        "Open 1 queued thread",
+        "Stop all work",
+    ] {
+        win.simulate_keystrokes("tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(node.label(), Some(expected));
+    }
+}
+
+#[gpui::test]
+fn stop_all_explains_and_can_clear_a_queue_outside_the_filter(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let mut threads = waiting_threads(false, false);
+    threads["threads"][3]["working"] = json!(false);
+    threads["threads"][3]["queued"] = json!(true);
+    deliver(&view, win, threads);
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "filter");
+    win.simulate_input("No matching title");
+    assert!(control_bounds(&view, win, "thread:other").is_none());
+    assert!(has(win, Role::Status, "1 queued"));
+    win.simulate_keystrokes("tab tab");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let (_, stop) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(stop.label(), Some("Stop all work"));
+    assert_eq!(
+        stop.description(),
+        Some("Stop work in all threads and clear queued messages")
+    );
+    assert!(!stop.is_disabled());
+    let point = control_bounds(&view, win, "stop-all").unwrap().center();
+    win.simulate_mouse_move(point, None, Default::default());
+    show_tip(win);
+    assert!(
+        win.debug_bounds("Tip: Stop work in all threads and clear queued messages")
+            .is_some()
+    );
+    assert!(!model.read_with(win, |m, _| m.agent.state().hands_stopped()));
+    super::repeat_and_release(win, "enter");
+    assert!(!model.read_with(win, |m, _| m.agent.state().hands_stopped()));
+    super::press_and_hold(win, "enter");
+    assert!(model.read_with(win, |m, _| m.agent.state().hands_stopped()));
+}
+
+#[gpui::test]
+fn keyboard_navigation_survives_work_finishing_on_a_stop_control(cx: &mut TestAppContext) {
+    bind(cx);
+    for stop in ["Stop Other work", "Stop all work"] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let active = |running| {
+            json!({"event":"threads","threads":[
+                {"thread":"other","title":"Other work","working":running}
+            ]})
+        };
+        deliver(&view, win, active(true));
+        win.simulate_keystrokes("ctrl-l");
+        let focused = |win: &mut VisualTestContext, disabled| {
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            tree.nodes
+                .iter()
+                .any(|(id, n)| *id == tree.focus && n.label() == Some(stop) && n.is_disabled() == disabled)
+        };
+        if stop == "Stop all work" {
+            for _ in 0..24 {
+                if focused(win, false) {
+                    break;
+                }
+                win.simulate_keystrokes("tab");
+            }
+        } else {
+            win.simulate_keystrokes("down down");
+        }
+        assert!(focused(win, false), "{stop}");
+        deliver(&view, win, active(false));
+        assert!(focused(win, true), "{stop}");
+        win.simulate_keystrokes("enter");
+        assert!(focused(win, true), "{stop}");
+        win.simulate_keystrokes("ctrl-l down down enter");
+        assert!(!has(win, Role::Button, stop));
+        assert!(has(win, Role::Label, "Home folder"), "{stop}");
+    }
+}
+
+#[gpui::test]
+fn expanded_rows_show_a_distinct_working_folder_and_keep_the_project_path_in_reach(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"root","title":"Main book","project":"one","cwd":"/work/Books"},
+            {"thread":"chapter","title":"Footnotes","project":"one","cwd":"/work/Books/Chapter"},
+            {"thread":"separate","title":"Cover","cwd":"/work/Books"}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-l");
+    for (key, expanded) in [("enter", true), ("space", false), ("space", true)] {
+        super::press_and_hold(win, key);
+        assert_eq!(has(win, Role::Button, "Inspect project Books, /work/Books"), expanded);
+    }
+    click_drawer_control(&view, win, "thread-details:root");
+    click_drawer_control(&view, win, "thread-details:chapter");
+    assert!(has(win, Role::Button, "Inspect project Books, /work/Books"));
+    assert!(has(win, Role::Label, "/work/Books/Chapter"));
+    super::focus_button(win, "Details for Footnotes");
+    for (key, expanded) in [("enter", false), ("space", true)] {
+        super::press_and_hold(win, key);
+        assert_eq!(has(win, Role::Label, "/work/Books/Chapter"), expanded);
+    }
+    assert!(!has(win, Role::Label, "/work/Books"));
+    click_drawer_control(&view, win, "thread-details:separate");
+    assert!(has(win, Role::Label, "/work/Books"));
+    click_drawer_control(&view, win, "project-details:one");
+    assert!(has(win, Role::Label, "Primary folder: /work/Books"));
+}
+
+#[gpui::test]
+fn folding_a_project_still_identifies_the_current_draft_among_matching_threads(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(600.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Notes");
+    let mut threads = json!({"event":"threads","threads":[{"thread":"notes","title":"Notes","started":100}]});
+    deliver(&view, win, threads.clone());
+    win.simulate_keystrokes("ctrl-l");
+    assert!(has(win, Role::Label, "#1"));
+    click_drawer_control(&view, win, "project-heading:none");
+    assert!(has(win, Role::Label, "Current · Notes #1"));
+    threads["threads"][0]["title"] = json!("Archive");
+    deliver(&view, win, threads);
+    assert!(has(win, Role::Label, "Current · Notes"));
+}
+
+#[gpui::test]
+fn matching_titles_in_one_project_identify_each_thread_and_its_actions(cx: &mut TestAppContext) {
+    bind(cx);
+    for width in [760., 360.] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| m.drawer_columns.threads = std::num::NonZeroU16::new(224));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let start = 1_800_000_005_i64;
+        let mut threads = json!({"event":"threads","threads":[
+            {"thread":"first","title":"Review","project":"one","cwd":"/work/Books","started":start,"working":true},
+            {"thread":"second","title":"Review","project":"one","cwd":"/docs","started":start + 2,"working":true},
+            {"thread":"elsewhere","title":"Review","project":"two","started":start},
+            {"thread":"only","title":"Outline","project":"one","started":start}
+        ]});
+        deliver(&view, win, threads.clone());
+        win.simulate_keystrokes("ctrl-l right");
+        for (id, at, number, selector, title_selector) in [
+            ("first", start, "#1", "thread-hint-first", "thread-title-first"),
+            ("second", start + 2, "#2", "thread-hint-second", "thread-title-second"),
+        ] {
+            let time = crate::agent::types::format_local_time(at, crate::agent::unix_now()).unwrap();
+            let hint = format!("Started {time}:{:02}", at % 60);
+            assert!(has(win, Role::Label, number), "{id}: {number}");
+            for action in ["Stop", "Details for"] {
+                assert!(has(win, Role::Button, &format!("{action} Review {number}, {hint}")));
+            }
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::ListItem
+                    && node
+                        .label()
+                        .is_some_and(|name| name.starts_with("Review, ") && name.contains(&format!("{number}, {hint}")))
+            }));
+            let row = control_bounds(&view, win, &format!("thread:{id}")).unwrap();
+            let stop = control_bounds(&view, win, &format!("stop-thread:{id}")).unwrap();
+            let details = control_bounds(&view, win, &format!("thread-details:{id}")).unwrap();
+            let caption = win.debug_bounds(selector).unwrap();
+            assert!(row.size.height <= px(32.), "{row:?}");
+            let title = win.debug_bounds(title_selector).unwrap();
+            assert!(
+                title.size.width >= px(40.) && (title.right() <= caption.left() || caption.right() <= title.left()),
+                "{width}: {title:?} {caption:?}"
+            );
+            assert!(row.right() <= stop.left() && stop.right() + px(8.) <= details.left());
+            assert!(
+                row.contains(&caption.center()) && caption.right() <= row.right() && caption.bottom() <= row.bottom(),
+                "{row:?} {caption:?}"
+            );
+            click_drawer_control(&view, win, &format!("thread-details:{id}"));
+            let opened = win.debug_bounds(selector).unwrap();
+            assert!(
+                opened.top() < row.bottom() && opened.size.width == caption.size.width,
+                "{width}: {caption:?} {opened:?}"
+            );
+            assert!(has(win, Role::Label, number));
+            assert!(has(win, Role::Button, &format!("Stop Review {number}, {hint}")));
+            assert!(has(win, Role::Label, "Review"));
+            assert!(has(win, Role::Label, &hint));
+            assert_eq!(control_bounds(&view, win, &format!("stop-thread:{id}")), Some(stop));
+            assert_eq!(
+                control_bounds(&view, win, &format!("thread-details:{id}")),
+                Some(details)
+            );
+            click_drawer_control(&view, win, &format!("thread-details:{id}"));
+        }
+        assert!(has(win, Role::Button, "Details for Outline"));
+        model.read_with(win, |m, _| {
+            let snapshot = m.agent.render_snapshot();
+            let mut matches = crate::drawer::rows::groups(&snapshot, "/docs");
+            let group = matches.pop().unwrap();
+            assert!(matches.is_empty());
+            assert_eq!(group.threads.len(), 1);
+            assert_eq!(group.title_hints(start).get("second").map(|hint| hint.number), Some(2));
+        });
+        click_drawer_control(&view, win, "filter");
+        win.simulate_input("/docs");
+        assert!(win.debug_bounds("thread-hint-first").is_none());
+        assert!(win.debug_bounds("thread-hint-second").is_some());
+        win.simulate_keystrokes("ctrl-a backspace");
+        threads["threads"][1]["title"] = json!("Plan");
+        deliver(&view, win, threads);
+        assert!(has(win, Role::Button, "Stop Review"));
+        assert!(win.debug_bounds("thread-hint-first").is_none());
+    }
+}
+
+#[gpui::test]
+fn drafts_and_saved_threads_align_their_status_and_details_as_work_changes(cx: &mut TestAppContext) {
+    bind(cx);
+    for width in [360., 760.] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this draft");
+        deliver(&view, win, waiting_threads(false, false));
+        win.simulate_keystrokes("ctrl-l");
+        let draft = model.read_with(win, |m, _| m.agent.render_snapshot().unsent_threads[0].id.clone());
+        for field in ["working", "queued", "unread"] {
+            let mut threads = waiting_threads(false, false);
+            threads["threads"][3]["working"] = json!(false);
+            threads["threads"][3][field] = json!(true);
+            deliver(&view, win, threads);
+            let position = |win: &mut VisualTestContext, row: &str, id: &str| {
+                let main = control_bounds(&view, win, row).unwrap();
+                let details = control_bounds(&view, win, &format!("thread-details:{id}")).unwrap();
+                (main.left(), main.right(), details.left(), details.right())
+            };
+            assert_eq!(
+                position(win, &draft, &draft),
+                position(win, "thread:other", "other"),
+                "{width} {field}"
+            );
+            assert!(control_bounds(&view, win, &format!("stop-thread:{draft}")).is_none());
+            assert_eq!(
+                control_bounds(&view, win, "stop-thread:other").is_some(),
+                field != "unread"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_narrow_sidebar_leaves_room_for_the_project_name_and_request_shortcut(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    model.update(cx, |m, _| m.drawer_columns.threads = std::num::NonZeroU16::new(224));
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 760., false, cx));
+    win.simulate_resize(size(px(760.), px(720.)));
+    deliver(&view, win, projects());
+    deliver(&view, win, waiting_threads(true, false));
+    let heading = control_bounds(&view, win, "project-heading:one").unwrap();
+    let request = control_bounds(&view, win, "project-waiting:one").unwrap();
+    let add = control_bounds(&view, win, "new-thread-in:one").unwrap();
+    assert!(
+        heading.size.width >= px(128.) && heading.right() <= add.left(),
+        "{heading:?}"
+    );
+    assert!(
+        request.top() >= heading.bottom() && request.right() <= add.right(),
+        "{request:?}"
+    );
+    assert!(has(win, Role::Button, "Open 1 waiting request in work/Books"));
+}
+
+#[gpui::test]
+fn folded_activity_counts_only_open_work_in_the_named_project(cx: &mut TestAppContext) {
+    bind(cx);
+    for kind in ["working", "queued"] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(680.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(false, false);
+        for i in [0, 1, 2] {
+            threads["threads"][i][kind] = json!(true);
+        }
+        deliver(&view, win, threads.clone());
+        win.simulate_keystrokes("ctrl-l");
+        assert!(has(win, Role::Button, &format!("Open 2 {kind} threads in work/Books")));
+        assert!(has(win, Role::Button, &format!("Open 1 {kind} thread in other/Books")));
+        click_drawer_control(&view, win, &format!("project-{kind}:one"));
+        assert!(control_bounds(&view, win, &format!("{kind}:child")).is_some());
+        assert!(control_bounds(&view, win, &format!("{kind}:parent")).is_some());
+        assert!(control_bounds(&view, win, &format!("{kind}:second")).is_none());
+        win.simulate_keystrokes("escape down");
+        let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
+        for i in [0, 1] {
+            threads["threads"][i][kind] = json!(false);
+        }
+        deliver(&view, win, threads);
+        assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
+        win.simulate_keystrokes("enter");
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        click_drawer_control(&view, win, &format!("project-{kind}:two"));
+        assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("second")));
+    }
+}
+
+#[gpui::test]
+fn concurrent_counts_keep_their_full_labels_and_leave_stop_in_place_in_the_narrow_sidebar(cx: &mut TestAppContext) {
+    bind(cx);
+    for width in [360., 428., 750., 760.] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| m.drawer_columns.threads = std::num::NonZeroU16::new(224));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(720.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_keystrokes("ctrl-l");
+        let mut widths = [None; 3];
+        let mut stop = None;
+        for mask in [1u8, 2, 4, 3, 5, 6, 7] {
+            let mut threads = waiting_threads(mask & 1 != 0, false);
+            threads["threads"][3]["working"] = json!(mask & 2 != 0);
+            threads["threads"][3]["queued"] = json!(mask & 4 != 0);
+            deliver(&view, win, threads);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let scale = win.update(|w, _| f64::from(w.scale_factor()));
+            let area = view.read_with(win, |v, _| v.list_scroll().bounds());
+            let filter = win.debug_bounds("thread-filter").unwrap();
+            let first = ["waiting", "working", "queued"][mask.trailing_zeros() as usize];
+            let count = control_bounds(&view, win, first).unwrap();
+            assert_eq!(
+                count.left(),
+                filter.left() + px(1.),
+                "{width} {mask}: {filter:?} {count:?}"
+            );
+            let control = control_bounds(&view, win, "stop-all").unwrap();
+            assert_eq!(*stop.get_or_insert(control), control, "width {width}, mask {mask}");
+            assert_eq!(
+                control.right(),
+                filter.right() + px(7.),
+                "{width} {mask}: {filter:?} {control:?}"
+            );
+            if style::layout_for(width) == style::Layout::Single {
+                let add = control_bounds(&view, win, "add-project").unwrap();
+                assert_eq!(add.right(), control.right());
+            }
+            for (index, label) in ["1 waiting", "1 working", "1 queued"].into_iter().enumerate() {
+                if mask & (1 << index) == 0 {
+                    continue;
+                }
+                let bounds = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Status && node.label() == Some(label))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap();
+                assert_eq!(
+                    *widths[index].get_or_insert(bounds.width()),
+                    bounds.width(),
+                    "{width} {mask} {label}"
+                );
+                assert!(bounds.x0 >= 0. && bounds.x1 <= scale * f64::from(f32::from(area.right())));
+                assert!(
+                    bounds.y1 <= scale * f64::from(f32::from(area.top())),
+                    "{label}: {bounds:?} {area:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn stopping_a_request_never_counts_the_withdrawn_command_as_running(cx: &mut TestAppContext) {
+    bind(cx);
+    for all in [false, true] {
+        for summary_first in [false, true] {
+            let model = new_thread_before_inventory(cx);
+            let (view, win) =
+                cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+            win.simulate_resize(size(px(360.), px(720.)));
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            let mut threads = json!({"event":"threads","threads":[
+                {"thread":"check","title":"Check","turns":1,"working":true,"waiting":true,
+                 "pending":[{"link":{"thread":"check","turn":1,"request":"one"},"title":"Read?"}]},
+                {"thread":"other","title":"Other","turns":3,"working":true}
+            ]});
+            deliver(&view, win, threads.clone());
+            deliver(
+                &view,
+                win,
+                json!({"event":"activity","working":["check","other"],"waiting":["check"]}),
+            );
+            win.simulate_keystrokes("ctrl-l");
+            assert!(has(win, Role::Status, "1 waiting"));
+            let stop = if all { "stop-all" } else { "stop-thread:check" };
+            click_drawer_control(&view, win, stop);
+            threads["threads"][0]["waiting"] = json!(false);
+            threads["threads"][0]["pending"] = json!([]);
+            let update = json!({"event":"activity","working":["check","other"],"waiting":[]});
+            let events = if summary_first {
+                [threads.clone(), update]
+            } else {
+                [update, threads.clone()]
+            };
+            for event in events {
+                deliver(&view, win, event);
+                assert!(has(win, Role::Status, if all { "2 stopping" } else { "1 stopping" }));
+                assert_eq!(has(win, Role::Status, "1 working"), !all);
+                assert!(!has(win, Role::Status, "2 working"));
+                assert!(has(win, Role::Button, "Stop Check"));
+                assert_eq!(model.read_with(win, |m, _| m.agent.stopping()), all);
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::ListItem
+                        && node
+                            .label()
+                            .is_some_and(|s| s.starts_with("Check, ") && s.ends_with(", stopping"))
+                }));
+            }
+            click_drawer_control(&view, win, "project-heading:none");
+            assert!(has(
+                win,
+                Role::Button,
+                if all {
+                    "Open 2 stopping threads in No project"
+                } else {
+                    "Open 1 working thread in No project"
+                }
+            ));
+            deliver(&view, win, json!({"event":"activity","working":["other"],"waiting":[]}));
+            assert!(!has(win, Role::Status, "2 working"));
+            threads["threads"][0] = json!({"thread":"check","title":"Check","turns":1,"state":"stopped"});
+            deliver(&view, win, threads.clone());
+            assert_eq!(has(win, Role::Status, "1 stopping"), all);
+            threads["threads"][1]["turns"] = json!(4);
+            deliver(&view, win, threads);
+            assert!(has(win, Role::Status, "1 working"));
+            assert!(!has(win, Role::Status, "1 stopping"));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_turn_reports_stopping_until_a_fresh_request_or_an_outcome_arrives(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = super::review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+    win.simulate_resize(size(px(428.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","working":true,
+        "turns":[{"turn":1,"message":"Read the notes","state":"working"}]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Notes","turns":1,"working":true}
+        ]}),
+    );
+    assert!(has(win, Role::Status, "Working…"));
+    click_drawer_control(&view, win, "stop");
+    assert!(has(win, Role::Status, "Stopping"));
+    assert!(!has(win, Role::Status, "Working…"));
+    win.simulate_keystrokes("ctrl-l");
+    assert!(has(win, Role::Status, "1 stopping"));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Notes","turns":1,"working":true,"waiting":true,
+             "pending":[{"link":{"thread":"parent","turn":1,"request":"new"},"title":"Read?"}]}
+        ]}),
+    );
+    assert!(!has(win, Role::Status, "1 stopping"));
+    assert!(has(win, Role::Status, "1 waiting"));
+    assert!(has(win, Role::Button, "Open 1 waiting request"));
+}
+
+#[gpui::test]
+fn stopping_a_parent_tracks_the_attached_work_and_releases_a_new_request_on_first_sight(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    deliver(&view, win, waiting_threads(true, false));
+    deliver(
+        &view,
+        win,
+        json!({"event":"activity","working":["other","child"],"waiting":["child"]}),
+    );
+    win.simulate_keystrokes("ctrl-l right");
+    click_drawer_control(&view, win, "stop-thread:parent");
+    assert!(has(win, Role::Status, "1 stopping"));
+    assert!(has(win, Role::Status, "1 working"));
+    click_drawer_control(&view, win, "thread-details:parent");
+    assert!(has(win, Role::Label, "1 review stopping"));
+    deliver(&view, win, json!({"event":"activity","working":["other"],"waiting":[]}));
+    assert!(has(win, Role::Status, "1 stopping"));
+    let mut replacement = waiting_threads(true, false);
+    replacement["threads"][1]["pending"][0]["link"]["request"] = json!("next");
+    deliver(&view, win, replacement);
+    assert!(has(win, Role::Status, "1 waiting"));
+    assert!(!has(win, Role::Status, "1 stopping"));
+    assert!(has(win, Role::Label, "1 review waiting"));
+    assert!(has(win, Role::Button, "Stop Parent of review"));
+}
+
+#[gpui::test]
+fn stop_all_remains_available_when_every_live_thread_waits_for_an_answer(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    let mut threads = waiting_threads(true, true);
+    threads["threads"][3]["working"] = json!(false);
+    deliver(&view, win, threads);
+    win.simulate_keystrokes("ctrl-l");
+    assert!(has(win, Role::Status, "2 waiting"));
+    assert!(!has(win, Role::Status, "0 working"));
+    assert!(control_bounds(&view, win, "stop-all").is_some());
+}
+
+#[gpui::test]
+fn the_request_chooser_uses_the_same_project_as_the_list_for_an_attached_side(cx: &mut TestAppContext) {
+    bind(cx);
+    for (independent, archived, source) in [
+        (false, false, "work/Books · Parent of review › Review chapter"),
+        (true, false, "other/Books · Review chapter"),
+        (false, true, "other/Books · Review chapter"),
+    ] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(true, true);
+        threads["threads"][0]["archived"] = json!(archived);
+        let child = &mut threads["threads"][1];
+        child.as_object_mut().unwrap().remove("parent");
+        child["project"] = json!("two");
+        child["side"] = json!({"thread":"parent","turn":1,"independent":independent,"context":"handoff"});
+        deliver(&view, win, threads);
+        win.simulate_keystrokes("ctrl-l");
+        let (owner, count) = if independent || archived {
+            ("two", 2)
+        } else {
+            ("one", 1)
+        };
+        assert_eq!(
+            model.read_with(win, |m, _| {
+                crate::drawer::rows::groups(&m.agent.render_snapshot(), "")
+                    .iter()
+                    .find(|g| g.id == Some(owner))
+                    .unwrap()
+                    .activity
+                    .waiting
+                    .len()
+            }),
+            count
+        );
+        click_drawer_control(&view, win, "filter");
+        win.simulate_input("Review chapter");
+        let prefix = if owner == "one" { "work/Books" } else { "other/Books" };
+        let prefix = format!("Review chapter, project {prefix}, ");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == Role::ListItem && node.label().is_some_and(|label| label.starts_with(&prefix))
+            }),
+            "{prefix}"
+        );
+        click_drawer_control(&view, win, "waiting");
+        assert!(
+            has(win, Role::Button, &format!("Continue child?, {source} · Turn 1")),
+            "{source}"
+        );
+    }
+}
+
+#[gpui::test]
+fn chooser_tips_only_expand_a_title_that_did_not_fit(cx: &mut TestAppContext) {
+    bind(cx);
+    for (tip, clipped) in [
+        ("Tip: Continue?, other/Books · Second project · Turn 1", false),
+        (
+            "Tip: Check the descriptions of all the photographs in the final chapter?, other/Books · Second project · Turn 1",
+            true,
+        ),
+    ] {
+        let label = tip.strip_prefix("Tip: ").unwrap();
+        let (title, _) = label.split_once(", ").unwrap();
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(520.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(true, true);
+        threads["threads"][2]["pending"][0]["title"] = json!(title);
+        deliver(&view, win, threads);
+        win.simulate_keystrokes("ctrl-shift-l");
+        assert!(has(win, Role::Button, label));
+        let target = "waiting:second:1:request:same";
+        let row = control_bounds(&view, win, target).unwrap();
+        for (y, shown) in [(row.top() + px(16.), clipped), (row.bottom() - px(16.), false)] {
+            win.simulate_mouse_move(gpui::point(row.left() + px(26.), y), None, Default::default());
+            show_tip(win);
+            assert_eq!(win.debug_bounds(tip).is_some(), shown, "{title} at {y:?}");
+            assert_eq!(control_bounds(&view, win, target), Some(row));
+        }
+        click_drawer_control(&view, win, target);
+        deliver(&view, win, request_source("second"));
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+            "second"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_activity_chooser_scales_its_heading_and_both_lines_of_each_choice(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Size};
+    bind(cx);
+    let mut previous = None;
+    for scale in [Size::Small, Size::Medium, Size::Large] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            FontEdits {
+                interface_size: Some(scale),
+                ..Default::default()
+            }
+            .apply(&mut catalog.active.typography);
+            m.themes = Some(catalog);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(480.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        deliver(&view, win, waiting_threads(true, true));
+        win.simulate_keystrokes("ctrl-shift-l");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let heading = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Status && n.label() == Some("Waiting for you · 2"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let option = control_bounds(&view, win, "waiting:second:1:request:same").unwrap();
+        let height = heading.y1 - heading.y0;
+        if let Some((last, row)) = previous {
+            assert!(
+                height > last && option.size.height >= row + px(2.),
+                "{scale:?}: {height:?} {:?} after {last:?} {row:?}",
+                option.size.height
+            );
+        }
+        assert!(option.bottom() <= px(480.));
+        previous = Some((height, option.size.height));
+        win.simulate_keystrokes("end enter");
+        deliver(&view, win, request_source("second"));
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+            "second"
+        );
+    }
+}
+
+#[gpui::test]
+fn activity_choices_use_the_same_numbers_as_the_full_project_even_outside_the_filter(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    let mut threads = json!({"event":"threads","threads":[
+        {"thread":"third","project":"one","title":"Review","started":300,"working":true,"queued":true},
+        {"thread":"first","project":"one","title":"Review","started":100},
+        {"thread":"second","project":"one","title":"Review","started":200,"working":true,"queued":true},
+        {"thread":"single","project":"two","title":"Review","started":400,"working":true,"queued":true}
+    ]});
+    deliver(&view, win, threads.clone());
+    win.simulate_keystrokes("ctrl-l right");
+    assert!(has(win, Role::Label, "#3"));
+    click_drawer_control(&view, win, "filter");
+    win.simulate_input("other/Books");
+    for kind in ["working", "queued"] {
+        click_drawer_control(&view, win, kind);
+        for (id, number) in [("third", 3), ("second", 2)] {
+            assert!(
+                has(win, Role::Button, &format!("Review #{number}, work/Books · {id}")),
+                "{kind}: {id}"
+            );
+        }
+        assert!(has(win, Role::Button, "Review, other/Books"));
+        win.simulate_keystrokes("escape");
+    }
+    for (index, id) in [(0, "third"), (2, "second")] {
+        threads["threads"][index]["waiting"] = json!(true);
+        threads["threads"][index]["pending"] =
+            json!([{"link":{"thread":id,"turn":1,"request":"same"},"title":"Continue?"}]);
+    }
+    deliver(&view, win, threads);
+    win.simulate_keystrokes("ctrl-shift-l");
+    for (id, number) in [("third", 3), ("second", 2)] {
+        assert!(has(
+            win,
+            Role::Button,
+            &format!("Continue?, work/Books · Review #{number} · {id} · Turn 1")
+        ));
+    }
+    win.simulate_keystrokes("down enter");
+    deliver(&view, win, request_source("second"));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+        "second"
+    );
+}
+
+#[gpui::test]
 fn identical_requests_from_same_named_threads_show_each_owner_in_the_chooser(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
@@ -934,19 +1975,29 @@ fn identical_requests_from_same_named_threads_show_each_owner_in_the_chooser(cx:
     win.simulate_resize(size(px(360.), px(760.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     deliver(&view, win, projects());
-    let threads = [("t-first", "Shared"), ("t-second", "Shared"), ("t-third", "Notes")].map(|(id, name)| {
+    let mut threads = [("t-first", "Shared"), ("t-second", "Shared"), ("t-third", "Notes")].map(|(id, name)| {
         json!({"thread":id,"title":"Read chapter","project":"one","harness_name":name,"waiting":true,"working":true,
             "pending":[{"link":{"thread":id,"turn":1,"request":"same"},"title":"Continue?"}]})
     });
+    threads[2]["pending"].as_array_mut().unwrap().push(json!({
+        "link":{"thread":"t-third","turn":1,"request":"different"},"title":"Continue?"
+    }));
     deliver(&view, win, json!({"event":"threads","threads":threads}));
     win.simulate_keystrokes("ctrl-shift-l");
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
-    assert!(tree.nodes.iter().any(|(_, node)| node.label().is_some_and(|label| {
-        label.contains("Continue?")
-            && label.contains("Read chapter")
-            && label.contains("Notes")
-            && !label.contains("t-third")
-    })));
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button
+                && node.label().is_some_and(|label| {
+                    label.contains("Continue?")
+                        && label.contains("Read chapter")
+                        && label.contains("Notes")
+                        && !label.contains("t-third")
+                }))
+            .count(),
+        2
+    );
     for id in ["t-first", "t-second"] {
         assert!(
             tree.nodes.iter().any(|(_, node)| node.label().is_some_and(|label| {
@@ -967,6 +2018,72 @@ fn identical_requests_from_same_named_threads_show_each_owner_in_the_chooser(cx:
 }
 
 #[gpui::test]
+fn a_held_click_on_an_activity_count_cannot_visit_a_replacement(cx: &mut TestAppContext) {
+    bind(cx);
+    for (key, replacement) in [
+        ("working", "second"),
+        ("working", "first"),
+        ("queued", "second"),
+        ("waiting", "first"),
+        ("project-waiting:one", "first"),
+        ("unread", "first"),
+        ("failed", "first"),
+    ] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(820.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let listing = |id: &str, turn: u64| {
+            let mut t = json!({"thread":id,"title":"Chapter","turns":turn,"project":"one"});
+            match key {
+                "waiting" | "project-waiting:one" => {
+                    t["waiting"] = json!(true);
+                    t["pending"] = json!([{"link":{"thread":id,"turn":turn,"request":"command"},"title":"Continue?"}]);
+                }
+                "unread" | "failed" => {
+                    t["state"] = json!(if key == "unread" { "done" } else { "failed" });
+                    t["unread"] = json!(true);
+                }
+                _ => t[key] = json!(true),
+            }
+            json!({"event":"threads","threads":[t]})
+        };
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"first","title":"Chapter","turns":1,"project":"one","working":true}
+            ]}),
+        );
+        win.simulate_keystrokes("ctrl-l");
+        deliver(&view, win, listing("first", 1));
+        let point = control_bounds(&view, win, key)
+            .unwrap_or_else(|| panic!("{key}"))
+            .center();
+        win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+        deliver(&view, win, listing(replacement, 2));
+        assert!(control_bounds(&view, win, key).unwrap().contains(&point));
+        win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert!(
+            model.read_with(win, |m, _| m.agent.state().list_view() && !m.agent.opening_request()),
+            "{key}"
+        );
+        click_drawer_control(&view, win, key);
+        if key.contains("waiting") {
+            assert!(model.read_with(win, |m, _| m.agent.opening_request()), "{key}");
+        } else {
+            assert!(
+                model.read_with(win, |m, _| m.agent.state().thread() == Some(replacement)),
+                "{key}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn a_request_withdrawn_as_the_count_is_pressed_leaves_the_other_choice_available(cx: &mut TestAppContext) {
     bind(cx);
     let mut archived = waiting_threads(true, true);
@@ -982,7 +2099,7 @@ fn a_request_withdrawn_as_the_count_is_pressed_leaves_the_other_choice_available
         win.simulate_keystrokes("ctrl-l");
         assert!(has(win, Role::Status, "2 waiting"));
         let links = model.read_with(win, |m, _| {
-            crate::drawer::rows::Activity::all(m.agent.state().threads()).links
+            crate::drawer::rows::Activity::all(m.agent.state().threads(), m.agent.stopping_threads()).waiting
         });
         deliver(&view, win, next);
         win.update(|w, cx| view.update(cx, |v, cx| v.show_requests(&links, w, cx)));
@@ -1116,6 +2233,132 @@ fn opening_the_chooser_cancels_a_project_request_still_on_its_way(cx: &mut TestA
 }
 
 #[gpui::test]
+fn visiting_a_permission_focuses_its_disclosure_and_leaves_the_draft_alone(cx: &mut TestAppContext) {
+    bind(cx);
+    for (width, keyboard) in [(360., false), (760., true)] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this draft");
+        deliver(&view, win, projects());
+        deliver(&view, win, waiting_threads(true, true));
+        if keyboard {
+            win.simulate_keystrokes("ctrl-shift-l down enter");
+        } else {
+            win.simulate_keystrokes("ctrl-l");
+            click_drawer_control(&view, win, "project-waiting:two");
+        }
+        let mut source = request_source("second");
+        source["source"]["turns"][0]["requests"] = json!([{
+            "request":"same","kind":"command","state":"waiting","detail":"printf HARBOR",
+            "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]
+        }]);
+        deliver(&view, win, source);
+        assert!(has(win, Role::Label, "printf HARBOR"));
+        for (key, collapsed) in [("", false), ("enter", true), ("space", false)] {
+            if !key.is_empty() {
+                super::press_and_hold(win, key);
+            }
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+            let toggle = if collapsed { "Expand" } else { "Collapse" };
+            assert_eq!(focus.label(), Some(format!("{toggle} Allow this command?").as_str()));
+            model.read_with(win, |m, _| {
+                assert_eq!(m.agent.pending_ask().unwrap().collapsed, collapsed);
+                assert!(m.agent.state().turns()[0].requests[0].sending.is_none());
+            });
+        }
+        win.update(gpui::Window::simulate_next_frame);
+        win.simulate_keystrokes("alt-2");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().turns()[0].requests[0].sending.as_deref(), Some("no"));
+        });
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        win.simulate_input(" here");
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Keep this draft here"
+        );
+    }
+}
+
+#[gpui::test]
+fn withdrawing_a_share_returns_the_keyboard_and_an_arrival_does_not_interrupt_typing(cx: &mut TestAppContext) {
+    bind(cx);
+    for (tab, replacement) in [(false, false), (true, false), (true, true)] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(960.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let mut rows = waiting_threads(false, true);
+        rows["threads"][2]["pending"][0]["link"]["share"] = json!(true);
+        deliver(&view, win, rows);
+        win.simulate_keystrokes("ctrl-shift-l");
+        let mut source = request_source("second");
+        source["link"]["share"] = json!(true);
+        source["source"]["turns"][0]["requests"] = json!([]);
+        source["source"]["turns"][0]["share_requests"] =
+            json!([{"request":"same","kind":"clipboard","state":"waiting"}]);
+        deliver(&view, win, source.clone());
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+        assert!(
+            focus.label().is_some_and(|name| name.starts_with("Collapse Share")),
+            "{:?}",
+            focus.label()
+        );
+        if tab {
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+            assert_eq!(focus.label(), Some("Share once"));
+        }
+        let mut working = source["source"].take();
+        working["reply"] = json!("resumed");
+        working["turns"][0]["share_requests"] = json!([]);
+        let command = json!([{
+            "request":"same","kind":"command","state":"waiting","detail":"printf HARBOR",
+            "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]
+        }]);
+        if replacement {
+            working["turns"][0]["requests"] = command.clone();
+            deliver(&view, win, working.clone());
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+            assert_eq!(focus.label(), Some("Collapse Allow this command?"));
+            win.simulate_keystrokes("enter");
+            assert!(model.read_with(win, |m, _| m.agent.state().turns()[0].requests[0].sending.is_none()));
+            working["turns"][0]["requests"] = json!([]);
+        }
+        deliver(&view, win, working.clone());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.pending_ask().is_none()));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_input("While you work");
+        working["turns"][0]["requests"] = command;
+        working["turns"][0]["requests"][0]["request"] = json!("new");
+        deliver(&view, win, working);
+        assert!(has(win, Role::Label, "printf HARBOR"));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_input(" 1");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "While you work 1");
+            assert!(m.agent.state().turns()[0].requests[0].sending.is_none());
+        });
+    }
+}
+
+#[gpui::test]
 fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_chooser(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
@@ -1133,6 +2376,7 @@ fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_ch
     assert!(control_bounds(&view, win, "thread:child").is_none());
     assert!(control_bounds(&view, win, "thread:other").is_some());
     click_drawer_control(&view, win, "waiting");
+    assert!(has(win, Role::Status, "Waiting for you · 2"));
     assert!(has(win, Role::Dialog, "Waiting for you"));
     assert!(control_bounds(&view, win, "waiting:child:1:request:same").is_some());
     assert!(control_bounds(&view, win, "waiting:second:1:request:same").is_some());
@@ -1150,6 +2394,7 @@ fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_ch
     let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
     deliver(&view, win, waiting_threads(true, false));
     deliver(&view, win, request_source("second"));
+    assert!(has(win, Role::Status, "Waiting for you · 1"));
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     assert_eq!(tree.focus, focus);
     assert!(
@@ -1193,6 +2438,7 @@ fn an_explicit_choice_uses_its_owning_thread_and_survives_a_withdrawal_in_the_ch
     click_drawer_control(&view, win, "waiting:second:1:request:same");
     deliver(&view, win, request_source("second"));
     assert!(!has(win, Role::Dialog, "Waiting for you"));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     assert_eq!(
         model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
         "second"
@@ -1239,6 +2485,17 @@ fn back_from_a_request_restores_the_passage_and_keyboard_in_a_thread_with_an_uns
         click_drawer_control(&view, win, "waiting");
         win.simulate_keystrokes("down enter");
         deliver(&view, win, request_source("second"));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, back) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Back to where you left off"))
+            .expect("Back returns to the reading position, not necessarily the list");
+        assert_eq!(back.keyboard_shortcut(), Some("Alt+ArrowLeft"));
+        let point = control_bounds(&view, win, "request-back").unwrap().center();
+        win.simulate_mouse_move(point, None, Default::default());
+        show_tip(win);
+        assert!(win.debug_bounds("Tip: Back to where you left off (Alt+Left)").is_some());
         click_drawer_control(&view, win, "request-back");
         deliver(&view, win, history.clone());
         win.update(gpui::Window::simulate_next_frame);
@@ -1254,6 +2511,52 @@ fn back_from_a_request_restores_the_passage_and_keyboard_in_a_thread_with_an_uns
             );
             assert!(v.focus.is_focused(w), "{width}");
         });
+    }
+}
+
+fn focus_outline(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) -> gpui::Quad {
+    let center = control_bounds(view, win, id).unwrap().center();
+    win.update(|w, _| {
+        let point = center.scale(w.scale_factor());
+        w.painted_quads()
+            .into_iter()
+            .find(|q| {
+                q.border_style == gpui::BorderStyle::Dashed
+                    && q.border_widths.left.0 > 0.
+                    && q.border_color.a > 0.
+                    && q.bounds.contains(&point)
+            })
+            .unwrap_or_else(|| panic!("no focus outline on {id}"))
+    })
+}
+
+#[gpui::test]
+fn focus_uses_the_same_stroke_on_rows_and_their_buttons(cx: &mut TestAppContext) {
+    bind(cx);
+    for theme in [crate::theme::Theme::Dark, crate::theme::Theme::Light] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| m.preferences.theme = theme);
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(640.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[{"thread":"notes","title":"Footnotes","working":true}]}),
+        );
+        win.simulate_keystrokes("ctrl-l");
+        let mut stroke = None;
+        for target in [
+            "project-heading:none",
+            "thread:notes",
+            "stop-thread:notes",
+            "thread-details:notes",
+        ] {
+            let quad = focus_outline(&view, win, target);
+            let outline = (quad.border_widths, quad.border_color);
+            assert_eq!(*stroke.get_or_insert(outline), outline, "{target}");
+            win.simulate_keystrokes("down");
+        }
     }
 }
 
@@ -1298,6 +2601,7 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
                     {"thread":"home","title":"Unrelated","cwd":"/work/Books"}
                 ]}),
             );
+            let composer = win.debug_bounds("composer-surround");
             win.simulate_keystrokes("ctrl-l");
             assert!(has(win, Role::Button, &format!("New thread in {name}")));
             assert!(has(win, Role::Button, "No project"));
@@ -1305,6 +2609,12 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             assert!(control_bounds(&view, win, "thread:home").is_some());
             let heading = control_bounds(&view, win, "project-heading:one").unwrap();
             let plus = control_bounds(&view, win, "new-thread-in:one").unwrap();
+            if style::layout_for(width) == style::Layout::Single {
+                let filter = win.debug_bounds("thread-filter").unwrap();
+                let composer = composer.unwrap();
+                assert_eq!(filter.left(), composer.left());
+                assert_eq!(filter.right(), composer.right());
+            }
             assert!(
                 heading.right() <= plus.left() && heading.size.width > px(54.),
                 "{heading:?} {plus:?}"
@@ -1313,6 +2623,7 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             let row = control_bounds(&view, win, "thread:notes").unwrap();
             let stop = control_bounds(&view, win, "stop-thread:notes").unwrap();
             let details = control_bounds(&view, win, "thread-details:notes").unwrap();
+            let path = control_bounds(&view, win, "project-details:one").unwrap();
             assert!(row.size.height <= px(32.) && row.size.width > px(124.), "{row:?}");
             assert!(
                 row.right() <= stop.left() && stop.right() <= details.left(),
@@ -1323,19 +2634,91 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             });
             assert!(has(win, Role::Button, &format!("Stop {title}")));
             win.simulate_keystrokes("down down down right");
+            let opened = control_bounds(&view, win, "thread:notes").unwrap();
+            assert_eq!(control_bounds(&view, win, "stop-thread:notes"), Some(stop));
+            assert_eq!(control_bounds(&view, win, "thread-details:notes"), Some(details));
+            let harness = win.debug_bounds("detail-value-Harness").unwrap();
+            let model_name = win.debug_bounds("detail-value-Model").unwrap();
+            assert_eq!(harness.left(), model_name.left());
+            let id = win.debug_bounds("detail-value-Model ID").unwrap();
+            let palette = model.read_with(win, |m, _| m.palette());
+            assert_eq!(harness.size.height, palette.interface.px(18.));
+            assert!(id.size.height >= palette.mono.px(18.));
+            assert_eq!(id.size.height % palette.mono.px(18.), px(0.));
+            let mark = win.debug_bounds("detail-harness-icon").unwrap();
+            assert!(mark.right() + px(4.) <= harness.left(), "{width} {mark:?} {harness:?}");
+            assert!(mark.left() >= win.debug_bounds("detail-label-Harness").unwrap().right());
+            let name = win.debug_bounds("thread-title-notes").unwrap();
+            for key in [
+                "detail-label-Harness",
+                "detail-label-Model",
+                "detail-label-Model ID",
+                "detail-label-Effort",
+            ] {
+                let label = win.debug_bounds(key).unwrap();
+                assert_eq!(label.left(), name.left(), "{width} {key}");
+                let minimum = if style::layout_for(width) == style::Layout::Single {
+                    12.
+                } else {
+                    8.
+                };
+                assert!(harness.left() >= label.right() + px(minimum), "{width} {key}");
+            }
+            assert!(details.left() - stop.right() >= px(8.), "{stop:?} {details:?}");
+            assert!(row.top() - path.bottom() >= px(4.), "{path:?} {row:?}");
             let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let scale = win.update(|w, _| f64::from(w.scale_factor()));
+            let inset = f64::from(f32::from(row.left())) + 36.;
+            let limit = f64::from(f32::from(details.right()));
+            let header_bottom = f64::from(f32::from(opened.bottom())) * scale;
+            let mut title_bottom = None;
+            let mut field_left = None;
+            let mut previous_bottom = header_bottom;
             for expected in [
                 title,
+                "Working",
+                "Queued",
                 "OpenCode",
+                "Model writer",
                 "books/writer",
                 "Effort high",
                 "/work/Notes",
-                "Queued",
             ] {
+                let mut labels = tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == Role::Label && node.label() == Some(expected));
+                let bounds = labels
+                    .next()
+                    .unwrap_or_else(|| panic!("{expected} at {width}"))
+                    .1
+                    .bounds()
+                    .unwrap();
+                assert!(labels.next().is_none(), "{expected} appears twice");
                 assert!(
-                    tree.nodes.iter().any(|(_, node)| node.label() == Some(expected)),
-                    "{expected} at {width}"
+                    bounds.x0 >= inset * scale && bounds.x1 <= limit * scale,
+                    "{expected} at {width}: {bounds:?} outside the thread column"
                 );
+                if expected == title || matches!(expected, "Working" | "Queued") {
+                    assert!(
+                        bounds.y1 <= header_bottom && bounds.x1 <= f64::from(f32::from(stop.left())) * scale,
+                        "{expected} at {width}: {bounds:?} outside {opened:?}"
+                    );
+                    if expected == title {
+                        assert!(
+                            bounds.x1 >= (f64::from(f32::from(stop.left())) - 8.) * scale,
+                            "the title at {width} has only {bounds:?} in {opened:?}"
+                        );
+                        title_bottom = Some(bounds.y1);
+                    } else {
+                        assert!(bounds.y0 >= title_bottom.unwrap());
+                    }
+                } else {
+                    assert!(bounds.y0 >= previous_bottom, "{expected} at {width}: {bounds:?}");
+                    assert!(bounds.x0 >= (inset + 48.) * scale);
+                    assert_eq!(*field_left.get_or_insert(bounds.x0), bounds.x0);
+                    previous_bottom = bounds.y1;
+                }
             }
             click_drawer_control(&view, win, "thread-details:notes");
             assert!(!has(win, Role::Label, "Effort high"));
@@ -1353,6 +2736,285 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
                 Some("/work/Books".into())
             );
         }
+    }
+}
+
+#[gpui::test]
+fn a_long_draft_destination_leaves_its_folder_activity_in_view(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[
+            {"id":"one","name":"A complete guide to the islands of the Pacific Northwest","primary":"/work/Books"}
+        ]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"notes","title":"Check the notes","cwd":"/work/Books","working":true},
+            {"thread":"draft","title":"Another folder","cwd":"/work/B","working":true}
+        ]}),
+    );
+    assert!(control_bounds(&view, win, "add-project").unwrap().size.width > px(80.));
+    win.simulate_keystrokes("ctrl-l");
+    assert!(control_bounds(&view, win, "add-project").unwrap().size.width > px(80.));
+    click_drawer_control(&view, win, "new-thread-in:one");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let status = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Status && node.label() == Some("1 working"))
+        .expect("activity has its own space beside a long destination")
+        .1
+        .bounds()
+        .unwrap();
+    let add = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Add project"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        status.width() > 44. && status.x1 <= add.x0 && status.y0 >= add.y0 && status.y1 <= add.y1,
+        "{status:?} {add:?}"
+    );
+    let target = control_bounds(&view, win, "add-project").unwrap();
+    let destination = control_bounds(&view, win, "draft-destination").unwrap();
+    let name = win.debug_bounds("thread-project-name").unwrap();
+    assert!(name.size.width >= px(120.), "{name:?} {target:?}");
+    assert!((px(28.)..=px(40.)).contains(&target.size.width), "{target:?}");
+    assert!(
+        destination.size.height <= target.size.height,
+        "{destination:?} {target:?}"
+    );
+    win.simulate_mouse_move(target.center(), None, Default::default());
+    show_tip(win);
+    assert!(win.debug_bounds("Tip: Add project (Ctrl+P)").is_some());
+    win.simulate_mouse_move(destination.center(), None, Default::default());
+    show_tip(win);
+    let tip =
+        "Tip: A complete guide to the islands of the Pacific Northwest\n/work/Books\nChange destination (Ctrl+Shift+P)";
+    assert!(win.debug_bounds(tip).is_some());
+    deliver(&view, win, json!({"event":"threads","threads":[]}));
+    assert_eq!(control_bounds(&view, win, "add-project").unwrap(), target);
+    assert!(!has(win, Role::Status, "1 working"));
+    assert!(!has(win, Role::Status, "0 working"));
+}
+
+#[gpui::test]
+fn a_draft_shows_waiting_work_in_its_folder_and_returns_from_the_right_request(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    let mut threads = waiting_threads(true, true);
+    threads["threads"][1]["cwd"] = json!("/work/Books/notes");
+    threads["threads"][2]["cwd"] = json!("/work/Books");
+    threads["threads"][3]["queued"] = json!(true);
+    deliver(&view, win, threads);
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "new-thread-in:one");
+    win.simulate_input("Keep the ending");
+    assert!(has(win, Role::Status, "1 waiting"));
+    assert!(!has(win, Role::Status, "2 working"));
+    assert!(has(win, Role::Button, "Open 1 waiting request in /work/Books"));
+    let count = control_bounds(&view, win, "folder-activity").unwrap();
+    let project = control_bounds(&view, win, "draft-destination").unwrap();
+    let add = control_bounds(&view, win, "add-project").unwrap();
+    assert!(project.right() <= count.left() && count.right() <= add.left());
+    win.simulate_mouse_move(count.center(), None, Default::default());
+    show_tip(win);
+    assert!(
+        win.debug_bounds("Tip: Open 1 waiting request in /work/Books\n1 working · 1 queued")
+            .is_some()
+    );
+    click_drawer_control(&view, win, "folder-activity");
+    deliver(&view, win, request_source("second"));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread),
+        "second"
+    );
+    win.simulate_keystrokes("alt-left");
+    win.simulate_input(" here");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Keep the ending here"
+    );
+}
+
+#[gpui::test]
+fn a_draft_only_counts_live_work_in_its_exact_destination(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(600.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "new-thread-in:one");
+    let add = control_bounds(&view, win, "add-project").unwrap();
+    for flags in 0..8 {
+        let (waiting, working, queued) = (flags & 4 != 0, flags & 2 != 0, flags & 1 != 0);
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"old","archived":true,"cwd":"/work/Books","working":true,"waiting":true,"queued":true},
+                {"thread":"sibling","cwd":"/work/Bookshelf","waiting":true,"working":true,"queued":true},
+                {"thread":"here","cwd":"/work/Books","waiting":waiting,"working":working,"queued":queued}
+            ]}),
+        );
+        let current = if waiting {
+            "waiting"
+        } else if working {
+            "working"
+        } else {
+            "queued"
+        };
+        for kind in ["waiting", "working", "queued"] {
+            assert_eq!(
+                has(win, Role::Status, &format!("1 {kind}")),
+                flags != 0 && current == kind,
+                "{flags} {kind}"
+            );
+        }
+        assert_eq!(control_bounds(&view, win, "add-project").unwrap(), add);
+        assert_eq!(control_bounds(&view, win, "folder-activity").is_some(), flags != 0);
+    }
+    deliver_event(&view, win, AgentEvent::Disconnected);
+    assert!(control_bounds(&view, win, "folder-activity").is_none());
+    assert!(!has(win, Role::Status, "1 waiting"));
+}
+
+#[gpui::test]
+fn the_folder_shortcut_does_not_redirect_enter_when_work_finishes(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    let mut threads = waiting_threads(true, true);
+    for i in [1, 2] {
+        threads["threads"][i]["cwd"] = json!("/work/Books");
+    }
+    deliver(&view, win, threads);
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "new-thread-in:one");
+    win.simulate_input("Next revision");
+    let focused = |win: &mut VisualTestContext, label: &str| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some(label))
+    };
+    let waiting = "Open 2 waiting requests in /work/Books";
+    for _ in 0..24 {
+        if focused(win, waiting) {
+            break;
+        }
+        win.simulate_keystrokes("tab");
+    }
+    assert!(focused(win, waiting));
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    deliver(&view, win, waiting_threads(false, false));
+    win.simulate_keystrokes("escape");
+    assert!(focused(win, "No requests waiting in /work/Books"));
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Next revision"
+    );
+    assert!(model.read_with(win, |m, _| m.agent.state().thread().is_none()));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    assert!(has(win, Role::Button, "Open 1 working thread in /work/Books"));
+    win.simulate_keystrokes("shift-tab enter");
+    assert_eq!(
+        model
+            .read_with(win, |m, _| m.agent.state().thread().map(str::to_owned))
+            .as_deref(),
+        Some("other")
+    );
+}
+
+#[gpui::test]
+fn keyboard_navigation_keeps_every_project_control_clear_of_the_scroll_fade(cx: &mut TestAppContext) {
+    bind(cx);
+    for width in [360., 428., 920.] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(420.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let projects: Vec<_> = (0..16)
+            .map(|i| json!({"id":format!("p-{i}"), "name":format!("Book {i}"), "primary":format!("/work/Book-{i}")}))
+            .collect();
+        deliver(&view, win, json!({"event":"projects","projects":projects}));
+        deliver(&view, win, json!({"event":"threads","threads":[]}));
+        win.simulate_keystrokes("ctrl-l end");
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.list_scroll().offset().y < px(0.)));
+        win.simulate_keystrokes("ctrl-n ctrl-l");
+        win.run_until_parked();
+        assert_eq!(view.read_with(win, |v, _| v.list_scroll().offset().y), px(0.));
+        assert_eq!(win.debug_bounds("drawer-top-fade"), None, "{width}");
+        let visible = |win: &mut VisualTestContext, id: &str| {
+            win.run_until_parked();
+            let outline = focus_outline(&view, win, id).bounds;
+            let area = view.read_with(win, |v, _| v.list_scroll().bounds());
+            let top = win
+                .debug_bounds("drawer-top-fade")
+                .map_or(area.top(), |fade| fade.bottom());
+            let scale = win.update(|w, _| w.scale_factor());
+            assert!(
+                outline.top() >= top.scale(scale) && outline.bottom() <= area.bottom().scale(scale),
+                "{width} {id} {outline:?} {top:?}"
+            );
+        };
+        let rows: Vec<_> = (0..16)
+            .flat_map(|i| {
+                ["project-heading", "new-thread-in", "project-options"].map(|action| format!("{action}:p-{i}"))
+            })
+            .collect();
+        visible(win, &rows[0]);
+        for id in rows.iter().skip(1) {
+            win.simulate_keystrokes("tab");
+            visible(win, id);
+        }
+        for id in rows.iter().rev().skip(1) {
+            win.simulate_keystrokes("shift-tab");
+            visible(win, id);
+        }
+        win.simulate_keystrokes("end");
+        for (i, id) in rows
+            .iter()
+            .rev()
+            .filter(|id| !id.starts_with("project-options:"))
+            .enumerate()
+        {
+            if i > 0 {
+                win.simulate_keystrokes("up");
+            }
+            visible(win, id);
+        }
+        win.simulate_keystrokes("end home");
+        win.run_until_parked();
+        assert_eq!(view.read_with(win, |v, _| v.list_scroll().offset().y), px(0.));
     }
 }
 
@@ -1588,6 +3250,7 @@ fn picker_shows_where_a_project_drafts_choices_came_from_and_where_to_reset_them
         json!({"reply":"models","instance":"opencode","supported":true,
         "models":[{"id":"acme/big","name":"Big"},{"id":"acme/small","name":"Small"}],"default":"acme/small"}),
     );
+    assert_send(win, true, "Send message · Enter");
     click_drawer_control(&view, win, "picker");
     assert!(has(win, Role::Label, "This project · Harness, Model, Effort"));
     assert!(has(win, Role::Label, "Lever Settings · Mode"));
@@ -1612,6 +3275,7 @@ fn picker_shows_where_a_project_drafts_choices_came_from_and_where_to_reset_them
                 .is_some_and(|s| s.contains("acme/missing"))
         );
     });
+    assert_send(win, false, "Check the choices for this folder");
     click_drawer_control(&view, win, "picker");
     assert!(has(win, Role::Label, "This project · Model"));
     assert!(has(win, Role::Label, "Lever Settings · Harness, Mode"));
@@ -1621,4 +3285,534 @@ fn picker_shows_where_a_project_drafts_choices_came_from_and_where_to_reset_them
     }
     assert!(has(win, Role::Label, "This draft · Model"));
     assert!(model.read_with(win, |m, _| m.agent.state().draft_problem().is_none()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert_send(win, true, "Send message · Enter");
+}
+
+fn assert_send(win: &mut VisualTestContext, enabled: bool, description: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let (_, send) = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+        .unwrap();
+    assert_eq!(send.is_disabled(), !enabled, "{description}");
+    assert_eq!(send.keyboard_shortcut(), enabled.then_some("Enter"));
+    assert_eq!(send.description(), Some(description));
+}
+
+#[gpui::test]
+fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again(cx: &mut TestAppContext) {
+    bind(cx);
+    let warning = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
+    for change in ["removed", "moved", "replaced"] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(640.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let mut list = projects();
+        list["projects"][1]["folder_identities"] = json!({"/other/Books":"original"});
+        deliver(&view, win, list.clone());
+        win.simulate_keystrokes("ctrl-l down down ctrl-shift-n");
+        win.simulate_input("Keep this draft");
+        let models = json!({"reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"acme/small","name":"Small"}],"default":"acme/small"});
+        deliver(&view, win, models.clone());
+        list["projects"][1]["name"] = json!("Stories");
+        deliver(&view, win, list.clone());
+        assert_send(win, true, "Send message · Enter");
+        assert!(!has(win, Role::Alert, warning));
+        let (target, folder) = match change {
+            "removed" => {
+                list["projects"].as_array_mut().unwrap().pop();
+                ("one", "/work/Books")
+            }
+            "moved" => {
+                list["projects"][1]["primary"] = json!("/other/Stories");
+                ("two", "/other/Stories")
+            }
+            _ => {
+                list["projects"][1]["folder_identities"] = json!({"/other/Books":"different"});
+                ("two", "/other/Books")
+            }
+        };
+        deliver(&view, win, list);
+        assert_send(win, false, warning);
+        assert!(has(win, Role::Alert, warning));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_keystrokes("enter");
+        model.read_with(win, |m, _| {
+            assert!(!m.agent.state().sending());
+            assert!(!m.agent.render_snapshot().checking_start);
+            assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+            assert_eq!(m.agent.current_draft(), "Keep this draft");
+        });
+        win.simulate_keystrokes("ctrl-shift-p");
+        click_drawer_control(&view, win, &format!("destination:{target}"));
+        deliver(&view, win, models);
+        assert!(!has(win, Role::Alert, warning));
+        assert_send(win, true, "Send message · Enter");
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().cwd(), Some(folder));
+            assert_eq!(m.agent.current_draft(), "Keep this draft");
+        });
+    }
+}
+
+#[gpui::test]
+fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_keystrokes("ctrl-l down down ctrl-shift-n");
+    win.simulate_input("Keep this draft");
+    win.simulate_keystrokes("enter");
+    assert_send(win, false, "Checking choices for this folder…");
+    let message = "The project folder is missing. Check its location.";
+    let scope = model.read_with(win, |m, _| m.agent.state().catalog_scope());
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::Catalog {
+            scope,
+            instance: Some("opencode".into()),
+            reply: Box::new(AgentEvent::Error {
+                code: "project-error".into(),
+                message: message.into(),
+                request: None,
+            }),
+        },
+    );
+    assert_send(win, true, "Check folder and send · Enter");
+    assert!(has(win, Role::Alert, message));
+    win.simulate_keystrokes("enter");
+    assert_send(win, false, "Checking choices for this folder…");
+    assert!(!has(win, Role::Alert, message));
+    model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep this draft"));
+}
+
+#[gpui::test]
+fn an_unconfirmed_delivery_can_be_checked_after_editing_or_clearing_the_message(cx: &mut TestAppContext) {
+    use crate::agent::{AgentController, AgentEffect, ThreadAction};
+    bind(cx);
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        m.agent = AgentController::restore(Default::default(), 1);
+        let mut connected = connected_before_first_model();
+        let AgentEvent::Connected { status, .. } = &mut connected else {
+            unreachable!()
+        };
+        status.harnesses = vec!["OpenCode".into()];
+        status.harness_ids = vec!["opencode".into()];
+        status.models_chosen = true;
+        status.new_thread.instance = Some("opencode".into());
+        m.agent.handle_event(connected);
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::New));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"opencode","supported":true,
+        "models":[{"id":"acme/small","name":"Small"}],"default":"acme/small"}),
+    );
+    win.simulate_input("First message");
+    let key = model.update(win, |m, _| {
+        let effects = m.agent.handle_intent(AgentIntent::Enter);
+        let key = effects
+            .iter()
+            .find_map(|effect| match effect {
+                AgentEffect::SaveDrafts(drafts) => drafts.key().map(str::to_owned),
+                _ => None,
+            })
+            .unwrap();
+        m.agent.handle_event(AgentEvent::DraftStorage {
+            key: Some(key.clone()),
+            saved: true,
+        });
+        key
+    });
+    let failed = || AgentEvent::Error {
+        code: "storage-error".into(),
+        message: "Could not read this message.".into(),
+        request: Some(key.clone()),
+    };
+    deliver_event(&view, win, failed());
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().checking_receipt));
+    deliver_event(&view, win, failed());
+    assert_send(win, false, "Check delivery before sending another message");
+    for draft in ["", "An edit"] {
+        win.simulate_keystrokes("ctrl-a backspace");
+        if !draft.is_empty() {
+            win.simulate_input(draft);
+        }
+        assert!(has(win, Role::Alert, "Delivery unconfirmed."));
+        assert!(has(win, Role::Button, "Check delivery"));
+        assert_send(win, false, "Check delivery before sending another message");
+        click_drawer_control(&view, win, "check-delivery");
+        assert!(!has(win, Role::Button, "Check delivery"));
+        assert!(has(
+            win,
+            Role::Status,
+            "Checking whether Lever saved the first message…"
+        ));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        model.read_with(win, |m, _| {
+            assert!(m.agent.render_snapshot().checking_receipt);
+            assert!(!m.agent.state().sending());
+            assert_eq!(m.agent.current_draft(), draft);
+        });
+        if draft.is_empty() {
+            deliver_event(&view, win, failed());
+        }
+    }
+    win.simulate_keystrokes("ctrl-n");
+    win.simulate_input("Other draft");
+    assert!(has(win, Role::Status, "Checking delivery of another draft…"));
+    deliver_event(&view, win, failed());
+    assert!(has(win, Role::Alert, "Another draft’s delivery is unconfirmed."));
+    assert!(!has(win, Role::Alert, "Delivery unconfirmed."));
+    click_drawer_control(&view, win, "check-delivery");
+    assert!(has(win, Role::Status, "Checking delivery of another draft…"));
+    deliver_event(&view, win, AgentEvent::DraftResolved { key, thread: None });
+    assert!(!has(win, Role::Button, "Check delivery"));
+    assert!(!has(win, Role::Alert, "Another draft’s delivery is unconfirmed."));
+    assert_send(win, true, "Send message · Enter");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Other draft");
+        assert!(
+            m.agent
+                .render_snapshot()
+                .unsent_threads
+                .iter()
+                .any(|draft| draft.text == "An edit")
+        );
+    });
+}
+
+#[gpui::test]
+fn returning_from_the_sidebar_restores_the_caret_or_the_transcript(cx: &mut TestAppContext) {
+    bind(cx);
+    for (writing, resize) in [(true, false), (false, false), (true, true), (false, true)] {
+        let model = super::review_drawer(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
+        win.simulate_resize(size(px(960.), px(740.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this");
+        win.simulate_keystrokes("shift-left shift-left shift-left shift-left");
+        if !writing {
+            win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        }
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-l");
+        win.run_until_parked();
+        win.update(|w, cx| assert!(view.read(cx).navigation().focused(w).is_some()));
+        if resize {
+            win.simulate_resize(size(px(427.), px(740.)));
+        } else {
+            win.simulate_keystrokes("alt-left");
+        }
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.input.focus_handle(cx).is_focused(w), writing);
+            assert_eq!(v.focus.is_focused(w), !writing);
+        });
+        if writing {
+            win.simulate_input("writing");
+            model.read_with(win, |m, _| {
+                assert_eq!(m.agent.current_draft(), "Keep writing");
+                assert!(!m.agent.state().sending());
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn offline_navigation_skips_opening_threads_and_keeps_their_details_available(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = super::review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
+    win.simulate_resize(size(px(960.), px(740.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    deliver_event(&view, win, AgentEvent::Disconnected);
+    win.simulate_keystrokes("ctrl-l");
+    win.run_until_parked();
+    for key in ["home", "down", "end", "up", "down", "enter", "tab", "shift-tab"] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, focused) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert!(!focused.is_disabled(), "{key} landed on {:?}", focused.label());
+        if key == "enter" {
+            assert_eq!(focused.label(), Some("Details for Review the work"));
+            assert_eq!(focused.is_expanded(), Some(true));
+        }
+    }
+    assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("parent")));
+}
+
+#[gpui::test]
+fn a_narrowing_sidebar_keeps_a_search_or_rename_visible_and_editable(cx: &mut TestAppContext) {
+    bind(cx);
+    for rename in [false, true] {
+        let model = super::review_drawer(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
+        win.simulate_resize(size(px(960.), px(740.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Unsent");
+        win.run_until_parked();
+        if rename {
+            win.update(|w, cx| view.update(cx, |v, cx| v.start_rename("parent".into(), w, cx)));
+            win.run_until_parked();
+        } else {
+            click_drawer_control(&view, win, "filter");
+        }
+        win.simulate_input("Sharp");
+        win.run_until_parked();
+        let target = if rename { "thread-rename" } else { "filter" };
+        assert!(control_bounds(&view, win, target).is_some(), "wide {target}");
+        win.simulate_resize(size(px(427.), px(740.)));
+        win.run_until_parked();
+        assert!(
+            model.read_with(win, |m, _| m.agent.state().list_view()),
+            "list {target}"
+        );
+        assert!(control_bounds(&view, win, target).is_some(), "narrow {target}");
+        win.simulate_input(" eyes");
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let field = if rename { &v.rename_input } else { &v.filter_input };
+            assert!(field.focus_handle(cx).is_focused(w), "{target}");
+            assert_eq!(field.read(cx).text(), "Sharp eyes", "{target}");
+        });
+        if rename {
+            win.simulate_keystrokes("escape");
+        } else {
+            win.simulate_keystrokes("ctrl-a backspace");
+        }
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert!(!has(win, Role::Status, "Opening thread…"), "{target}");
+        assert!(has(win, Role::Heading, "Review the work"), "{target}");
+        win.simulate_input(" draft");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "Unsent draft", "{target}");
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn opening_a_thread_keeps_the_composer_in_place_until_its_controls_are_ready(cx: &mut TestAppContext) {
+    bind(cx);
+    for width in [340., 428., 600., 1080.] {
+        let model = super::review_drawer(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(740.)));
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"First note"},{"thread":"other","title":"Other note","state":"done","turns":1}
+            ]}),
+        );
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_keystrokes("ctrl-l");
+        win.run_until_parked();
+        click_drawer_control(&view, win, "thread:other");
+        assert!(has(win, Role::Status, "Opening thread…"));
+        let composer = win.debug_bounds("composer-surround").unwrap();
+        let send = control_bounds(&view, win, "send").unwrap();
+        let new = control_bounds(&view, win, "new-thread");
+        let title = win.debug_bounds("current-thread-title").unwrap();
+        for id in ["picker", "mode", "attach-files", "share-clipboard"] {
+            assert!(control_bounds(&view, win, id).is_none(), "{width} exposed {id}");
+        }
+        let path = control_bounds(&view, win, "reference-files");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"other","mode":"ask-first","model":"example",
+                "turns":[{"turn":1,"message":"Start here","answer":"Done","state":"done"}]}),
+        );
+        assert!(control_bounds(&view, win, "picker").is_some());
+        assert_eq!(win.debug_bounds("composer-surround"), Some(composer), "{width}");
+        assert_eq!(control_bounds(&view, win, "send"), Some(send), "{width}");
+        let ready = control_bounds(&view, win, "reference-files").unwrap();
+        assert!(
+            path.is_none_or(|bounds| bounds == ready),
+            "{width} moved the file picker"
+        );
+        assert_eq!(control_bounds(&view, win, "new-thread"), new, "{width}");
+        assert_eq!(win.debug_bounds("current-thread-title"), Some(title), "{width}");
+    }
+}
+
+#[gpui::test]
+fn a_filtered_sidebar_keeps_the_writers_place_when_they_change_threads(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = super::review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
+    win.simulate_resize(size(px(960.), px(740.)));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"First note"},{"thread":"other","title":"Other note"}
+        ]}),
+    );
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Carry on");
+    win.run_until_parked();
+    click_drawer_control(&view, win, "filter");
+    win.simulate_input("note");
+    win.run_until_parked();
+    for (thread, title) in [("other", "Other note"), ("parent", "First note")] {
+        click_drawer_control(&view, win, &format!("thread:{thread}"));
+        assert!(has(win, Role::Status, "Opening thread…"));
+        assert!(has(win, Role::Heading, title), "opening {thread}");
+        assert!(!has(win, Role::Heading, "New thread"));
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":thread,
+            "turns":[{"turn":1,"message":"Start here","answer":"Done","state":"done"}]}),
+        );
+        assert!(has(win, Role::Heading, title), "opened {thread}");
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{thread}"));
+    }
+    win.simulate_input(" here");
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Carry on here");
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+        assert!(!m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
+fn a_sidebar_without_matches_takes_ctrl_l_in_its_filter(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = super::review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
+    win.simulate_resize(size(px(960.), px(740.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "filter");
+    win.simulate_input("no such title");
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Draft");
+    win.simulate_keystrokes("ctrl-l");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        assert!(view.read(cx).filter_input.focus_handle(cx).is_focused(w));
+        assert_eq!(model.read(cx).agent.state().thread(), Some("parent"));
+    });
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).filter_input.focus_handle(cx).is_focused(w)));
+    assert!(control_bounds(&view, win, "thread:parent").is_some());
+    win.simulate_keystrokes("alt-left");
+    win.simulate_input(" text");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Draft text"
+    );
+}
+
+#[gpui::test]
+fn threads_returns_to_the_same_draft_by_key_and_pointer_without_sending(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 340., false, cx));
+    win.simulate_resize(size(px(340.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Keep this");
+    win.simulate_keystrokes("shift-left shift-left shift-left shift-left");
+    let original = model.read_with(win, |m, _| m.agent.render_snapshot().active_unsent.clone().unwrap());
+    for pointer in [false, true] {
+        win.simulate_keystrokes("ctrl-l");
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        assert!(has(win, Role::Button, "Back to where you left off"));
+        let back = control_bounds(&view, win, "list-back").unwrap();
+        assert!(back.size.width >= px(24.) && back.size.height >= px(24.));
+        if pointer {
+            click_drawer_control(&view, win, "list-back");
+        } else {
+            win.simulate_keystrokes("alt-left");
+        }
+        win.run_until_parked();
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        model.read_with(win, |m, _| {
+            assert!(!m.agent.state().list_view());
+            assert_eq!(m.agent.render_snapshot().active_unsent.as_ref(), Some(&original));
+            assert_eq!(m.agent.current_draft(), "Keep this");
+            assert!(!m.agent.state().sending());
+            assert_eq!(m.agent.render_snapshot().unsent_threads.len(), 1);
+        });
+    }
+    win.simulate_input("writing");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Keep writing"
+    );
+}
+
+#[gpui::test]
+fn the_picker_reserves_the_current_harness_and_waits_for_effort_levels(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 340., false, cx));
+    win.simulate_resize(size(px(340.), px(320.)));
+    click_drawer_control(&view, win, "picker");
+    let model_row = |win: &mut VisualTestContext| control_bounds(&view, win, "picker-model:zen/big-pickle").unwrap();
+    let before = model_row(win);
+    assert!(has(win, Role::Status, "Effort, Checking…"));
+    assert!(!has(win, Role::Status, "Effort, No levels listed"));
+    assert!(has(win, Role::Status, "Current harness, OpenCode"));
+    assert!(control_bounds(&view, win, "picker-harness:opencode").is_none());
+    deliver_event(&view, win, AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+        {"id":"opencode","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+    ]})).unwrap()));
+    assert!(control_bounds(&view, win, "picker-harness:opencode").is_some());
+    deliver(
+        &view,
+        win,
+        json!({"reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"zen/big-pickle","name":"Big Pickle"}],"default":"zen/big-pickle"}),
+    );
+    assert_eq!(model_row(win), before);
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::Efforts {
+            instance: Some("opencode".into()),
+            model: "zen/big-pickle".into(),
+            efforts: vec![],
+        },
+    );
+    assert!(has(win, Role::Status, "Effort, No levels listed"));
+    assert!(!has(win, Role::Status, "Effort, Checking…"));
+    assert_eq!(model_row(win), before);
 }

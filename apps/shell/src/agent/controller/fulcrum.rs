@@ -60,6 +60,7 @@ impl AgentController {
     ) {
         let confirmed_pending = self.shares.fulcrum_reported(&allowances);
         let prev_mark = self.state.mark();
+        let was_stopping = self.stopping();
         let prev_stream_active = self.state.any_capture_stream_active();
         if stopped {
             self.stop_unconfirmed = false;
@@ -78,7 +79,7 @@ impl AgentController {
             });
         }
         effects.push(AgentEffect::SyncMarkOverlay);
-        if mark_changed || stream_changed {
+        if mark_changed || stream_changed || was_stopping != self.stopping() {
             effects.push(AgentEffect::NotifyMarkOverlay);
             effects.push(AgentEffect::RefreshWindows);
         }

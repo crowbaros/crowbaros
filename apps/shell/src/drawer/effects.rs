@@ -2,12 +2,12 @@
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::mark::{render_mark_pill, render_mark_stop, render_root_sign};
+use super::mark::{activity_mark, render_mark_stop, render_root_sign};
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, fullscreen_mark_overlay_output},
     compositor,
     model::Model,
-    ui::{MARK_LAYER, layer, with_margin},
+    ui::{MARK_LAYER, layer, layer_display_size, with_margin},
 };
 
 /// Monotonic generation bumped synchronously on the UI thread whenever the
@@ -648,33 +648,53 @@ pub(crate) fn apply_effects_from_app(model: &Entity<Model>, effects: Vec<AgentEf
 }
 
 pub(crate) struct MarkOverlay {
-    pub(crate) model: Entity<Model>,
+    model: Entity<Model>,
+    _displays: Subscription,
+}
+
+fn clear_mark_bounds(model: &Model) {
+    if let Ok(mut view) = model.agent_view.lock() {
+        view.mark_stop = None;
+        view.mark_yolo = None;
+    }
+}
+
+impl MarkOverlay {
+    pub(crate) fn new(model: Entity<Model>, window: &Window, cx: &App) -> Self {
+        window.observe_window_display(|w, _| w.refresh()).detach();
+        let handle = window.window_handle();
+        let displays = cx.observe_displays(move |event, cx| {
+            if matches!(event, DisplayEvent::Added(_) | DisplayEvent::Removed(_)) {
+                let _ = handle.update(cx, |_, w, _| w.refresh());
+            }
+        });
+        Self {
+            model,
+            _displays: displays,
+        }
+    }
 }
 
 impl Render for MarkOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let mark_state = m.agent.state().mark();
         let show_stop = m.agent.state().mark_shows_stop();
-        let mark_highlight = m.agent.state().mark_highlighted();
-        let pill = render_mark_pill(mark_state, mark_highlight, p);
         let root_sign = m.agent.state().root_sign();
-        let agent_view = m.agent_view.clone();
-        // Measure the overlay's own display width first because it may be on another display than the bar.
-        let display_width = window
-            .display(cx)
-            .map(|display| display.bounds().size.width.into())
-            .or_else(|| agent_view.lock().ok().map(|v| v.bar_width))
-            .unwrap_or(0.);
-        let overlay_w: f32 = window.viewport_size().width.into();
-        let offset_x = (display_width - overlay_w - 12.).max(0.);
+        let offset = layer_display_size(window, cx)
+            .map(|size| (f32::from(size.width - window.viewport_size().width) - 12.).max(0.));
+        let track = || offset.map(|x| (m.agent_view.clone(), x, 8.));
+        if offset.is_none() {
+            clear_mark_bounds(m);
+        }
+        let output = m.mark_overlay.as_ref().map_or("", |(_, output)| output.as_str());
+        let pill = activity_mark(&self.model, output, None, cx);
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_end()
-            .font_family("Manrope")
+            .font(p.interface.font())
             .when(pill.is_some() || root_sign.is_some(), |d| {
                 d.child(
                     div()
@@ -688,20 +708,18 @@ impl Render for MarkOverlay {
                         .items_center()
                         .gap(px(4.))
                         .when_some(root_sign, |row, sign| {
-                            row.child(
-                                render_root_sign(sign, p, Some((agent_view.clone(), offset_x, 8.))).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if sign == agent::RootSign::Yolo {
-                                            yolo_off_from_mark(&this.model, cx);
-                                        }
-                                    }),
-                                ),
-                            )
+                            row.child(render_root_sign(sign, p, track()).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if sign == agent::RootSign::Yolo {
+                                        yolo_off_from_mark(&this.model, cx);
+                                    }
+                                },
+                            )))
                         })
                         .when_some(pill, gpui::ParentElement::child)
                         .when(show_stop, |row| {
                             row.child(
-                                render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.)))
+                                render_mark_stop(p, track())
                                     .on_click(cx.listener(|this, _, _, cx| stop_all_from_mark(&this.model, cx))),
                             )
                         }),
@@ -725,6 +743,7 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
     };
     let mut overlay_changed = false;
     if want_output != existing_output {
+        clear_mark_bounds(model.read(cx));
         if let Some((w, _)) = model.update(cx, |m, _| m.mark_overlay.take()) {
             log::info!("SHELL agent-mark overlay=false state={}", mark.label());
             let _ = w.update(cx, |_, w, _| w.remove_window());
@@ -745,7 +764,7 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                     ),
                     (px(8.), px(12.), px(0.), px(0.)),
                 ),
-                move |_, cx| cx.new(|_| MarkOverlay { model: overlay_model }),
+                move |w, cx| cx.new(|cx| MarkOverlay::new(overlay_model, w, cx)),
             ) {
                 Ok(w) => {
                     log::info!(

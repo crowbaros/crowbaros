@@ -42,9 +42,9 @@ impl AgentSurface {
                 .aria_label(format!("{kind}: {text}"))
                 .w_full()
                 .flex_none()
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::SMALL))
-                .line_height(px(18.))
+                .font(literal_font(p.mono))
+                .text_size(p.mono.px(style::SMALL))
+                .line_height(p.mono.px(18.))
                 .text_color(rgb(p.text))
                 .child(text.to_owned())
         };
@@ -79,6 +79,15 @@ impl AgentSurface {
                     .relative()
                     .child(failure_card(err.clone(), p))
                     .child(tracked(&self.frame, "project-clone-error".into(), false)),
+            );
+        } else if let Some(notice) = &proj.clone_notice {
+            body = body.child(
+                help(notice.clone())
+                    .id("project-clone-status")
+                    .role(Role::Status)
+                    .aria_label(notice.clone())
+                    .relative()
+                    .child(tracked(&self.frame, "project-clone-status".into(), false)),
             );
         }
         match stage {
@@ -140,7 +149,14 @@ impl AgentSurface {
                 } else {
                     "Cloning repository…"
                 };
-                body = body.child(help(message.into())).child(summary(&job.args));
+                body = body
+                    .child(
+                        help(message.into())
+                            .id("project-clone-progress")
+                            .role(Role::Status)
+                            .aria_label(message),
+                    )
+                    .child(summary(&job.args));
                 actions = actions.child(self.button(
                     "clone-cancel",
                     "Cancel clone",

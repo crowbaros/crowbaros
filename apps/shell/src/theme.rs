@@ -6,6 +6,18 @@ pub(crate) use crowbar_theme::preferences::{AppearancePreferences as Preferences
 pub(crate) type ThemeCatalog = Themes<crowbar_theme::ActiveTheme, crowbar_theme::Theme>;
 pub(crate) type Appearance = AppearanceSnapshot<Preferences, ThemeCatalog, crowbar_theme::wallpaper::Info>;
 
+pub(crate) fn literal_font(face: crowbar_ui::Typeface) -> gpui::Font {
+    static FEATURES: std::sync::LazyLock<gpui::FontFeatures> = std::sync::LazyLock::new(|| {
+        gpui::FontFeatures(std::sync::Arc::new(
+            ["calt", "liga", "clig", "dlig"].map(|tag| (tag.to_owned(), 0)).to_vec(),
+        ))
+    });
+    gpui::Font {
+        features: FEATURES.clone(),
+        ..face.font()
+    }
+}
+
 pub(crate) fn before_any_is_read() -> Preferences {
     Preferences::default()
 }

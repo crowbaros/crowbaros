@@ -54,6 +54,276 @@ fn visible(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
+fn a_saved_thread_waiting_for_project_metadata_does_not_offer_draft_actions(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Size};
+    let (view, win) = opened(cx, 427., 750.);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    for scale in [Size::Small, Size::Medium, Size::Large] {
+        model.update(win, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            FontEdits {
+                interface_size: Some(scale),
+                ..Default::default()
+            }
+            .apply(&mut catalog.active.typography);
+            m.themes = Some(catalog);
+        });
+        deliver(&view, win, json!({"event":"threads", "threads":[]}));
+        let bubble = win.debug_bounds("bubble-turn-user-1").unwrap();
+        assert!(!has(win, Role::Button, "Add project"));
+        assert!(!has(win, Role::Label, "No project"));
+        assert!(control_bounds(&view, win, "move-thread").is_none());
+        assert!(control_bounds(&view, win, "side").is_some());
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[{"thread":"first","project":"one","title":"Book plans","turns":1}]}),
+        );
+        assert!(control_bounds(&view, win, "move-thread").is_some());
+        assert_eq!(win.debug_bounds("bubble-turn-user-1"), Some(bubble), "{scale:?}");
+    }
+}
+
+#[gpui::test]
+fn the_header_names_side_when_there_is_room_and_leaves_the_title_readable(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 750.);
+    for width in [360., 399., 400., 420., 427., 456., 480., 519., 520.] {
+        win.simulate_resize(size(px(width), px(750.)));
+        win.run_until_parked();
+        let side = control_bounds(&view, win, "side").unwrap();
+        assert!(has(win, Role::Button, "Ask in Side"));
+        let mover = control_bounds(&view, win, "move-thread").unwrap();
+        let composer = win.debug_bounds("composer-surround").unwrap();
+        assert_eq!(
+            mover.right(),
+            composer.right() + px(7.),
+            "{width}: {mover:?} {composer:?}"
+        );
+        assert!(side.size.width >= px(24.) && side.size.height >= px(24.));
+        let title = win.debug_bounds("current-thread-title").unwrap();
+        let readable = (width - 280_f32).clamp(80., 160.);
+        assert!(
+            title.size.width >= px(readable) && title.right() <= side.left(),
+            "{width}: {title:?} {side:?}"
+        );
+        if width >= 520. {
+            assert!(side.size.width > px(64.), "{width}: {side:?}");
+        } else {
+            assert!(side.size.width > px(28.), "{width}: {side:?} {title:?}");
+        }
+        let new_thread = control_bounds(&view, win, "new-thread").unwrap();
+        let more = control_bounds(&view, win, "thread-more").unwrap();
+        let pop = control_bounds(&view, win, "pop-out").unwrap();
+        let close = control_bounds(&view, win, "close").unwrap();
+        assert!(side.right() <= new_thread.left() && new_thread.right() <= more.left());
+        assert!(more.right() + px(8.) <= pop.left() && pop.right() <= close.left() && close.right() <= px(width));
+    }
+}
+
+#[gpui::test]
+fn a_shortened_heading_exposes_the_current_full_name_under_a_stationary_pointer(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 760.);
+    let first = "Check the first chapter about the bridge and the footpath through the old town";
+    let second = "Check the last chapter about the bridge and the footpath through the old town";
+    let resume = |win: &mut VisualTestContext, title: &str| {
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"first","title":title,"cwd":"/work/Books/Notes","turns":[
+                {"turn":1,"state":"done","message":"Book notes","answer":"Ready"}
+            ]}),
+        );
+    };
+    const BEFORE: &str = "Tip: Check the first chapter about the bridge and the footpath through the old town";
+    const AFTER: &str = "Tip: Check the last chapter about the bridge and the footpath through the old town";
+    resume(win, first);
+    let title = win.debug_bounds("current-thread-title").unwrap();
+    win.simulate_mouse_move(title.center(), None, Default::default());
+    show_tip(win);
+    let tip = win.debug_bounds(BEFORE).unwrap();
+    assert!(tip.left() >= px(0.) && tip.right() <= px(360.), "{tip:?}");
+    assert!(tip.size.height > px(32.), "{tip:?}");
+    assert!(has(win, Role::Heading, first));
+    resume(win, second);
+    show_tip(win);
+    assert!(win.debug_bounds(BEFORE).is_none());
+    assert!(win.debug_bounds(AFTER).is_some());
+    assert!(has(win, Role::Heading, second));
+}
+
+#[gpui::test]
+fn a_shortened_folder_has_its_own_wrapped_hint_below_the_title(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 760.);
+    let path = "/work/Books/Notes/chapters/bridge-and-footpath/revisions/second/source";
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"first","title":"Book plans","cwd":path}]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"first","title":"Book plans","cwd":path,"turns":[
+            {"turn":1,"state":"done","message":"Book notes","answer":"Ready"}
+        ]}),
+    );
+    assert!(has(win, Role::Label, path));
+    let folder = win.debug_bounds("current-thread-folder").unwrap();
+    assert!(folder.top() >= win.debug_bounds("current-thread-title").unwrap().bottom());
+    win.simulate_mouse_move(folder.center(), None, Default::default());
+    show_tip(win);
+    let tip = win
+        .debug_bounds("Tip: /work/Books/Notes/chapters/bridge-and-footpath/revisions/second/source")
+        .unwrap();
+    assert!(tip.left() >= px(0.) && tip.right() <= px(360.), "{tip:?}");
+    assert!(tip.size.height > px(32.), "{tip:?}");
+}
+
+#[gpui::test]
+fn the_thread_title_stays_readable_beside_workspace_and_access_controls(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 760.);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    model.update(win, |m, _| {
+        m.snapshot.clients = vec![crate::compositor::Client {
+            thread: Some("first".into()),
+            ..Default::default()
+        }];
+    });
+    for root in [true, false] {
+        model.update(win, |m, _| {
+            m.agent.handle_intent(AgentIntent::RootState {
+                yolo: false,
+                until: None,
+                allowances: if root { vec!["first".into()] } else { vec![] },
+            });
+        });
+        for width in [
+            360., 392., 399., 400., 427., 488., 519., 520., 760., 808., 812., 888., 920., 1024.,
+        ] {
+            win.simulate_resize(size(px(width), px(760.)));
+            win.run_until_parked();
+            let title = win.debug_bounds("current-thread-title").unwrap();
+            assert!(title.size.width >= px(80.), "{width} root {root}: {title:?}");
+            let mut last = title.right();
+            for key in [
+                "side",
+                "new-thread",
+                "agent-workspace",
+                "root-allowance",
+                "thread-more",
+                "pop-out",
+                "close",
+            ] {
+                if width >= 760. && key == "new-thread" {
+                    continue;
+                }
+                let Some(control) = control_bounds(&view, win, key) else {
+                    assert!(key == "thread-more" || (key == "root-allowance" && !root));
+                    continue;
+                };
+                assert!(
+                    control.left() >= last && control.right() <= px(width),
+                    "{width} {key}: {last:?} {control:?}"
+                );
+                last = control.right();
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn project_and_move_are_separate_controls_with_matching_shortcuts(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 680.);
+    let bounds = |win: &mut VisualTestContext, id: &str| {
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let mut targets = frame.controls.iter().filter(|(key, _, _)| key == id);
+            let target = targets.next().unwrap_or_else(|| panic!("Missing {id}")).1;
+            assert!(targets.next().is_none(), "Duplicate {id}");
+            target
+        })
+    };
+    let inspect = bounds(win, "project:one");
+    let change = bounds(win, "move-thread");
+    assert!(inspect.right() <= change.left() && change.right() <= px(360.));
+    for (id, keys, title) in [
+        ("project:one", "ctrl-shift-p", "Books"),
+        ("move-thread", "ctrl-shift-m", "Move or start fresh in…"),
+    ] {
+        click_drawer_control(&view, win, id);
+        assert!(has(win, Role::Dialog, title));
+        assert!(control_bounds(&view, win, "project-back").is_none());
+        win.simulate_keystrokes("escape");
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_keystrokes(keys);
+        assert!(has(win, Role::Dialog, title));
+        win.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn a_long_project_name_keeps_move_in_place_and_exposes_renames_under_the_pointer(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 480.);
+    let target = control_bounds(&view, win, "move-thread").unwrap();
+    let point = control_bounds(&view, win, "project:one").unwrap().center();
+    win.simulate_mouse_move(point, None, Default::default());
+    show_tip(win);
+    let name = "A complete guide to the islands of the Pacific Northwest";
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[
+            {"id":"one","name":name,"primary":"/work/Books"}
+        ]}),
+    );
+    show_tip(win);
+    let project = control_bounds(&view, win, "project:one").unwrap();
+    assert!(project.size.height <= target.size.height, "{project:?} {target:?}");
+    assert_eq!(control_bounds(&view, win, "move-thread").unwrap(), target);
+    assert!(has(win, Role::Button, &format!("Project {name}, /work/Books")));
+    let tip =
+        "Tip: A complete guide to the islands of the Pacific Northwest\n/work/Books\nProject details (Ctrl+Shift+P)";
+    let bounds = win.debug_bounds(tip).unwrap();
+    assert!(bounds.left() >= px(0.) && bounds.right() <= px(360.));
+}
+
+#[gpui::test]
+fn the_move_button_stays_put_when_a_thread_has_no_project(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 680.);
+    let target = control_bounds(&view, win, "move-thread").unwrap();
+    let name = win.debug_bounds("thread-project-name").unwrap().left();
+    for archived in [false, true] {
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[{
+                "thread":"first","title":"Book plans","cwd":"/work","turns":1,"state":"done","archived":archived
+            }]}),
+        );
+        assert_eq!(
+            has(win, Role::Button, "Move conversation or start fresh from an excerpt"),
+            !archived
+        );
+        assert_eq!(control_bounds(&view, win, "move-thread"), (!archived).then_some(target));
+        assert!(has(win, Role::Label, "No project"));
+        assert_eq!(win.debug_bounds("thread-project-name").unwrap().left(), name);
+        for keys in ["ctrl-shift-p", "ctrl-shift-m"] {
+            win.simulate_keystrokes(keys);
+            assert_eq!(has(win, Role::Dialog, "Move or start fresh in…"), !archived);
+            if !archived {
+                win.simulate_keystrokes("escape");
+            }
+        }
+        if !archived {
+            click_drawer_control(&view, win, "move-thread");
+            assert!(has(win, Role::Dialog, "Move or start fresh in…"));
+            win.simulate_keystrokes("escape");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_side_has_no_move_control(cx: &mut TestAppContext) {
     let (view, win) = opened(cx, 360., 640.);
     let label = "Move conversation or start fresh from an excerpt";
@@ -218,4 +488,64 @@ fn a_long_pasted_excerpt_can_be_reviewed_from_the_keyboard_without_sending(cx: &
     assert_eq!(offset(win), px(0.));
     win.simulate_keystrokes("escape escape");
     assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.project_form_open()));
+}
+
+#[gpui::test]
+fn a_single_project_folder_labels_the_group_and_all_actions_fit_together(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 340., 480.);
+    win.simulate_keystrokes("ctrl-shift-p");
+    let area = view.read_with(win, |v, _| v.project_row.scroll.bounds());
+    assert!(has(win, Role::Label, "Primary folder: /work/Books"));
+    for (key, label) in [
+        (
+            "project-source:add-folder",
+            "Add folder, Include another existing folder",
+        ),
+        ("project-new-thread:one", "New thread in Books, /work/Books"),
+        ("project-files:one:0", "Open in Files, /work/Books"),
+        ("project-terminal:one:0", "Open terminal here, /work/Books"),
+        ("recover-folder:/work/Books", "Recover folder, /work/Books"),
+    ] {
+        assert!(has(win, Role::Button, label), "{label}");
+        let bounds = control_bounds(&view, win, key).unwrap();
+        assert!(
+            area.top() <= bounds.top()
+                && bounds.bottom() <= area.bottom()
+                && (px(32.)..=px(42.)).contains(&bounds.size.height),
+            "{label}: {bounds:?} in {area:?}"
+        );
+    }
+    win.simulate_keystrokes("up enter");
+    assert!(has(win, Role::Dialog, "Recover project folder"));
+    win.simulate_keystrokes("escape");
+    click_drawer_control(&view, win, "project-new-thread:one");
+    assert!(view.read_with(win, |v, cx| {
+        v.model
+            .read(cx)
+            .agent
+            .state()
+            .draft_project()
+            .is_some_and(|project| project.id == "one")
+    }));
+}
+
+#[gpui::test]
+fn matching_folder_names_keep_their_paths_next_to_their_project_actions(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 427., 960.);
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[
+            {"id":"one","name":"Books","primary":"/work/Books","folders":["/reference/Books"]}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-shift-p");
+    for (index, path) in ["/work/Books", "/reference/Books"].iter().enumerate() {
+        for (kind, name) in [("files", "Open in Files"), ("terminal", "Open terminal here")] {
+            assert!(has(win, Role::Button, &format!("{name}, {path}")));
+            let id = format!("project-{kind}:one:{index}");
+            let bounds = control_bounds(&view, win, &id).unwrap();
+            assert!(bounds.size.height >= px(50.), "{name}, {path}: {bounds:?}");
+        }
+    }
 }

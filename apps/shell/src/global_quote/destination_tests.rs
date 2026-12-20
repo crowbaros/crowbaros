@@ -77,6 +77,59 @@ fn click(win: &mut VisualTestContext, role: Role, name: &str) {
     win.run_until_parked();
 }
 
+fn check_quote_display(cx: &mut TestAppContext, stage_first: bool) {
+    let (model, mut win) = opened(cx);
+    let display = crate::tests::change_primary_display(&mut win);
+    win.simulate_display_geometry_change(
+        display,
+        gpui::Bounds::new(gpui::point(px(1920.), px(0.)), size(px(1024.), px(768.))),
+        None,
+    );
+    win.simulate_resize(size(px(1024.), px(768.)));
+    win.run_until_parked();
+    if stage_first {
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let handle = model.read_with(cx, |m, _| {
+            assert!(m.agent_window.is_none());
+            m.quote_landing.unwrap()
+        });
+        let mut landing = VisualTestContext::from_window(handle, cx);
+        landing.simulate_resize(size(px(super::LANDING_WIDTH), px(super::LANDING_HEIGHT)));
+        landing.run_until_parked();
+        landing.update(|w, cx| assert_eq!(w.display(cx).unwrap().id(), display));
+        click(&mut landing, Role::Button, "Open staged quote");
+    } else {
+        win.simulate_keystrokes("ctrl-enter");
+        win.run_until_parked();
+    }
+    let surface = model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.total_staged_quotes(), 1);
+        assert_eq!(m.agent.current_draft(), "Keep these notes");
+        assert!(!m.agent.state().sending());
+        m.agent_window.unwrap()
+    });
+    surface
+        .downcast::<crate::drawer::AgentSurface>()
+        .unwrap()
+        .update(cx, |view, w, cx| {
+            assert_eq!(w.display(cx).unwrap().id(), display);
+            assert_eq!(view.display_width, 1024.);
+            assert_eq!(view.left, 683.);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn opening_the_quote_uses_the_quotes_display_and_width(cx: &mut TestAppContext) {
+    check_quote_display(cx, false);
+}
+
+#[gpui::test]
+fn opening_the_staged_quote_uses_the_quotes_display_and_width(cx: &mut TestAppContext) {
+    check_quote_display(cx, true);
+}
+
 #[gpui::test]
 fn keyboard_search_opens_a_fresh_project_draft_for_review_and_leaves_the_source_draft_alone(cx: &mut TestAppContext) {
     let (model, mut win) = opened(cx);
@@ -217,7 +270,7 @@ fn reviewing_a_quote_focuses_the_message_box_even_when_the_thread_was_left_readi
 #[gpui::test]
 fn reviewing_a_quote_in_the_current_thread_closes_its_project_panel(cx: &mut TestAppContext) {
     let model = with_draft(cx);
-    cx.update(|cx| crate::drawer::open_to_target(&model, Some("b".into()), "Virtual-1".into(), 1280., cx));
+    cx.update(|cx| crate::drawer::open_to_target(&model, Some("b".into()), "Virtual-1".into(), 1280., None, cx));
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"b","cwd":"/work/Notes","turns":[]})).unwrap(),
@@ -425,7 +478,7 @@ fn a_quote_can_be_staged_without_interrupting_a_running_clone(cx: &mut TestAppCo
         assert_eq!(m.agent.current_draft(), "Keep these notes");
         m.agent.primary_quoted_target().unwrap()
     });
-    cx.update(|cx| crate::drawer::open_to_target(&model, Some(target), "Virtual-1".into(), 1280., cx));
+    cx.update(|cx| crate::drawer::open_to_target(&model, Some(target), "Virtual-1".into(), 1280., None, cx));
     assert!(!job.cancelled());
     model.read_with(cx, |m, _| assert_eq!(m.agent.state().cwd(), Some("/work/Manuscript")));
 }

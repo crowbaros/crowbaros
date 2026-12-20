@@ -4,6 +4,7 @@ use crowbar_protocol::lever::{
     TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_ZOOM, TaskSummary, names_tool,
 };
 use serde::Serialize;
+use std::fmt::Write as _;
 
 use super::formatting::{format_context_summary, format_elapsed, single_line_excerpt};
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
@@ -76,7 +77,7 @@ impl Act {
             "delete" => "Delete",
             "move" => "Move",
             "search" => "Search",
-            "command" => "Command",
+            "command" | "execute" | "shell" | "bash" => "Command",
             "think" => "Think",
             "fetch" => "Fetch",
             "mode" => "Mode",
@@ -142,6 +143,21 @@ impl Act {
         self.kind == "other" && self.title.trim().eq_ignore_ascii_case("compact context")
     }
 
+    pub(crate) fn is_command(&self) -> bool {
+        matches!(self.kind.as_str(), "command" | "execute" | "shell" | "bash")
+            && !self.is_share_read()
+            && !self.is_desktop_context()
+    }
+
+    fn empty_shell_start(&self) -> bool {
+        self.state == ActState::Pending
+            && self.kind == "command"
+            && self.title == "shell"
+            && self.detail.as_deref().is_none_or(|text| text.trim().is_empty())
+            && self.cut_bytes.is_none()
+            && self.generated_image.is_none()
+    }
+
     pub(crate) fn is_waiting_command(&self) -> bool {
         if !matches!(self.state, ActState::Pending | ActState::Working)
             || self.is_share_read()
@@ -152,10 +168,7 @@ impl Act {
         if self.kind == "wait" {
             return true;
         }
-        if matches!(self.kind.as_str(), "command" | "execute" | "shell" | "bash") {
-            return waiting_command_matches(&self.title);
-        }
-        false
+        self.is_command() && waiting_command_matches(&self.title)
     }
 
     pub(crate) fn shows_live_tail(&self) -> bool {
@@ -174,7 +187,13 @@ impl Act {
         }
     }
 
-    pub(crate) fn live_label(&self) -> String {
+    pub(crate) fn live_label(&self, turn: &Turn) -> String {
+        if turn.preparing_command(self) {
+            return "Preparing a command…".into();
+        }
+        if let Some(command) = turn.unconfirmed_command(self, None) {
+            return format!("Command · {command}");
+        }
         let title = self.display_title();
         if self.is_share_read() || self.is_desktop_context() {
             return title;
@@ -539,7 +558,7 @@ impl Subagent {
     }
 
     /// Concise single-line activity or settled excerpt for inline subagent rows.
-    pub(crate) fn preview(&self) -> Option<String> {
+    pub(crate) fn preview(&self, turn: &Turn) -> Option<String> {
         if self.state.is_working() {
             if let Some(act) = self
                 .acts
@@ -548,6 +567,9 @@ impl Subagent {
                 .find(|a| matches!(a.state, ActState::Working | ActState::Pending))
                 .or_else(|| self.acts.last())
             {
+                if let Some(command) = turn.unconfirmed_command(act, Some(&self.id)) {
+                    return single_line_excerpt(command, 160);
+                }
                 return single_line_excerpt(&act.display_title(), 160);
             }
             if let Some(text) = self.answered().rev().find_map(|t| single_line_excerpt(t, 160)) {
@@ -563,7 +585,7 @@ impl Subagent {
         }
         if !self.acts.is_empty() {
             let entries: Vec<WorkEntry<'_>> = self.acts.iter().map(WorkEntry::Act).collect();
-            return Some(format_work_burst_summary(&entries, false).1);
+            return Some(turn.burst_summary(&entries, Some(&self.id)).1);
         }
         None
     }
@@ -802,7 +824,7 @@ impl BurstCategory {
             Self::CaptureDisplay
         } else {
             match act.kind.as_str() {
-                "command" => Self::Command,
+                "command" | "execute" | "shell" | "bash" => Self::Command,
                 "edit" | "delete" | "move" => Self::Edit,
                 "read" => Self::Read,
                 "search" => Self::Search,
@@ -1235,6 +1257,19 @@ impl Turn {
         self.from_harness && self.message.trim() == "/compact"
     }
 
+    pub(crate) fn has_agent_activity(&self) -> bool {
+        !self.answer.trim().is_empty()
+            || !self.acts.is_empty()
+            || !self.thoughts.is_empty()
+            || !self.compactions.is_empty()
+            || !self.notes.is_empty()
+            || !self.requests.is_empty()
+            || !self.share_requests.is_empty()
+            || !self.subagents.is_empty()
+            || !self.tasks.is_empty()
+            || self.changes.is_some()
+    }
+
     pub(crate) fn has_waiting_ask(&self) -> bool {
         self.requests
             .iter()
@@ -1243,6 +1278,175 @@ impl Turn {
                 .share_requests
                 .iter()
                 .any(|req| share_request_view(&self.state, req) == RequestView::Waiting)
+    }
+
+    pub(crate) fn sending_answer(&self) -> bool {
+        self.requests
+            .iter()
+            .any(|r| r.state == RequestState::Waiting && r.sending.is_some())
+            || self
+                .share_requests
+                .iter()
+                .any(|r| r.state == RequestState::Waiting && r.sending.is_some())
+    }
+
+    fn request_for_act(&self, act: &Act, subagent: Option<&str>) -> Option<&Request> {
+        let linked =
+            |req: &&Request| req.subagent.as_deref() == subagent && req.act.as_deref() == Some(act.id.as_str());
+        let mut requests = self.requests.iter().rev().filter(linked);
+        let last = requests.next()?;
+        if last.state == RequestState::Waiting {
+            return Some(last);
+        }
+        Some(requests.find(|req| req.state == RequestState::Waiting).unwrap_or(last))
+    }
+
+    fn blocked_request(&self, act: &Act, subagent: Option<&str>) -> Option<&Request> {
+        self.request_for_act(act, subagent)
+            .filter(|req| req.state != RequestState::Answered || req.declined())
+    }
+
+    pub(crate) fn preparing_command(&self, act: &Act) -> bool {
+        act.empty_shell_start() && self.request_for_act(act, None).is_none()
+    }
+
+    pub(crate) fn unconfirmed_command<'a>(&self, act: &'a Act, subagent: Option<&str>) -> Option<&'a str> {
+        if !matches!(act.state, ActState::Pending | ActState::Working) || !act.is_command() {
+            return None;
+        }
+        let allowed = match self.request_for_act(act, subagent) {
+            Some(req) => {
+                req.state == RequestState::Answered && matches!(req.answer.as_deref(), Some("once" | "always"))
+            }
+            None => self.mode.as_deref() != Some("ask-first"),
+        };
+        if act.state == ActState::Working && allowed {
+            return None;
+        }
+        Some(strip_command_prefix(act.title.trim()))
+    }
+
+    pub(crate) fn burst_summary(
+        &self,
+        entries: &[WorkEntry<'_>],
+        subagent: Option<&str>,
+    ) -> (WorkBurstIcon, String, bool) {
+        let mut work = Vec::new();
+        let mut blocked = Vec::<(&str, usize)>::new();
+        let mut unconfirmed = 0;
+        let mut single = (WorkBurstIcon::Wrench, "");
+        let mut running = false;
+        for &entry in entries {
+            let WorkEntry::Act(act) = entry else { continue };
+            if let Some(req) = self.blocked_request(act, subagent) {
+                let category = BurstCategory::of(act);
+                let (status, label) = match request_view(&self.state, req) {
+                    RequestView::Answered(_) if category == BurstCategory::Command => ("declined", "Command declined"),
+                    RequestView::Answered(_) => ("declined", "Request declined"),
+                    RequestView::Withdrawn => ("withdrawn", "Request withdrawn"),
+                    RequestView::Sending(_) => ("sending", "Sending decision…"),
+                    RequestView::Waiting if category == BurstCategory::Command => ("waiting", "Command requested"),
+                    RequestView::Waiting => ("waiting", "Waiting for you"),
+                };
+                single = (category.icon(), label);
+                if let Some((_, n)) = blocked.iter_mut().find(|(kind, _)| *kind == status) {
+                    *n += 1;
+                } else {
+                    blocked.push((status, 1));
+                }
+            } else if self.unconfirmed_command(act, subagent).is_some() {
+                unconfirmed += 1;
+            } else {
+                running |= subagent.is_none()
+                    && matches!(self.state, TurnState::Working)
+                    && matches!(act.state, ActState::Pending | ActState::Working);
+                work.push(entry);
+            }
+        }
+        let (icon, mut summary) = if work.is_empty() && (unconfirmed > 0 || !blocked.is_empty()) {
+            if blocked.is_empty() {
+                let label = if unconfirmed == 1 {
+                    "Command".into()
+                } else {
+                    format!("{unconfirmed} commands")
+                };
+                return (WorkBurstIcon::Terminal, label, false);
+            }
+            if unconfirmed == 0 && matches!(blocked.as_slice(), [(_, 1)]) {
+                return (single.0, single.1.into(), false);
+            }
+            (WorkBurstIcon::Wrench, String::new())
+        } else {
+            format_work_burst_summary(&work, running)
+        };
+        if unconfirmed > 0 {
+            blocked.push((
+                if unconfirmed == 1 {
+                    "other command"
+                } else {
+                    "other commands"
+                },
+                unconfirmed,
+            ));
+        }
+        for (status, count) in blocked {
+            if !summary.is_empty() {
+                summary.push_str(" · ");
+            }
+            let _ = write!(summary, "{count} {status}");
+        }
+        (icon, summary, running)
+    }
+
+    pub(crate) fn act_in_request(&self, request: &Request) -> Option<&Act> {
+        let id = request.act.as_deref()?;
+        let act = self.acts.iter().find(|a| a.id == id)?;
+        if !matches!(act.state, ActState::Pending | ActState::Working)
+            || self.blocked_request(act, None) != Some(request)
+            || act.next_detail_offset().is_some()
+            || act
+                .detail
+                .as_deref()
+                .is_some_and(|detail| !request.covers_act_detail(detail))
+        {
+            return None;
+        }
+        if act.is_command() && !act.empty_shell_start() {
+            let command = strip_command_prefix(act.title.trim());
+            if command.is_empty() || (command != request.detail.trim() && command != request.title.trim()) {
+                return None;
+            }
+        }
+        Some(act)
+    }
+
+    pub(crate) fn approval_label(&self, act: &Act) -> Option<String> {
+        let request = self.blocked_request(act, None)?;
+        let label = match request_view(&self.state, request) {
+            RequestView::Waiting if act.empty_shell_start() => "Command requested".into(),
+            RequestView::Waiting if act.is_command() => {
+                format!("Wants to run {}", strip_command_prefix(act.title.trim()))
+            }
+            RequestView::Waiting => format!("{} requested", act.display_kind_label()),
+            RequestView::Sending(_) => "Sending decision…".into(),
+            RequestView::Withdrawn => "Request withdrawn".into(),
+            RequestView::Answered(_) => "Request declined".into(),
+        };
+        Some(label)
+    }
+
+    fn command_in_waiting_bar(&self, act: &Act) -> bool {
+        if !act.is_waiting_command() || self.blocked_request(act, None).is_some() {
+            return false;
+        }
+        let Some(command) = self.unconfirmed_command(act, None) else {
+            return true;
+        };
+        act.state == ActState::Working
+            && act.detail.as_deref().is_some_and(|detail| {
+                let text = detail.trim();
+                !text.is_empty() && text != command && text != act.title.trim()
+            })
     }
 
     pub(crate) fn next_local_seq(&self) -> u64 {
@@ -1292,14 +1496,7 @@ impl Turn {
     /// Chronologically interleaved timeline of compactions, standalone reasoning,
     /// grouped work bursts, inline agents, assistant prose, and user steers.
     pub(crate) fn timeline(&self) -> Vec<TimelineItem<'_>> {
-        self.build_timeline(None)
-    }
-
-    /// Chronologically interleaved settled timeline excluding live items currently
-    /// rendered in the active-turn bottom footer or unified `Waiting` row.
-    pub(crate) fn timeline_settled(&self) -> Vec<TimelineItem<'_>> {
-        let footer = self.live_footer();
-        self.build_timeline(footer.as_ref())
+        self.timeline_settled(None, None)
     }
 
     /// Active in-turn waiting/background commands that surface in the unified
@@ -1308,7 +1505,7 @@ impl Turn {
         if !matches!(self.state, TurnState::Working) {
             return Vec::new();
         }
-        self.acts.iter().filter(|a| a.is_waiting_command()).collect()
+        self.acts.iter().filter(|a| self.command_in_waiting_bar(a)).collect()
     }
 
     /// Live active-turn footer elements for a working turn (below settled prose,
@@ -1340,11 +1537,14 @@ impl Turn {
 
         let live_act = self.acts.iter().rev().find(|a| {
             matches!(a.state, ActState::Pending | ActState::Working)
+                && (!self.preparing_command(a)
+                    || (self.acts.last().is_some_and(|last| last.id == a.id)
+                        && a.at.unwrap_or(0) >= self.answer_bytes()))
                 && !a.is_legacy_compaction()
-                && !a.is_waiting_command()
+                && !self.command_in_waiting_bar(a)
         });
 
-        let waiting_commands: Vec<&Act> = self.acts.iter().filter(|a| a.is_waiting_command()).collect();
+        let waiting_commands = self.waiting_commands();
 
         let answer_len = self.answer_bytes();
         let last_steer_at = self.steered.iter().map(|s| s.at).max().unwrap_or(0);
@@ -1390,7 +1590,11 @@ impl Turn {
         })
     }
 
-    fn build_timeline(&self, live: Option<&LiveFooter<'_>>) -> Vec<TimelineItem<'_>> {
+    pub(crate) fn timeline_settled(
+        &self,
+        live: Option<&LiveFooter<'_>>,
+        requested: Option<&Act>,
+    ) -> Vec<TimelineItem<'_>> {
         let exclude_compaction_id = live.and_then(|f| match f.compaction {
             Some(LiveCompaction::Structured(c)) => Some(c.id.as_str()),
             _ => None,
@@ -1400,12 +1604,14 @@ impl Turn {
             _ => None,
         });
         let exclude_thought_id = live.and_then(|f| f.thought.map(|t| t.id.as_str()));
-        let exclude_act = |id: &str| {
-            live.is_some_and(|f| {
-                f.act.is_some_and(|a| a.id == id)
-                    || exclude_legacy_compaction_id == Some(id)
-                    || f.waiting_commands.iter().any(|w| w.id == id)
-            })
+        let exclude_act = |act: &Act| {
+            self.preparing_command(act)
+                || live.is_some_and(|f| {
+                    f.act.is_some_and(|a| a.id == act.id)
+                        || requested.is_some_and(|a| a.id == act.id && a.is_command())
+                        || exclude_legacy_compaction_id == Some(act.id.as_str())
+                        || f.waiting_commands.iter().any(|w| w.id == act.id)
+                })
         };
         let has_structured_compaction = !self.compactions.is_empty();
         let task_groups: Vec<&[TaskSummary]> = self.tasks.chunk_by(|a, b| a.group == b.group).collect();
@@ -1441,7 +1647,7 @@ impl Turn {
                 work.push((t.seq.unwrap_or(u64::MAX), 1, idx, PlacelessWork::Thought(t)));
             }
             for (idx, a) in self.acts.iter().enumerate() {
-                if exclude_act(&a.id) {
+                if exclude_act(a) {
                     continue;
                 }
                 if a.is_legacy_compaction() {
@@ -1530,7 +1736,7 @@ impl Turn {
             let at = a.at.unwrap_or(prev);
             prev = prev.max(at);
             max_work_at = max_work_at.max(prev);
-            if exclude_act(&a.id) {
+            if exclude_act(a) {
                 continue;
             }
             if a.is_legacy_compaction() {

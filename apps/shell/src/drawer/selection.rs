@@ -1406,11 +1406,11 @@ pub(crate) fn extract_from_segments(
                 });
             if is_thread_chip
                 && let Some(end) = span.label_end
-                && range.start <= span.range.start
-                && range.end >= span.range.end
+                && range.start < end
+                && range.end > end
             {
                 plain.push_str(&seg.display_text[from..end]);
-                from = span.range.end;
+                from = span.range.end.min(range.end);
             }
         }
         plain.push_str(&seg.display_text[from..range.end]);

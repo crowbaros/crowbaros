@@ -476,7 +476,7 @@ impl AgentSurface {
             .when(enabled, |row| row.tab_index(0))
             .border_1()
             .border_color(transparent_black())
-            .focus(move |s| s.border_color(rgb(p.focus)))
+            .focus(style::button_focus(p))
             .flex()
             .items_center()
             .gap(px(6.))

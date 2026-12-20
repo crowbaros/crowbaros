@@ -23,6 +23,7 @@ impl ProjectFormState {
             effects.push(AgentEffect::SetProjectFolderText(self.folder.clone()));
         }
         *previous = if offered.is_empty() { String::new() } else { remote };
+        self.clone_notice = None;
         self.error = None;
         effects.push(AgentEffect::NotifyDrawer);
     }
@@ -67,6 +68,7 @@ impl ProjectFormState {
         if !matches!(self.panel, ProjectPanel::Clone(CloneStep::Edit(_))) || self.saving || self.browse_loading {
             return;
         }
+        self.clone_notice = None;
         match self.clone_request() {
             Ok(args) => {
                 self.panel = ProjectPanel::Clone(CloneStep::Review(args));
@@ -139,8 +141,13 @@ impl ProjectFormState {
                 }
             }
             Err(error) => {
+                let cancelled = job.cancellation_confirmed(&error);
                 self.panel = ProjectPanel::Clone(CloneStep::Edit(job.args.remote));
-                self.error = Some(error.message);
+                if cancelled {
+                    self.clone_notice = Some(error.message);
+                } else {
+                    self.error = Some(error.message);
+                }
                 effects.push(AgentEffect::Focus(if error.kind == ErrorKind::Conflict {
                     FocusTarget::ProjectFolder
                 } else {

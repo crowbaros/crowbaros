@@ -277,6 +277,18 @@ fn the_mark_overlay_lands_on_the_fullscreen_windows_display() {
         Some(0xff20_c080),
         "mark overlay leaked onto DP-1"
     );
+
+    compositor.pointer(300, 200);
+    let _other = open_window(&compositor, "foot", "first-display");
+    compositor.chord(&[KEY_LEFTMETA, KEY_F]);
+    let both = shell_control.ask(r#"{"op":"snapshot"}"#);
+    assert_eq!(both.matches(r#""fullscreen":true"#).count(), 2, "{both}");
+    assert_eq!(compositor.screen(1).pixel(1024 - 20, 10), Some(0xff20_c080));
+    compositor.click(1280 + 60, 50);
+    compositor.chord(&[KEY_LEFTMETA, KEY_F]);
+    let snap = shell_control.ask(r#"{"op":"snapshot"}"#);
+    assert_eq!(snap.matches(r#""fullscreen":true"#).count(), 1, "{snap}");
+    assert_ne!(compositor.screen(1).pixel(1024 - 20, 10), Some(0xff20_c080));
 }
 
 #[test]

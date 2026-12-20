@@ -270,6 +270,17 @@ class DraftJourney(unittest.TestCase):
         self.assertFalse(intact(documents={c: [dict(path=note)]}))
         self.assertFalse(intact(pending=dict(owner=a)))
 
+    def test_a_recovered_plain_text_reply_needs_the_same_turn_and_visible_answer(self):
+        turn = dict(turn=1, message='What time?', answer='Dawn', state=dict(kind='done'))
+        state = dict(thread='one', list_view=False, turns=[turn])
+        view = dict(drawer_up=True, controls=[dict(id='reply-copy:1')], state=state)
+        self.assertTrue(drafts.same_reply(view, 'one', turn))
+        self.assertFalse(drafts.same_reply(view, 'two', turn))
+        self.assertFalse(drafts.same_reply(dict(view, controls=[]), 'one', turn))
+        for turns in ([], [turn, turn], [dict(turn, answer='Noon')], [dict(turn, message='When?')],
+                      [dict(turn, turn=2)], [dict(turn, state=dict(kind='working'))]):
+            self.assertFalse(drafts.same_reply(dict(view, state=dict(state, turns=turns)), 'one', turn))
+
     def test_recovery_must_not_restore_a_live_permission(self):
         self.assertTrue(drafts.no_access(dict(state={})))
         for field in ('active_allowances', 'active_uses', 'active_streams', 'root_allowances', 'yolo_mode'):

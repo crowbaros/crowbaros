@@ -225,93 +225,109 @@ fn project_field(
 
 impl AgentSurface {
     pub(in crate::drawer::render) fn project_bar(
-        &self,
+        &mut self,
         controller: &AgentRenderSnapshot,
         column: f32,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
         let proj = &controller.project;
         let enabled = state.connected() && !state.is_busy() && !proj.saving;
-        let thread = state
-            .threads()
-            .iter()
-            .find(|t| !state.list_view() && state.thread() == Some(&t.thread));
+        let thread = state.open_thread_summary();
+        let project_tip = |project: &crowbar_protocol::lever::ProjectSummary, action: &str| {
+            let folder = display_folder_path(&project.primary, proj.browse_home.as_deref());
+            format!("{}\n{folder}\n{action} (Ctrl+Shift+P)", project.name)
+        };
         let mut bar = div()
             .w(px(column))
+            .min_h(p.interface.px(style::CONTROL).max(px(style::CONTROL)))
+            .line_height(p.interface.px(20.))
             .mx_auto()
             .px(px(8.))
             .flex_none()
             .flex()
             .items_center()
             .gap(px(6.));
-        if state.thread().is_none() && !state.list_view() {
+        if state.list_view() {
+            bar = bar.child(
+                div()
+                    .id("projects-heading")
+                    .role(Role::Heading)
+                    .aria_label("Projects")
+                    .pl(px(8.))
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child("Projects"),
+            );
+        } else if state.thread().is_none() {
+            let tip = state.draft_project().map_or_else(
+                || "Change destination (Ctrl+Shift+P)".to_owned(),
+                |project| project_tip(project, "Change destination"),
+            );
+            let tip = style::Tip::new(tip, p).live("draft-destination-tip", window, cx);
             let (name, label) = state.draft_project().map_or_else(
                 || ("No project".to_string(), "No project, home folder".to_string()),
                 |project| {
-                    let busy = state
-                        .threads()
-                        .iter()
-                        .filter(|t| t.working && t.cwd == project.primary)
-                        .count();
                     let name = rows::project_name(project, &proj.saved);
-                    let name = if busy > 0 {
-                        format!("{name} · {busy} working")
-                    } else {
-                        name
-                    };
-                    (name.clone(), format!("{name}, {}", project.primary))
+                    let label = format!("{name}, {}", project.primary);
+                    (name, label)
                 },
             );
-            bar = bar.child(
-                self.button(
-                    "draft-destination",
-                    "",
-                    ThreadAction::FindDestination { new_thread: false },
-                    controller.can_change_destination,
-                    p,
-                    cx,
-                )
-                .min_w_0()
-                .px(px(6.))
-                .gap(px(6.))
-                .aria_label(format!("Change destination, {label}"))
-                .aria_keyshortcuts("Control+Shift+P")
-                .aria_expanded(proj.picking_destination())
+            bar = bar
                 .child(
-                    p.icon(
-                        state.draft_project().map_or(crowbar_ui::Icon::Folder, |project| {
-                            crate::catalog::project_icon(&project.icon)
-                        }),
-                        p.text,
-                        14.,
+                    self.button(
+                        "draft-destination",
+                        "",
+                        ThreadAction::FindDestination { new_thread: false },
+                        controller.can_change_destination,
+                        p,
+                        cx,
                     )
-                    .flex_none(),
+                    .min_w_0()
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .aria_label(format!("Change destination, {label}"))
+                    .aria_keyshortcuts("Control+Shift+P")
+                    .aria_expanded(proj.picking_destination())
+                    .child(
+                        p.icon(
+                            state.draft_project().map_or(crowbar_ui::Icon::Folder, |project| {
+                                crate::catalog::project_icon(&project.icon)
+                            }),
+                            p.text,
+                            14.,
+                        )
+                        .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "thread-project-name".into())
+                            .min_w_0()
+                            .text_size(p.interface.px(style::UI))
+                            .truncate()
+                            .child(name),
+                    )
+                    .child(icon("chevron-down", p.muted, 12.).flex_none())
+                    .tooltip(move |_, _| tip.clone().into()),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(p.interface.px(style::UI))
-                        .text_ellipsis()
-                        .child(name),
-                )
-                .child(icon("chevron-down", p.muted, 12.).flex_none())
-                .tooltip(move |_, cx| {
-                    cx.new(|_| style::Tip::new("Change destination (Ctrl+Shift+P)", p))
-                        .into()
-                }),
-            );
+                .children(self.draft_folder_activity(controller, p, window, cx));
         } else if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());
             let name = rows::project_name(project, &proj.saved);
             let label = format!("Project {}, {}", project.name, project.primary);
+            let tip =
+                style::Tip::new(project_tip(project, "Project details"), p).live("thread-project-tip", window, cx);
             bar = bar.child(
-                self.button("current-project", "", action, enabled, p, cx)
+                self.button(format!("project:{}", project.id), "", action, enabled, p, cx)
                     .min_w_0()
                     .px(px(6.))
                     .gap(px(6.))
-                    .aria_label(label.clone())
+                    .aria_label(label)
+                    .aria_description("Project details")
+                    .aria_expanded(matches!(&proj.panel, ProjectPanel::Inspect(id) if id == &project.id))
                     .aria_keyshortcuts("Control+Shift+P")
                     .child(
                         p.icon(crate::catalog::project_icon(&project.icon), p.text, 14.)
@@ -319,12 +335,14 @@ impl AgentSurface {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "thread-project-name".into())
                             .min_w_0()
                             .text_size(p.interface.px(style::UI))
-                            .text_ellipsis()
+                            .truncate()
                             .child(name),
                     )
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),
+                    .child(p.icon(crowbar_ui::Icon::Info, p.muted, 14.).flex_none())
+                    .tooltip(move |_, _| tip.clone().into()),
             );
         } else if thread.is_some_and(|t| !t.archived && !t.project_choices.is_empty()) {
             bar = bar.child(
@@ -341,37 +359,32 @@ impl AgentSurface {
                 .text_color(rgb(style::accent_ink(p)))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Choose project (Ctrl+Shift+P)", p)).into()),
             );
-        } else if !proj.saved.is_empty() && controller.focused_project.is_none() {
-            let count = proj.saved.len();
-            let label = if count == 1 {
-                "1 project".into()
+        } else if let Some(thread) = thread {
+            let (name, ink) = if thread.project.is_some() {
+                ("Project unavailable", p.muted)
             } else {
-                format!("{count} projects")
+                ("No project", p.text)
             };
             bar = bar.child(
                 div()
-                    .ml(px(8.))
-                    .text_size(px(style::SMALL))
-                    .text_color(rgb(p.muted))
-                    .child(label),
-            );
-        }
-        if thread.is_some_and(|t| !t.archived && t.parent.is_none() && t.side.is_none() && t.project_choices.is_empty())
-        {
-            bar = bar.child(
-                self.button("move-thread", "Move…", ThreadAction::AskMove(None), enabled, p, cx)
-                    .flex_none()
-                    .px(px(6.))
-                    .aria_label("Move conversation or start fresh from an excerpt")
-                    .aria_keyshortcuts("Control+Shift+M")
-                    .aria_expanded(matches!(
-                        proj.panel,
-                        ProjectPanel::Move { .. } | ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_)
-                    ))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| style::Tip::new("Move or start fresh (Ctrl+Shift+M)", p))
-                            .into()
-                    }),
+                    .id("thread-project")
+                    .role(Role::Label)
+                    .aria_label(name)
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .gap(px(6.))
+                    .text_size(p.interface.px(style::UI))
+                    .text_color(rgb(ink))
+                    .child(p.icon(crowbar_ui::Icon::Folder, ink, 14.).flex_none())
+                    .child(
+                        div()
+                            .debug_selector(|| "thread-project-name".into())
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(name),
+                    ),
             );
         }
         if let Some(source) = self.model.read(cx).agent.quote_window() {
@@ -386,18 +399,48 @@ impl AgentSurface {
         }
         let changes = self.change_view_button(controller, p, cx);
         let compact = changes.is_some() && column < 420.;
-        bar.child(div().flex_1()).children(changes).child(
-            self.button("add-project", "", ThreadAction::AddProject, enabled, p, cx)
-                .flex_none()
-                .gap(px(6.))
-                .px(px(8.))
-                .aria_label("Add project")
-                .aria_keyshortcuts("Control+P")
-                .aria_expanded(matches!(proj.panel, ProjectPanel::Add))
-                .child(icon("folder-plus", p.muted, 15.))
-                .when(!compact, |b| b.child("Add project"))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Add project (Ctrl+P)", p)).into()),
-        )
+        let mut tail = bar.child(div().flex_1());
+        if let Some(thread) = state.movable_thread() {
+            let label = "Move conversation or start fresh from an excerpt";
+            tail = tail.child(
+                self.button("move-thread", "", ThreadAction::AskMove(None), enabled, p, cx)
+                    .flex_none()
+                    .px(px(7.))
+                    .gap(px(5.))
+                    .text_color(rgb(p.muted))
+                    .aria_label(label)
+                    .aria_keyshortcuts(if thread.project.is_none() {
+                        "Control+Shift+M Control+Shift+P"
+                    } else {
+                        "Control+Shift+M"
+                    })
+                    .aria_expanded(matches!(
+                        proj.panel,
+                        ProjectPanel::Move { .. } | ProjectPanel::ReviewMove { .. }
+                    ))
+                    .child(p.icon(crowbar_ui::Icon::Transfer, p.muted, 14.).flex_none())
+                    .when(!compact, |b| b.child("Move thread"))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("{label} (Ctrl+Shift+M)"), p)).into()),
+            );
+        }
+        tail = tail.children(changes);
+        if state.thread().is_none() || state.list_view() {
+            let compact_add = compact || (column < 420. && !state.list_view() && state.draft_project().is_some());
+            tail = tail.child(
+                self.button("add-project", "", ThreadAction::AddProject, enabled, p, cx)
+                    .flex_none()
+                    .gap(px(6.))
+                    .px(px(7.))
+                    .text_color(rgb(p.muted))
+                    .aria_label("Add project")
+                    .aria_keyshortcuts("Control+P")
+                    .aria_expanded(matches!(proj.panel, ProjectPanel::Add))
+                    .child(icon("folder-plus", p.muted, 15.))
+                    .when_else(compact_add, Styled::self_stretch, |b| b.child("Add project"))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Add project (Ctrl+P)", p)).into()),
+            );
+        }
+        tail
     }
 
     pub(in crate::drawer::render) fn project_popup(
@@ -443,7 +486,7 @@ impl AgentSurface {
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
         let back = step != ProjectStep::Sources
-            || inspecting
+            || (inspecting && proj.from_projects)
             || matches!(
                 proj.panel,
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
@@ -511,11 +554,13 @@ impl AgentSurface {
 
         match step {
             ProjectStep::Sources => {
+                let mut single_folder = false;
                 if let Some(info) = moves::summary(proj, p) {
                     card = card.child(info.track_scroll(self.project_review_scroll()));
                 }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
                     if let Some(project) = proj.get(id) {
+                        single_folder = project.folders.is_empty();
                         let mut folders = div()
                             .id("project-folders")
                             .w_full()
@@ -539,9 +584,9 @@ impl AgentSurface {
                                     .aria_label(format!("{kind}: {path}"))
                                     .w_full()
                                     .flex_none()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(style::SMALL))
-                                    .line_height(px(18.))
+                                    .font(literal_font(p.mono))
+                                    .text_size(p.mono.px(style::SMALL))
+                                    .line_height(p.mono.px(18.))
                                     .child(display_folder_path(path, home)),
                             );
                         }
@@ -593,9 +638,14 @@ impl AgentSurface {
                     let id = item.id();
                     let title = format!("{}, {}", item.name, item.detail);
                     let selected = at == on;
-                    let selecting = matches!(
+                    let direct = matches!(
                         item.pick,
-                        Pick::Action(ThreadAction::ChooseProject(_) | ThreadAction::SetDestination(_))
+                        Pick::Action(
+                            ThreadAction::ChooseProject(_)
+                                | ThreadAction::SetDestination(_)
+                                | ThreadAction::NewInProject(_)
+                                | ThreadAction::OpenProjectFolder { .. }
+                        )
                     );
                     let open_saved = matches!(item.pick, Pick::Action(ThreadAction::InspectProject(_)));
                     let enabled = !busy && (state.connected() || proj.picking_destination());
@@ -646,16 +696,18 @@ impl AgentSurface {
                                             .text_ellipsis()
                                             .child(item.name.clone()),
                                     )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .text_size(px(style::SMALL))
-                                            .line_height(px(18.))
-                                            .text_color(rgb(p.muted))
-                                            .child(item.detail.clone()),
-                                    ),
+                                    .when(!single_folder, |row| {
+                                        row.child(
+                                            div()
+                                                .w_full()
+                                                .text_size(px(style::SMALL))
+                                                .line_height(px(18.))
+                                                .text_color(rgb(p.muted))
+                                                .child(item.detail.clone()),
+                                        )
+                                    }),
                             )
-                            .when(!selecting, |r| {
+                            .when(!direct, |r| {
                                 r.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
                             })
                             .child(self.project_row_control(id))
@@ -718,8 +770,8 @@ impl AgentSurface {
                                             .aria_label(format!("Create folder at {}", proj.folder))
                                             .min_w_0()
                                             .max_w_full()
-                                            .font_family("IBM Plex Mono")
-                                            .text_size(px(style::SMALL))
+                                            .font(literal_font(p.mono))
+                                            .text_size(p.mono.px(style::SMALL))
                                             .text_color(rgb(p.text))
                                             .child(proj.folder.clone()),
                                     )
@@ -817,8 +869,8 @@ impl AgentSurface {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(style::SMALL))
+                                        .font(literal_font(p.mono))
+                                        .text_size(p.mono.px(style::SMALL))
                                         .text_color(rgb(p.text))
                                         .id("project-current-folder")
                                         .role(Role::Label)
@@ -887,10 +939,10 @@ impl AgentSurface {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .font_family("IBM Plex Mono")
-                                        .text_size(px(style::SMALL))
+                                        .font(literal_font(p.mono))
+                                        .text_size(p.mono.px(style::SMALL))
                                         .text_color(rgb(p.muted))
-                                        .line_height(px(18.))
+                                        .line_height(p.mono.px(18.))
                                         .child(style::middle_ellipsis(
                                             dir.trim_end_matches('/')
                                                 .rsplit('/')
@@ -987,8 +1039,8 @@ impl AgentSurface {
                 .flex()
                 .flex_wrap()
                 .gap_x(px(10.))
-                .font_family("IBM Plex Mono")
-                .text_size(px(style::META))
+                .font(literal_font(p.mono))
+                .text_size(p.mono.px(style::META))
                 .text_color(rgb(p.muted))
                 .children(shortcuts.iter().map(|label| div().flex_none().child(*label))),
         );

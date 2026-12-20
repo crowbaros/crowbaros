@@ -1577,7 +1577,7 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
     }
 }
 
-pub(super) fn project_list() -> Vec<AgentEvent> {
+pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
     use crowbar_protocol::lever::{PendingRequest, ProjectIcon, ProjectSummary, RequestLink};
 
     let project = |id: &str, name: &str, path: &str| ProjectSummary {
@@ -1649,6 +1649,19 @@ pub(super) fn project_list() -> Vec<AgentEvent> {
             0,
         ),
     ];
+    if concurrent {
+        let mut exporting = summary(
+            "t-export",
+            "Export the contact sheets",
+            &photos.primary,
+            "working",
+            12,
+            0,
+        );
+        exporting.project = Some(photos.id.clone());
+        exporting.queued = true;
+        threads.push(exporting);
+    }
     for (index, title) in [
         "Review the bridge scene",
         "Compare two chapter openings",

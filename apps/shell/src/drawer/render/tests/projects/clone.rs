@@ -391,7 +391,9 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
     win.simulate_keystrokes("enter ctrl-enter");
     let mut running = launcher_request(&listener, &source, &dir.path().join("Wait"));
     assert!(!dir.path().join("Wait").exists());
+    assert!(has(win, Role::Status, "Cloning repository…"));
     click_drawer_control(&view, win, "project-clone-cancel");
+    assert!(has(win, Role::Status, "Cancelling…"));
     assert_eq!(running.read(&mut [0]).unwrap(), 0);
     assert!(rx.is_empty());
     refuse(
@@ -399,11 +401,13 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
         ActionError::unavailable("Clone cancelled. You can try again."),
     );
     finish_worker(&view, win, &rx);
-    assert!(has(win, Role::Alert, "Clone cancelled. You can try again."));
+    assert!(has(win, Role::Status, "Clone cancelled. You can try again."));
+    assert!(!has(win, Role::Alert, "Clone cancelled. You can try again."));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     win.update(|w, cx| assert!(view.read(cx).clone_fields().remote.focus_handle(cx).is_focused(w)));
     win.simulate_keystrokes("tab ctrl-a");
     win.simulate_input(occupied.to_str().unwrap());
+    assert!(!has(win, Role::Status, "Clone cancelled. You can try again."));
     win.simulate_keystrokes("enter");
     click_drawer_control(&view, win, "project-clone-confirm");
     refuse(
@@ -411,6 +415,11 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
         ActionError::conflict("The destination already exists. Choose a new folder or open the existing one."),
     );
     finish_worker(&view, win, &rx);
+    assert!(has(
+        win,
+        Role::Alert,
+        "The destination already exists. Choose a new folder or open the existing one."
+    ));
     win.update(|w, cx| assert!(view.read(cx).clone_fields().destination.focus_handle(cx).is_focused(w)));
     assert!(model.read_with(win, |m, _| {
         let agent = &m.agent;

@@ -35,6 +35,7 @@ impl AgentController {
     fn reset_ephemeral_drawer_ui(&mut self) {
         self.asks.drawer_reset(&mut self.composer.drafts);
         self.composer.current_draft.clear();
+        self.in_hand.clear_results();
         self.in_hand.cancel_delete();
         self.in_hand.review.promotion = None;
         self.project.close();
@@ -57,14 +58,15 @@ impl AgentController {
             if self.fetches.checking_start() {
                 self.fetches.cancel_start();
                 self.state.forget_folder_catalog();
-                self.refuse(
-                    "The selected project folder changed. Choose the destination again.".into(),
-                    effects,
-                );
+                self.refuse(super::project::DESTINATION_CHANGED.into(), effects);
             }
             return;
         };
-        if current.start != project.start {
+        let start_changed = current.start != project.start;
+        if self.state.error() == Some(super::project::DESTINATION_CHANGED) {
+            self.state.clear_error();
+        }
+        if start_changed {
             self.state.choose_destination(Some(project.clone()));
             if self.fetches.cancel_stale_start(&self.state) {
                 self.refuse(
@@ -97,18 +99,14 @@ impl AgentController {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
                 let resolved = self.in_hand.forks.resolved(&key, &origin, &self.state);
                 if resolved.matched {
-                    if let Some(draft) = resolved.edit_draft {
-                        if !draft.is_empty() {
-                            self.composer.drafts.insert(thread.clone(), draft);
-                        }
-                        self.composer.keep_followup(&thread);
+                    if let Some(draft) = resolved.edit_draft.filter(|text| !text.is_empty()) {
+                        self.composer.drafts.insert(thread.clone(), draft);
                     }
                     if resolved.open && self.drawer_up && !self.project_form_open() {
                         let opened = self.apply_action(ThreadAction::Open(thread.clone()), &mut effects);
                         if opened && self.state.thread() == Some(thread.as_str()) {
                             effects.push(AgentEffect::Focus(FocusTarget::Composer));
                         }
-                        self.composer.keep_followup(&origin.thread);
                     }
                 }
                 effects
@@ -134,8 +132,6 @@ impl AgentController {
             } if self.composer.pending_key() == Some(key.as_str()) => {
                 if self.composer.checking_receipt {
                     self.composer.checking_receipt = false;
-                    self.state
-                        .show_error("Could not check whether Lever saved the first message. Try again.");
                     vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
                 } else {
                     self.update_event(AgentEvent::Error {
@@ -161,6 +157,7 @@ impl AgentController {
         if selection_changed {
             self.keep_selection();
         }
+        self.mark_visible_thread_seen(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects
     }
@@ -168,7 +165,7 @@ impl AgentController {
     fn keep_selection(&mut self) {
         use super::Selection;
         let history = &mut self.in_hand.history;
-        if !self.state.list_view() && self.in_hand.before_request.is_none() {
+        if !self.state.list_view() && self.in_hand.before_visit.is_none() {
             let (selection, project) = if let Some(id) = self.state.thread() {
                 let project = self
                     .state
@@ -254,9 +251,7 @@ impl AgentController {
         }
         self.composer.checking_receipt = false;
         let mut effects = Vec::new();
-        let active = self.composer.active_unsent.as_deref() == self.composer.pending_owner()
-            && self.state.thread().is_none()
-            && !self.state.list_view();
+        let active = !self.composer.receipt_for_other_draft(&self.state);
         if let Some(thread) = thread {
             self.acknowledge_message(&thread, false);
             if active && self.project_form_open() && !self.project.picking_destination() {
@@ -379,6 +374,7 @@ impl AgentController {
                     }
                 }
                 self.project.saved = projects.into();
+                self.project.received_projects = true;
                 self.composer.refresh_projects(&self.project, &self.state);
                 self.refresh_project_start(&mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
@@ -481,6 +477,9 @@ impl AgentController {
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
         let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
+        let prev_results = self.in_hand.result_revision;
+        let previous_targets = self.mark_revision();
+        let was_stopping = self.stopping();
         self.in_hand.on_event(&event, &mut effects);
         let (error_code, error_request) = match &event {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
@@ -577,7 +576,22 @@ impl AgentController {
         }
         let earlier = matches!(event, AgentEvent::EarlierTurns { .. });
         let listing = matches!(event, AgentEvent::Threads { .. } | AgentEvent::ThreadChanges { .. });
+        let activity = matches!(event, AgentEvent::Activity { .. } | AgentEvent::Lifecycle { .. });
+        if listing && !self.drawer_up {
+            self.in_hand.update_results(&self.state, &event);
+        }
+        let turn_update = matches!(
+            event,
+            AgentEvent::Message { .. } | AgentEvent::Request { .. } | AgentEvent::ShareRequest { .. }
+        );
         let changed = self.state.apply(event, self.drawer_up);
+        if activity || listing || turn_ended || history || is_sent || turn_update {
+            self.in_hand.update_activity(&self.state, &self.asks);
+        }
+        let results_changed = self.in_hand.result_revision != prev_results;
+        if !self.drawer_up && (listing || activity) && results_changed && self.in_hand.results_empty() {
+            self.state.acknowledge_done();
+        }
         if listing && self.unfolded.changes.is_some() && self.state.change_turns().next().is_none() {
             self.unfolded.changes = None;
         }
@@ -634,7 +648,8 @@ impl AgentController {
 
         let next_mark = self.state.mark();
         let mark_changed = next_mark != prev_mark;
-        let stop_changed = self.state.mark_shows_stop() != prev_shows_stop;
+        let stop_changed = self.state.mark_shows_stop() != prev_shows_stop || was_stopping != self.stopping();
+        let refresh_mark = mark_changed || stop_changed || previous_targets != self.mark_revision();
         if mark_changed {
             effects.push(AgentEffect::LogMarkChange {
                 prev: prev_mark,
@@ -642,7 +657,7 @@ impl AgentController {
             });
         }
         effects.push(AgentEffect::SyncMarkOverlay);
-        if mark_changed || stop_changed {
+        if refresh_mark {
             effects.push(AgentEffect::NotifyMarkOverlay);
         }
 
@@ -701,7 +716,7 @@ impl AgentController {
                     .as_ref()
                     .is_some_and(|code| code.as_str() != crate::agent::types::DISCONNECTED))
         {
-            self.request_receipt(&mut effects);
+            self.composer.request_receipt(&self.state, &mut effects);
         }
         if is_sent {
             self.unfolded.changes = None;
@@ -770,8 +785,6 @@ impl AgentController {
             self.shares.close_share_menu();
         }
         self.sync_pending_question(&mut effects);
-        self.in_hand
-            .mark_thread_in_front_seen(&self.state, self.drawer_up, &mut effects);
 
         if self.drawer_up {
             self.reconcile_ui(&mut effects);
@@ -780,7 +793,7 @@ impl AgentController {
             }
         }
 
-        if mark_changed || stop_changed {
+        if refresh_mark {
             effects.push(AgentEffect::RefreshWindows);
         } else if (changed || notify_drawer) && self.drawer_up {
             effects.push(AgentEffect::NotifyDrawer);
@@ -793,6 +806,11 @@ impl AgentController {
     /// Whether the Agent drawer is currently open.
     pub(crate) fn drawer_up(&self) -> bool {
         self.drawer_up
+    }
+
+    fn mark_visible_thread_seen(&mut self, effects: &mut Vec<AgentEffect>) {
+        let visible = self.drawer_up && !self.panel_covers_thread();
+        self.in_hand.mark_thread_in_front_seen(&self.state, visible, effects);
     }
 
     /// Whether the Agent's surface is open and currently displaying a thread/new-thread composer.
@@ -866,6 +884,22 @@ impl AgentController {
 
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        if self.state.stopping(self.stopping_threads())
+            && matches!(
+                intent,
+                AgentIntent::Enter
+                    | AgentIntent::AskToggleCollapsed
+                    | AgentIntent::AnswerWaiting(_)
+                    | AgentIntent::AnswerRequest { .. }
+                    | AgentIntent::AnswerShare { .. }
+                    | AgentIntent::QuestionAdvance { .. }
+                    | AgentIntent::QuestionDismiss { .. }
+                    | AgentIntent::QuestionPrevious { .. }
+                    | AgentIntent::QuestionToggleOption { .. }
+            )
+        {
+            return Vec::new();
+        }
         let mut effects = self.update_intent(intent);
         if !matches!((&self.in_hand.history.selected, self.state.thread()),
             (Some(super::Selection::Thread(id)), Some(current)) if id == current)
@@ -893,6 +927,7 @@ impl AgentController {
                 | AgentIntent::RememberList(_)
                 | AgentIntent::ListShown
                 | AgentIntent::TakeKeyboard
+                | AgentIntent::ThreadCovered(_)
                 | AgentIntent::DesktopSnapshot { .. }
                 | AgentIntent::DisplaysChanged(_)
                 | AgentIntent::AsksWaiting(_)
@@ -916,12 +951,16 @@ impl AgentController {
                 }
                 return effects;
             }
-            AgentIntent::RememberPlace { thread, place } => {
+            AgentIntent::RememberPlace { thread, mut place } => {
                 if self.state.thread() == Some(&thread) {
+                    if self.state.working() && self.state.turns().last().is_some_and(|turn| turn.turn == place.turn) {
+                        place.height = 0;
+                    }
                     self.in_hand.remember(thread, place);
                 }
                 return effects;
             }
+            AgentIntent::ThreadCovered(covered) => self.in_hand.covered = covered,
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
                 if self.in_hand.history.settle(&mut self.project.saved) {
@@ -949,7 +988,8 @@ impl AgentController {
                     effects.push(AgentEffect::SetComposerText(draft));
                 }
                 self.sync_pending_question(&mut effects);
-                if !self.state.turns().is_empty() {
+                if !self.state.turns().is_empty() && self.in_hand.place(&self.state).is_none_or(|place| place.at_bottom)
+                {
                     effects.push(AgentEffect::ScrollToBottom);
                 }
                 effects.push(AgentEffect::Focus(self.drawer_focus()));
@@ -963,6 +1003,7 @@ impl AgentController {
             }
             AgentIntent::DrawerClosed => {
                 self.drawer_up = false;
+                self.in_hand.covered = false;
                 let prev_mark = self.state.mark();
                 if self.state.on_drawer_closed() {
                     effects.push(AgentEffect::LogMarkChange {
@@ -993,15 +1034,32 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::BrowseCommands => {
+                if self.composer_visible()
+                    && self.current_draft().is_empty()
+                    && !self.state.mode_locked()
+                    && self.state.turns().is_empty()
+                    && !self.project_form_open()
+                    && self.asks.pending_question.is_none()
+                {
+                    self.shares.close_share_menu();
+                    self.unfolded.header_menu = false;
+                    self.set_composer_text("/", &mut effects);
+                    self.slash_menu.inserted_prefix = true;
+                    self.reconcile_ui(&mut effects);
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::DraftChanged(text) => {
+                effects.push(AgentEffect::ScrollToBottomIfNearBottom);
                 if let Some(pq) = &mut self.asks.pending_question {
-                    let req_id = pq.request_id.clone();
                     let active_qid = self
                         .state
                         .turns()
                         .iter()
-                        .flat_map(|t| t.requests.iter())
-                        .find(|r| r.id == req_id)
+                        .find(|t| t.turn == pq.link.turn)
+                        .and_then(|t| t.requests.iter().find(|r| r.id == pq.link.request))
                         .and_then(|r| r.questions.get(pq.question_index))
                         .map(|q| q.id.clone());
                     self.composer.current_draft.clone_from(&text);
@@ -1106,7 +1164,11 @@ impl AgentController {
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
                 } else if self.menu().is_some() {
-                    self.slash_menu.dismiss_for(self.composer.current_draft.clone());
+                    if self.slash_menu.inserted_prefix && self.current_draft() == "/" {
+                        self.set_composer_text("", &mut effects);
+                    } else {
+                        self.slash_menu.dismiss_for(self.composer.current_draft.clone());
+                    }
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.unfolded.changes.is_some() {
@@ -1122,10 +1184,10 @@ impl AgentController {
                     self.apply_action(ThreadAction::Open(parent), &mut effects);
                 }
             }
-            AgentIntent::CancelOpenRequest => return effects,
+            AgentIntent::CancelOpenRequest => {}
             AgentIntent::StopListed(thread) => {
                 if self.drawer_up && self.state.can_stop_listed(&thread) {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn: None }));
+                    self.stop_work(thread, None, &mut effects);
                 }
             }
             AgentIntent::StopTurn => {
@@ -1137,10 +1199,7 @@ impl AgentController {
                     && record.thread() == Some(parent.as_str())
                     && self.state.can_stop_parent(&record)
                 {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
-                        thread: parent,
-                        turn: None,
-                    }));
+                    self.stop_work(parent, None, &mut effects);
                 }
             }
             // Re-send stop even on `StopAllFromCompositor` so it queues behind any in-flight share-worker resume.
@@ -1151,6 +1210,8 @@ impl AgentController {
                         &mut effects,
                     );
                 }
+                self.in_hand.stop_all();
+                self.sync_pending_question(&mut effects);
                 self.stop_all_hands(&mut effects);
             }
             AgentIntent::AnswerRequest { request, answer } => {
@@ -1170,7 +1231,18 @@ impl AgentController {
             AgentIntent::QuestionPrevious { request } => {
                 self.question_previous(request, &mut effects);
             }
-            AgentIntent::AskToggleCollapsed => self.asks.toggle_collapsed(&self.state, &mut effects),
+            AgentIntent::AskToggleCollapsed => {
+                if let Some(link) = self.asks.question_prompt(&self.state) {
+                    self.asks.chosen = Some(link.clone());
+                    self.sync_pending_question(&mut effects);
+                    self.reconcile_ui(&mut effects);
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                } else {
+                    self.asks.toggle_collapsed(&self.state, &mut effects);
+                }
+            }
             AgentIntent::QuestionDismiss { request } => {
                 self.answer_request(request, "no".into(), &mut effects);
                 self.sync_pending_question(&mut effects);
@@ -1192,10 +1264,7 @@ impl AgentController {
                     && let Some(thread) = self.state.thread().map(str::to_string)
                     && let Some(turn) = self.state.current_turn()
                 {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
-                        thread,
-                        turn: Some(turn),
-                    }));
+                    self.stop_work(thread, Some(turn), &mut effects);
                 }
             }
             AgentIntent::Action(action) => {
@@ -1315,7 +1384,7 @@ impl AgentController {
                 );
                 if pending_grant_failed {
                     self.state.share_grant_failed(None, message);
-                    self.request_receipt(&mut effects);
+                    self.composer.request_receipt(&self.state, &mut effects);
                 } else if let Some(thread) = thread.as_deref().filter(|id| Some(*id) != self.state.thread()) {
                     let title = self.thread_title(thread);
                     self.state.show_error(if title.is_empty() {
@@ -1561,8 +1630,7 @@ impl AgentController {
                 }
             }
         }
-        self.in_hand
-            .mark_thread_in_front_seen(&self.state, self.drawer_up, &mut effects);
+        self.mark_visible_thread_seen(&mut effects);
         effects
     }
 

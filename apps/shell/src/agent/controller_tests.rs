@@ -136,6 +136,8 @@ fn send_and_reconcile_draft_clears_exact_and_keeps_typed_ahead_suffix() {
     assert!(effects.contains(&AgentEffect::SetComposerText("and also check tests".into())));
     assert_eq!(ctrl.current_draft(), "and also check tests");
     assert_eq!(ctrl.draft_for("t-1"), Some("and also check tests"));
+    assert_eq!(ctrl.state().title(), Some("explain this"));
+    assert_eq!(ctrl.state().turns()[0].message, "explain this");
 
     let _ = ctrl.handle_event(AgentEvent::Done {
         thread: "t-1".into(),
@@ -149,6 +151,8 @@ fn send_and_reconcile_draft_clears_exact_and_keeps_typed_ahead_suffix() {
     assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
     assert_eq!(ctrl.current_draft(), "");
     assert_eq!(ctrl.draft_for("t-1"), None);
+    assert_eq!(ctrl.state().title(), Some("explain this"));
+    assert_eq!(ctrl.state().turns()[1].message, "and also check tests");
 }
 
 #[test]
@@ -167,6 +171,7 @@ fn disconnect_clears_in_flight_submitted_so_later_draft_is_not_wiped() {
     });
     assert!(!effects.iter().any(|e| matches!(e, AgentEffect::SetComposerText(_))));
     assert_eq!(ctrl.current_draft(), "hello");
+    assert!(ctrl.state().turns().is_empty());
 }
 
 fn opencode_needs_sign_in(ctrl: &mut AgentController) {
@@ -5303,6 +5308,10 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             sending: None,
         },
     });
+    assert!(!effects.iter().any(|e| matches!(e, AgentEffect::SetComposerText(_))));
+    assert_eq!(ctrl.current_draft(), "finish refactor later");
+    assert!(ctrl.pending_ask().unwrap().collapsed);
+    let effects = ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
     assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
     assert!(effects.contains(&AgentEffect::SetComposerPlaceholder("Type your own answer".into())));
     assert_eq!(ctrl.current_draft(), "");
@@ -5387,11 +5396,82 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
         },
     });
     assert!(done_effects.contains(&AgentEffect::SetComposerText("finish refactor later".into())));
-    assert!(done_effects.contains(&AgentEffect::SetComposerPlaceholder(
-        "Ask the Agent. / for commands".into()
-    )));
+    assert_eq!(ctrl.state().current_turn(), Some(1));
+    assert!(done_effects.contains(&AgentEffect::SetComposerPlaceholder("Write a follow-up".into())));
     assert!(ctrl.render_snapshot().pending_question.is_none());
     assert_eq!(ctrl.current_draft(), "finish refactor later");
+}
+
+#[test]
+fn a_follow_up_hint_tracks_the_current_turn_and_its_delivery_options() {
+    use super::types::{Queued, QueuedState};
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check the list".into()));
+    ctrl.handle_intent(AgentIntent::Enter);
+    let thread = || "notes".to_owned();
+    let queued = |state| AgentEvent::Queued {
+        thread: thread(),
+        turn: 1,
+        queued: Queued {
+            id: "second".into(),
+            text: "Add an index".into(),
+            state,
+            images: vec![],
+            documents: vec![],
+            delegate: None,
+        },
+    };
+    let offer = |steering| {
+        AgentEvent::Offer(Offer {
+            steering,
+            ..sample_offer()
+        })
+    };
+    let follow = "Write a follow-up";
+    let later = "Queue a follow-up";
+    let sent = ctrl.handle_event(AgentEvent::Sent {
+        thread: thread(),
+        turn: 1,
+    });
+    assert!(sent.contains(&AgentEffect::SetComposerPlaceholder(follow.into())));
+    ctrl.handle_event(AgentEvent::Message {
+        thread: thread(),
+        turn: 1,
+        text: "Check the list".into(),
+        origin: None,
+        images: vec![],
+        documents: vec![],
+        delegate: None,
+    });
+    for (event, hint) in [
+        (offer(false), later),
+        (offer(true), follow),
+        (queued(QueuedState::Queued), later),
+        (queued(QueuedState::Removed), follow),
+        (queued(QueuedState::Confirming), later),
+        (queued(QueuedState::Uncertain), follow),
+        (queued(QueuedState::Queued), later),
+    ] {
+        let effects = ctrl.handle_event(event);
+        assert_eq!(ctrl.composer_placeholder(), hint);
+        assert!(
+            effects.contains(&AgentEffect::SetComposerPlaceholder(hint.into())),
+            "{effects:?}"
+        );
+        assert!(ctrl.current_draft().is_empty());
+    }
+    ctrl.handle_event(AgentEvent::Done {
+        thread: thread(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.composer_placeholder(), later);
+    let removed = ctrl.handle_event(queued(QueuedState::Removed));
+    assert!(removed.contains(&AgentEffect::SetComposerPlaceholder(
+        "Ask the Agent. / for commands".into()
+    )));
+    assert_eq!(ctrl.composer_placeholder(), "Ask the Agent. / for commands");
 }
 
 #[test]
@@ -5487,10 +5567,11 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             .any(|e| matches!(e, AgentEffect::SetComposerText(_)))
     );
     assert_eq!(ctrl.current_draft(), "keep my draft");
+    assert_eq!(ctrl.composer_placeholder(), "Write a follow-up");
     let snap = ctrl.render_snapshot();
     assert!(snap.pending_question.is_none());
     let ask = snap.pending_ask.expect("docked permission ask");
-    assert_eq!(ask.id, "r-cmd");
+    assert_eq!(ask.link.request, "r-cmd");
     assert_eq!(ask.pending_count, 1);
     assert!(!ask.collapsed);
     assert!(matches!(ask.kind, PendingAskKind::Request { .. }));
@@ -5512,7 +5593,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
         },
     });
     let ask = ctrl.render_snapshot().pending_ask.unwrap();
-    assert_eq!(ask.id, "r-cmd");
+    assert_eq!(ask.link.request, "r-cmd");
     assert_eq!(ask.pending_count, 2);
 
     let q_effects = ctrl.handle_event(AgentEvent::Request {
@@ -5570,8 +5651,14 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             sending: None,
         },
     });
-    let ask_q = ctrl.render_snapshot().pending_ask.expect("question promoted");
-    assert_eq!(ask_q.id, "r-q");
+    let preview = ctrl.render_snapshot().pending_ask.expect("question promoted");
+    assert_eq!(ctrl.current_draft(), "keep my draft");
+    assert_eq!(preview.pending_count, 2);
+    assert!(preview.collapsed && matches!(preview.kind, PendingAskKind::QuestionPrompt { .. }));
+    ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+    let ask_q = ctrl.render_snapshot().pending_ask.expect("question opened");
+    assert_eq!(ask_q.link.request, "r-q");
+    assert!(!ask_q.link.share);
     assert!(!ask_q.collapsed);
     assert_eq!(ask_q.pending_count, 2);
     assert!(matches!(ask_q.kind, PendingAskKind::Question(_)));
@@ -5600,7 +5687,8 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
     });
     assert_eq!(ctrl.current_draft(), "keep my draft");
     let ask_sh = ctrl.render_snapshot().pending_ask.expect("share ask promoted");
-    assert_eq!(ask_sh.id, "sh-win");
+    assert_eq!(ask_sh.link.request, "sh-win");
+    assert!(ask_sh.link.share);
     assert_eq!(ask_sh.pending_count, 1);
     assert!(matches!(ask_sh.kind, PendingAskKind::Share { .. }));
 }
@@ -6633,7 +6721,8 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
     let after = ctrl.render_snapshot();
     assert!(after.staged_quotes.is_empty());
     assert!(!after.draft_threads.contains("t-1"));
-    assert_eq!(ctrl.composer_placeholder(), "Ask the Agent. / for commands");
+    assert_eq!(ctrl.state().current_turn(), Some(2));
+    assert_eq!(ctrl.composer_placeholder(), "Write a follow-up");
 
     let _ = ctrl.handle_intent(AgentIntent::AddQuote {
         preview: "quick quote".into(),
@@ -6645,6 +6734,11 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
     let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
     assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+    assert_eq!(ctrl.composer_placeholder(), "Write a follow-up");
+    ctrl.handle_event(AgentEvent::Done {
+        thread: "t-1".into(),
+        turn: 2,
+    });
     assert_eq!(ctrl.composer_placeholder(), "Ask the Agent. / for commands");
 }
 
@@ -6956,6 +7050,9 @@ fn editing_a_staged_quote_comment_while_sending_preserves_the_updated_quote() {
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.staged_quotes.len(), 1);
     assert_eq!(snap.staged_quotes[0].comment, "revised while sending");
+    let sent = snap.state.turns().last().unwrap();
+    assert_eq!(sent.turn, 2);
+    assert_eq!(sent.message, "> excerpt\n\noriginal");
 }
 
 #[test]
@@ -8656,6 +8753,10 @@ fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
             ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
         }
         ctrl.handle_event(waiting_review("child"));
+        if let Some(text) = draft {
+            assert_eq!(ctrl.current_draft(), text);
+            ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+        }
         ctrl.handle_intent(AgentIntent::DraftChanged("Partial answer".into()));
         ctrl.handle_event(AgentEvent::Disconnected);
         let AgentEvent::Resumed(record) = waiting_review("child") else {
@@ -8689,6 +8790,7 @@ fn a_delayed_review_history_restores_only_the_still_waiting_answer() {
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         ctrl.handle_intent(AgentIntent::DraftChanged("Another point".into()));
         ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
         ctrl.handle_intent(AgentIntent::DraftChanged("Half an answer".into()));
         ctrl.handle_event(AgentEvent::Disconnected);
         ctrl.handle_event(AgentEvent::Connected {
@@ -9179,7 +9281,7 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
     assert!(!ctrl.render_snapshot().unedited_recheck);
     act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
     assert_eq!(ctrl.current_draft(), focus);
-    assert!(ctrl.render_snapshot().recheck);
+    assert!(ctrl.render_snapshot().recheck.is_some());
     ctrl.handle_intent(AgentIntent::DrawerClosed);
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert_eq!(ctrl.current_draft(), focus);
@@ -9200,7 +9302,7 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
             .unwrap(),
         );
         assert_eq!(ctrl.current_draft(), focus);
-        assert!(ctrl.render_snapshot().recheck);
+        assert!(ctrl.render_snapshot().recheck.is_some());
     }
     ctrl.handle_event(AgentEvent::Disconnected);
     assert!(ctrl.render_snapshot().review_evidence.is_none());
@@ -9672,7 +9774,7 @@ fn review_evidence_an_orphaned_draft_can_be_cleared_but_never_sent_as_a_plain_me
     assert_eq!(ctrl.state().error(), Some("This assignment is no longer available."));
     assert!(ctrl.render_snapshot().unedited_recheck);
     act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
-    assert!(!ctrl.render_snapshot().recheck);
+    assert!(ctrl.render_snapshot().recheck.is_none());
     assert!(ctrl.current_draft().is_empty());
 }
 
@@ -9760,6 +9862,8 @@ fn spelling_ignores_never_cross_answers_threads_or_the_stashed_draft() {
     ctrl.handle_intent(AgentIntent::DraftChanged("stashed".into()));
     ctrl.spelling_scope().ignore("stashed");
     ctrl.handle_event(waiting_review("first"));
+    assert!(ctrl.spelling_scope().contains("stashed"));
+    ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
     assert!(!ctrl.spelling_scope().contains("stashed"));
     ctrl.handle_intent(AgentIntent::DraftChanged("mistkae".into()));
     ctrl.spelling_scope().ignore("mistkae");

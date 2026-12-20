@@ -30,6 +30,7 @@ pub(crate) struct LayerSurface {
     pub namespace: String,
     pub(crate) pending: Placement,
     pub(crate) current: Placement,
+    pub(crate) configure_size: (u32, u32),
     /// Where it is on the desktop, from the last arrangement.
     pub rect: Rect,
     pub(crate) sent: Vec<u32>,

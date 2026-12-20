@@ -9,6 +9,7 @@ pub(super) struct SlashMenu {
     pub(super) navigated: bool,
     list_for: String,
     dismissed: Option<String>,
+    pub(super) inserted_prefix: bool,
     pub(super) provider: Option<String>,
     pub(super) effort_after: Option<String>,
     pub(super) last_menu_kind: Option<MenuKind>,
@@ -21,6 +22,7 @@ impl SlashMenu {
             navigated: false,
             list_for: String::new(),
             dismissed: None,
+            inserted_prefix: false,
             provider: None,
             effort_after: None,
             last_menu_kind: None,
@@ -32,6 +34,7 @@ impl SlashMenu {
         self.navigated = false;
         self.list_for.clear();
         self.dismissed = None;
+        self.inserted_prefix = false;
         self.provider = None;
         self.effort_after = None;
         self.last_menu_kind = None;
@@ -59,6 +62,7 @@ impl SlashMenu {
     }
 
     pub(super) fn forget_dismissal_unless_for(&mut self, draft: &str) {
+        self.inserted_prefix &= draft == "/";
         if self.dismissed.as_deref().is_some_and(|closed| closed != draft) {
             self.dismissed = None;
         }

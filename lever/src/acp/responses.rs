@@ -70,15 +70,15 @@ impl AcpHarness {
         if let PendingRpc::Prompt {
             thread_id,
             workers,
-            worker_calls,
+            prompt_calls,
             ..
         } = &mut pending
         {
-            let stopped = worker_calls.stopping
+            let stopped = prompt_calls.stopping
                 || prompt_stop(&value) == Some(StopReason::Cancelled)
                 || AcpError::deserialize(&value["error"]).is_ok_and(|error| error.code == ErrorCode::RequestCancelled);
             if stopped {
-                self.stop_worker_calls(thread_id, &worker_calls.statuses, workers.as_deref(), events);
+                self.stop_worker_calls(thread_id, &prompt_calls.worker_statuses, workers.as_deref(), events);
             }
             if let Some(workers) = workers {
                 for handle in workers.requests.drain(..) {
@@ -176,7 +176,12 @@ impl AcpHarness {
                     taken: self.dialect.parse_steer_response(&result),
                 });
             }
-            PendingRpc::Prompt { thread_id, turn, .. } => self.on_prompt_result(thread_id, turn, result, events),
+            PendingRpc::Prompt {
+                thread_id,
+                turn,
+                prompt_calls,
+                ..
+            } => self.on_prompt_result(thread_id, turn, result, prompt_calls.cancel_reason, events),
         }
     }
 
@@ -301,9 +306,13 @@ impl AcpHarness {
                     result: Err(self.redact_for_thread(None, &raw_msg)),
                 });
             }
-            // Only JSON-RPC RequestCancelled maps to Stopped (unless a transport failure triggered cancel); other errors fail.
-            PendingRpc::Prompt { thread_id, turn, .. } if cancelled => {
-                let outcome = match self.transport_failures.remove(&thread_id) {
+            PendingRpc::Prompt {
+                thread_id,
+                turn,
+                prompt_calls,
+                ..
+            } if cancelled => {
+                let outcome = match prompt_calls.cancel_reason {
                     Some(message) => TurnOutcome::Failed(message),
                     None => TurnOutcome::Stopped,
                 };
@@ -314,7 +323,6 @@ impl AcpHarness {
                 });
             }
             PendingRpc::Prompt { thread_id, turn, .. } => {
-                self.transport_failures.remove(&thread_id);
                 let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
                 events.push(HarnessEvent::PromptFinished {
                     thread_id,
@@ -921,13 +929,19 @@ impl AcpHarness {
         });
     }
 
-    fn on_prompt_result(&mut self, thread_id: String, turn: u64, result: Value, events: &mut Vec<HarnessEvent>) {
-        let transport_failure = self.transport_failures.remove(&thread_id);
+    fn on_prompt_result(
+        &mut self,
+        thread_id: String,
+        turn: u64,
+        result: Value,
+        cancel_reason: Option<String>,
+        events: &mut Vec<HarnessEvent>,
+    ) {
         match serde_json::from_value::<PromptResponse>(result) {
             Ok(resp) => {
                 let outcome = match resp.stop_reason {
                     StopReason::EndTurn => TurnOutcome::Done,
-                    StopReason::Cancelled => match transport_failure {
+                    StopReason::Cancelled => match cancel_reason {
                         Some(message) => TurnOutcome::Failed(message),
                         None => TurnOutcome::Stopped,
                     },

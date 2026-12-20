@@ -56,6 +56,8 @@
     "foot",
     "chromium",
     "dejavu-fonts-ttf",
+    "noto-fonts-cjk-sans",
+    "noto-fonts-ttf",
     "noto-fonts-emoji",
     "xcursor-vanilla-dmz",
     "dbus",

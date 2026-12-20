@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::super::state::{ModePick, SettingPick};
-use super::super::types::{AgentCommand, QueuedState};
+use super::super::types::AgentCommand;
 use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
@@ -328,8 +328,12 @@ impl AgentController {
             return;
         }
         if let Some(pq) = &self.asks.pending_question {
-            let req_id = pq.request_id.clone();
+            let req_id = pq.link.request.clone();
             self.question_advance(req_id, effects);
+            return;
+        }
+        if self.asks.question_prompt(&self.state).is_some() {
+            effects.push(AgentEffect::Focus(FocusTarget::Request));
             return;
         }
         if let Some(menu) = self.menu()
@@ -355,34 +359,20 @@ impl AgentController {
         }
     }
 
-    pub(super) fn request_receipt(&mut self, effects: &mut Vec<AgentEffect>) {
-        if let Some(key) = self.composer.pending_key()
-            && self.composer.waiting_for_save.is_none()
-            && !self.composer.checking_receipt
-            && self.state.connected()
-        {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
-                key: key.to_owned(),
-            }));
-            self.composer.checking_receipt = true;
-        }
-    }
-
     pub(super) fn checking_start(&self) -> bool {
         self.fetches.checking_start()
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.state.stopping(self.stopping_threads()) || self.asks.question_prompt(&self.state).is_some() {
+            return;
+        }
         if self.in_hand.forks.folders_for(&self.state).is_some() {
             self.refuse("Finish choosing the working folder before sending.".into(), effects);
             return;
         }
         if self.composer.pending_key().is_some() {
-            if self.state.connected() && !self.state.sending() && !self.composer.checking_receipt {
-                self.state.clear_error();
-                self.request_receipt(effects);
-                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
-            }
+            self.composer.retry_receipt(&mut self.state, None, effects);
             return;
         }
         let query = self.composer.current_draft.clone();
@@ -412,6 +402,17 @@ impl AgentController {
         if self.state.needs_first_run_card() {
             return;
         }
+        let recheck = self.state.thread().and_then(|id| {
+            self.composer
+                .rechecks
+                .get(id)
+                .map(|draft| (id.to_owned(), draft.task.clone()))
+        });
+        if let Some((_, task)) = &recheck
+            && let Some(reason) = review::RecheckState::for_task(&self.state, task).blocker()
+        {
+            return self.refuse(reason.into(), effects);
+        }
         if self.state.in_side() {
             if staged_delegate.is_some() {
                 return self.refuse("Side cannot delegate a task.".into(), effects);
@@ -431,19 +432,21 @@ impl AgentController {
             let owner = self.composer.active_key(&self.state);
             let key = self.composer.next_key(&owner);
             let text = compose_message_with_quotes(&staged_quotes, trimmed);
-            let command = if let Some(source) = self.state.side_draft() {
+            let command = if let Some(source) = self.state.side_draft().cloned() {
                 let Some(draft_key) = key.clone() else {
                     return self.refuse(
                         "Side could not save this question. Check local storage and try again.".into(),
                         effects,
                     );
                 };
+                self.state.begin_sending(&text);
                 AgentCommand::AskSide(Box::new(crowbar_protocol::lever::AskSide {
-                    source: source.clone(),
+                    source,
                     draft_key,
                     text,
                 }))
             } else {
+                self.state.begin_sending(&text);
                 AgentCommand::Send {
                     draft_key: None,
                     project: None,
@@ -459,7 +462,6 @@ impl AgentController {
                     delegate: None,
                 }
             };
-            self.state.begin_sending();
             self.shares.close_share_menu();
             self.composer.forget_removed_quotes();
             self.composer.attachment_notice = None;
@@ -480,17 +482,10 @@ impl AgentController {
             effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return;
         }
-        if self.state.draft_project().is_some() && (self.project().browse_loading || self.project().saving) {
-            self.refuse("Wait for the folder check to finish, then send again.".into(), effects);
-            return;
-        }
-        if let Some(project) = self.state.draft_project()
-            && self.project().destination(project).is_none()
-        {
-            self.refuse(
-                "The selected project folder changed. Choose the destination again.".into(),
-                effects,
-            );
+        if let Some(problem) = self.project().draft_blocker(&self.state) {
+            if self.project().received_projects {
+                self.refuse(problem.into(), effects);
+            }
             return;
         }
         if let Some(problem) = self.state.draft_problem() {
@@ -511,11 +506,7 @@ impl AgentController {
             effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return;
         }
-        if self.state.shown_mode().as_deref() == Some(crowbar_protocol::lever::CHOOSE_ACCESS)
-            || self.state.thread().is_none()
-                && self.state.configured_access(self.state.active_instance())
-                && self.state.shown_mode().is_none()
-        {
+        if self.state.needs_access_choice() {
             self.refuse("Choose access from the available modes before sending.".into(), effects);
             return;
         }
@@ -542,28 +533,9 @@ impl AgentController {
             return;
         }
         let thread = self.state.thread().map(str::to_string);
-        let recheck = thread.as_ref().and_then(|id| {
-            self.composer
-                .rechecks
-                .get(id)
-                .map(|draft| (id.clone(), draft.task.clone()))
-        });
-        if let Some((_, task)) = &recheck {
-            if self.state.task_parent().is_none_or(|link| &link.task != task) {
-                self.refuse("This assignment is no longer available.".into(), effects);
-                return;
-            }
-            if self.state.working() || self.state.can_stop() {
-                self.refuse(
-                    "Wait for this reviewer to finish, then send the recheck again.".into(),
-                    effects,
-                );
-                return;
-            }
-            if staged_image_count > 0 || !staged_documents.is_empty() || staged_delegate.is_some() {
-                self.refuse("Send text only for a recheck.".into(), effects);
-                return;
-            }
+        if recheck.is_some() && (staged_image_count > 0 || !staged_documents.is_empty() || staged_delegate.is_some()) {
+            self.refuse("Send text only for a recheck.".into(), effects);
+            return;
         }
         // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
         let staged_visual_to_attach =
@@ -584,14 +556,9 @@ impl AgentController {
             self.refuse(msg, effects);
             return;
         }
-        let has_queued_or_steering = self.state.turns().iter().any(|t| {
-            t.queued
-                .iter()
-                .any(|q| matches!(q.state, QueuedState::Queued | QueuedState::Steering))
-        });
         if let Some(tid) = thread.as_deref()
             && self.state.working()
-            && (!self.state.steering() || has_queued_or_steering)
+            && (!self.state.steering() || self.state.has_pending_follow_up())
             && self.shares.has_pending_once_use(tid)
         {
             self.refuse(
@@ -604,7 +571,8 @@ impl AgentController {
         if thread.is_none() && is_slash_command {
             self.composer.save_unsent_text(&self.state, &query);
         }
-        self.state.begin_sending();
+        let text = compose_message_with_quotes(&staged_quotes, trimmed);
+        self.state.begin_sending(&text);
         let (mode, model, effort) = if self.state.draft_project().is_some() {
             let picks = self.state.draft_picks();
             (picks.mode, picks.model, picks.effort)
@@ -617,7 +585,6 @@ impl AgentController {
         } else {
             (None, None, None)
         };
-        let text = compose_message_with_quotes(&staged_quotes, trimmed);
         let images = collect_send_images(&staged_quotes, &staged_images);
         let documents = collect_send_documents(&staged_documents);
         let key = self.composer.active_key(&self.state);
@@ -690,16 +657,5 @@ impl AgentController {
         };
         self.composer.submit(submission, effect, effects);
         effects.push(AgentEffect::NotifyDrawer);
-    }
-
-    pub(super) fn stop_turn(&self, effects: &mut Vec<AgentEffect>) {
-        if self.state.configured()
-            && let Some(thread) = self.state.thread().map(str::to_string)
-        {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
-                thread,
-                turn: self.state.turn_to_stop(),
-            }));
-        }
     }
 }

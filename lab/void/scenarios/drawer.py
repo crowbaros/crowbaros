@@ -263,8 +263,8 @@ def exercise_projects(stub, first):
         session.key('ret')
         wait_control('project-clone-confirm')
 
-    def unchanged(reason):
-        view = wait_control('project-clone-error')
+    def unchanged(reason, control='project-clone-error'):
+        view = wait_control(control)
         projects = view.get('projects', [])
         session.check(reason, len(projects) == len(catalog) and saved_projects(projects) == catalog
                       and clone_files(stub, target) == 'absent' and not stub.stub_requests())
@@ -280,7 +280,7 @@ def exercise_projects(stub, first):
     session.wait('Git is reading the test repository in the person’s private staging folder',
                  lambda: clone_files(stub, target) == 'cloning')
     click('project-clone-cancel')
-    unchanged('cancelling the running clone leaves no folder or project')
+    unchanged('cancelling the running clone leaves no folder or project', 'project-clone-status')
     cancelled = frame(session, '01f1-cancelled', previous=listing, min_canvas=0.32)
     review(repo, root + '/Occupied')
     click('project-clone-confirm')
@@ -548,16 +548,27 @@ def exercise_project_starts(stub, terminal):
                              and r['decision'] == 'tool_call' for r in first_messages(stub.stub_requests())), timeout=45)
     frame(session, '14-working')
     messages = {original: anchor}
+
+    def activate_folded(view, offset):
+        session.check('the folded repository offers its running thread beside New thread',
+                      bool(stub.control(view, 'project-working:' + project)))
+        position = next(i for i, p in enumerate(view['projects']) if p['id'] == project)
+        for _ in range(2 * position + offset):
+            session.key('down')
+        session.key('ret')
+
     try:
+        activate_folded(listing(), 1)
+        session.wait('the folded working count opens the original thread with Stop',
+                     lambda: (v := session.agent_view()) and not v['state']['list_view']
+                     and v['state']['thread'] == original and stub.control(v, 'stop'))
         for index in range(3):
             view = listing()
             if index == 0:
-                position = next(i for i, p in enumerate(view['projects']) if p['id'] == project)
-                for _ in range(2 * position + 1):
-                    session.key('down')
-                session.key('ret')
+                activate_folded(view, 2)
             else:
                 click(plus)
+            draft(repo)
             message = f'project-pwd-check child-{index}'
             session.type(message)
             draft(repo, message)

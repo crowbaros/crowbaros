@@ -8,7 +8,10 @@ use super::{ASK_FIRST_AGENT, build_discovery_env, build_harness_env_with_mcp, pe
 use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope};
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::{self, McpServerSpec};
-use agent_client_protocol_schema::v1::{Implementation, ToolKind};
+use agent_client_protocol_schema::v1::{
+    ContentBlock, Implementation, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdateFields,
+    ToolKind,
+};
 use serde_json::{Map, Value, json};
 
 /// OpenCode's own request that steers a message into a session's running prompt.
@@ -49,6 +52,21 @@ pub(crate) struct OpenCodeAcpDialect {
 }
 
 impl OpenCodeAcpDialect {
+    fn empty_shell_input(input: Option<&Value>, locations: &[ToolCallLocation]) -> bool {
+        match input {
+            Some(Value::Object(map)) if map.len() == 1 => {
+                let Some(cwd) = map.get("cwd").and_then(Value::as_str) else {
+                    return false;
+                };
+                matches!(locations, [loc] if loc.line.is_none() && loc.path == std::path::Path::new(cwd))
+            }
+            None => locations.is_empty(),
+            Some(input) => {
+                locations.is_empty() && (input.as_str() == Some("") || input.as_object().is_some_and(Map::is_empty))
+            }
+        }
+    }
+
     fn extract_child_error(error: Option<&Value>) -> Option<String> {
         let val = error?;
         match val {
@@ -279,6 +297,40 @@ impl AcpDialect for OpenCodeAcpDialect {
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
             .collect();
         (!id.is_empty()).then_some(id)
+    }
+
+    fn empty_call_limit(&self, call: &ToolCall) -> Option<(usize, &'static str)> {
+        (self.is_opencode_agent
+            && call.kind == ToolKind::Execute
+            && call.status == ToolCallStatus::Pending
+            && call.title == "shell"
+            && call.name.as_deref().is_none_or(|name| name == "shell")
+            && call.content.is_empty()
+            && call.raw_output.is_none()
+            && Self::empty_shell_input(call.raw_input.as_ref(), &call.locations))
+        .then_some((
+            64,
+            "OpenCode didn’t finish preparing a command.\nToo many empty shell calls arrived in a row.",
+        ))
+    }
+
+    fn empty_call_interrupted(&self, fields: &ToolCallUpdateFields) -> bool {
+        const MESSAGE: &str = "Tool execution interrupted";
+        self.is_opencode_agent
+            && fields.status == Some(ToolCallStatus::Failed)
+            && fields.kind == Some(ToolKind::Execute)
+            && fields.title.as_deref() == Some("shell")
+            && fields.name.as_deref().is_none_or(|name| name == "shell")
+            && Self::empty_shell_input(
+                fields.raw_input.as_ref(),
+                fields.locations.as_deref().unwrap_or_default(),
+            )
+            && matches!(fields.content.as_deref(), Some([ToolCallContent::Content(c)])
+                if matches!(&c.content, ContentBlock::Text(text) if text.text == MESSAGE))
+            && fields
+                .raw_output
+                .as_ref()
+                .is_some_and(|output| *output == json!({"metadata": {}, "error": MESSAGE}))
     }
 
     fn extract_transport_retry_failure(&self, raw_update: &Value) -> Option<String> {

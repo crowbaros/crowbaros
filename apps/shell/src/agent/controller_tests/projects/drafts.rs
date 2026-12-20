@@ -233,6 +233,29 @@ fn a_request_elsewhere_keeps_the_saved_destination_even_if_the_shell_restarts_du
 }
 
 #[test]
+fn a_restored_project_draft_waits_for_the_first_list_before_reporting_a_changed_folder() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let drafts = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Keep writing".into())));
+    let mut ctrl = AgentController::restore(drafts, 13);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ctrl.render_snapshot().send_blocker(), Some("Loading projects…"));
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().is_none());
+    let list = || AgentEvent::Projects(vec![saved("one", "/work/Books")], None);
+    no_replay(&ctrl.handle_event(list()));
+    assert!(ctrl.render_snapshot().send_blocker().is_none());
+    ctrl.handle_event(AgentEvent::Projects(Vec::new(), None));
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().unwrap().contains("folder changed"));
+    no_replay(&ctrl.handle_event(list()));
+    assert!(ctrl.state().error().is_none());
+    assert!(ctrl.render_snapshot().send_blocker().is_none());
+    assert_eq!(ctrl.current_draft(), "Keep writing");
+}
+
+#[test]
 fn project_edits_refresh_the_visible_and_saved_labels_without_retargeting_drafts() {
     use crowbar_protocol::lever::{ProjectIcon, UpdateProject};
     let mut ctrl = restored();
@@ -952,7 +975,7 @@ fn back_from_a_request_follows_the_draft_when_its_first_send_was_saved() {
             resolve(&mut ctrl);
         }
         assert_eq!(ctrl.state().thread(), Some("second"));
-        let back = act(&mut ctrl, ThreadAction::BackFromRequest);
+        let back = act(&mut ctrl, ThreadAction::BackFromVisit);
         no_replay(&back);
         assert_eq!(ctrl.state().thread(), Some("t-1"));
         assert!(back.contains(&AgentEffect::Focus(FocusTarget::Composer)));
@@ -1026,6 +1049,43 @@ fn a_lost_acknowledgement_reconciles_exactly_once_without_replaying_or_restoring
 }
 
 #[test]
+fn check_delivery_only_looks_up_the_unsettled_submission_once_and_never_sends_the_edit() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    let key = drafts.key().unwrap();
+    ctrl.handle_event(saved_event(&drafts, true));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    ctrl.handle_event(connected(true));
+    ctrl.handle_event(AgentEvent::Error {
+        code: "storage-error".into(),
+        message: "Disk".into(),
+        request: Some(key.to_owned()),
+    });
+    ctrl.handle_intent(AgentIntent::DraftChanged("Edited".into()));
+    let check = |ctrl: &mut AgentController, key: &str, expected: bool| {
+        let effects = act(ctrl, ThreadAction::CheckDelivery(key.to_owned()));
+        no_replay(&effects);
+        assert_eq!(
+            has_command(
+                &effects,
+                |cmd| matches!(cmd, AgentCommand::ResolveDraft { key: id } if id == key)
+            ),
+            expected
+        );
+        assert_eq!(effects.contains(&AgentEffect::Focus(FocusTarget::Composer)), expected);
+        assert_eq!(ctrl.current_draft(), "Edited");
+    };
+    check(&mut ctrl, "unrelated", false);
+    check(&mut ctrl, key, true);
+    check(&mut ctrl, key, false);
+    no_replay(&ctrl.handle_event(AgentEvent::DraftResolved {
+        key: key.to_owned(),
+        thread: None,
+    }));
+    check(&mut ctrl, key, false);
+}
+
+#[test]
 fn an_uncommitted_send_stays_editable_and_only_an_explicit_retry_gets_a_new_key() {
     let mut ctrl = restored();
     let drafts = start(&mut ctrl, false);
@@ -1044,6 +1104,10 @@ fn an_uncommitted_send_stays_editable_and_only_an_explicit_retry_gets_a_new_key(
     });
     no_replay(&refused);
     assert!(!ctrl.render_snapshot().checking_receipt);
+    assert_eq!(
+        ctrl.render_snapshot().send_blocker(),
+        Some("Check delivery before sending another message")
+    );
     let retry = ctrl.handle_intent(AgentIntent::Enter);
     assert!(ctrl.render_snapshot().checking_receipt);
     no_replay(&retry);
@@ -1267,12 +1331,8 @@ fn a_followup_typed_during_acknowledgement_returns_if_the_drawer_opens_before_bo
             .followups
             .is_empty()
     );
-    assert!(
-        !ctrl
-            .handle_intent(AgentIntent::DraftChanged("Regular reply".into()))
-            .iter()
-            .any(|e| matches!(e, AgentEffect::SaveDrafts(_)))
-    );
+    let fresh = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Regular reply".into())));
+    assert_eq!(fresh.followups["t-1"], "Regular reply");
 }
 
 fn resumed() -> AgentEvent {
@@ -1280,6 +1340,115 @@ fn resumed() -> AgentEvent {
         "reply":"resumed","thread":"t-1","title":"Chapter","working":false,"turns":[]
     }))
     .unwrap()
+}
+
+#[test]
+fn a_restored_recheck_can_only_go_to_its_original_assignment() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(completed_assignment("child"));
+    ctrl.handle_event(finding("child", "retry"));
+    let prepared = archive(&act(&mut ctrl, ThreadAction::DraftRecheck("child".into())));
+    let mut orphan = prepared.clone();
+    orphan.followups.clear();
+    assert!(!orphan.valid());
+    let note = "Check the updated tests.";
+    let edited = archive(&ctrl.handle_intent(AgentIntent::DraftChanged(note.into())));
+    for (record, changed) in [(&prepared, false), (&edited, false), (&edited, true)] {
+        let mut reopened = AgentController::restore(record.clone(), 13);
+        let AgentEvent::Resumed(mut child) = completed_assignment("child") else {
+            unreachable!()
+        };
+        if changed {
+            child.parent.as_mut().unwrap().task = "next".into();
+        }
+        no_replay(&reopened.handle_event(connected(true)));
+        no_replay(&reopened.handle_intent(AgentIntent::DrawerOpened));
+        no_replay(&act(&mut reopened, ThreadAction::Open("child".into())));
+        let effects = reopened.handle_event(AgentEvent::Resumed(child));
+        no_replay(&effects);
+        assert!(!has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::Recheck { .. }
+        )));
+        assert_eq!(reopened.current_draft(), record.followups["child"]);
+        assert!(reopened.render_snapshot().recheck.is_some());
+        let unedited = record == &prepared;
+        assert_eq!(reopened.render_snapshot().unedited_recheck, unedited);
+        if unedited {
+            let cleared = archive(&act(&mut reopened, ThreadAction::ClearRecheck("child".into())));
+            assert!(cleared.followups.is_empty() && cleared.rechecks.is_empty());
+            assert!(serde_json::to_value(cleared).unwrap().get("rechecks").is_none());
+            continue;
+        }
+        let send = reopened.handle_intent(AgentIntent::Enter);
+        if changed {
+            no_replay(&send);
+            assert!(!has_command(&send, |cmd| matches!(cmd, AgentCommand::Recheck { .. })));
+            assert_eq!(
+                reopened.state().error(),
+                Some("This assignment is no longer available.")
+            );
+            assert_eq!(reopened.current_draft(), note);
+        } else {
+            assert!(send.iter().any(|effect| matches!(effect,
+                AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread,task,text}) |
+                AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread,task,text},..}
+                if thread=="child" && task=="retry" && text==note
+            )));
+        }
+    }
+}
+
+#[test]
+fn ordinary_followups_survive_restart_only_with_their_own_thread() {
+    for working in [false, true] {
+        let mut ctrl = restored();
+        let open = |ctrl: &mut AgentController, id: &str| {
+            no_replay(&act(ctrl, ThreadAction::Open(id.into())));
+            let record = crate::agent::wire::parse_agent_event(&serde_json::json!({
+                "reply":"resumed","thread":id,"working":working,"turns":[
+                    {"turn":1,"state":if working {"working"} else {"done"},"message":"Night watch"}
+                ]
+            }))
+            .unwrap();
+            no_replay(&ctrl.handle_event(record));
+        };
+        open(&mut ctrl, "one");
+        let draft = "Check the signal\n  twice 灯台";
+        let first = archive(&ctrl.handle_intent(AgentIntent::DraftChanged(draft.into())));
+        assert_eq!(first.followups["one"], draft);
+        open(&mut ctrl, "two");
+        assert!(ctrl.current_draft().is_empty());
+        let files = archive(&ctrl.handle_intent(attachment("two".into(), "Map.pdf")));
+        assert_eq!(files.followups["one"], draft);
+        assert_eq!(files.followups["two"], "");
+        assert!(!files.documents.contains_key("one"));
+        let saved = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Second note".into())));
+        assert_eq!(saved.followups.len(), 2);
+        assert!(saved.pending.is_none());
+        let mut ctrl = AgentController::restore(saved, 42);
+        no_replay(&ctrl.handle_event(connected(true)));
+        no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+        open(&mut ctrl, "two");
+        assert_eq!(ctrl.current_draft(), "Second note");
+        assert_eq!(ctrl.render_snapshot().staged_documents[0].name, "Map.pdf");
+        open(&mut ctrl, "one");
+        assert_eq!(ctrl.current_draft(), draft);
+        assert!(ctrl.render_snapshot().staged_documents.is_empty());
+        let cleared = archive(&ctrl.handle_intent(AgentIntent::DraftChanged(String::new())));
+        assert!(!cleared.followups.contains_key("one"));
+        assert_eq!(cleared.followups["two"], "Second note");
+        let menu = ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+        assert!(!menu.iter().any(|e| matches!(e, AgentEffect::SaveDrafts(_))));
+        let deleted = archive(&ctrl.handle_event(AgentEvent::Lifecycle {
+            thread: "two".into(),
+            deleted: true,
+            warning: None,
+            announced: true,
+        }));
+        assert!(deleted.followups.is_empty() && deleted.documents.is_empty() && deleted.images.is_empty());
+    }
 }
 
 #[test]
@@ -1371,7 +1540,7 @@ fn saved_drafts_follow_project_resets_only_for_choices_the_person_did_not_pick()
     ctrl.handle_event(requests::source(&link));
     assert_eq!(ctrl.state().thread(), Some("second"));
     no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None)));
-    no_replay(&act(&mut ctrl, ThreadAction::BackFromRequest));
+    no_replay(&act(&mut ctrl, ThreadAction::BackFromVisit));
     assert_eq!(active(&ctrl), inherited);
     assert!(ctrl.state().draft_picks().is_empty());
     assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
@@ -1638,4 +1807,29 @@ fn launcher_prompts_send_plain_text_with_the_default_choices_and_never_dispatch_
         no_replay(&next);
         assert_eq!(ctrl.current_draft(), query);
     }
+}
+
+#[test]
+fn leaving_the_list_after_a_draft_receipt_resumes_the_saved_thread_without_replaying() {
+    let mut ctrl = restored();
+    let drafts = start(&mut ctrl, false);
+    ctrl.handle_event(saved_event(&drafts, true));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Original\nKeep writing".into()));
+    ctrl.handle_event(connected(true));
+    ctrl.handle_event(requests::threads(&[]));
+    act(&mut ctrl, ThreadAction::List);
+    let settled = ctrl.handle_event(AgentEvent::DraftResolved {
+        key: drafts.key().unwrap().into(),
+        thread: Some("t-1".into()),
+    });
+    no_replay(&settled);
+    assert!(ctrl.render_snapshot().back_from_list);
+    let back = act(&mut ctrl, ThreadAction::BackFromList);
+    no_replay(&back);
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert!(back.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    assert_eq!(ctrl.current_draft(), "Keep writing");
+    assert!(!ctrl.render_snapshot().back_from_list);
 }
