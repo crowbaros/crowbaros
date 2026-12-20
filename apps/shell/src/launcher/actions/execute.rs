@@ -10,6 +10,7 @@ use crate::{
     quick_status::Change,
 };
 use crowbar_actions::power::PowerAct;
+use crowbar_theme::typography::TextSize;
 use gpui::{Context, Focusable, Window};
 
 impl Command {
@@ -46,6 +47,8 @@ impl Launcher {
                     return;
                 };
                 Sheet::scales(item, output)
+            } else if matches!(item.kind, ItemKind::Command(Command::TextSize)) {
+                Sheet::text_sizes(item, quick_settings::text_size(model))
             } else {
                 Sheet::new(item, model, &self.themes)
             });
@@ -198,7 +201,7 @@ impl Launcher {
             return;
         }
         match command {
-            Command::Scale => self.show_menu(window, cx),
+            Command::Scale | Command::TextSize => self.show_menu(window, cx),
             Command::Yolo(on) => {
                 if model.agent.state().yolo_mode() != on {
                     self.error = Some("YOLO mode changed. Choose it again.".into());
@@ -267,6 +270,27 @@ impl Launcher {
         }
         let choice = Choice::new(&item.id, Query::parse(&self.query).text);
         self.make_change(Change::DisplayScale { output, scale_120 }, choice, window, cx);
+    }
+
+    pub(in crate::launcher) fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self
+            .selected_item()
+            .filter(|item| matches!(item.kind, ItemKind::Command(Command::TextSize)))
+        else {
+            return;
+        };
+        if let Some(reason) = self.command_unavailable(Command::TextSize, cx) {
+            self.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
+        if size == quick_settings::text_size(self.model.read(cx)) {
+            self.error = Some("Already set. No change needed.".into());
+            cx.notify();
+            return;
+        }
+        let choice = Choice::new(&item.id, Query::parse(&self.query).text);
+        self.make_change(Change::TextSize(size), choice, window, cx);
     }
 
     fn make_change(&mut self, change: Change, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {

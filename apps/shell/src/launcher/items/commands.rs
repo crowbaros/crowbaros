@@ -21,6 +21,7 @@ pub(in crate::launcher) enum Command {
     Transfer(bool),
     Wallpaper,
     Scale,
+    TextSize,
 }
 
 impl Command {
@@ -33,6 +34,7 @@ impl Command {
                 | Self::Bluetooth(_)
                 | Self::Transfer(_)
                 | Self::Scale
+                | Self::TextSize
         )
     }
 
@@ -108,6 +110,12 @@ impl Command {
                 Icon::Image,
             ),
             Self::Scale => ("scale", "Display Scale →", "display scale dpi zoom", Icon::Display),
+            Self::TextSize => (
+                "text-size",
+                "Text Size →",
+                "text size font larger smaller bigger reading",
+                Icon::Text,
+            ),
         }
     }
 
@@ -167,6 +175,7 @@ impl Command {
             Self::Power(PowerAct::Sleep) => matches!(phrase, "sleep" | "suspend"),
             Self::Power(PowerAct::Restart) => matches!(phrase, "restart" | "reboot"),
             Self::Scale => matches!(phrase, "scale" | "display scale" | "dpi" | "zoom"),
+            Self::TextSize => matches!(phrase, "text size" | "font size"),
             _ => false,
         }
     }
@@ -295,4 +304,5 @@ fn controls(status: &QuickStatus, items: &mut Vec<LauncherItem>) {
     if status.display_scale.available() {
         items.push(Command::Scale.item("Choose a scale for this display"));
     }
+    items.push(Command::TextSize.item("Choose a size for text on every display"));
 }

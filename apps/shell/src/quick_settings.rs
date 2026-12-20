@@ -9,6 +9,7 @@ mod input;
 mod scroll;
 mod view;
 
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::{FocusPool, Icon};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::time::Instant;
@@ -45,6 +46,8 @@ enum Control {
     Mute,
     DisplayScaleDown,
     DisplayScaleUp,
+    TextSizeDown,
+    TextSizeUp,
     Microphone,
     Wifi,
     Bluetooth,
@@ -85,6 +88,7 @@ pub(crate) struct QuickSettingsPopover {
     viewport: Size<Pixels>,
     target_output: Option<String>,
     scale_wheel_accum: f32,
+    text_wheel_accum: f32,
 }
 
 impl Popover for QuickSettingsPopover {
@@ -116,6 +120,7 @@ impl QuickSettingsPopover {
         if status.display_scale.available() {
             order.extend([Control::DisplayScaleDown, Control::DisplayScaleUp]);
         }
+        order.extend([Control::TextSizeDown, Control::TextSizeUp]);
         if status.audio.mic_available {
             order.push(Control::Microphone);
         }
@@ -171,11 +176,28 @@ impl QuickSettingsPopover {
                     _ => false,
                 }
             }
+            Control::TextSizeDown | Control::TextSizeUp => {
+                if busy
+                    .as_ref()
+                    .is_some_and(|request| !matches!(request, Change::TextSize(_)))
+                {
+                    return true;
+                }
+                let size = self.text_size(cx);
+                match id {
+                    Control::TextSizeDown => size.smaller().is_none(),
+                    _ => size.larger().is_none(),
+                }
+            }
             Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth | Control::Transfer => {
                 busy.is_some()
             }
             _ => false,
         }
+    }
+
+    fn text_size(&self, cx: &App) -> TextSize {
+        text_size(self.model.read(cx))
     }
 
     fn percent(&self, level: Level, status: &QuickStatus, cx: &App) -> u32 {
@@ -255,6 +277,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                     viewport: Size::default(),
                     target_output: None,
                     scale_wheel_accum: 0.0,
+                    text_wheel_accum: 0.0,
                 }
             })
         },
@@ -395,6 +418,12 @@ pub(crate) fn read_devices(model: &Entity<Model>, cx: &mut App) -> async_channel
 
 /// Makes `change` as a Quick Settings control does, in order with the panel
 /// and media keys, and returns where its outcome arrives.
+/// The person's text size once every change the shell has queued lands.
+pub(crate) fn text_size(model: &Model) -> TextSize {
+    let saved = model.quick_status.text_size.unwrap_or(model.palette().text_size());
+    model.quick_requests.text_size(saved)
+}
+
 pub(crate) fn change(
     model: &Entity<Model>,
     change: Change,

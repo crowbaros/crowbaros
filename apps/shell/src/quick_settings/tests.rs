@@ -37,6 +37,7 @@ fn devices() -> QuickStatus {
             percent: 50,
         },
         display_scale: Default::default(),
+        text_size: None,
     }
 }
 
@@ -103,6 +104,8 @@ fn keyboard_users_can_reach_each_device_and_shortcut(cx: &mut TestAppContext) {
         (Role::Slider, "Volume"),
         (Role::Button, "Mute output"),
         (Role::Slider, "Brightness"),
+        (Role::Button, "Decrease text size"),
+        (Role::Button, "Increase text size"),
         (Role::Switch, "Microphone"),
         (Role::Switch, "Wi-Fi"),
         (Role::Switch, "Bluetooth"),
@@ -178,6 +181,7 @@ fn with_devices(cx: &mut TestAppContext, run: impl FnOnce(&mut VisualTestContext
                     json!({"ok":true,"audio":{"available":true,"volume":volume,"muted":muted,"sink_name":"Speakers","mic_available":true,"mic_muted":mic_muted}})
                 }
                 "set_brightness" => json!({"ok":true, "brightness":{"available":true,"percent":op["percent"]}}),
+                "set_text_size" => json!({"ok":true,"theme_id":"nullkeel-dark","revision":requests.len() + 1}),
                 "set_wifi_power" => json!({"ok":true,"wifi":{"available":true,"powered":op["powered"]}}),
                 "set_bluetooth_power" => json!({"ok":false,"error":"Radio unavailable"}),
                 "transfer_status" => json!({"ok":true,"available":true,"discoverable":true}),
@@ -836,6 +840,91 @@ fn display_scale_row_steps_with_buttons_keyboard_wheel_and_clamps(cx: &mut TestA
 
     model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
     let _ = peer.join();
+}
+
+#[gpui::test]
+fn text_size_row_steps_with_buttons_keys_and_wheel_and_stops_at_both_ends(cx: &mut TestAppContext) {
+    fn size(win: &mut VisualTestContext) -> u8 {
+        let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+        panel.read_with(win, |panel, cx| panel.text_size(cx).px())
+    }
+    fn disabled(win: &mut VisualTestContext, name: &str) -> bool {
+        let report = crowbar_ui::assert_window_tree(win);
+        report.find(Role::Button, name).unwrap().disabled
+    }
+    let requests = with_devices(cx, |win| {
+        assert_eq!(size(win), 13);
+        assert!(!disabled(win, "Decrease text size") && !disabled(win, "Increase text size"));
+        let plus = center(win, Role::Button, "Increase text size");
+        win.simulate_click(plus, gpui::Modifiers::none());
+        win.run_until_parked();
+        assert_eq!(size(win), 14);
+
+        let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+        win.update(|window, cx| {
+            let handle = panel.update(cx, |p, cx| p.controls.handle(super::Control::TextSizeUp, cx));
+            window.focus(&handle, cx);
+        });
+        for (key, expected) in [("right", 15), ("left", 14), ("end", 20)] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            assert_eq!(size(win), expected, "{key}");
+        }
+        assert!(disabled(win, "Increase text size"));
+        focused(win, Role::Button, "Decrease text size");
+        win.simulate_keystrokes("right");
+        win.run_until_parked();
+        assert_eq!(size(win), 20);
+
+        let row = center(win, Role::Button, "Decrease text size");
+        win.simulate_event(gpui::ScrollEvent {
+            position: row,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+            ..Default::default()
+        });
+        win.run_until_parked();
+        assert_eq!(size(win), 18);
+
+        win.simulate_keystrokes("home");
+        win.run_until_parked();
+        assert_eq!(size(win), 11);
+        assert!(disabled(win, "Decrease text size"));
+        focused(win, Role::Button, "Increase text size");
+        win.simulate_keystrokes("left");
+        win.run_until_parked();
+        assert_eq!(size(win), 11);
+
+        win.simulate_resize(size_of_compact_panel());
+        win.run_until_parked();
+        let _ = crowbar_ui::assert_window_tree(win);
+    });
+    assert_eq!(
+        requests,
+        [14, 15, 14, 20, 18, 11].map(|px| json!({"op":"set_text_size","px":px}))
+    );
+}
+
+fn size_of_compact_panel() -> gpui::Size<gpui::Pixels> {
+    size(px(280.), px(210.))
+}
+
+#[gpui::test]
+fn the_text_size_readout_follows_the_saved_appearance_once_it_arrives(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::TextSize;
+
+    let (model, mut win) = open(devices(), cx);
+    let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+    let shown = |win: &mut VisualTestContext| panel.read_with(win, |panel, cx| panel.text_size(cx).px());
+    assert_eq!(shown(&mut win), 13);
+    model.update(cx, |m, _| m.quick_status.text_size = TextSize::new(18));
+    assert_eq!(shown(&mut win), 18);
+    let mut update = crate::theme_catalog::fallback(true, None);
+    update.saved.revision = 7;
+    update.saved.preferences.text_size = TextSize::new(15).unwrap();
+    update.saved.catalog.active.text_size = TextSize::new(15).unwrap();
+    cx.update(|cx| assert!(crate::apply_appearance(&model, update, cx)));
+    assert_eq!(model.read_with(cx, |m, _| m.quick_status.text_size), None);
+    assert_eq!(shown(&mut win), 15);
 }
 
 #[gpui::test]

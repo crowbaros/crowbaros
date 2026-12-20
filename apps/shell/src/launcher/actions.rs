@@ -8,6 +8,7 @@ use crate::{
     model::{Popover, close_window, pin_app, unpin_app},
 };
 use crowbar_protocol::launcher::{FolderApp, FolderLaunch};
+use crowbar_theme::typography::TextSize;
 use gpui::{App, Context, KeyDownEvent, Window};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +36,10 @@ pub(super) enum Action {
         scale_120: u32,
         label: String,
     },
+    TextSize {
+        size: TextSize,
+        label: String,
+    },
 }
 
 impl Action {
@@ -56,7 +61,7 @@ impl Action {
             Self::Close => "Close window",
             Self::Move(_) => "Move to current workspace",
             Self::Folder(_) => "Open folder in Files",
-            Self::Scale { label, .. } => label,
+            Self::Scale { label, .. } | Self::TextSize { label, .. } => label,
         }
     }
 
@@ -195,6 +200,29 @@ impl Sheet {
         }
     }
 
+    fn text_sizes(item: &LauncherItem, current: TextSize) -> Self {
+        let actions: Vec<_> = TextSize::STOPS
+            .into_iter()
+            .map(|size| Action::TextSize {
+                size,
+                label: size.to_string(),
+            })
+            .collect();
+        Self {
+            id: item.id.clone(),
+            kind: item.kind.clone(),
+            name: item.title.clone(),
+            filter: String::new(),
+            matches: (0..actions.len()).collect(),
+            selected: TextSize::STOPS
+                .iter()
+                .position(|size| *size == current)
+                .unwrap_or_default(),
+            actions,
+            review_rows_shown: 0,
+        }
+    }
+
     pub(super) fn is_scale(&self) -> bool {
         matches!(self.actions.first(), Some(Action::Scale { .. }))
     }
@@ -202,6 +230,7 @@ impl Sheet {
     pub(super) fn heading(&self) -> String {
         match self.actions.first() {
             Some(Action::Scale { output, .. }) => format!("Display Scale · {output}"),
+            Some(Action::TextSize { .. }) => "Text Size".to_owned(),
             _ => self.name.clone(),
         }
     }
@@ -551,6 +580,7 @@ impl Launcher {
                 }
             }
             Action::Scale { output, scale_120, .. } => self.set_scale(output, scale_120, w, cx),
+            Action::TextSize { size, .. } => self.set_text_size(size, w, cx),
             Action::Folder(Some(folder)) => self.launch(SearchLaunch::Folder(folder), cx),
             Action::Folder(None) | Action::Full => {}
         }

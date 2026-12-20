@@ -6,6 +6,7 @@ use crowbar_protocol::{
     launcher::{self as wire, AudioStatus, BluetoothStatus, BrightnessStatus, WifiStatus},
     settings_bridge::OutputInfo,
 };
+use crowbar_theme::typography::TextSize;
 use std::time::{Duration, Instant};
 
 pub(crate) const OSD_DURATION: Duration = Duration::from_millis(1600);
@@ -28,6 +29,7 @@ pub(crate) enum Change {
     Bluetooth(bool),
     Transfer(bool),
     DisplayScale { output: String, scale_120: u32 },
+    TextSize(TextSize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,10 @@ impl DeviceRequests {
                     }),
                 ) if *queued == *target => {
                     *scale_120 = *next;
+                    return false;
+                }
+                (DeviceRequest::Set(Change::TextSize(queued)), DeviceRequest::Set(Change::TextSize(next))) => {
+                    *queued = *next;
                     return false;
                 }
                 (DeviceRequest::Read, DeviceRequest::Read) => return false,
@@ -146,6 +152,14 @@ impl DeviceRequests {
             }) if target == output => *scale_120,
             _ => value,
         }))
+    }
+
+    /// The text size once every queued change lands, starting from `current`.
+    pub(crate) fn text_size(&self, current: TextSize) -> TextSize {
+        self.requests().fold(current, |size, request| match request {
+            DeviceRequest::Set(Change::TextSize(next)) => *next,
+            _ => size,
+        })
     }
 
     pub(crate) fn reading(&self) -> bool {
@@ -310,6 +324,8 @@ pub(crate) struct QuickStatus {
     pub(crate) transfer: TransferQuickState,
     pub(crate) brightness: BrightnessState,
     pub(crate) display_scale: DisplayScaleQuickState,
+    /// The text size the shell saved last, until the saved appearance next arrives.
+    pub(crate) text_size: Option<TextSize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -498,6 +514,7 @@ pub(crate) fn parse_quick_status(reply: &wire::QuickStatus) -> QuickStatus {
         transfer: TransferQuickState::default(),
         brightness: parse_brightness(&reply.brightness),
         display_scale: DisplayScaleQuickState::default(),
+        text_size: None,
     }
 }
 

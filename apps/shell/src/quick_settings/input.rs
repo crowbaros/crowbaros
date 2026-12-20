@@ -12,6 +12,7 @@ use crate::{
 };
 use crowbar_actions::power::PowerAct;
 use crowbar_protocol::launcher::power_word;
+use crowbar_theme::typography::TextSize;
 use gpui::*;
 
 enum Update {
@@ -23,6 +24,7 @@ enum Update {
     Transfer(TransferQuickState),
     DisplayScales(DisplayScaleQuickState),
     DisplayScale { output: String, scale_120: u32 },
+    TextSize(TextSize),
 }
 
 impl DeviceRequest {
@@ -59,6 +61,7 @@ impl DeviceRequest {
                 Self::Set(Change::DisplayScale { output: a, .. }),
                 Some(Self::Set(Change::DisplayScale { output: b, .. })),
             ) => a == b,
+            (Self::Set(Change::TextSize(_)), Some(Self::Set(Change::TextSize(_)))) => true,
             _ => false,
         }
     }
@@ -84,6 +87,7 @@ impl Change {
                 .set_output_scale(&output, scale_120)
                 .map(|()| Update::DisplayScale { output, scale_120 })
                 .map_err(|e| e.to_string()),
+            Self::TextSize(size) => launcher.set_text_size(size).map(|()| Update::TextSize(size)),
         }
     }
 
@@ -96,6 +100,7 @@ impl Change {
             Self::Bluetooth(_) => Control::Bluetooth,
             Self::Transfer(_) => Control::Transfer,
             Self::DisplayScale { .. } => Control::DisplayScaleDown,
+            Self::TextSize(_) => Control::TextSizeDown,
         }
     }
 }
@@ -144,6 +149,10 @@ impl Update {
             }
             Self::DisplayScale { output, scale_120 } => {
                 status.display_scale.update_scale(&output, scale_120);
+                None
+            }
+            Self::TextSize(size) => {
+                status.text_size = Some(size);
                 None
             }
         }
@@ -293,6 +302,9 @@ impl QuickSettingsPopover {
             Change::DisplayScale { .. } => self
                 .pending(cx)
                 .is_some_and(|pending| !matches!(pending, Change::DisplayScale { .. })),
+            Change::TextSize(_) => self
+                .pending(cx)
+                .is_some_and(|pending| !matches!(pending, Change::TextSize(_))),
             _ => self.disabled(request.control(), cx),
         };
         if blocked {
@@ -347,6 +359,29 @@ impl QuickSettingsPopover {
         self.set_display_scale(next, window, cx);
     }
 
+    pub(super) fn set_text_size(&mut self, next: TextSize, window: &mut Window, cx: &mut Context<Self>) {
+        if next == self.text_size(cx) {
+            return;
+        }
+        self.change(Change::TextSize(next), cx);
+        let (ended, other) = if next.smaller().is_none() {
+            (Control::TextSizeDown, Control::TextSizeUp)
+        } else if next.larger().is_none() {
+            (Control::TextSizeUp, Control::TextSizeDown)
+        } else {
+            return;
+        };
+        if self.controls.get(&ended).is_some_and(|h| h.is_focused(window)) {
+            window.focus(&self.controls.handle(other, cx), cx);
+        }
+    }
+
+    pub(super) fn step_text_size(&mut self, steps: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let step = if steps < 0 { TextSize::smaller } else { TextSize::larger };
+        let next = (0..steps.unsigned_abs()).fold(self.text_size(cx), |size, _| step(size).unwrap_or(size));
+        self.set_text_size(next, window, cx);
+    }
+
     pub(super) fn switch_page(&mut self, power: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
         self.power = power;
@@ -366,6 +401,8 @@ impl QuickSettingsPopover {
             Control::Mute => self.change(Change::Mute, cx),
             Control::DisplayScaleDown => self.step_display_scale(-1, window, cx),
             Control::DisplayScaleUp => self.step_display_scale(1, window, cx),
+            Control::TextSizeDown => self.step_text_size(-1, window, cx),
+            Control::TextSizeUp => self.step_text_size(1, window, cx),
             Control::Microphone => self.change(Change::Microphone, cx),
             Control::Wifi => self.change(Change::Wifi(!status.wifi.powered), cx),
             Control::Bluetooth => self.change(Change::Bluetooth(!status.bluetooth.powered), cx),
@@ -461,6 +498,22 @@ impl QuickSettingsPopover {
                     return;
                 }
                 _ => {}
+            }
+        }
+        if let Some(Control::TextSizeDown | Control::TextSizeUp) = focused.map(|index| order[index]) {
+            let target = match key.key.as_str() {
+                "left" => Some(self.text_size(cx).smaller()),
+                "right" => Some(self.text_size(cx).larger()),
+                "home" => Some(TextSize::STOPS.first().copied()),
+                "end" => Some(TextSize::STOPS.last().copied()),
+                _ => None,
+            };
+            if let Some(size) = target {
+                cx.stop_propagation();
+                if let Some(size) = size {
+                    self.set_text_size(size, window, cx);
+                }
+                return;
             }
         }
         let count = order.len();

@@ -581,6 +581,9 @@ impl Launcher {
                 } if self.model.read(cx).quick_status.display_scale.scale_of(output) == Some(*scale_120) => {
                     format!("{label} · Current")
                 }
+                Action::TextSize { size, label } if crate::quick_settings::text_size(self.model.read(cx)) == *size => {
+                    format!("{label} · Current")
+                }
                 _ => action.label().to_owned(),
             };
             let spoken = match action {
@@ -821,7 +824,7 @@ impl Launcher {
                 super::ItemKind::Window { .. } | super::ItemKind::Workspace(_) | super::ItemKind::AgentWorkspace(_),
             ) => "switch",
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
-            Some(ItemKind::Command(Command::Scale)) => "choose",
+            Some(ItemKind::Command(Command::Scale | Command::TextSize)) => "choose",
             Some(ItemKind::Command(_)) => "run",
             Some(ItemKind::Ask { send: true }) => "send",
             Some(super::ItemKind::ProjectAction(_)) => "review",
