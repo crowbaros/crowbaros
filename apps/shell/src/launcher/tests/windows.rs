@@ -317,7 +317,7 @@ fn window_actions_follow_the_same_window_when_its_title_no_longer_matches(cx: &m
         );
         let (adapter, peer) = scripted(vec![(request, &[r#"{"reply":"ok"}"#])]);
         model.update(cx, |m, _| {
-            m.compositor = CompositorClient::from_adapter(Arc::new(adapter))
+            m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
         });
         win.simulate_keystrokes(keys);
         assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
@@ -336,7 +336,7 @@ fn space_at_the_action_filter_limit_cannot_activate_the_selection(cx: &mut TestA
             name: "a".repeat(256),
             exec: "writer --custom".into(),
             icon_name: String::new(),
-        })
+        });
     });
     cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
     search(&mut win, "Editor");
