@@ -21,9 +21,19 @@ pub(crate) struct Frame {
 impl Frame {
     fn png(self) -> Result<Vec<u8>, String> {
         self.reader
-            .capture(self.at)?
-            .recv_blocking()
+            .capture(self.at, None)?
+            .recv()
             .map_err(|_| "The video closed.")?
+    }
+
+    pub(crate) fn quote_pixels(self) -> Result<image::RgbaImage, String> {
+        use std::time::{Duration, Instant};
+        let end = Instant::now() + Duration::from_secs(4);
+        let capture = self.reader.capture(self.at, Some(end))?;
+        let png = capture
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .map_err(|_| "Could not capture the frame in time.")??;
+        decode(&png)
     }
 
     pub(crate) fn pixels(self) -> Result<image::RgbaImage, String> {

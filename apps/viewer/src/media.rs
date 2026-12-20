@@ -39,30 +39,80 @@ impl Update {
 pub(crate) type Updates = Receiver<Result<Update, String>>;
 type ResultChannel<T> = Sender<Result<T, String>>;
 type Strip = Vec<(u64, image::RgbaImage)>;
+type Captured = Result<Vec<u8>, String>;
 
-enum Work {
-    Capture(f64, ResultChannel<Vec<u8>>),
-    Preview(ResultChannel<Strip>),
+struct Capture {
+    at: f64,
+    deadline: Option<Instant>,
+    reply: std::sync::mpsc::SyncSender<Captured>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Frames(Sender<Work>);
+pub(crate) struct Frames {
+    captures: Sender<Capture>,
+    previews: Sender<ResultChannel<Strip>>,
+}
+
+struct Readers {
+    captures: Receiver<Capture>,
+    previews: Receiver<ResultChannel<Strip>>,
+}
 
 impl Frames {
-    pub(crate) fn capture(&self, at: f64) -> Result<Receiver<Result<Vec<u8>, String>>, String> {
-        let (tx, rx) = bounded(1);
-        self.0
-            .try_send(Work::Capture(at, tx))
+    fn new() -> (Self, Readers) {
+        let (captures, images) = bounded(1);
+        let (previews, strips) = bounded(1);
+        (
+            Self { captures, previews },
+            Readers {
+                captures: images,
+                previews: strips,
+            },
+        )
+    }
+
+    pub(crate) fn capture(
+        &self,
+        at: f64,
+        deadline: Option<Instant>,
+    ) -> Result<std::sync::mpsc::Receiver<Captured>, String> {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        self.captures
+            .try_send(Capture { at, deadline, reply })
             .map_err(|_| "Frame reader unavailable. Try again.")?;
         Ok(rx)
     }
 
     pub(crate) fn preview(&self) -> Result<Receiver<Result<Strip, String>>, String> {
         let (tx, rx) = bounded(1);
-        self.0
-            .try_send(Work::Preview(tx))
+        self.previews
+            .try_send(tx)
             .map_err(|_| "Preview reader unavailable. Try again.")?;
         Ok(rx)
+    }
+}
+
+impl Readers {
+    fn capture(&self, source: &Source, stopped: &AtomicBool) {
+        while let Ok(request) = self.captures.recv_blocking() {
+            if stopped.load(Ordering::Acquire) {
+                continue;
+            }
+            let result = match request.deadline {
+                Some(end) => source.quote_frame(request.at, end, stopped),
+                None => source.frame(request.at, stopped),
+            };
+            let _ = request.reply.try_send(result);
+        }
+    }
+
+    fn preview(&self, source: &Source, stopped: &AtomicBool) {
+        while let Ok(reply) = self.previews.recv_blocking() {
+            if stopped.load(Ordering::Acquire) {
+                continue;
+            }
+            let _ = reply.try_send(source.strip(stopped));
+        }
     }
 }
 
@@ -76,7 +126,7 @@ pub(crate) struct Playback {
 impl Playback {
     pub(crate) fn start(path: PathBuf) -> Result<(Self, Updates), String> {
         let (control, commands) = bounded(16);
-        let (jobs, requests) = bounded(2);
+        let (frames, requests) = Frames::new();
         let (tx, rx) = bounded(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let stopped = cancel.clone();
@@ -92,7 +142,7 @@ impl Playback {
         Ok((
             Self {
                 control,
-                frames: Frames(jobs),
+                frames,
                 cancel,
                 owner: Some(owner),
             },
@@ -114,7 +164,8 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
-        self.frames.0.close();
+        self.frames.captures.close();
+        self.frames.previews.close();
         if let Some(owner) = self.owner.take() {
             owner.thread().unpark();
             let _ = owner.join();
@@ -125,7 +176,7 @@ impl Drop for Playback {
 fn run(
     path: &Path,
     commands: Receiver<Control>,
-    requests: Receiver<Work>,
+    requests: Readers,
     tx: &ResultChannel<Update>,
     stopped: &AtomicBool,
 ) -> Result<(), String> {
@@ -135,29 +186,18 @@ fn run(
     }
     let player = Player::open(&source)?;
     thread::scope(|scope| {
-        let reader = requests.clone();
-        let input = source.clone();
         thread::Builder::new()
             .name("viewer-frames".into())
-            .spawn_scoped(scope, move || {
-                while let Ok(job) = reader.recv_blocking() {
-                    if stopped.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match job {
-                        Work::Capture(at, reply) => {
-                            let _ = reply.try_send(input.frame(at, stopped));
-                        }
-                        Work::Preview(reply) => {
-                            let _ = reply.try_send(input.strip(stopped));
-                        }
-                    }
-                }
-            })
+            .spawn_scoped(scope, || requests.capture(&source, stopped))
             .map_err(|e| e.to_string())?;
-        let result = play(player, &source, commands, tx, stopped);
+        let result = thread::Builder::new()
+            .name("viewer-previews".into())
+            .spawn_scoped(scope, || requests.preview(&source, stopped))
+            .map_err(|e| e.to_string())
+            .and_then(|_| play(player, &source, commands, tx, stopped));
         stopped.store(true, Ordering::Release);
-        requests.close();
+        requests.captures.close();
+        requests.previews.close();
         result
     })
 }

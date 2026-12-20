@@ -108,8 +108,7 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
         if ext != "wav" {
             assert_eq!(info.chapters.len(), 2);
             assert_eq!(info.chapters[1].tags.title.as_deref(), Some("Blue"));
-            let captured =
-                |time| decode(&player.frames.capture(time).unwrap().recv_blocking().unwrap().unwrap()).unwrap();
+            let captured = |time| decode(&player.frames.capture(time, None).unwrap().recv().unwrap().unwrap()).unwrap();
             assert!(captured(0.5)[(0, 0)][0] > 200);
             let blue = captured(sought.state.position.unwrap());
             assert_eq!(blue.dimensions(), (96, 64));
@@ -139,6 +138,91 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
         assert!(closing.elapsed() < Duration::from_secs(4));
         assert!(rx.is_closed());
     }
+}
+
+#[test]
+fn a_full_preview_queue_cannot_block_an_explicit_frame_capture() {
+    let (frames, _readers) = Frames::new();
+    let mut previews = Vec::new();
+    while let Ok(preview) = frames.preview() {
+        previews.push(preview);
+        assert!(previews.len() <= 2);
+    }
+    assert!(!previews.is_empty());
+    assert!(frames.capture(1.5, None).is_ok());
+}
+
+#[test]
+fn a_quote_captures_a_frame_while_previews_are_waiting_and_skips_expired_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop = AtomicBool::new(false);
+    let source = Source::open(&fixture(dir.path(), "mp4"), &stop).unwrap();
+    let (frames, readers) = Frames::new();
+    let waiting = frames.preview().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| readers.capture(&source, &stop));
+        let result = frames.capture(1.5, Some(deadline)).unwrap();
+        let png = result.recv_timeout(Duration::from_secs(5));
+        frames.captures.close();
+        worker.join().unwrap();
+        let frame = decode(&png.unwrap().unwrap()).unwrap();
+        assert_eq!(frame.dimensions(), (96, 64));
+        assert!(frame[(0, 0)][2] > 200);
+        assert!(waiting.is_empty());
+    });
+    for at in [0., 1.5] {
+        let expired = source.quote_frame(at, Instant::now(), &stop);
+        assert_eq!(expired.unwrap_err(), "Could not capture the frame in time.");
+    }
+}
+
+#[test]
+fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_saved_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.mp4");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=2048x1024:r=1:d=1",
+            "-c:v",
+            "mpeg4",
+            "-threads",
+            "1",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let stop = AtomicBool::new(false);
+    let source = Source::open(&path, &stop).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let attachment = decode(&source.quote_frame(0., deadline, &stop).unwrap()).unwrap();
+    assert_eq!(attachment.dimensions(), (1920, 960));
+    assert!(attachment[(0, 0)][2] > 200);
+    let original = decode(&source.frame(0., &stop).unwrap()).unwrap();
+    assert_eq!(original.dimensions(), (2048, 1024));
+    assert!(original[(0, 0)][2] > 200);
+}
+
+#[test]
+fn closing_playback_releases_queued_readers_even_if_an_offer_still_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture(dir.path(), "mp4");
+    let (player, updates) = Playback::start(path).unwrap();
+    until(&updates, |u| u.state.paused);
+    let frames = player.frames.clone();
+    let strip = frames.preview().unwrap();
+    let capture = frames.capture(1.5, None).unwrap();
+    drop(player);
+    assert!(frames.preview().is_err() && frames.capture(0., None).is_err());
+    assert!(strip.is_closed());
+    assert!(!matches!(capture.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
 }
 
 #[test]

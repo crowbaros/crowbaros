@@ -172,7 +172,7 @@ impl Viewer {
             let frame = media.frame()?;
             return Some((
                 QuoteOffer::Frame,
-                Box::new(move || quote::png(&frame.pixels()?, "Video frame")),
+                Box::new(move || quote::png(&frame.quote_pixels()?, "Video frame")),
             ));
         }
         if self.page_text_range().is_some() || self.panel_selection(cx).is_some() {

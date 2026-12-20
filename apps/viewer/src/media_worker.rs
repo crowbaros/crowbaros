@@ -1,12 +1,47 @@
 // SPDX-License-Identifier: MIT
 use crate::{child, image_document};
 use serde::Deserialize;
-use std::{ffi::OsString, fs::File, io::Cursor, os::fd::AsRawFd, path::Path, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    ffi::OsString,
+    fs::File,
+    io::Cursor,
+    os::fd::AsRawFd,
+    path::Path,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
 
 const FORMATS: &str = "mov,matroska,avi,mpeg,mpegts,asf,ogg,flac,wav,aac,mp3,opus,aiff";
 const INPUT: &str = "/proc/self/fd/0";
 const MAX_INPUT: u64 = 256 << 30;
 const MAX_FRAME: u64 = 161 << 20;
+const QUOTE_EDGE: u32 = 1920;
+
+#[derive(Clone, Copy)]
+struct ReadLimits<'a> {
+    cancelled: &'a AtomicBool,
+    deadline: Option<Instant>,
+}
+
+impl<'a> ReadLimits<'a> {
+    fn new(cancelled: &'a AtomicBool) -> Self {
+        Self {
+            cancelled,
+            deadline: None,
+        }
+    }
+
+    fn remaining(self) -> Result<Duration, String> {
+        let max = Duration::from_secs(12);
+        let remaining = self
+            .deadline
+            .map_or(max, |end| end.saturating_duration_since(Instant::now()).min(max));
+        if remaining.is_zero() {
+            return Err("Could not capture the frame in time.".into());
+        }
+        Ok(remaining)
+    }
+}
 
 pub(crate) struct Source {
     file: File,
@@ -124,13 +159,8 @@ impl Info {
     }
 }
 
-fn run_command(
-    program: &str,
-    args: &[&str],
-    file: &File,
-    limit: u64,
-    cancelled: &AtomicBool,
-) -> Result<Vec<u8>, String> {
+fn run_command(program: &str, args: &[&str], file: &File, limit: u64, read: ReadLimits<'_>) -> Result<Vec<u8>, String> {
+    let cancelled = read.cancelled;
     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return Err("Reading stopped.".into());
     }
@@ -152,7 +182,7 @@ fn run_command(
         memory: 1 << 30,
         cpu_seconds: 10,
         output: limit,
-        wall: Duration::from_secs(12),
+        wall: read.remaining()?,
     };
     child::run_bounded_with_input(program, &args, limits, Some(file), cancelled).map_err(|failure| match failure {
         child::Failure::Start(error) => format!("Cannot start {program}: {error}"),
@@ -186,7 +216,13 @@ impl Source {
             "-i",
             INPUT,
         ];
-        let info = Info::parse(&run_command("ffprobe", &args, &file, 2 << 20, cancelled)?)?;
+        let info = Info::parse(&run_command(
+            "ffprobe",
+            &args,
+            &file,
+            2 << 20,
+            ReadLimits::new(cancelled),
+        )?)?;
         target.verify().map_err(|_| "The file changed while opening.")?;
         Ok(Self { file, target, info })
     }
@@ -196,11 +232,26 @@ impl Source {
     }
 
     pub(crate) fn frame(&self, at: f64, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
-        self.extract(at, None, cancelled)
+        self.extract(at, None, ReadLimits::new(cancelled))
+    }
+
+    pub(crate) fn quote_frame(&self, at: f64, deadline: Instant, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
+        let bounds = self
+            .info
+            .video()
+            .and_then(|video| (video.width?.max(video.height?) > QUOTE_EDGE).then_some((QUOTE_EDGE, QUOTE_EDGE)));
+        self.extract(
+            at,
+            bounds,
+            ReadLimits {
+                cancelled,
+                deadline: Some(deadline),
+            },
+        )
     }
 
     pub(crate) fn thumbnail(&self, edge: u32, cancelled: &AtomicBool) -> Result<image::RgbaImage, String> {
-        let png = self.extract(0., Some((edge, edge)), cancelled)?;
+        let png = self.extract(0., Some((edge, edge)), ReadLimits::new(cancelled))?;
         decode(&png)
     }
 
@@ -210,24 +261,24 @@ impl Source {
         (0..count)
             .map(|i| {
                 let at = i * duration / count;
-                let png = self.extract(at as f64 / 1000., Some((144, 90)), cancelled)?;
+                let png = self.extract(at as f64 / 1000., Some((144, 90)), ReadLimits::new(cancelled))?;
                 Ok((at, decode(&png)?))
             })
             .collect()
     }
 
-    fn extract(&self, at: f64, preview: Option<(u32, u32)>, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
+    fn extract(&self, at: f64, bounds: Option<(u32, u32)>, read: ReadLimits<'_>) -> Result<Vec<u8>, String> {
         let video = self.info.video().ok_or("Choose a video to capture a frame.")?;
         milliseconds(at).ok_or("Invalid frame time.")?;
         let position = if at == 0. {
             0.
         } else {
-            self.frame_time(video, at, cancelled)?
+            self.frame_time(video, at, read)?
         };
-        self.png_at(video, position, preview, cancelled)
+        self.png_at(video, position, bounds, read)
     }
 
-    fn frame_time(&self, video: &Stream, at: f64, cancelled: &AtomicBool) -> Result<f64, String> {
+    fn frame_time(&self, video: &Stream, at: f64, read: ReadLimits<'_>) -> Result<f64, String> {
         let start = self
             .info
             .format
@@ -248,7 +299,7 @@ impl Source {
             "-i",
             INPUT,
         ];
-        let timestamps = run_command("ffprobe", &args, &self.file, 256 << 10, cancelled)?;
+        let timestamps = run_command("ffprobe", &args, &self.file, 256 << 10, read)?;
         let missing = "No video frame at this position.";
         std::str::from_utf8(&timestamps)
             .map_err(|_| missing)?
@@ -264,8 +315,8 @@ impl Source {
         &self,
         video: &Stream,
         at: f64,
-        preview: Option<(u32, u32)>,
-        cancelled: &AtomicBool,
+        bounds: Option<(u32, u32)>,
+        read: ReadLimits<'_>,
     ) -> Result<Vec<u8>, String> {
         let seek = format!("{at:.6}");
         let stream = format!("0:{}", video.index);
@@ -285,7 +336,7 @@ impl Source {
             "1",
         ];
         let scale;
-        if let Some((width, height)) = preview {
+        if let Some((width, height)) = bounds {
             scale = format!("scale={width}:{height}:force_original_aspect_ratio=decrease");
             args.extend(["-vf", &scale]);
         }
@@ -294,8 +345,12 @@ impl Source {
             "ffmpeg",
             &args,
             &self.file,
-            if preview.is_some() { 512 << 10 } else { MAX_FRAME },
-            cancelled,
+            match bounds {
+                Some((QUOTE_EDGE, QUOTE_EDGE)) => 16 << 20,
+                Some(_) => 512 << 10,
+                None => MAX_FRAME,
+            },
+            read,
         )?;
         if png.is_empty() {
             return Err("No video frame at this position.".into());

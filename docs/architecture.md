@@ -817,7 +817,12 @@ player destruction. Events are read before the next poll invalidates their
 data. The software renderer writes into aligned four-byte pixels with a
 matching stride. Viewer keeps only the latest GPUI image. Captures use
 the source at the playback position, independent of display scaling.
-Closing the session cancels its readers and joins both threads.
+Explicit captures and background previews each have a bounded queue and
+a dedicated reader. Attaching a frame to Quote gives the queue, timestamp
+lookup and extraction four seconds together. This leaves two seconds for
+encoding and delivery. The reader scales large attachments to Quote's
+1920-pixel edge limit. Save and copy keep source resolution. Closing the
+session cancels both readers and joins them and the playback thread.
 
 ## Inside Fulcrum and inside Lever
 
