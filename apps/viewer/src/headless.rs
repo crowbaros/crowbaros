@@ -150,47 +150,48 @@ fn rect(r: PdfRect) -> [f32; 4] {
 
 fn text(a: viewer::TextArgs) -> Result<Report, String> {
     let pdf = PdfDocument::open(Path::new(&a.path))?;
+    if let Some(query) = &a.search {
+        let results = pdf.search(query)?;
+        if results.skipped_pages != 0 {
+            return Err("Some pages could not be searched. Try reading a single page.".into());
+        }
+        if results.hits.len() == crate::pdf_document::MAX_SEARCH_HITS {
+            return Err("Too many matches. Narrow the search.".into());
+        }
+        let matches = results
+            .hits
+            .into_iter()
+            .map(|hit| Hit {
+                page: hit.page + 1,
+                text: hit.matched,
+                bounds: hit.highlight.rects.into_iter().map(rect).collect(),
+            })
+            .collect();
+        return Ok(Report::Search { matches });
+    }
     let (start, end) = a
         .page
         .map_or((0, pdf.page_count() - 1), |n| ((n - 1) as usize, (n - 1) as usize));
     let xml = pdf.text_layout_xml(start, end)?;
     let mut pages = Vec::new();
-    let mut matches = Vec::new();
-    let mut layouts = xml.split_inclusive("</page>").filter(|s| s.contains("<page "));
+    let mut layouts = xml.split_inclusive("</page>");
     for index in start..=end {
         let layout = pdf_layout::parse_bbox_layout(layouts.next().ok_or("Missing PDF page layout.")?)?;
-        let page = index + 1;
-        if let Some(query) = &a.search {
-            let hits = layout.search_highlights(query);
-            if matches.len() + hits.len() >= 1000 {
-                return Err("Too many matches. Narrow the search.".into());
-            }
-            matches.extend(hits.into_iter().map(|hit| Hit {
-                page,
-                text: layout.plain_text[hit.byte_start..hit.byte_end].into(),
-                bounds: hit.rects.into_iter().map(rect).collect(),
-            }));
-        } else {
-            let words = layout
-                .words
-                .into_iter()
-                .map(|word| Word {
-                    text: word.text,
-                    bounds: rect(word.bounds),
-                })
-                .collect();
-            pages.push(PageText {
-                page,
-                text: layout.plain_text,
-                words,
-            });
-        }
+        let words = layout
+            .words
+            .into_iter()
+            .map(|word| Word {
+                text: word.text,
+                bounds: rect(word.bounds),
+            })
+            .collect();
+        pages.push(PageText {
+            page: index + 1,
+            text: layout.plain_text,
+            words,
+        });
     }
-    Ok(if a.search.is_some() {
-        Report::Search { matches }
-    } else {
-        Report::Text { pages }
-    })
+    Ok(Report::Text { pages })
 }
 
 #[cfg(test)]
@@ -230,6 +231,23 @@ mod tests {
         symlink(path, &out).unwrap();
         assert!(run(request).is_err());
         assert_eq!(run(json!({"info":{"path":path}})).unwrap(), info);
+    }
+
+    #[test]
+    fn a_single_match_on_the_last_page_does_not_require_the_whole_layout_in_one_buffer() {
+        let line = format!("({}) Tj 0 -8 Td ", "book ".repeat(20));
+        let body = format!("BT /F1 4 Tf 10 290 Td {} ET", line.repeat(32));
+        let mut pages = vec![body.as_str(); 325];
+        pages.push("BT /F1 12 Tf 40 200 Td (End of Book) Tj ET");
+        let pdf = crate::pdf_document::tests::fixture_with_streams(&pages);
+        let request = json!({"text":{"path":pdf.path(),"search":"end of book"}});
+        let Report::Search { matches } = execute(serde_json::from_value(request).unwrap()).unwrap() else {
+            panic!("Expected search results");
+        };
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].page, pages.len());
+        assert_eq!(matches[0].text, "End of Book");
+        assert_eq!(matches[0].bounds.len(), 1);
     }
 
     #[test]

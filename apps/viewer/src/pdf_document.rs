@@ -211,6 +211,7 @@ pub(crate) struct SearchHit {
     /// Zero-based page index.
     pub(crate) page: usize,
     pub(crate) highlight: crate::pdf_layout::SearchMatchHighlight,
+    pub(crate) matched: String,
     pub(crate) excerpt: String,
 }
 
@@ -732,6 +733,7 @@ impl SearchResults {
                 let excerpt = text[begin..end].split_whitespace().collect::<Vec<_>>().join(" ");
                 self.hits.push(SearchHit {
                     page,
+                    matched: text[highlight.byte_start..highlight.byte_end].to_owned(),
                     highlight,
                     excerpt,
                 });
