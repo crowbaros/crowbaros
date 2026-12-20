@@ -229,6 +229,7 @@ impl Render for Viewer {
                 let rects = layout.selection_rects(sel.word_range());
                 (!rects.is_empty()).then_some((sel.page, rects))
             });
+            let citation = self.citation.clone();
             let page_entity = cx.entity();
             let failures = self.page_failures.clone();
             let match_bg = rgba((p.accent << 8) | 0x38);
@@ -270,6 +271,22 @@ impl Render for Viewer {
                                             .top(px(ny * page_h))
                                             .w(px(nw * page_w))
                                             .h(px(nh * page_h)),
+                                    );
+                                }
+                            }
+                            if let Some(citation) = citation.as_ref().filter(|c| c.page == i) {
+                                for &(x, y, w, h) in citation.rects.iter() {
+                                    surface = surface.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(x * page_w))
+                                            .top(px(y * page_h))
+                                            .w(px((w * page_w).max(2.)))
+                                            .h(px((h * page_h).max(2.)))
+                                            .rounded(px(2.))
+                                            .bg(active_match_bg)
+                                            .border_2()
+                                            .border_color(active_match_border),
                                     );
                                 }
                             }
@@ -1259,6 +1276,8 @@ impl Render for Viewer {
         }
         let footer_status = if !self.status.is_empty() {
             self.status.clone()
+        } else if let Some(citation) = &self.citation {
+            citation.label.clone()
         } else if self.is_current_page_scanned() {
             "Scanned page · No selectable text".into()
         } else {
@@ -1507,6 +1526,7 @@ impl Viewer {
             Some(quiet::Layer::Sheet) => self.sheet = false,
             Some(quiet::Layer::Prompt) => self.prompt = None,
             _ if self.dismiss_fill(cx) => {}
+            _ if self.citation.take().is_some() => {}
             _ if self.previous.is_some() => self.dismiss_previous(),
             Some(top) => {
                 let next = layers.without(top);

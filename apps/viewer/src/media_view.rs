@@ -7,6 +7,7 @@ use crate::{
     playback_state::{self, PlaybackState, Preferences, SubtitleFile},
     *,
 };
+use crowbar_actions::{ActionError, viewer::JumpRequest};
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
@@ -14,6 +15,8 @@ pub(crate) struct Media {
     activity: MediaActivity,
     playback: Playback,
     latest: Update,
+    jump_serial: u64,
+    pending_jump: Option<JumpRequest>,
     strip: Option<Vec<(u64, Arc<RenderImage>)>>,
     state_store: playback_state::Writer,
     sibling_subtitles: Vec<SubtitleFile>,
@@ -80,6 +83,25 @@ impl Media {
             at: self.latest.state.position?,
             reader: self.playback.frames.clone(),
         })
+    }
+
+    pub(crate) fn jump(&mut self, seconds: f64, request: JumpRequest) {
+        let Some(ms) =
+            milliseconds(seconds).filter(|&ms| self.latest.source.info.duration().is_none_or(|end| ms <= end))
+        else {
+            request.finish(Err(ActionError::invalid_input(
+                "The requested time is past the end of this file.",
+            )));
+            return;
+        };
+        self.jump_serial += 1;
+        match self.playback.send(Control::Jump {
+            ms,
+            serial: self.jump_serial,
+        }) {
+            Ok(()) => self.pending_jump = Some(request),
+            Err(error) => request.finish(Err(ActionError::unavailable(error))),
+        }
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -420,6 +442,8 @@ pub(crate) fn open(
             let mut media = Media {
                 playback,
                 latest,
+                jump_serial: 0,
+                pending_jump: None,
                 strip: None,
                 state_store: state_store.writer(),
                 sibling_subtitles,
@@ -483,6 +507,11 @@ pub(crate) fn open(
                                 media.activity.seeked();
                             }
                             media.persist(false);
+                            if media.latest.completed_jump == media.jump_serial
+                                && let Some(request) = media.pending_jump.take()
+                            {
+                                request.finish(Ok(()));
+                            }
                             if state.subtitle_failures != before.subtitle_failures {
                                 view.report("Could not load this subtitle file.", cx);
                             } else if before.muted != state.muted || volume_changed {
@@ -1902,6 +1931,52 @@ pub(crate) mod tests {
             }
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    fn live_jump_pauses_and_acknowledges_the_open_media_at_the_cited_time(cx: &mut gpui::TestAppContext) {
+        use crate::jump::tests::{attach, exchange};
+        cx.executor().allow_parking();
+        cx.update(init);
+        for extension in ["mp4", "wav"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let path = media::tests::fixture(root, extension);
+            let (viewer, win) = cx.add_window_view(|w, cx| {
+                attach(root, "0xf", cx);
+                Viewer::new(Some(path), w, cx)
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            while viewer.read_with(win, |s, _| s.busy) {
+                win.run_until_parked();
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            win.simulate_keystrokes("space");
+            let focus = win.update(|w, cx| w.focused(cx).unwrap());
+            for (at, ms, channel) in [("00:01.5", 1500, 0), ("0.5", 500, 2)] {
+                exchange(win, root, "0xf", None, None, Some(at)).unwrap();
+                win.update(|w, cx| {
+                    let Some(Document::Media(media)) = &viewer.read(cx).document else {
+                        panic!()
+                    };
+                    assert!(media.latest.state.paused);
+                    assert!(media.position().abs_diff(ms) <= 50, "sought to {}", media.position());
+                    if extension == "mp4" {
+                        assert!(media.latest.image.as_ref().unwrap().as_bytes(0).unwrap()[channel] > 200);
+                    } else {
+                        assert!(media.latest.image.is_none());
+                    }
+                    assert!(focus.is_focused(w));
+                });
+            }
+            for (page, at) in [(Some(1), None), (None, Some("4"))] {
+                assert_eq!(
+                    exchange(win, root, "0xf", page, None, at).unwrap_err().kind,
+                    crowbar_actions::ErrorKind::InvalidInput
+                );
+            }
         }
     }
 

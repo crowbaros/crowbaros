@@ -1423,7 +1423,7 @@ pub(crate) mod tests {
         assert_ne!(anchor(win, at), plain, "the page moved under the pointer instead");
     }
 
-    fn fixture_with_streams(streams: &[&str]) -> NamedTempFile {
+    pub(crate) fn fixture_with_streams(streams: &[&str]) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let page_count = streams.len();
         let first_page_obj = 4 + page_count;

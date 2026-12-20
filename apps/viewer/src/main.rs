@@ -6,6 +6,7 @@ mod file_kind;
 mod handoff;
 mod headless;
 mod image_document;
+mod jump;
 mod lightbox;
 mod markup;
 mod media;
@@ -243,6 +244,7 @@ fn main() -> std::process::ExitCode {
                 move |w, cx| {
                     let v = cx.new(|cx| {
                         let mut viewer = Viewer::new(None, w, cx);
+                        jump::start(cx);
                         if let Some(launch) = comparison {
                             lightbox::open(&mut viewer, launch, cx);
                         } else if !paths.is_empty() {

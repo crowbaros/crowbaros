@@ -334,6 +334,15 @@ also inspect files without a display and save frames and page crops.
 For local builds, put the directory containing both `crowbar` and
 `crowbaros-viewer` on `PATH`.
 
+To cite a location in an existing window, find its ID with
+`crowbar windows list`. Use `crowbar viewer jump 0x2 --page 3 --highlight "total"`
+to reveal matching words. On a scan, use `--highlight 40,60,120,24`
+for a rectangle in PDF points measured from the top left. Escape clears
+the highlight. For media, `crowbar viewer jump 0x2 --at 01:25` pauses at
+the cited time. Jumps leave keyboard focus where it is and never open a
+window. A thread offers **Inspect in Viewer** for a window on the person's
+workspace. The jump takes effect when the person activates the card.
+
 `--inspect PATH` reads a document without opening a window and prints JSON
 with its kind and dimensions or page count. It exercises the same input
 guards used by the window. Non-regular files, oversized inputs, and images

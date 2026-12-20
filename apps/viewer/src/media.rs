@@ -27,22 +27,29 @@ pub(crate) enum Control {
     AudioTrack(Option<u32>),
     SubtitleTrack(Option<u32>),
     AddSubtitle(crate::playback_state::SubtitleFile),
+    Jump { ms: u64, serial: u64 },
 }
 
 pub(crate) struct Update {
     pub(crate) source: Arc<Source>,
     pub(crate) state: State,
+    pub(crate) completed_jump: u64,
     pub(crate) image: Option<Arc<gpui::RenderImage>>,
 }
 
 impl Update {
-    fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>) -> Self {
+    fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>, completed_jump: u64) -> Self {
         if state.ended
             && let Some(end) = source.info.duration()
         {
             state.position = Some(end as f64 / 1000.);
         }
-        Self { source, state, image }
+        Self {
+            source,
+            state,
+            image,
+            completed_jump,
+        }
     }
 }
 
@@ -232,6 +239,8 @@ fn play(
     let mut image = None;
     let mut seek = None;
     let mut deferred = None;
+    let mut pending_jump = None;
+    let mut completed_jump = 0;
     let mut deadline = Some(Instant::now() + Duration::from_secs(12));
     while !stopped.load(Ordering::Acquire) {
         let previous = state;
@@ -243,7 +252,7 @@ fn play(
                 deferred = Some(cmd);
                 break;
             }
-            if matches!(cmd, Control::Seek(_) | Control::Relative(_)) {
+            if matches!(cmd, Control::Seek(_) | Control::Relative(_) | Control::Jump { .. }) {
                 seek = Some((state.restarts, Instant::now() + Duration::from_secs(2)));
             }
             match cmd {
@@ -261,6 +270,11 @@ fn play(
                     state.subtitle_failures = state.subtitle_failures.wrapping_add(1);
                 }
                 Control::AddSubtitle(subtitle) => player.add_subtitle(subtitle.file, subtitle.demuxer)?,
+                Control::Jump { ms, serial } => {
+                    player.pause(true)?;
+                    player.seek(ms)?;
+                    pending_jump = Some((serial, state.restarts));
+                }
             }
         }
         player.events(&mut state)?;
@@ -272,9 +286,16 @@ fn play(
         }
         if state.ready && state.position.is_some() && (source.info.video().is_none() || image.is_some()) {
             deadline = None;
+            if let Some((serial, before)) = pending_jump
+                && state.paused
+                && state.restarts > before
+            {
+                pending_jump = None;
+                completed_jump = serial;
+            }
             if changed
                 && tx
-                    .force_send(Ok(Update::new(source.clone(), state, image.clone())))
+                    .force_send(Ok(Update::new(source.clone(), state, image.clone(), completed_jump)))
                     .is_err()
             {
                 break;
