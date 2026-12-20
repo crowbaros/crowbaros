@@ -184,7 +184,7 @@ def playback(session):
             session.check(f'double-clicking {name} in Files opens Viewer as the default {kind} app',
                           session.snapshot()['active'].get('class') == 'com.crowbaros.Viewer')
             session.wait('Viewer loads ' + name, lambda: name in player_property(session, 'Metadata'))
-            session.key('space')
+            session.tap('spc')
             start, end = session.wait('Viewer plays ' + name, lambda: playback_sample(session, name))
             session.check(f'Viewer advances the selected {kind} track', end > start,
                           f'{start / 1e6:.2f}s to {end / 1e6:.2f}s')

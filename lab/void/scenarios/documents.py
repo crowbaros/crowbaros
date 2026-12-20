@@ -6,7 +6,7 @@ import struct
 
 from desktop_session import canvas_fraction, frames_differ, like
 import guest
-from scenarios import apps, notifications, visual_quote
+from scenarios import apps, default_apps, notifications, visual_quote
 
 
 NOTE = '# Field notes\n\nStatus: **draft**\n\n- Check the route\n- Pack water\n'
@@ -685,11 +685,72 @@ def frame_color(data, channel):
     return count * 48
 
 
+def viewer_playback(session, directory):
+    clips = directory + '/Clips'
+
+    def show(path, title):
+        session.as_app(shlex.join(['crowbar-launcher', 'as-app', 'crowbaros-viewer', path]), '/tmp/viewer-playback.log')
+        return session.wait('Viewer opens ' + title, lambda: focused(session, 'Viewer', title))
+
+    def sample(name, rect, channel, minimum):
+        def painted():
+            pixels = session.region('viewer-player-' + name, *rect)
+            return pixels if frame_color(pixels, channel) >= minimum else None
+        return session.wait('Viewer paints ' + name, painted, timeout=12)
+
+    def property_value(name):
+        return default_apps.player_property(session, name).split()[-1]
+
+    def position():
+        return int(property_value('Position')) // 1000
+
+    session.wait('The last player closed', lambda: default_apps.player_absent(session))
+    window = show(clips, 'Clips')
+    tile = (72, 132, 155, 112)
+    sample('01-clips', tile, 0, 12000)
+    session.qmp.pointer(157 / 1280, 180 / 960)
+    sample('02-scrub', tile, 2, 12000)
+    session.qmp.pointer(218 / 1280, 180 / 960)
+    sample('03-end', tile, 1, 12000)
+    session.check('Grid previews stay silent and keep focus in the folder',
+                  default_apps.player_absent(session) and focused(session, 'Viewer', 'Clips') == window)
+    close_document(session, 'Viewer', 'q')
+    window = show(clips + '/Chapters.mkv', 'Chapters.mkv')
+    session.wait('Viewer publishes the clip on MPRIS', lambda: 'Chapters.mkv' in
+                 default_apps.player_property(session, 'Metadata'))
+    session.qmp.pointer(549 / 1280, 707 / 960)
+    sample('04-timeline', (460, 520, 180, 164), 2, 10000)
+    session.qmp.pointer(50 / 1280, 50 / 960)
+    session.tap('pgdn')
+    session.wait('Page Down reaches the second chapter', lambda: 2900 <= position() <= 3200, timeout=8)
+    sample('05-chapter', (245, 250, 540, 200), 2, 240000)
+    caption = (280, 533, 520, 149)
+    subtitles = session.region('viewer-player-06-subtitles', *caption)
+    session.tap('c')
+    session.wait('C hides the English sibling subtitles on French audio', lambda: frames_differ(
+        [subtitles], [session.region('viewer-player-07-hidden', *caption)], channels=1200), timeout=8)
+    session.tap('dot')
+    session.wait('A frame step advances the paused video', lambda: 3050 < position() < 3300, timeout=8)
+    session.tap('comma')
+    session.wait('The previous frame returns to the chapter', lambda: 2900 <= position() <= 3050, timeout=8)
+    default_apps.bus_call(session, default_apps.MPRIS, '/org/mpris/MediaPlayer2',
+                          'org.freedesktop.DBus.Properties.Set', 'string:org.mpris.MediaPlayer2.Player',
+                          'string:Volume', 'variant:double:1.5')
+    session.wait('Viewer accepts 150 percent volume', lambda: abs(float(property_value('Volume')) - 1.5) < 0.01)
+    session.capture('viewer-player-08-volume')
+    session.tap('down')
+    session.wait('Down lowers the playing stream', lambda: abs(float(property_value('Volume')) - 1.45) < 0.01)
+    session.check('Playback controls keep focus on the clip', focused(session, 'Viewer', 'Chapters.mkv') == window)
+    close_document(session, 'Viewer', 'q')
+    session.wait('Closing the video releases MPRIS', lambda: default_apps.player_absent(session))
+
+
 def viewer_media(session, directory):
     apps.write_media_fixtures(session, directory)
 
     def show(name):
-        session.as_app('crowbaros-viewer ' + shlex.quote(directory + '/' + name), '/tmp/viewer-media.log')
+        session.as_app('crowbar-launcher as-app crowbaros-viewer ' + shlex.quote(directory + '/' + name),
+                       '/tmp/viewer-media.log')
         filename = name.rsplit('/', 1)[-1]
         window = session.wait('Viewer opens ' + filename, lambda: focused(session, 'Viewer', filename))
         media_library(session, True)
@@ -773,20 +834,19 @@ def viewer_media(session, directory):
     session.wait('The clip keeps its own window', lambda: focused(session, 'Viewer', 'Chapters.mkv') == window)
     close_document(session, 'Viewer', 'q')
     window = show('Album/Tone.wav')
-    play = session.region('viewer-media-11-audio', 450, 723, 54, 30)
+    session.wait('The audio player is available', lambda: 'Tone.wav' in default_apps.player_property(session, 'Metadata'))
+    session.check('Album artwork is not a track', all(default_apps.player_property(session, key).endswith('false')
+                  for key in ('CanGoNext', 'CanGoPrevious')))
+    session.capture('viewer-media-11-audio')
     session.tap('spc')
-
-    def playing():
-        button = session.region('viewer-media-12-playing', 450, 723, 54, 30)
-        return button if frames_differ([play], [button], channels=150) else None
-
-    pause = session.wait('Space starts audio playback', playing, timeout=8)
-    clock = session.region('viewer-media-12-playing', 600, 723, 145, 30)
-    session.wait('The playback clock advances', lambda: frames_differ(
-        [clock], [session.region('viewer-media-13-progress', 600, 723, 145, 30)], channels=40), timeout=6)
-    session.tap('spc')
-    session.wait('Space pauses the track', lambda: frames_differ(
-        [pause], [session.region('viewer-media-14-paused', 450, 723, 54, 30)], channels=150), timeout=6)
+    start, end = session.wait('Space starts audio playback', lambda: default_apps.playback_sample(session, 'Tone.wav'))
+    session.check('The playback clock advances', end > start)
+    session.capture('viewer-media-12-playing')
+    default_apps.bus_call(session, default_apps.MPRIS, '/org/mpris/MediaPlayer2',
+                          'org.mpris.MediaPlayer2.Player.Pause')
+    session.wait('MPRIS pauses the track', lambda: 'Paused' in default_apps.player_property(session, 'PlaybackStatus'))
+    session.capture('viewer-media-13-paused')
     session.check('Audio playback keeps keyboard focus', focused(session, 'Viewer', 'Tone.wav') == window)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
+    viewer_playback(session, directory)
