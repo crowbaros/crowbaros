@@ -25,6 +25,8 @@ pub struct OutputDraft {
     pub x: i32,
     pub y: i32,
     pub scale: i32,
+    /// Choose this scale explicitly even when it matches the automatic scale.
+    pub pin_scale: bool,
 }
 
 impl OutputDraft {
@@ -37,10 +39,11 @@ impl OutputDraft {
             x: output.x,
             y: output.y,
             scale: output.scale,
+            pin_scale: false,
         }
     }
 
-    /// Whether this draft asks for exactly what `output` already has.
+    /// Whether the current output satisfies this draft without a request.
     pub fn matches_output(&self, output: &OutputInfo) -> bool {
         self.width == output.width
             && self.height == output.height
@@ -48,6 +51,7 @@ impl OutputDraft {
             && self.x == output.x
             && self.y == output.y
             && self.scale == output.scale
+            && !self.pin_scale
     }
 
     /// This draft's changes from `before`, made again on `now`: each of the
@@ -61,8 +65,9 @@ impl OutputDraft {
         if self.x != before.x || self.y != before.y {
             (carried.x, carried.y) = (self.x, self.y);
         }
-        if self.scale != before.scale {
+        if self.pin_scale || self.scale != before.scale {
             carried.scale = self.scale;
+            carried.pin_scale = self.pin_scale;
         }
         carried
     }
@@ -77,15 +82,15 @@ impl OutputDraft {
     }
 
     /// The `configure_output` request that brings `live` to this draft, naming
-    /// only what differs: the mode as a whole, the place as a whole, and the
-    /// scale. None when nothing differs.
+    /// a changed mode or place as a whole and any changed or pinned scale.
+    /// None when no request is needed.
     pub fn to_configure_request(&self, live: &OutputInfo) -> Option<Value> {
         if self.matches_output(live) {
             return None;
         }
         let mode_differs = self.width != live.width || self.height != live.height || self.refresh != live.refresh;
         let place_differs = self.x != live.x || self.y != live.y;
-        let scale_differs = self.scale != live.scale;
+        let set_scale = self.pin_scale || self.scale != live.scale;
         Some(json!(Request::ConfigureOutput(ConfigureOutput {
             name: live.name.clone(),
             width: mode_differs.then_some(i64::from(self.width)),
@@ -93,7 +98,7 @@ impl OutputDraft {
             refresh: mode_differs.then_some(i64::from(self.refresh)),
             x: place_differs.then_some(i64::from(self.x)),
             y: place_differs.then_some(i64::from(self.y)),
-            scale: scale_differs.then_some(i64::from(self.scale)),
+            scale: set_scale.then_some(i64::from(self.scale)),
         })))
     }
 }
@@ -290,6 +295,7 @@ mod tests {
                 x: 2560,
                 y: 1080,
                 scale: 180,
+                pin_scale: false,
             },
             OutputDraft::from_output(&outputs[1]),
         ];
@@ -432,6 +438,19 @@ mod tests {
         };
         let mut draft = OutputDraft::from_output(&live);
         assert!(draft.to_configure_request(&live).is_none());
+        let pinned = OutputDraft {
+            pin_scale: true,
+            ..draft.clone()
+        };
+        assert_eq!(
+            pinned.to_configure_request(&live),
+            Some(json!({ "op": "configure_output", "name": "Virtual-1", "scale": 120 }))
+        );
+        let denser = OutputInfo {
+            scale: 180,
+            ..live.clone()
+        };
+        assert_eq!(pinned.carried_onto(&live, &denser), pinned);
 
         draft.scale = 150;
         assert_eq!(
@@ -481,6 +500,7 @@ mod tests {
             x: -1920,
             y: 360,
             scale: 150,
+            pin_scale: false,
         };
         assert_eq!(
             everything.to_configure_request(&live).unwrap().to_string(),

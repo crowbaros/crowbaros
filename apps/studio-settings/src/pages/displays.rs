@@ -24,11 +24,23 @@ use gpui::{Context, Div, FocusHandle, Role, Subscription, Window, div, prelude::
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(crate) struct ScaleApplyRequest {
-    pub(crate) cached_live: Vec<OutputInfo>,
-    pub(crate) output_name: String,
-    pub(crate) scale: i32,
-    pub(crate) selected_name: Option<String>,
+struct ScaleApplyRequest {
+    cached_live: Vec<OutputInfo>,
+    output_name: String,
+    scale: i32,
+    selected_name: Option<String>,
+}
+
+impl ScaleApplyRequest {
+    fn apply(&self, fulcrum: &dyn FulcrumControl) -> ApplyOutcome {
+        run_apply_with_fresh_outputs(fulcrum, &self.cached_live, |live| {
+            let idx = live.iter().position(|o| o.name == self.output_name)?;
+            let mut drafts: Vec<_> = live.iter().map(OutputDraft::from_output).collect();
+            drafts[idx].scale = self.scale;
+            drafts[idx].pin_scale = true;
+            Some(drafts)
+        })
+    }
 }
 
 pub(crate) struct PositionApplyRequest {
@@ -231,7 +243,7 @@ impl DisplaysState {
         }
     }
 
-    pub(crate) fn begin_apply_scale(&mut self, selected: usize, scale: i32) -> Option<ScaleApplyRequest> {
+    fn begin_apply_scale(&mut self, selected: usize, scale: i32) -> Option<ScaleApplyRequest> {
         if self.mode_confirm.is_some() || self.async_state.is_in_flight() {
             return None;
         }
@@ -622,17 +634,11 @@ impl DisplaysPage {
         };
         let fulcrum = Arc::clone(&self.fulcrum);
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            run_apply_with_fresh_outputs(fulcrum.as_ref(), &req.cached_live, |live| {
-                let idx = live.iter().position(|o| o.name == req.output_name)?;
-                let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
-                drafts[idx].scale = req.scale;
-                Some(drafts)
-            })
-        });
-        let previous_name = req.selected_name;
+        let task = cx
+            .background_executor()
+            .spawn(async move { (req.apply(fulcrum.as_ref()), req.selected_name) });
         cx.spawn(async move |this, cx| {
-            let outcome = task.await;
+            let (outcome, previous_name) = task.await;
             let _ = this.update(cx, |this, cx| {
                 match this.pages.displays.state.finish_immediate_apply(
                     outcome.result,
@@ -1521,12 +1527,7 @@ mod tests {
         assert_eq!(state.footer_status(), "Display settings up to date");
 
         let req = state.begin_apply_scale(0, 120).unwrap();
-        let outcome = run_apply_with_fresh_outputs(&fake, &req.cached_live, |live| {
-            let idx = live.iter().position(|o| o.name == req.output_name)?;
-            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
-            drafts[idx].scale = req.scale;
-            Some(drafts)
-        });
+        let outcome = req.apply(&fake);
         assert_eq!(
             state.finish_immediate_apply(
                 outcome.result,
@@ -1535,16 +1536,11 @@ mod tests {
                 req.selected_name.as_deref(),
                 "Display scale updated."
             ),
-            Ok(Vec::new())
+            Ok(vec!["DP-1".to_string()])
         );
 
         let req = state.begin_apply_scale(0, 132).unwrap();
-        let outcome = run_apply_with_fresh_outputs(&fake, &req.cached_live, |live| {
-            let idx = live.iter().position(|o| o.name == req.output_name)?;
-            let mut drafts: Vec<OutputDraft> = live.iter().map(OutputDraft::from_output).collect();
-            drafts[idx].scale = req.scale;
-            Some(drafts)
-        });
+        let outcome = req.apply(&fake);
         assert_eq!(
             state.finish_immediate_apply(
                 outcome.result,

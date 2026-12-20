@@ -86,7 +86,10 @@ impl Scale {
                     _ => return,
                 };
                 cx.stop_propagation();
-                if enabled && !event.is_held && current != scale {
+                if enabled
+                    && !event.is_held
+                    && (current != scale || matches!(event.keystroke.key.as_str(), "home" | "end"))
+                {
                     this.pages.displays.apply_scale(selected, scale, cx);
                 }
             }));

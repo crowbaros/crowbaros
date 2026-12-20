@@ -796,6 +796,23 @@ fn disconnecting_the_leftmost_screen_keeps_the_other_two_adjacent(cx: &mut TestA
 }
 
 #[gpui::test]
+fn selecting_the_current_preset_sends_a_scale_request_and_focusing_the_readout_does_not(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    assert_scale(cx, 100);
+    click_control(cx, Role::SpinButton, "Scale");
+    let status = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).pages.displays.state.footer_status());
+    assert_eq!(status(cx), "Display settings up to date");
+    change_scale(cx, "100%");
+    assert_eq!(status(cx), "Display scale updated.");
+    assert_scale(cx, 100);
+}
+
+#[gpui::test]
 fn external_scale_changes_refresh_on_reentry_and_reselecting_stale_scale_applies_to_fulcrum(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, mut backends) = fake_backends(&dir);
