@@ -140,6 +140,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn at_volume(&self, target: f64) -> bool {
+        let (channel, gain) = stream_levels(target, self.channel_volume.is_some());
+        (self.channel_volume.unwrap_or(100.) - channel).abs() < 0.01 && (self.gain.unwrap_or(100.) - gain).abs() < 0.01
+    }
+
     fn update_volume(&mut self) {
         self.volume = (self.channel_volume.unwrap_or(100.) * self.gain.unwrap_or(100.) / 100.).clamp(0., 150.);
     }

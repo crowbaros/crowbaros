@@ -396,6 +396,19 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #[test]
+        fn resume_excludes_short_clips_the_start_and_the_last_second(
+            duration in proptest::prop_oneof![0..=u64::MAX, 299_999..=300_001_u64],
+            position in 0..=u64::MAX,
+        ) {
+            for at in [0, 1, position, duration.saturating_sub(1001), duration.saturating_sub(1000), duration] {
+                let eligible = duration > 300_000 && at > 0 && u128::from(at) + 1000 < u128::from(duration);
+                proptest::prop_assert_eq!(resumable(duration, at), eligible);
+            }
+        }
+    }
+
     #[test]
     fn resume_is_hashed_bounded_and_cleared_at_end() {
         let dir = tempfile::tempdir().unwrap();

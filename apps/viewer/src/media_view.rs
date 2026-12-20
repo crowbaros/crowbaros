@@ -131,6 +131,20 @@ impl Media {
             self.last_saved = position;
         }
     }
+
+    fn volume_changed(&mut self, update: &Update) -> bool {
+        let before = self.latest.state;
+        let state = update.state;
+        let output_changed = before.channel_volume.is_some() != state.channel_volume.is_some();
+        if let Some(level) = self.preferences.volume
+            && (self.restoring_volume || (output_changed && before.at_volume(level)))
+        {
+            self.restoring_volume = !state.at_volume(level);
+            return false;
+        }
+        (before.volume - state.volume).abs() >= 0.01
+    }
+
     fn handle_desktop_command(&mut self, command: DesktopCommand) -> Option<bool> {
         let control = match command {
             DesktopCommand::PlayPause | DesktopCommand::Play if self.ended() => {
@@ -437,6 +451,7 @@ pub(crate) fn open(
                             {
                                 cx.drop_image(old, None);
                             }
+                            let volume_changed = media.volume_changed(&latest);
                             let before = media.latest.state;
                             let state = latest.state;
                             media.latest = latest;
@@ -448,19 +463,9 @@ pub(crate) fn open(
                                 media.activity.seeked();
                             }
                             media.persist(false);
-                            let restoring = media.restoring_volume;
-                            if media
-                                .preferences
-                                .volume
-                                .is_some_and(|value| (value - state.volume).abs() < 0.01)
-                            {
-                                media.restoring_volume = false;
-                            }
                             if state.subtitle_failures != before.subtitle_failures {
                                 view.report("Could not load this subtitle file.", cx);
-                            } else if before.muted != state.muted
-                                || (!restoring && (before.volume - state.volume).abs() >= 0.01)
-                            {
+                            } else if before.muted != state.muted || volume_changed {
                                 if state.muted {
                                     view.flash("Muted", cx);
                                 } else {
@@ -1334,6 +1339,33 @@ pub(crate) mod tests {
             }
         };
         let (generation, original) = wait(win, 0, 0);
+        win.update(|_, cx| {
+            viewer.update(cx, |view, _| {
+                let Some(Document::Media(media)) = &mut view.document else {
+                    panic!()
+                };
+                let actual = media.latest.state;
+                let mut next = Update {
+                    source: media.latest.source.clone(),
+                    state: actual,
+                    image: None,
+                };
+                let mut level = |channel: Option<f64>, gain: f64| {
+                    next.state.channel_volume = channel;
+                    next.state.gain = Some(gain);
+                    next.state.volume = channel.unwrap_or(100.) * gain / 100.;
+                    let changed = media.volume_changed(&next);
+                    media.latest.state = next.state;
+                    changed
+                };
+                assert!(!level(None, 40.));
+                assert!(!level(Some(100.), 40.));
+                assert!(!level(Some(40.), 40.));
+                assert!(!level(Some(40.), 100.));
+                assert!(level(Some(45.), 100.));
+                media.latest.state = actual;
+            });
+        });
         win.update(|_, cx| viewer.update(cx, |view, cx| control(view, Control::Seek(3_000), cx)));
         wait(win, generation, 3_000);
         win.simulate_keystrokes("tab");
