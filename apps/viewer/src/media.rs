@@ -213,6 +213,7 @@ pub(crate) fn is_media(path: &Path) -> bool {
             | "avi"
             | "flac"
             | "m4a"
+            | "m4v"
             | "mka"
             | "mkv"
             | "mov"
@@ -220,14 +221,19 @@ pub(crate) fn is_media(path: &Path) -> bool {
             | "mp4"
             | "mpeg"
             | "mpg"
+            | "m2ts"
+            | "mts"
             | "oga"
             | "ogg"
+            | "ogv"
             | "opus"
             | "ts"
             | "wav"
             | "webm"
             | "weba"
             | "wmv"
+            | "wma"
+            | "aif"
     )
 }
 

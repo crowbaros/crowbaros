@@ -7,6 +7,8 @@ use std::{fs, process::Command};
 fn media_detection_keeps_images_and_documents_on_their_existing_path() {
     assert!(is_media(Path::new("clip.MP4")));
     assert!(is_media(Path::new("song.flac")));
+    assert!(is_media(Path::new("camera.MTS")));
+    assert!(is_media(Path::new("recording.wma")));
     assert!(!is_media(Path::new("poster.png")));
     assert!(!is_media(Path::new("paper.pdf")));
 }
