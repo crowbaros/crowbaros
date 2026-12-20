@@ -225,6 +225,18 @@ def confirm(stub, tid, comment, stage):
     return turn
 
 
+def split_preview(card, *, half_width, min_rows):
+    stride = 400 * 3
+    rows = 0
+    for offset in range(0, len(card), stride):
+        row = card[offset:offset + stride]
+        blue = row[:stride // 2].count(BLUE)
+        gold = row[stride // 2:].count(GOLD)
+        if abs(blue - half_width) <= 5 and abs(gold - half_width) <= 5:
+            rows += 1
+    return rows >= min_rows
+
+
 def sharing(session, root, phase):
     phase('sharing')
     address = documents.open_document(session, 'Viewer', root + '/Photos/strip.png', '/tmp/strip.log')
@@ -236,8 +248,8 @@ def sharing(session, root, phase):
         card = visual_quote.opening(session, 'viewer-originals-12-optional', lambda: session.key('ctrl', 'shift', 'a'))
         session.key('ctrl', 'i')
         attached = session.wait('Pixel consent previews the entire strip', lambda: (frame := session.region(
-            'viewer-originals-13-preview', 440, 244, 400, 330)) and frame.count(BLUE) > 300
-            and frame.count(GOLD) > 300 and frames_differ([frame], [card], channels=1000) and frame)
+            'viewer-originals-13-preview', 440, 244, 400, 330)) and split_preview(frame, half_width=196, min_rows=32)
+            and frames_differ([frame], [card], channels=1000) and frame)
         visual_quote.dismiss(session, 'viewer-originals-13-preview', attached)
         session.wait('The original view survives dismissal', lambda: not frames_differ(
             [before], [session.region('viewer-originals-14-return', 130, 240, 800, 320)], channels=100))
@@ -298,8 +310,8 @@ def markup(session, root, phase):
     card = visual_quote.opening(session, 'viewer-originals-23-offer', lambda: session.key('ctrl', 'shift', 'a'))
     session.key('ctrl', 'i')
     preview = session.wait('The whole poster fits the attachment budget', lambda: (frame := session.region(
-        'viewer-originals-24-preview', 440, 244, 400, 330)) and frame.count(BLUE) > 1000
-        and frame.count(GOLD) > 1000 and frames_differ([frame], [card], channels=1000) and frame)
+        'viewer-originals-24-preview', 440, 244, 400, 330)) and split_preview(frame, half_width=71, min_rows=80)
+        and frames_differ([frame], [card], channels=1000) and frame)
     session.check('The poster preview has no redaction', not redacted_poster(preview))
     visual_quote.dismiss(session, 'viewer-originals-24-preview', preview)
     session.wait('The poster regains focus', lambda: documents.focused(session, 'Viewer', 'poster.png') == address)

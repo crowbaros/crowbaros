@@ -41,6 +41,19 @@ class ViewerOriginals(unittest.TestCase):
             for invalid in (0, viewer_originals.PEAK_KIB + 1):
                 self.assertFalse(viewer_originals.within_budget({**peaks, phase: invalid}))
 
+    def test_only_the_centered_attachment_counts_as_a_preview(self):
+        blue, gold = viewer_originals.BLUE, viewer_originals.GOLD
+        source_row = blue * 107 + gold * 293
+        loading = bytes(400 * 300 * 3) + source_row * 30
+        for half_width, min_rows in [(71, 80), (196, 32)]:
+            sizes = dict(half_width=half_width, min_rows=min_rows)
+            margin = bytes(3 * (200 - half_width))
+            row = margin + blue * half_width + gold * half_width + margin
+            self.assertTrue(viewer_originals.split_preview(row * min_rows, **sizes))
+            self.assertFalse(viewer_originals.split_preview(row * (min_rows - 1), **sizes))
+            self.assertFalse(viewer_originals.split_preview(loading, **sizes))
+            self.assertFalse(viewer_originals.split_preview(source_row * 330, **sizes))
+
     def test_black_redaction_must_be_inside_the_poster_preview(self):
         blue, gold = viewer_originals.BLUE, viewer_originals.GOLD
         for pixel, expected in [(bytes(3), True), (blue, False), (bytes((1, 1, 1)), False)]:
