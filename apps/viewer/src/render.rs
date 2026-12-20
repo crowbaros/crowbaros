@@ -133,23 +133,11 @@ impl Render for Viewer {
                     .push((*spec, raster.image.clone()));
             }
             let page_layouts = self.page_layouts.clone();
-            let page_highlights: BTreeMap<usize, (Vec<pdf_layout::SearchMatchHighlight>, Option<usize>)> =
-                if self.search_query.is_empty() {
-                    BTreeMap::new()
-                } else {
-                    self.page_layouts
-                        .iter()
-                        .map(|(&index, layout)| {
-                            (
-                                index,
-                                (
-                                    layout.search_highlights(&self.search_query),
-                                    self.active_match_index_on_page(index),
-                                ),
-                            )
-                        })
-                        .collect()
-                };
+            let page_highlights: BTreeMap<_, _> = self
+                .highlights
+                .iter()
+                .map(|(&page, rects)| (page, (rects.clone(), self.active_match_index_on_page(page))))
+                .collect();
             let page_selection = self.page_selection.and_then(|sel| {
                 let layout = self.page_layouts.get(&sel.page)?;
                 let rects = layout.selection_rects(sel.word_range());

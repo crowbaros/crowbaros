@@ -68,6 +68,8 @@ pub(crate) struct Viewer {
     pub(crate) text_page: Option<usize>,
     pub(crate) text_focus_pending: bool,
     pub(crate) search_query: String,
+    pub(crate) highlights: BTreeMap<usize, Arc<[pdf_layout::SearchMatchHighlight]>>,
+    highlights_busy: bool,
     pub(crate) matches: Vec<SearchHit>,
     pub(crate) match_index: usize,
     reveal_match: bool,
@@ -132,6 +134,8 @@ impl Viewer {
             text_page: None,
             text_focus_pending: false,
             search_query: String::new(),
+            highlights: BTreeMap::new(),
+            highlights_busy: false,
             matches: Vec::new(),
             match_index: 0,
             reveal_match: false,
@@ -279,6 +283,7 @@ impl Viewer {
         self.text_page = None;
         self.text_focus_pending = false;
         self.search_query.clear();
+        self.highlights.clear();
         self.matches.clear();
         self.scroll = UniformListScrollHandle::new();
         self.pdf_scroll_x = 0.0;
@@ -447,6 +452,7 @@ impl Viewer {
                     s.page_failures.retain(|i, _| keep.contains(i));
                     s.page_render_widths.retain(|i, _| keep.contains(i));
                     s.page_layouts.retain(|i, _| keep.contains(i));
+                    s.highlights.retain(|i, _| keep.contains(i));
                     s.page_layout_failures.retain(|i| keep.contains(i));
                     s.pages.retain(|i, r| {
                         if keep.contains(i) {
@@ -458,6 +464,7 @@ impl Viewer {
                     });
                 }
                 s.clamp_pdf_scroll_x();
+                s.fetch_highlights(cx);
                 s.reveal_search_hit(cx);
                 eprintln!("VIEWER page={}", page + 1);
                 s.fetch_pages(cx);
@@ -680,6 +687,52 @@ impl Viewer {
         self.reveal_search_hit(cx);
     }
 
+    fn fetch_highlights(&mut self, cx: &mut Context<Self>) {
+        if self.highlights_busy || self.matches.is_empty() {
+            return;
+        }
+        let pages: Vec<_> = self
+            .page_layouts
+            .iter()
+            .filter(|(page, _)| !self.highlights.contains_key(page))
+            .filter_map(|(&page, layout)| {
+                let count = self.matches.iter().filter(|hit| hit.page == page).count();
+                (count > 0).then(|| (page, layout.clone(), count))
+            })
+            .collect();
+        if pages.is_empty() {
+            return;
+        }
+        self.highlights_busy = true;
+        let generation = self.generation;
+        let query = self.search_query.clone();
+        let task = cx.background_executor().spawn(async move {
+            let hits: Vec<_> = pages
+                .into_iter()
+                .map(|(page, layout, count)| {
+                    let mut rects = layout.search_highlights(&query);
+                    rects.truncate(count);
+                    (page, Arc::from(rects))
+                })
+                .collect();
+            (query, hits)
+        });
+        cx.spawn(async move |this, cx| {
+            let (query, hits) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.highlights_busy = false;
+                if generation == s.generation && query == s.search_query {
+                    s.highlights
+                        .extend(hits.into_iter().filter(|(page, _)| s.page_layouts.contains_key(page)));
+                    s.reveal_search_hit(cx);
+                    cx.notify();
+                }
+                s.fetch_highlights(cx);
+            });
+        })
+        .detach();
+    }
+
     fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
         if !self.reveal_match {
             return;
@@ -692,8 +745,11 @@ impl Viewer {
         let Some(layout) = self.page_layouts.get(&page) else {
             return;
         };
+        let Some(highlights) = self.highlights.get(&page) else {
+            return;
+        };
         self.reveal_match = false;
-        if let Some(hit) = layout.search_highlights(&self.search_query).get(index)
+        if let Some(hit) = highlights.get(index)
             && let Some(first) = hit.rects.first()
             && let Some(rect) = first.normalized(layout.width, layout.height)
         {
@@ -796,6 +852,8 @@ impl Viewer {
                                 eprintln!("VIEWER search matches={}", hits.len());
                                 s.search_query = query;
                                 s.matches = hits;
+                                s.highlights.clear();
+                                s.fetch_highlights(cx);
                                 s.match_index = 0;
                                 if s.matches.is_empty() {
                                     s.status = "No matches in this document.".into();

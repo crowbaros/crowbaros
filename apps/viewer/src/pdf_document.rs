@@ -1164,13 +1164,26 @@ mod tests {
             assert_eq!(viewer.matches.len(), 2);
             assert_eq!(viewer.active_match_index_on_page(0), Some(0));
             let layout = viewer.page_layouts.get(&0).unwrap();
-            assert_eq!(layout.search_highlights(&viewer.search_query).len(), 2);
+            let expected = layout.search_highlights(&viewer.search_query);
+            assert_eq!(expected.len(), 2);
+            assert_eq!(viewer.highlights[&0].as_ref(), expected);
+            assert!(!viewer.highlights.contains_key(&1));
         });
 
         win.simulate_keystrokes("f3");
         win.run_until_parked();
         win.update(|_, cx| {
             assert_eq!(view.read(cx).active_match_index_on_page(0), Some(1));
+        });
+
+        win.simulate_keystrokes("ctrl-f");
+        win.simulate_input("Missing");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.matches.is_empty());
+            assert!(viewer.highlights.is_empty());
         });
 
         win.simulate_keystrokes("ctrl-t pagedown");
