@@ -1515,6 +1515,47 @@ fn a_short_new_thread_shows_the_heading_and_the_last_share_action() {
 }
 
 #[gpui::test]
+fn a_new_or_unsent_thread_opens_at_the_first_action_on_a_short_display(cx: &mut gpui::TestAppContext) {
+    use crate::agent::ThreadAction;
+    use gpui::{Focusable, px, size};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(320.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let check = |win: &mut gpui::VisualTestContext, draft: &str| {
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let row = win.debug_bounds("empty-commands").unwrap();
+        win.update(|w, cx| {
+            let drawer = view.read(cx);
+            let frame = drawer.frame.borrow();
+            let area = frame.thread_area.unwrap();
+            assert!(drawer.input.focus_handle(cx).is_focused(w));
+            assert_eq!(drawer.model.read(cx).agent.current_draft(), draft);
+            assert!(drawer.scroll.active.handle.max_offset().y > px(0.));
+            assert!(
+                row.top() >= area.top() && row.bottom() <= area.bottom(),
+                "{draft:?} {row:?} {area:?}"
+            );
+            assert_eq!(drawer.scroll.active.handle.offset().y, px(0.));
+        });
+    };
+    win.simulate_keystrokes("ctrl-n");
+    check(win, "");
+    win.simulate_input("Check the lights");
+    let key = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().active_unsent.unwrap()
+    });
+    win.simulate_keystrokes("ctrl-n");
+    check(win, "");
+    win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::OpenDraft(key), w, cx)));
+    check(win, "Check the lights");
+}
+
+#[gpui::test]
 fn a_live_drawer_restores_the_current_draft_before_placeholder_changes(cx: &mut gpui::TestAppContext) {
     use crate::agent::AgentIntent;
     use gpui::{Focusable, px, size};

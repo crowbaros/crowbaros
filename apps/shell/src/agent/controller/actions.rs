@@ -504,7 +504,6 @@ impl AgentController {
                 self.slash_menu.provider = None;
                 self.slash_menu.effort_after = None;
                 effects.push(AgentEffect::ResetScroll);
-                effects.push(AgentEffect::ScrollToBottom);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::DiscardDraft(draft_id) => {
@@ -1299,7 +1298,6 @@ impl AgentController {
         self.slash_menu.provider = None;
         self.slash_menu.effort_after = None;
         effects.push(AgentEffect::ResetScroll);
-        effects.push(AgentEffect::ScrollToBottom);
     }
 
     pub(super) fn open_side(
