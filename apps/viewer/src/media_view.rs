@@ -158,7 +158,7 @@ pub(crate) fn control(view: &mut Viewer, command: Control, cx: &mut Context<View
     if let Some(Document::Media(media)) = &view.document
         && let Err(error) = media.playback.send(command)
     {
-        view.status = error;
+        view.report(error, cx);
         cx.notify();
     }
 }
@@ -182,7 +182,7 @@ pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::S
     };
     let Some(frame) = media.frame() else { return };
     view.busy = true;
-    view.status = "Capturing frame…".into();
+    view.report("Capturing frame…", cx);
     cx.notify();
     let task = cx.background_executor().spawn(async move {
         if let Some(status) = pin {
@@ -205,7 +205,7 @@ pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::S
         let result = task.await;
         let _ = this.update(cx, |s, cx| {
             s.busy = false;
-            s.status = match result {
+            let message = match result {
                 Ok(Some(bytes)) => {
                     cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
                     "Frame copied.".into()
@@ -213,6 +213,7 @@ pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::S
                 Ok(None) => "Frame pinned across themes.".into(),
                 Err(error) => error,
             };
+            s.report(message, cx);
             cx.notify();
         });
     })
@@ -257,8 +258,8 @@ pub(crate) fn previews(view: &mut Viewer, cx: &mut Context<Viewer>) {
                         );
                     }
                     Err(error) => {
-                        s.status = error;
                         media.strip = None;
+                        s.report(error, cx);
                     }
                 }
                 cx.notify();

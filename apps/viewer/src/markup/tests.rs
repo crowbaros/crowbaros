@@ -392,7 +392,10 @@ fn a_frame_offer_keeps_the_pixels_and_timestamp_frozen_at_markup_entry(cx: &mut 
             assert_eq!(tree.find(Role::Button, label).is_some(), shown, "{keys} {label}");
         }
     }
-    win.simulate_keystrokes("i ctrl-e");
+    win.simulate_keystrokes("i tab ctrl-c");
+    wait(win, 0);
+    win.update(|_, cx| assert_eq!(viewer.read(cx).hud.text(), Some("Frame copied.")));
+    win.simulate_keystrokes("tab ctrl-e");
     win.run_until_parked();
     let frozen = win.update(|_, cx| {
         viewer.update(cx, |s, cx| {
