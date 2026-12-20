@@ -212,10 +212,19 @@ impl Source {
     fn extract(&self, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
         let video = self.info.video().ok_or("Choose a video to capture a frame.")?;
         milliseconds(at).ok_or("Invalid frame time.")?;
-        let png = self.png_at(video, at, preview, cancelled)?;
-        if !png.is_empty() {
-            return Ok(png);
+        let position = if at == 0. {
+            0.
+        } else {
+            self.frame_time(video, at, cancelled)?
+        };
+        let png = self.png_at(video, position, preview, cancelled)?;
+        if png.is_empty() {
+            return Err("No video frame at this position.".into());
         }
+        Ok(png)
+    }
+
+    fn frame_time(&self, video: &Stream, at: f64, cancelled: &AtomicBool) -> Result<f64, String> {
         let start = self
             .info
             .format
@@ -230,7 +239,7 @@ impl Source {
             "-select_streams",
             &video.index.to_string(),
             "-read_intervals",
-            &format!("{:.6}%", start + at),
+            &format!("{:.6}%{:.6}", start + at, start + at + 2.),
             "-show_entries",
             "packet=pts_time",
             "-of",
@@ -240,19 +249,14 @@ impl Source {
         ]);
         let timestamps = worker::run(probe, 256 << 10, cancelled)?;
         let missing = "No video frame at this position.";
-        let last = std::str::from_utf8(&timestamps)
+        std::str::from_utf8(&timestamps)
             .map_err(|_| missing)?
             .lines()
             .filter_map(|value| value.parse::<f64>().ok())
             .map(|pts| pts - start)
-            .filter(|pts| *pts >= 0. && *pts <= at)
+            .filter(|pts| *pts >= 0. && *pts <= at + 0.000_000_5)
             .max_by(f64::total_cmp)
-            .ok_or(missing)?;
-        let png = self.png_at(video, last, preview, cancelled)?;
-        if png.is_empty() {
-            return Err(missing.into());
-        }
-        Ok(png)
+            .ok_or_else(|| missing.into())
     }
 
     fn png_at(&self, video: &Stream, at: f64, preview: bool, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {

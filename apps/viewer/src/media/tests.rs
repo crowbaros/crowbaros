@@ -137,6 +137,19 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
 }
 
 #[test]
+fn a_capture_between_timestamps_keeps_the_frame_still_on_screen() {
+    let root = tempfile::tempdir().unwrap();
+    let stop = AtomicBool::new(false);
+    let path = fixture(root.path(), "mp4");
+    let source = Source::open(&path, &stop).unwrap();
+    for (ms, channel) in [(999, 0), (1000, 2), (2899, 2), (2900, 1), (2999, 1)] {
+        let png = source.frame(f64::from(ms) / 1000., &stop).unwrap();
+        let color = decode(&png).unwrap()[(0, 0)];
+        assert!(color[channel] > 200, "at {ms} ms: {color:?}");
+    }
+}
+
+#[test]
 fn refuses_nonregular_inputs_and_playlist_content() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("list.mp4");
