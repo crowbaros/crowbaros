@@ -41,6 +41,21 @@ leaves unsaved work and unconfirmed display changes in place. When an
 Appearance draft blocks a request, the footer explains how to continue
 and focus moves to **Save changes** when available.
 
+## Fjord idle art
+
+Open **Power** and turn on **Fjord idle art**. The switch appears on images
+with a [verified player and offline pack](../../base/README.md#murmuration-idle-art).
+The screensaver starts after two minutes without input. A screen lock due
+at the same time or sooner takes priority. Waking input dismisses the picture.
+
+Choose **Automatic** to use Eco on a discharging system battery and Balanced
+otherwise. Eco caps playback at 30 fps and Balanced at 60 fps. **Fixed
+camera** holds the view still. **Gentle motion** reduces movement, **Dim
+scene** lowers brightness and **Natural flight** omits spectacles. Turning
+Fjord off removes these saved choices. The page follows changes made with
+`crowbar idle-art` or by the Agent. If another save arrives first, review
+the updated choices before trying again.
+
 ## Small windows
 
 If only one row fits, choose **Expand** or **Full screen** to use the

@@ -665,20 +665,20 @@ fn parse_idle_art_set_flags(flags: &[String]) -> Result<Value, ActionError> {
                     .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
             }
         };
-        let value = take_val(&mut i)?;
         match flag {
-            "--profile" if matches!(value.as_str(), "automatic" | "eco" | "balanced") => {
-                map.insert("profile".into(), Value::from(value));
-            }
             "--profile" => {
-                return Err(ActionError::invalid_input(
-                    "Invalid value for --profile. Expected automatic, eco or balanced.",
-                ));
+                let value = take_val(&mut i)?;
+                if !matches!(value.as_str(), "automatic" | "eco" | "balanced") {
+                    return Err(ActionError::invalid_input(
+                        "Invalid value for --profile. Expected automatic, eco or balanced.",
+                    ));
+                }
+                map.insert("profile".into(), Value::from(value));
             }
             "--fixed" | "--gentle" | "--dim" | "--natural" => {
                 map.insert(
                     flag.trim_start_matches("--").into(),
-                    Value::from(parse_bool(flag, &value)?),
+                    Value::from(parse_bool(flag, &take_val(&mut i)?)?),
                 );
             }
             other => {

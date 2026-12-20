@@ -105,9 +105,15 @@ conventions:
        through Base's launcher (`crowbar_actions::power::run_act`).
    - Idle-art actions:
      - `idle-art get` (`mutates: false`, `needs_root: false`) — reads the saved
-       Fjord playback choices from `$HOME/.config/murmuration/idle.json`.
+       Fjord playback choices from `$XDG_CONFIG_HOME/murmuration/idle.json`,
+       defaulting to `$HOME/.config/murmuration/idle.json`. The answer separates
+       the person's opt-in (`enabled`) from a verified player and pack
+       (`installed`). Both must be true before playback.
      - `idle-art set` (`mutates: true`, `needs_root: false`) — enables idle art
        and atomically saves one or more playback choices under `idle.lock`.
+       The lock covers reading and merging the saved choices. Studio Settings
+       checks its displayed choices under the same lock before saving.
+       `fixed` holds the camera still. `natural` omits spectacles.
      - `idle-art disable` (`mutates: true`, `needs_root: false`) — removes the
        saved preference while leaving an installed pair available for later.
    - Snapshot actions:

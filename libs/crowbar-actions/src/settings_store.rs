@@ -94,8 +94,9 @@ pub(crate) fn load_bounded_json<T: DeserializeOwned>(
         Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
         Err(crowbar_fs::ReadError::TooLarge { .. }) => {
             return Err(ActionError::corrupt_state(format!(
-                "{} exceed the 64 KiB limit; file left unchanged.",
-                spec.title
+                "{} exceed the {} KiB limit; file left unchanged.",
+                spec.title,
+                spec.max_bytes / 1024
             )));
         }
         Err(crowbar_fs::ReadError::Io(source)) if source.kind() == std::io::ErrorKind::PermissionDenied => {

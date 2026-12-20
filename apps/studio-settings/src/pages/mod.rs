@@ -274,13 +274,7 @@ impl Pages {
     ) -> Self {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
-        let idle_paths = IdleArtPaths::in_dir(
-            paths
-                .config_dir()
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("murmuration"),
-        );
+        let idle_paths = IdleArtPaths::in_xdg_config(paths.xdg_config_dir());
         Self {
             appearance: appearance::AppearancePage::new(
                 paths,

@@ -1676,3 +1676,62 @@ fn appearance_sync_repairs_only_the_latest_choice_and_never_creates_a_revision()
     assert!(!rejected.status.success());
     assert_eq!(store.active_fingerprint(), before);
 }
+
+#[test]
+fn idle_art_uses_the_persons_config_root_preserves_choices_and_reports_installation() {
+    let home = TempHome::new("idle-art");
+    let file = home.xdg_config.join("murmuration/idle.json");
+    let json = |args: &[&str]| -> Value {
+        let out = home.run(args, None);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let off = json(&["idle-art", "get", "--json"]);
+    assert_eq!(off["enabled"], false);
+    assert!(off["installed"].is_boolean());
+    assert!(!file.exists());
+    let on = json(&["idle-art", "set", "--profile=eco", "--fixed", "true", "--json"]);
+    assert_eq!(on["enabled"], true);
+    assert_eq!(on["installed"], off["installed"]);
+    assert!(file.is_file());
+    assert!(!home.root.join(".config/murmuration/idle.json").exists());
+    let next = json(&[
+        "idle-art",
+        "set",
+        "--natural=true",
+        "--gentle",
+        "false",
+        "--dim",
+        "true",
+        "--json",
+    ]);
+    assert_eq!(next["profile"], "eco");
+    assert_eq!(next["fixed"], true);
+    assert_eq!(next["natural"], true);
+    assert_eq!(next["gentle"], false);
+    assert_eq!(next["dim"], true);
+    let human = home.run(&["idle-art", "get"], None);
+    assert!(String::from_utf8_lossy(&human.stdout).contains("installed: "));
+    for (args, diagnostic) in [
+        (&["--unknown"][..], "Unknown option"),
+        (&["--profile"][..], "Missing value"),
+        (&["--profile", "fast"][..], "Invalid value"),
+        (&["--gentle", "sometimes"][..], "--gentle"),
+        (&[][..], "at least one"),
+    ] {
+        let out = home.run(&[&["idle-art", "set"][..], args].concat(), None);
+        assert_eq!(out.status.code(), Some(i32::from(ErrorKind::InvalidInput.exit_code())));
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains(diagnostic), "{message}");
+        assert_eq!(json(&["idle-art", "get", "--json"]), next);
+    }
+    assert_eq!(json(&["idle-art", "disable", "--json"]), off);
+    assert!(!file.exists());
+    let result = home.run_with_env(
+        &["idle-art", "set", "--dim=true"],
+        None,
+        &[("XDG_CONFIG_HOME", "relative")],
+    );
+    assert!(result.status.success());
+    assert!(home.root.join(".config/murmuration/idle.json").is_file());
+}

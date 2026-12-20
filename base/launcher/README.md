@@ -45,21 +45,29 @@ an invitation.
 
 ### Choosing playback
 
-Idle art is off unless the person supplies
-`~/.config/murmuration/idle.json`. The launcher reads this file afresh at
-each invitation. Use all five fields, no others, in at most 1,024 bytes.
-A missing, malformed or symlinked file leaves playback off. Remove the
-file to turn it off for future visits.
+Idle art is off until the person enables **Fjord idle art** in Studio
+Settings under **Power** or runs `crowbar idle-art set --profile automatic`.
+`crowbar idle-art get` reports the saved opt-in and whether the installed
+pair verifies. `crowbar idle-art disable` removes the preference.
+
+The launcher reads `$XDG_CONFIG_HOME/murmuration/idle.json` (by default
+`~/.config/murmuration/idle.json`) before launch and again after the player
+greets it. The record contains the five choices below and an optional
+`schema_version` of 1, in at most 1,024 bytes. A missing, malformed or
+symlinked file leaves playback off.
 
 ```json
-{"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
+{"schema_version":1,"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
 ```
 
 Choose `eco` for a 30 fps cap or `balanced` for 60 fps. `automatic` selects
 Eco on a discharging system battery and Balanced otherwise. Device
 batteries do not count. The four switches hold the camera, reduce motion,
-dim the scene and omit spectacles. Idle playback is silent. Its weather
-checkpoint lives under `~/.local/state/murmuration/idle`.
+dim the scene and omit spectacles. Desktop v1 specifies silent playback.
+The launcher starts the player with a clean environment, no session bus
+or desktop settings socket, and the PipeWire and PulseAudio server paths
+pointed at `/dev/null`. The player still has the person's file permissions.
+Its weather checkpoint lives under `~/.local/state/murmuration/idle`.
 
 ### The installed pair
 
@@ -68,13 +76,16 @@ Keep the release revision, source records, licences and digests with the
 package. The exact contents of `pair.sha256` are the output of
 `sha256sum fjord Fjord.pack` in that order, from the verified release.
 The directory, pins and both regular files must belong to root, with no
-group or other write permissions. The launcher compares both SHA-256
-digests on every visit. A mismatch skips that visit.
+group or other write permissions. The player must be executable. On each
+check the launcher and the settings actions open the files and check access
+and size. Each process reuses a successful SHA-256 check only while the
+device, inode, size, change and modification times of all three files match.
+A mismatch skips that visit.
 
-Install or replace the complete directory while the desktop services
-are stopped. Retain the preceding directory for rollback. Neither a
-player nor a world is bundled in Base. Without the pins, the service
-scripts leave the feature off.
+Use the [Base image build](../README.md#murmuration-idle-art) with the
+independent Void build record for installation and upgrades. Keep the
+preceding image or system snapshot for rollback. Without the pins the
+service scripts leave the feature off.
 
 The player gets the private Wayland stream through `WAYLAND_SOCKET` and
 two pipes for the [v1 session](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md#desktop-idle-session-v1).

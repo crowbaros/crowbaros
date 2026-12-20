@@ -383,14 +383,16 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
             (
                 "apps/studio-settings/src/main.rs",
-                &["crowbar_actions::watch::PowerWatcher::spawn_with"],
+                &[
+                    "crowbar_actions::watch::PowerWatcher::spawn_with",
+                    "crowbar_actions::watch::IdleArtWatcher::spawn_with",
+                ],
             ),
             (
                 "apps/studio-settings/src/pages/power.rs",
                 &[
-                    "crowbar_actions::idle_art::load_saved",
-                    "crowbar_actions::idle_art::set",
-                    "crowbar_actions::idle_art::disable",
+                    "crowbar_actions::idle_art::get",
+                    "crowbar_actions::idle_art::save_if_unchanged",
                 ],
             ),
         ],

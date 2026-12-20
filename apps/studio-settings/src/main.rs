@@ -20,7 +20,7 @@ mod tree_tests;
 use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
-use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher, WatchHandle};
+use crowbar_actions::watch::{AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, WatchHandle};
 use crowbar_actions::windows::{SocketWindows, focus_app_window};
 use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, SettingsApp};
 use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
@@ -79,6 +79,7 @@ pub(crate) struct Settings {
     appearance_watch: Option<WatchHandle>,
     _input_watch: Option<WatchHandle>,
     _power_watch: Option<WatchHandle>,
+    _idle_art_watch: Option<WatchHandle>,
     pub(crate) page: PageId,
     pub(crate) pages: Pages,
     pub(crate) close_guard: DraftGuard,
@@ -154,10 +155,14 @@ impl Settings {
             }
         })
         .detach();
-        let (input_watch_handle, power_watch_handle) = if watch_settings {
-            (Self::watch_input(&paths, cx), Self::watch_power(&paths, cx))
+        let (input_watch_handle, power_watch_handle, idle_art_watch_handle) = if watch_settings {
+            (
+                Self::watch_input(&paths, cx),
+                Self::watch_power(&paths, cx),
+                Self::watch_idle_art(&paths, cx),
+            )
         } else {
-            (None, None)
+            (None, None, None)
         };
         let pages = Pages::new(paths, backends, window, cx);
 
@@ -176,6 +181,7 @@ impl Settings {
             appearance_watch: None,
             _input_watch: input_watch_handle,
             _power_watch: power_watch_handle,
+            _idle_art_watch: idle_art_watch_handle,
             page: initial_page,
             pages,
             close_guard: DraftGuard::default(),
@@ -331,6 +337,32 @@ impl Settings {
             }
             Err(err) => {
                 log::warn!("STUDIO event=power-watch-failed {err}");
+                None
+            }
+        }
+    }
+
+    fn watch_idle_art(paths: &AppearancePaths, cx: &mut Context<Self>) -> Option<WatchHandle> {
+        let idle_paths = crowbar_actions::idle_art::IdleArtPaths::in_xdg_config(paths.xdg_config_dir());
+        let (tx, rx) = async_channel::bounded(1);
+        match IdleArtWatcher::spawn_with(idle_paths, move |_| tx.force_send(()).is_ok()) {
+            Ok(handle) => {
+                cx.spawn(async move |this, cx| {
+                    while rx.recv().await.is_ok() {
+                        let updated = this.update(cx, |this, cx| {
+                            log::info!("STUDIO event=idle-art-external-update");
+                            this.pages.power.refresh_idle_external(cx);
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                Some(handle)
+            }
+            Err(err) => {
+                log::warn!("STUDIO event=idle-art-watch-failed {err}");
                 None
             }
         }
