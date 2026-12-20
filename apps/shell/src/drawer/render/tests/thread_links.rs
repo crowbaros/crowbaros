@@ -782,6 +782,97 @@ fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<Ag
     (view, win)
 }
 
+fn start_comment(win: &mut VisualTestContext) {
+    for key in ["tab", "tab", "tab", "enter"] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_click_behind_an_empty_comment_dismisses_it_without_sending(cx: &mut TestAppContext) {
+    let (view, win) = selected_link(cx, 342., 320.);
+    let send = super::projects::control_bounds(&view, win, "send").unwrap().center();
+    start_comment(win);
+    assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+    win.simulate_mouse_down(send, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(send, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(!v.has_quote_popover());
+        assert!(v.has_non_empty_selection());
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_quotes.is_empty());
+        assert_eq!(snap.draft, "Keep this draft");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn a_click_behind_a_quote_cannot_erase_the_comment_or_send_the_draft(cx: &mut TestAppContext) {
+    for (height, button) in [(320., MouseButton::Left), (800., MouseButton::Right)] {
+        let (view, win) = selected_link(cx, 342., height);
+        let send = super::projects::control_bounds(&view, win, "send").unwrap().center();
+        start_comment(win);
+        win.simulate_input("Check the schedule");
+        win.simulate_keystrokes("shift-tab");
+        win.run_until_parked();
+        assert!(win.debug_bounds("quote-popover-confirm").unwrap().bottom() < send.y);
+        win.simulate_mouse_down(send, button, Default::default());
+        win.simulate_mouse_up(send, button, Default::default());
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+        win.simulate_input(" today");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes[0].comment, "Check the schedule today");
+            assert_eq!(snap.draft, "Keep this draft");
+            assert!(!snap.state.sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_changing_thread_link_clears_stale_highlights_and_keeps_the_open_quote(cx: &mut TestAppContext) {
+    for action in ["enter", "escape"] {
+        let (view, win) = selected_link(cx, 342., 320.);
+        start_comment(win);
+        win.simulate_input("Check");
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Research"},
+                {"thread":"t-abc","title":"Dates","state":"done"}
+            ]}),
+        );
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            assert!(!v.has_selection());
+            assert!(v.has_quote_popover());
+        });
+        win.simulate_input(" this");
+        win.simulate_keystrokes(action);
+        win.run_until_parked();
+        win.simulate_input(" here");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert!(!snap.state.sending());
+            assert_eq!(snap.draft, "Keep this draft here");
+            if action == "enter" {
+                assert_eq!(snap.staged_quotes[0].markdown, "[Schedule](crowbar-thread://t-abc)");
+                assert_eq!(snap.staged_quotes[0].comment, "Check this");
+            } else {
+                assert!(snap.staged_quotes.is_empty());
+            }
+        });
+    }
+}
+
 #[gpui::test]
 fn staging_a_passage_keeps_the_last_line_of_the_reply_in_view(cx: &mut TestAppContext) {
     let (view, win) = selected_link(cx, 342., 320.);
@@ -807,10 +898,7 @@ fn staging_a_passage_keeps_the_last_line_of_the_reply_in_view(cx: &mut TestAppCo
         });
     };
     latest(win);
-    for key in ["tab", "tab", "tab", "enter"] {
-        win.simulate_keystrokes(key);
-        win.run_until_parked();
-    }
+    start_comment(win);
     win.simulate_input("Check the dates on each of the exhibition labels before Friday.");
     win.simulate_keystrokes("enter");
     win.run_until_parked();

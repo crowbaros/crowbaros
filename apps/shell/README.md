@@ -980,6 +980,8 @@ historical behavior evidence, not a current Fedora workflow.
   and any available Side action. Enter or Space uses the focused action.
   **Ctrl+C** copies the text, **Ctrl+Shift+C** copies the Markdown and
   **Super+Q** opens the quote. A long comment scrolls inside its field.
+  Clicking outside closes an empty comment. Once you type, the comment
+  stays open even if you click outside or the linked thread changes name.
   Escape cancels the comment. Escape on a selection clears it and puts
   the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies

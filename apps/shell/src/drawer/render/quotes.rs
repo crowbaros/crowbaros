@@ -691,28 +691,27 @@ impl AgentSurface {
                     ),
             );
 
+        let outside = |this: &mut Self, _: &gpui::MouseDownEvent, w: &mut Window, cx: &mut Context<Self>| {
+            w.prevent_default();
+            cx.stop_propagation();
+            let field = this.quote_comment_entity();
+            if field.read(cx).text().is_empty() {
+                this.cancel_quote_popover(w, cx);
+            } else {
+                w.focus(&field.focus_handle(cx), cx);
+            }
+        };
         Some(
             deferred(
                 div()
                     .id("quote-popover-backdrop")
                     .absolute()
                     .inset_0()
+                    .bg(rgba((p.canvas << 8) | 0x88))
                     .occlude()
                     .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.cancel_quote_popover(w, cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.cancel_quote_popover(w, cx);
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(outside))
+                    .on_mouse_down(MouseButton::Right, cx.listener(outside))
                     .child(card),
             )
             .with_priority(2),

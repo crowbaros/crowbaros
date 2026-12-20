@@ -1832,19 +1832,12 @@ impl AgentSurface {
         cx.notify();
     }
 
-    /// Clears the current thread text selection and any selection-anchored popover.
     pub(crate) fn clear_text_selection(&mut self, cx: &mut Context<Self>) {
-        let changed = self.quotes.selection.take().is_some()
-            || self.quotes.selecting
-            || self.quotes.copied.is_some()
-            || self.quotes.popover.as_ref().is_some_and(|p| p.editing_id.is_none());
+        let changed = self.quotes.selection.take().is_some() || self.quotes.selecting || self.quotes.copied.is_some();
         self.quotes.selecting = false;
         self.quotes.pending_link = None;
         self.quotes.drag_origin = None;
         self.quotes.copied = None;
-        if self.quotes.popover.as_ref().is_some_and(|p| p.editing_id.is_none()) {
-            self.take_comment(cx);
-        }
         if changed {
             cx.notify();
         }
@@ -2073,8 +2066,8 @@ impl AgentSurface {
         let Some((popover, _)) = self.take_comment(cx) else {
             return;
         };
-        if popover.editing_id.is_some() {
-            window.focus(&self.input.focus_handle(cx), cx);
+        if popover.editing_id.is_some() || !self.has_non_empty_selection() {
+            self.focus_composer(window, cx);
         } else {
             window.focus(&self.focus, cx);
         }
