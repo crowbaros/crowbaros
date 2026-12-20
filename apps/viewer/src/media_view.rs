@@ -446,6 +446,53 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[gpui::test]
+    fn a_broken_next_file_closes_playback_and_keeps_the_playlist(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = media::tests::fixture(dir.path(), "mp4");
+        let broken = dir.path().join("broken.mp4");
+        std::fs::write(&broken, b"corrupt").unwrap();
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([clip, broken], w, cx));
+        let wait = |win: &mut gpui::VisualTestContext, ready: fn(&Viewer) -> bool| {
+            let start = Instant::now();
+            loop {
+                win.run_until_parked();
+                if win.update(|_, cx| !viewer.read(cx).busy && ready(viewer.read(cx))) {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(win, |s| matches!(s.document, Some(Document::Media(_))));
+        win.simulate_keystrokes("space");
+        wait(
+            win,
+            |s| matches!(&s.document, Some(Document::Media(m)) if !m.latest.state.paused && m.position() > 0),
+        );
+        let frame = win.update(|_, cx| {
+            let Some(Document::Media(media)) = &viewer.read(cx).document else {
+                panic!()
+            };
+            media.frame().unwrap()
+        });
+        win.simulate_keystrokes("alt-right");
+        wait(win, |s| s.grid.visible);
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.document.is_none() && s.path.is_none() && s.position().is_none());
+            assert!(s.status.contains("Could not open this file"));
+        });
+        assert!(frame.pixels().is_err());
+        win.simulate_keystrokes("left enter");
+        wait(
+            win,
+            |s| matches!(&s.document, Some(Document::Media(m)) if m.latest.state.paused),
+        );
+    }
+
+    #[gpui::test]
     fn audio_seeks_to_its_bounds_ignores_markup_and_steps_to_the_next_file(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();

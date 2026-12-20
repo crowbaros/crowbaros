@@ -427,6 +427,10 @@ impl Viewer {
         } else {
             format!("{status} Could not open this file. {error}").trim().into()
         };
+        if !reload && !fresh && matches!(self.document, Some(Document::Media(_))) {
+            self.clear_document();
+            self.collection.current = None;
+        }
         self.report(message, cx);
         if self.document.is_none() && !self.grid.visible {
             if !fresh || !self.has_collection() {
