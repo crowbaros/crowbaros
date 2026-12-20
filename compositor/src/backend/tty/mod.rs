@@ -725,6 +725,7 @@ impl Backend for Tty {
         let Some(index) = self.monitors.iter().position(|monitor| monitor.output == output) else {
             return Err("no such monitor".into());
         };
+        let fallback = consume_fallback(&mut self.monitors[index].initial_fallbacks, wanted);
         let mode = self.monitors[index]
             .modes
             .iter()
@@ -756,13 +757,7 @@ impl Backend for Tty {
         if let Some(unused) = stage_mode_buffers(&mut monitor.buffers, &mut monitor.retired, buffers) {
             release(&self.device, unused);
         }
-        if let Some(index) = monitor
-            .initial_fallbacks
-            .iter()
-            .position(|candidate| *candidate == wanted)
-        {
-            monitor.initial_fallbacks.drain(..=index);
-        } else {
+        if !fallback {
             monitor.initial_fallbacks.clear();
         }
         monitor.mode = mode;
@@ -864,6 +859,14 @@ impl Backend for Tty {
     }
 }
 
+fn consume_fallback(fallbacks: &mut Vec<(i32, i32, i32)>, wanted: (i32, i32, i32)) -> bool {
+    let Some(index) = fallbacks.iter().position(|candidate| *candidate == wanted) else {
+        return false;
+    };
+    fallbacks.drain(..=index);
+    true
+}
+
 fn stage_mode_buffers<T>(buffers: &mut T, retired: &mut Option<T>, next: T) -> Option<T> {
     let old = std::mem::replace(buffers, next);
     if retired.is_some() {
@@ -903,6 +906,20 @@ mod tests {
             surface::Content,
         },
     };
+
+    #[test]
+    fn a_fallback_is_consumed_even_when_its_test_commit_is_refused() {
+        let first = (1280, 720, 60_000);
+        let preferred = (3840, 2160, 60_000);
+        let mut fallbacks = vec![preferred, first];
+        assert!(!consume_fallback(&mut fallbacks, (6144, 2560, 120_000)));
+        assert_eq!(fallbacks, [preferred, first]);
+        assert!(consume_fallback(&mut fallbacks, preferred));
+        assert_eq!(fallbacks, [first]);
+        assert!(consume_fallback(&mut fallbacks, first));
+        assert!(fallbacks.is_empty());
+        assert!(!consume_fallback(&mut fallbacks, preferred));
+    }
 
     #[test]
     fn a_revert_before_the_first_frame_keeps_the_displayed_buffers_until_commit() {

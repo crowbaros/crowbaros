@@ -211,22 +211,30 @@ impl State {
         });
     }
 
-    pub(crate) fn retake_output_mode(
+    pub(crate) fn retake_output_modes(
         &mut self,
         backend: &mut dyn crate::state::Backend,
         number: u64,
-        mode: (i32, i32, i32),
-    ) -> Result<(), String> {
+        modes: impl IntoIterator<Item = (i32, i32, i32)>,
+    ) -> Vec<(i32, i32, i32)> {
         if self
             .outputs
             .iter()
             .any(|output| output.number == number && output.trial.is_some())
         {
-            return Ok(());
+            return Vec::new();
         }
-        backend.set_mode(self, number, mode)?;
-        self.set_output_mode(number, mode, None);
-        Ok(())
+        let mut attempts = modes.into_iter();
+        while let Some(mode) = attempts.next() {
+            match backend.set_mode(self, number, mode) {
+                Ok(()) => {
+                    self.set_output_mode(number, mode, None);
+                    return attempts.collect();
+                }
+                Err(error) => crate::log::warning!("could not show output {number} in its new mode: {error}"),
+            }
+        }
+        Vec::new()
     }
 
     pub(crate) fn output_trial_active(&self) -> bool {

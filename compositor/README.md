@@ -299,9 +299,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   even if the app has exited. Other layout changes wait for this trial
   to end. The monitor must offer the current mode when the trial starts
   and the new mode when the person chooses Keep. If it withdraws the
-  trial mode, Fulcrum starts reverting at once. After three refusals of
-  the previous mode, Fulcrum tries the preferred and first offered
-  modes before retrying, skipping the trial mode. A disconnect or
+  trial mode, Fulcrum starts reverting at once. If the driver refuses
+  the previous mode, Fulcrum retries once a second. After three failed
+  attempts it tries the preferred and first offered modes before
+  retrying, skipping the trial mode. A disconnect or
   withdrawal of the previous mode ends the trial without saving.
   Later scale and position changes leave the saved mode alone.
   Of monitors connected at once that report one identity, the first

@@ -949,14 +949,22 @@ mod tests {
         let mut backend = Headless::default();
         state.set_output_modes(number, vec![before, applied, replacement]);
         for candidate in [replacement, before] {
-            state.retake_output_mode(&mut backend, number, candidate).unwrap();
+            assert!(
+                state
+                    .retake_output_modes(&mut backend, number, [candidate, before])
+                    .is_empty()
+            );
             assert_eq!(state.outputs()[0].mode(), applied);
             assert_eq!(state.outputs()[1].position, (1920, 0));
             assert!(state.timer_is_set(timer));
             assert_eq!(state.outputs()[0].trial.as_ref().unwrap().deadline_ns, deadline);
         }
         state.set_output_modes(number, vec![before, replacement]);
-        state.retake_output_mode(&mut backend, number, replacement).unwrap();
+        assert!(
+            state
+                .retake_output_modes(&mut backend, number, [replacement, before])
+                .is_empty()
+        );
         state.turn(Some(Duration::ZERO)).unwrap();
         assert_eq!(state.outputs()[0].mode(), before);
         assert_eq!(state.outputs()[1].position, (2560, 0));
@@ -972,9 +980,7 @@ mod tests {
             let number = state.outputs()[0].number;
             state.control_request(0, fixture!("trial_output.request"));
             state.set_output_modes(number, vec![replacement]);
-            state
-                .retake_output_mode(&mut Headless::default(), number, replacement)
-                .unwrap();
+            state.retake_output_modes(&mut Headless::default(), number, [replacement]);
             assert_eq!(state.outputs()[0].mode(), replacement);
             assert_eq!(state.outputs()[1].position, (state.outputs()[0].logical_size().0, 0));
             assert!(!state.output_trial_active());
@@ -1058,7 +1064,10 @@ mod tests {
         assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
     }
 
-    struct DeferredDisplay;
+    #[derive(Default)]
+    struct DeferredDisplay {
+        refusals: usize,
+    }
 
     impl crate::state::Backend for DeferredDisplay {
         fn draw(&mut self, _: &State, _: u64) -> crate::state::Drawn {
@@ -1066,12 +1075,53 @@ mod tests {
         }
 
         fn set_mode(&mut self, _: &mut State, _: u64, _: (i32, i32, i32)) -> Result<(), String> {
-            Ok(())
+            if self.refusals == 0 {
+                return Ok(());
+            }
+            self.refusals -= 1;
+            Err("mode refused".into())
         }
 
         fn mode_ready(&self, _: u64) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn a_hotplug_keeps_only_the_untested_modes_for_first_frame_recovery() {
+        let candidates = [(6144, 2560, 120_000), (3840, 2160, 60_000), (1920, 1080, 60_000)];
+        for refusals in 0..=candidates.len() {
+            let mut state = desk_with_two_displays();
+            let number = state.outputs()[0].number;
+            let before = state.outputs()[0].mode();
+            state.set_output_modes(number, candidates.to_vec());
+            let mut backend = DeferredDisplay { refusals };
+            let untried = state.retake_output_modes(&mut backend, number, candidates);
+            assert_eq!(
+                state.outputs()[0].mode(),
+                candidates.get(refusals).copied().unwrap_or(before)
+            );
+            assert_eq!(untried, &candidates[(refusals + 1).min(candidates.len())..]);
+            assert_eq!(state.outputs()[1].position, (state.outputs()[0].logical_size().0, 0));
+            assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+        }
+    }
+
+    #[test]
+    fn exhausted_initial_modes_retry_the_frame_with_no_mode_change() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let failed = state.outputs()[0].mode();
+        state.set_backend(DeferredDisplay { refusals: 2 });
+        state.turn(Some(Duration::ZERO)).unwrap();
+        let fallbacks = [(1920, 1080, 59_951), (1280, 720, 60_000)];
+        state.recover_failed_modeset(number, failed, None, &fallbacks);
+        assert_eq!(state.outputs()[0].mode(), failed);
+        assert_eq!(state.outputs()[0].redraw, crate::model::redraw::Redraw::Queued);
+        state.turn(Some(Duration::ZERO)).unwrap();
+        state.recover_failed_modeset(number, failed, None, &[]);
+        assert_eq!(state.outputs()[0].redraw, crate::model::redraw::Redraw::Idle);
+        assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
     }
 
     #[test]
@@ -1082,7 +1132,7 @@ mod tests {
         let fallback = (1920, 1080, 59_951);
         state.recover_failed_modeset(number, failed, None, &[fallback]);
         assert_eq!(state.outputs()[0].mode(), failed);
-        state.set_backend(DeferredDisplay);
+        state.set_backend(DeferredDisplay::default());
         state.recover_failed_modeset(number, failed, None, &[fallback]);
         assert_eq!(state.outputs()[0].mode(), fallback);
         state.recover_failed_modeset(number, failed, None, &[failed]);
@@ -1093,7 +1143,7 @@ mod tests {
     #[test]
     fn a_refused_frame_cannot_be_kept_and_only_its_own_failure_can_revert_the_trial() {
         let mut state = desk_with_two_displays();
-        state.set_backend(DeferredDisplay);
+        state.set_backend(DeferredDisplay::default());
         let number = state.outputs()[0].number;
         let before = state.outputs()[0].mode();
         state.control_request(0, fixture!("trial_output.request"));
@@ -1166,7 +1216,7 @@ mod tests {
         let revert = fixture!("revert_output.request").replace("15000000000", &deadline.to_string());
         let keep = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
         state.set_output_modes(number, vec![fallback, applied, before]);
-        state.set_backend(DeferredDisplay);
+        state.set_backend(DeferredDisplay::default());
         let mut stale = state.outputs()[0].trial.as_ref().unwrap().timer;
         assert_eq!(state.control_request(0, &revert), ok_reply());
         for failures in 1..=3 {
@@ -1205,7 +1255,7 @@ mod tests {
         let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns.to_string();
         let revert = fixture!("revert_output.request").replace("15000000000", &deadline);
         let keep = fixture!("confirm_output.request").replace("15000000000", &deadline);
-        state.set_backend(DeferredDisplay);
+        state.set_backend(DeferredDisplay::default());
         assert_eq!(state.control_request(0, &revert), ok_reply());
         assert_eq!(state.outputs()[0].mode(), before);
         state.turn(Some(Duration::ZERO)).unwrap();

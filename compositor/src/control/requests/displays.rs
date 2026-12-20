@@ -262,9 +262,12 @@ impl State {
         }
         for &fallback in fallbacks {
             match self.switch_output_mode(number, fallback, None) {
-                Ok(()) => break,
+                Ok(()) => return,
                 Err(error) => crate::log::warning!("could not light a fallback mode: {error}"),
             }
+        }
+        if !fallbacks.is_empty() {
+            self.queue_redraw(number);
         }
     }
 }

@@ -438,10 +438,16 @@ impl Tty {
         monitor.modes.clone_from(&connector.modes);
         let output = monitor.output;
         state.set_output_modes(output, connector.modes.iter().map(mode_triple).collect());
-        if let Some(mode) = switch_to
-            && let Err(error) = state.retake_output_mode(self, output, mode_triple(&mode))
-        {
-            log::warning!("could not show {} in its new mode: {error}", connector.name());
+        if let Some(mode) = switch_to {
+            let modes = initial_modes(&connector.modes, mode);
+            self.monitors[index].initial_fallbacks =
+                state.retake_output_modes(self, output, modes.iter().map(mode_triple));
+        } else if monitor.needs_modeset && !monitor.initial_fallbacks.is_empty() {
+            monitor.initial_fallbacks = initial_modes(&monitor.modes, monitor.mode)
+                .iter()
+                .skip(1)
+                .map(mode_triple)
+                .collect();
         }
     }
 
