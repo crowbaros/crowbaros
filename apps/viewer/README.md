@@ -32,7 +32,9 @@ prompt, fullscreen, then hidden chrome. While the footer is hidden, zoom,
 position and outcomes such as a copy or a pinned wallpaper appear briefly in
 a small notice at the bottom.
 
-Animated GIF and WebP pictures play when they open. `Space` plays or pauses,
+Animated GIF and WebP pictures play when they open, unless **Reduced motion**
+or **High contrast** is on in Studio Settings. Then they open paused on the
+first frame. Reduced motion starts on. `Space` plays or pauses,
 and `.` and `,` step one frame forward or back, which also pauses. The
 footer shows the frame, and the frame stays as you rotate, copy or pin it.
 A mouse wheel zooms a picture around the pointer, as does a pinch. A

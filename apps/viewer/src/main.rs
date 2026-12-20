@@ -365,6 +365,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reduced_motion_opens_an_animation_paused_until_space(cx: &mut gpui::TestAppContext) {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Blink.gif");
+        {
+            let mut encoder = GifEncoder::new(std::fs::File::create(&path).unwrap());
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+                let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba(color));
+                let delay = image::Delay::from_numer_denom_ms(50, 1);
+                encoder
+                    .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
+                    .unwrap();
+            }
+        }
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            let mut viewer = Viewer::new(None, w, cx);
+            viewer.motion = false;
+            viewer
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        let playback = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).playback.unwrap());
+        assert!(!playback(cx).playing());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(playback(cx).frame(), 0, "a paused animation never advances on its own");
+        cx.simulate_keystrokes("space");
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(playback(cx).playing() && playback(cx).frame() == 1, "Space plays it");
+    }
+
+    #[gpui::test]
     fn an_animated_gif_plays_pauses_and_steps_frames(cx: &mut gpui::TestAppContext) {
         use image::codecs::gif::{GifEncoder, Repeat};
         let dir = tempfile::tempdir().unwrap();
@@ -381,7 +417,13 @@ mod tests {
             }
         }
         cx.update(init);
-        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            let mut viewer = Viewer::new(None, w, cx);
+            viewer.motion = true;
+            viewer
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
         cx.run_until_parked();
         let state = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {

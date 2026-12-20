@@ -83,6 +83,19 @@ fn collect(width: u32, height: u32, frames: image::Frames<'_>) -> Result<Option<
     }
 }
 
+pub(crate) fn motion_allowed(saved: Option<crowbar_theme::preferences::AppearancePreferences>) -> bool {
+    !saved.unwrap_or_default().skip_transitions()
+}
+
+pub(crate) fn saved_motion() -> bool {
+    motion_allowed(
+        crowbar_theme::ThemeStore::for_user()
+            .ok()
+            .and_then(|store| store.saved_appearance().ok().flatten())
+            .map(|saved| saved.preferences()),
+    )
+}
+
 pub(crate) fn frame_budget(width: u32, height: u32) -> Result<usize, String> {
     let pixels = u64::from(width) * u64::from(height);
     if pixels == 0 {
@@ -118,11 +131,11 @@ pub(crate) struct Playback {
 }
 
 impl Playback {
-    pub(crate) fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize, motion: bool) -> Self {
         Self {
             frame: 0,
             count: count.max(1),
-            playing: count > 1,
+            playing: count > 1 && motion,
             serial: 0,
         }
     }
@@ -260,14 +273,33 @@ mod tests {
         assert!(decode(&bytes, Kind::Gif, limits()).unwrap_err().contains("more frames"));
     }
 
+    #[test]
+    fn motion_follows_the_saved_preference_and_defaults_to_reduced() {
+        use crowbar_theme::preferences::AppearancePreferences;
+        assert!(!motion_allowed(None), "reduced motion starts on");
+        let base = AppearancePreferences::default();
+        let allowed = AppearancePreferences {
+            reduced_motion: false,
+            ..base.clone()
+        };
+        assert!(motion_allowed(Some(allowed.clone())));
+        assert!(!motion_allowed(Some(AppearancePreferences {
+            high_contrast: true,
+            ..allowed
+        })));
+        assert!(!motion_allowed(Some(base)));
+        assert!(!Playback::new(3, false).playing() && Playback::new(3, true).playing());
+    }
+
     proptest! {
         #[test]
         fn playback_stays_in_range_and_ignores_stale_ticks(
             count in 1usize..50,
+            motion in any::<bool>(),
             steps in proptest::collection::vec(0u8..4, 0..60),
         ) {
-            let mut playback = Playback::new(count);
-            prop_assert_eq!(playback.playing(), count > 1);
+            let mut playback = Playback::new(count, motion);
+            prop_assert_eq!(playback.playing(), count > 1 && motion);
             for step in steps {
                 let before = playback;
                 match step {
@@ -297,7 +329,7 @@ mod tests {
 
         #[test]
         fn stepping_forward_then_back_returns_to_the_same_frame(count in 1usize..200, start in 0usize..400) {
-            let mut playback = Playback::new(count);
+            let mut playback = Playback::new(count, false);
             for _ in 0..start % count {
                 playback.step(true);
             }

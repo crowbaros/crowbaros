@@ -85,6 +85,7 @@ pub(crate) struct Viewer {
     pub(crate) fullscreen: bool,
     pub(crate) hud: quiet::Hud,
     pub(crate) playback: Option<animation::Playback>,
+    pub(crate) motion: bool,
     generation: u64,
     pdf_busy: bool,
     viewport: Size<Pixels>,
@@ -155,6 +156,7 @@ impl Viewer {
             fullscreen: w.is_fullscreen(),
             hud: quiet::Hud::default(),
             playback: None,
+            motion: animation::saved_motion(),
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
@@ -260,7 +262,7 @@ impl Viewer {
                             s.playback = loaded
                                 .animation
                                 .as_ref()
-                                .map(|animation| animation::Playback::new(animation.frames.len()));
+                                .map(|animation| animation::Playback::new(animation.frames.len(), s.motion));
                         }
                         if pdf {
                             s.pages.insert(0, raster);
