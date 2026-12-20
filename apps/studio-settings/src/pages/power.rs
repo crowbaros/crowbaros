@@ -83,7 +83,8 @@ impl IdleArtState {
 
     fn begin_apply(&mut self, change: IdleChange) -> Option<(IdleArtData, Option<IdleArtSettings>)> {
         let current = self.async_state.value()?.clone();
-        if !current.installed {
+        let disable = current.enabled && matches!(change, IdleChange::Toggle);
+        if !current.installed && !disable {
             return None;
         }
         let mut next = current.settings.clone();
@@ -93,7 +94,6 @@ impl IdleArtState {
             IdleChange::Profile(profile) => next.profile = profile,
             IdleChange::Comfort(apply) => apply(&mut next),
         }
-        let disable = current.enabled && matches!(change, IdleChange::Toggle);
         self.async_state
             .begin_mutation("Saving idle art settings…")
             .then_some((current, (!disable).then_some(next)))
@@ -389,15 +389,8 @@ impl PowerPage {
                 },
             );
         };
-        if !data.installed {
-            return message_card(
-                p,
-                if data.enabled {
-                    "Fjord is unavailable in this image. Your preference is saved."
-                } else {
-                    "Fjord is unavailable in this image."
-                },
-            );
+        if !data.installed && !data.enabled {
+            return message_card(p, "Fjord is unavailable in this image.");
         }
         let enabled = !self.idle_art.async_state.is_in_flight();
         let rows = self
@@ -479,10 +472,17 @@ impl PowerPage {
                 data.settings.natural,
                 |settings| settings.natural = !settings.natural,
             ));
-        let status = idle_status(data.enabled, &self.state.current());
+        let (label, status) = if data.installed {
+            ("Fjord idle art", idle_status(data.enabled, &self.state.current()))
+        } else {
+            (
+                "Use Fjord when available",
+                "Fjord is unavailable in this image. Turn this off to clear your saved choice.",
+            )
+        };
         let toggle = choices::control(&self.idle_enabled_focus, p, window, enabled)
             .role(Role::Switch)
-            .aria_label("Fjord idle art")
+            .aria_label(label)
             .aria_description(status)
             .aria_toggled(toggled(data.enabled))
             .child(
@@ -490,7 +490,7 @@ impl PowerPage {
                     .flex_1()
                     .min_w_0()
                     .font_weight(p.interface.emphasis())
-                    .child("Fjord idle art"),
+                    .child(label),
             )
             .when(!choices::stacked(window), |d| {
                 d.child(
@@ -507,7 +507,9 @@ impl PowerPage {
             .p_2()
             .gap(px(2.))
             .child(toggle)
-            .when(data.enabled, |card| card.child(profile).child(switches))
+            .when(data.installed && data.enabled, |card| {
+                card.child(profile).child(switches)
+            })
             .child(
                 div()
                     .px(px(9.))
@@ -720,6 +722,18 @@ mod tests {
         assert!(page.begin_apply(IdleChange::Toggle).unwrap().1.is_none());
         assert!(!page.finish_apply(Ok(idle(false, true))));
         assert!(!page.async_state.value().unwrap().enabled);
+    }
+
+    #[test]
+    fn a_saved_opt_in_can_be_removed_without_a_verified_pair() {
+        let mut page = IdleArtState::default();
+        assert!(page.async_state.begin_refresh());
+        assert!(!page.finish_refresh(Ok(idle(true, false))));
+        assert!(page.begin_apply(IdleChange::Profile(Profile::Balanced)).is_none());
+        assert!(page.begin_apply(IdleChange::Comfort(|s| s.dim = true)).is_none());
+        assert_eq!(page.begin_apply(IdleChange::Toggle), Some((idle(true, false), None)));
+        assert!(!page.finish_apply(Ok(idle(false, false))));
+        assert!(page.begin_apply(IdleChange::Toggle).is_none());
     }
 
     #[test]

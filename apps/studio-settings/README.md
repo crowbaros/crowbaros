@@ -45,6 +45,8 @@ and focus moves to **Save changes** when available.
 
 Open **Power** and turn on **Fjord idle art**. The switch appears on images
 with a [verified player and offline pack](../../base/README.md#murmuration-idle-art).
+If a different image lacks Fjord, turn off **Use Fjord when available**
+to remove a saved choice before returning to an image that includes it.
 The screensaver starts after two minutes without input. A screen lock due
 at the same time or sooner takes priority. Waking input dismisses the picture.
 
