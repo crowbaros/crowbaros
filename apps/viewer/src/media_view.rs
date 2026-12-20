@@ -1297,7 +1297,7 @@ pub(crate) mod tests {
         win.update(|_, cx| {
             viewer.update(cx, |s, cx| {
                 assert!(matches!(s.document, Some(Document::Media(_))));
-                open(s, second.clone(), false, |_, result, _| result.unwrap(), cx);
+                open(s, second.clone(), false, None, |_, result, _| result.unwrap(), cx);
                 s.playback_failed("Playback stopped.".into(), cx);
             });
         });
