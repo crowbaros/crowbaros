@@ -1019,14 +1019,14 @@ mod tests {
             line(json!({"ok":true, "entries":[]})),
             line(json!({"ok":true})),
             line(json!({"ok":true})),
-            line(json!({"ok":true, "entries":[{"id":"invalid"}]})),
         ]);
-        assert!(client.launcher_usage().unwrap().entries().is_empty());
-        client
-            .record_launcher_use("foot.desktop".into(), Some("term".into()))
-            .unwrap();
-        client.record_launcher_use("foot.desktop".into(), None).unwrap();
-        assert!(client.launcher_usage().is_err());
+        let (loaded, received) = crate::channel::channel();
+        let mut history = usage::History::start(client, loaded);
+        history.record(usage::Choice::new("foot.desktop", " TERM "));
+        history.restore(received.recv_blocking().unwrap());
+        history.record(usage::Choice::new("foot.desktop", "a private multiword query"));
+        assert_eq!(history.usage.entries().len(), 2);
+        drop(history);
         let asked = asked.join().unwrap();
         assert_eq!(asked[0].0, json!({"op":"launcher_usage"}));
         assert_eq!(
@@ -1034,6 +1034,9 @@ mod tests {
             json!({"op":"record_launcher_use","id":"foot.desktop","query":"term"})
         );
         assert_eq!(asked[2].0, json!({"op":"record_launcher_use","id":"foot.desktop"}));
+        let (client, asked) = answering(vec![line(json!({"ok":true, "entries":[{"id":"invalid"}]}))]);
+        assert!(client.launcher_usage().is_err());
+        asked.join().unwrap();
     }
 
     #[test]
