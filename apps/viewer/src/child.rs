@@ -30,7 +30,7 @@ pub(crate) enum Failure {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Output<'a> {
     Stdout,
-    FirstFile(&'a [&'a Path]),
+    File(&'a Path),
 }
 
 pub(crate) fn run_bounded(program: &str, args: &[OsString], limits: Limits) -> Result<Vec<u8>, Failure> {
@@ -110,23 +110,15 @@ pub(crate) fn run_bounded_in(
     }
     match output {
         Output::Stdout => read_limited(stdout_file.as_file_mut(), output_limit),
-        Output::FirstFile(paths) => first_file(paths, output_limit),
-    }
-}
-
-fn first_file(paths: &[&Path], limit: u64) -> Result<Vec<u8>, Failure> {
-    for path in paths {
-        match crowbar_fs::read_regular_bounded(path, limit.saturating_sub(1)) {
-            Ok(bytes) => return Ok(bytes),
-            Err(crowbar_fs::ReadError::NotFound(_)) => {}
-            Err(crowbar_fs::ReadError::TooLarge { .. }) => return Err(Failure::TooLarge),
-            Err(crowbar_fs::ReadError::NotRegularFile) => return Err(Failure::Exit),
+        Output::File(path) => match crowbar_fs::read_regular_bounded(path, output_limit.saturating_sub(1)) {
+            Ok(bytes) => Ok(bytes),
+            Err(crowbar_fs::ReadError::TooLarge { .. }) => Err(Failure::TooLarge),
+            Err(crowbar_fs::ReadError::NotFound(_) | crowbar_fs::ReadError::NotRegularFile) => Err(Failure::Exit),
             Err(crowbar_fs::ReadError::PermissionDenied(error) | crowbar_fs::ReadError::Io(error)) => {
-                return Err(Failure::Io(error));
+                Err(Failure::Io(error))
             }
-        }
+        },
     }
-    Err(Failure::Exit)
 }
 
 fn read_limited(file: &mut std::fs::File, limit: u64) -> Result<Vec<u8>, Failure> {
@@ -219,28 +211,15 @@ mod tests {
                 format!("count={count}").into(),
             ]
         };
-        let bytes = run_bounded_in(
-            scratch.path(),
-            "dd",
-            &write("10"),
-            limits(64),
-            Output::FirstFile(&[&out]),
-        )
-        .unwrap();
+        let bytes = run_bounded_in(scratch.path(), "dd", &write("10"), limits(64), Output::File(&out)).unwrap();
         assert_eq!(bytes, vec![0; 10]);
         assert!(matches!(
-            run_bounded_in(
-                scratch.path(),
-                "dd",
-                &write("100"),
-                limits(64),
-                Output::FirstFile(&[&out])
-            ),
+            run_bounded_in(scratch.path(), "dd", &write("100"), limits(64), Output::File(&out)),
             Err(Failure::TooLarge)
         ));
         let missing = scratch.path().join("never-written.png");
         assert!(matches!(
-            run_bounded_in(scratch.path(), "true", &[], limits(64), Output::FirstFile(&[&missing])),
+            run_bounded_in(scratch.path(), "true", &[], limits(64), Output::File(&missing)),
             Err(Failure::Exit)
         ));
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -143,8 +144,14 @@ fn djxl_arguments(input: &Path, output: &Path) -> Vec<OsString> {
 
 fn attempt(decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Failure> {
     let scratch = tempfile::tempdir().map_err(Failure::Io)?;
-    let input = scratch.path().join(format!("picture.{}", format.extension()));
-    let output = scratch.path().join(DECODED);
+    attempt_in(scratch.path(), decoder, bytes, format)
+}
+
+fn attempt_in(dir: &Path, decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Failure> {
+    let input = dir.join(format!("picture.{}", format.extension()));
+    let pictures = dir.join("pictures");
+    std::fs::create_dir(&pictures).map_err(Failure::Io)?;
+    let output = pictures.join(DECODED);
     std::fs::write(&input, bytes).map_err(Failure::Io)?;
     let limits = Limits {
         memory: 2 << 30,
@@ -152,11 +159,14 @@ fn attempt(decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Fa
         output: MAX_PNG_BYTES,
         wall: DECODE_TIMEOUT,
     };
-    let dir = scratch.path();
-    let first = dir.join("decoded-1.png");
-    let outputs: [&Path; 2] = [&output, &first];
-    let into = Output::FirstFile(&outputs);
-    match decoder {
+    let heif = matches!(decoder, Decoder::HeifDec | Decoder::HeifConvert);
+    if heif {
+        std::fs::File::create_new(&output).map_err(Failure::Io)?;
+        std::fs::hard_link(&output, pictures.join("decoded-1.png")).map_err(Failure::Io)?;
+        std::fs::set_permissions(&pictures, std::fs::Permissions::from_mode(0o500)).map_err(Failure::Io)?;
+    }
+    let into = Output::File(&output);
+    let result = match decoder {
         Decoder::Ffmpeg => run_bounded_in(dir, FFMPEG, &ffmpeg_arguments(&input, &output), limits, into),
         Decoder::HeifDec => run_bounded_in(dir, HEIF_DEC, &heif_arguments(decoder, &input, &output), limits, into),
         Decoder::HeifConvert => run_bounded_in(
@@ -167,7 +177,11 @@ fn attempt(decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Fa
             into,
         ),
         Decoder::Djxl => run_bounded_in(dir, DJXL, &djxl_arguments(&input, &output), limits, into),
+    };
+    if heif {
+        std::fs::set_permissions(&pictures, std::fs::Permissions::from_mode(0o700)).map_err(Failure::Io)?;
     }
+    result
 }
 
 pub(crate) fn decode_to_png(bytes: &[u8], format: Format) -> Result<Vec<u8>, String> {
@@ -347,6 +361,23 @@ mod tests {
         let picture = reference(pair, Format::Heic, &[Decoder::HeifDec, Decoder::HeifConvert]);
         assert_eq!(picture.dimensions(), (32, 24));
         assert!(close(picture[(0, 0)], [255, 0, 0]));
+    }
+
+    #[test]
+    fn a_heic_collection_can_write_only_one_output_picture() {
+        let pair = include_bytes!("testdata/pair.heic");
+        for decoder in [Decoder::HeifDec, Decoder::HeifConvert] {
+            let scratch = tempfile::tempdir().unwrap();
+            let result = attempt_in(scratch.path(), decoder, pair, Format::Heic);
+            if matches!(result, Err(Failure::Start(_))) {
+                continue;
+            }
+            let output = scratch.path().join("pictures");
+            assert!(!output.join("decoded-2.png").exists());
+            if let Ok(png) = result {
+                assert_eq!(std::fs::read(output.join(DECODED)).unwrap(), png);
+            }
+        }
     }
 
     #[test]

@@ -233,6 +233,7 @@ impl Viewer {
         );
         let scale_factor = self.window_scale_factor;
         let initial_width = pdf_document::base_render_width(display_width, scale_factor);
+        let motion = self.motion;
         let task = cx.background_executor().spawn(async move {
             if is_pdf(&path) {
                 let doc = Arc::new(PdfDocument::open(&path)?);
@@ -245,7 +246,13 @@ impl Viewer {
                 );
                 let raster = Raster::new(page.width, page.height, page.rgba)
                     .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((Document::Pdf(doc), raster, text, Some((size, initial_width, layout))))
+                Ok::<_, String>((
+                    Document::Pdf(doc),
+                    raster,
+                    text,
+                    Some((size, initial_width, layout)),
+                    None,
+                ))
             } else {
                 let before = handoff::Fingerprint::read(&path);
                 let loaded = image_document::load_image(&path)?;
@@ -253,11 +260,16 @@ impl Viewer {
                 let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
                     .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
                 let siblings = image_document::sibling_images(&path).unwrap_or_default();
+                let playback = loaded
+                    .animation
+                    .as_ref()
+                    .map(|a| animation::Playback::new(a.frames.len(), motion()));
                 Ok((
                     Document::Image(Arc::new(loaded), siblings, opened),
                     raster,
                     String::new(),
                     None,
+                    playback,
                 ))
             }
         });
@@ -266,15 +278,10 @@ impl Viewer {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok((doc, raster, text, pdf_page0)) => {
+                    Ok((doc, raster, text, pdf_page0, playback)) => {
                         s.replace_document(opening);
                         let pdf = matches!(doc, Document::Pdf(_));
-                        if let Document::Image(loaded, _, _) = &doc {
-                            s.playback = loaded
-                                .animation
-                                .as_ref()
-                                .map(|animation| animation::Playback::new(animation.frames.len(), (s.motion)()));
-                        }
+                        s.playback = playback;
                         if pdf {
                             s.pages.insert(0, raster);
                             if let Some((size, width, layout)) = pdf_page0 {
@@ -1338,6 +1345,14 @@ impl Viewer {
         crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
     }
 
+    pub(crate) fn displayed_photo(&self) -> Option<(Arc<LoadedImage>, usize, u8)> {
+        let Some(Document::Image(image, ..)) = &self.document else {
+            return None;
+        };
+        let frame = self.playback.map_or(0, animation::Playback::displayed);
+        Some((image.clone(), frame, self.view.quarter_turns))
+    }
+
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
         if matches!(self.document, Some(Document::Pdf(_))) {
             if let Some(selected) = self.selected_page_text() {
@@ -1347,16 +1362,13 @@ impl Viewer {
             }
             return;
         }
-        let Some(Document::Image(loaded, _, _)) = &self.document else {
-            return;
-        };
         if self.busy {
             return;
         }
+        let Some((loaded, frame, turns)) = self.displayed_photo() else {
+            return;
+        };
         self.busy = true;
-        let loaded = loaded.clone();
-        let turns = self.view.quarter_turns;
-        let frame = self.playback.map_or(0, animation::Playback::frame);
         let task = cx.background_executor().spawn(async move {
             let data =
                 rotated_pixels(&loaded, frame, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
@@ -1648,11 +1660,11 @@ impl Viewer {
             self.pdf_page_aspect(anchor.page),
         );
         self.pdf_scroll_x = scroll_x;
-        self.scroll
-            .0
-            .borrow()
-            .base_handle
-            .set_offset(Point::new(px(0.), px(scroll_y)));
+        {
+            let mut scroll = self.scroll.0.borrow_mut();
+            scroll.deferred_scroll_to_item = None;
+            scroll.base_handle.set_offset(Point::new(px(0.), px(scroll_y)));
+        }
         let page = view_model::page_from_scroll(scroll_y, row_height, count);
         self.set_current_page(page);
         self.fetch_pages(cx);
@@ -1723,15 +1735,13 @@ impl Viewer {
         self.image_scroll.set_offset(Point::default());
     }
     pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
-        let (Some(shown), Some(Document::Image(image, _, _))) = (self.wallpaper_source, &self.document) else {
+        let (Some(shown), Some((image, frame, turns))) = (self.wallpaper_source, self.displayed_photo()) else {
             return;
         };
         if self.busy || self.prompt.is_some() || (restore && !shown.pinned()) {
             return;
         }
-        let image = (!restore).then(|| image.clone());
-        let turns = self.view.quarter_turns;
-        let frame = self.playback.map_or(0, animation::Playback::frame);
+        let image = (!restore).then_some(image);
         self.busy = true;
         self.status = if restore {
             "Following theme wallpaper…"

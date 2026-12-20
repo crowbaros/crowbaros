@@ -1224,7 +1224,7 @@ impl Render for Viewer {
                                         .mr_3()
                                         .font(p.mono.font())
                                         .text_size(p.mono.px(12.))
-                                        .child(format!("{} / {}", playback.frame() + 1, playback.count())),
+                                        .child(format!("{} / {}", playback.displayed() + 1, playback.count())),
                                 )
                         })
                         .when(has && !pdf, |footer| {

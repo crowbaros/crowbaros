@@ -84,7 +84,9 @@ fn reader(bytes: &[u8]) -> Result<BoundedReader<'_>, String> {
                     | ImageFormat::Gif
             )
         })
-        .ok_or_else(|| "Supported images are PNG, JPEG, GIF, WebP, BMP, TIFF, and SVG.".to_string())?;
+        .ok_or_else(|| {
+            "Supported images are PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, and JPEG XL.".to_string()
+        })?;
     reader.limits(limits());
     Ok(BoundedReader { reader, format })
 }
@@ -221,7 +223,15 @@ fn animated(
     let total: std::time::Duration = animation.frames.iter().map(|frame| frame.delay).sum();
     let metadata = vec![
         ("Dimensions".into(), format!("{} × {}", dimensions.0, dimensions.1)),
-        ("Format".into(), format!("Animated {format:?}")),
+        (
+            "Format".into(),
+            if format == ImageFormat::Gif {
+                "Animated GIF"
+            } else {
+                "Animated WebP"
+            }
+            .into(),
+        ),
         ("Frames".into(), animation.frames.len().to_string()),
         ("Duration".into(), format!("{:.2} s", total.as_secs_f32())),
         ("File size".into(), format!("{file_bytes} bytes")),
@@ -541,6 +551,14 @@ mod tests {
         file.write_all(b"BM").unwrap();
         file.as_file().set_len(MAX_FILE_BYTES + 1).unwrap();
         assert!(load_image(file.path()).unwrap_err().contains("64 MiB"));
+    }
+
+    #[test]
+    fn a_picture_with_an_unknown_format_lists_the_supported_modern_formats() {
+        let message = header_dimensions(b"unknown").unwrap_err();
+        for format in ["HEIC", "AVIF", "JPEG XL"] {
+            assert!(message.contains(format), "{message}");
+        }
     }
 
     #[test]

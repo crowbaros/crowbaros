@@ -624,6 +624,12 @@ mod tests {
                 panic!("an image is open");
             };
             assert!(loaded.metadata.iter().any(|(k, v)| k == "Frames" && v == "3"));
+            assert!(
+                loaded
+                    .metadata
+                    .iter()
+                    .any(|(k, v)| k == "Format" && v == "Animated GIF")
+            );
         });
         let displayed = state(cx).2;
         cx.simulate_keystrokes("ctrl-e");

@@ -1303,7 +1303,11 @@ mod tests {
         assert!(f32::from(bounds.size.width) > 0.0, "the page pane has been laid out");
         let at = bounds.origin + gpui::point(bounds.size.width * 0.7, bounds.size.height * 0.45);
         let before = anchor(win, at);
-        let zoom = win.update(|_, cx| view.read(cx).view.zoom);
+        let zoom = win.update(|_, cx| {
+            let viewer = view.read(cx);
+            viewer.scroll.scroll_to_item(2, gpui::ScrollStrategy::Top);
+            viewer.view.zoom
+        });
         win.simulate_event(gpui::ScrollEvent {
             position: at,
             delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),

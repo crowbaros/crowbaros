@@ -74,6 +74,52 @@ mod tests {
             animation: None,
         }
     }
+    #[gpui::test]
+    fn pin_and_copy_export_the_frame_on_screen_while_another_is_rendering(cx: &mut gpui::TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("spinner.webp");
+        fs::write(&input, include_bytes!("testdata/two-frames.webp")).unwrap();
+        let paths = paths(tmp.path());
+        let store = paths.theme_store();
+        cx.update(crate::init);
+        let (viewer, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(input.clone()), w, cx));
+        win.run_until_parked();
+        for visible in [0, 1] {
+            let shown = store.display_appearance().unwrap().wallpaper_status();
+            let expected = win.update(|_, cx| {
+                viewer.update(cx, |view, cx| {
+                    view.step_frame(true, cx);
+                    let (image, frame, turns) = view.displayed_photo().unwrap();
+                    assert_ne!(image.frame(0), image.frame(1));
+                    change_in(&paths, shown, Some((&image, frame, turns))).unwrap();
+                    view.copy(cx);
+                    image.frame(visible).to_vec()
+                })
+            });
+            win.run_until_parked();
+            let saved = store
+                .display_appearance()
+                .unwrap()
+                .wallpaper_bytes(&store)
+                .unwrap()
+                .unwrap();
+            assert!(
+                wallpaper::decode(&saved).unwrap().1 == expected,
+                "Pinned the wrong frame"
+            );
+            win.update(|_, cx| {
+                let item = cx.read_from_clipboard().unwrap();
+                let [gpui::ClipboardEntry::Image(png)] = item.entries() else {
+                    panic!("Expected an image")
+                };
+                assert!(
+                    image::load_from_memory(&png.bytes).unwrap().into_rgba8().into_raw() == expected,
+                    "Copied the wrong frame"
+                );
+            });
+        }
+    }
+
     #[test]
     fn saves_rotation_and_changes_revision_on_replacement() {
         let tmp = tempfile::tempdir().unwrap();

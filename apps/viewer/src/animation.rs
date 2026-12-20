@@ -158,6 +158,10 @@ impl Playback {
         self.frame
     }
 
+    pub(crate) fn displayed(self) -> usize {
+        self.displayed
+    }
+
     pub(crate) fn frame_revision(self) -> u64 {
         self.frame_revision
     }
