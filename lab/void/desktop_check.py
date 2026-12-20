@@ -183,8 +183,9 @@ def run_portal(session, built):
 
 
 def run_launcher_entries(session, built):
-    """Unlock, and run the person's launcher entry alone (`--only launcher`)."""
     unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher'),
+                   'The shell, Fulcrum and launcher service match the build')
     launcher_entries.launcher_entries(session)
 
 

@@ -32,7 +32,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback and frame capture |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
-| Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
+| Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, fuzzy search, inline math, app launch and compact actions |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
@@ -949,12 +949,14 @@ first-pass CI and human corrections with each confirmed recurrence.
 
 ### Other focused checks
 
-`desktop_check.py --only launcher` unlocks the same way and runs the
-person's own launcher entry alone.
-It writes an entry and its SVG icon in the person's home, with the shell
-running, then in Dark and in Light opens the launcher, sees the shell read the
-person's entry, finds the entry's own icon on the first result, and starts it
-with Enter. Captures are in the run's directory, as `launcher-entries-*.png`.
+`desktop_check.py --only launcher` checks the shell, Fulcrum and launcher
+service against the build. It installs a sample entry and icon while the
+shell runs, types `smplvndr` in Dark and starts Sample Vendor App with
+Enter. Check the matched letters, the app's own icon, the calculator
+answer and the return to the app. After a shell restart in Light the
+chosen app should lead Home. At 640 × 400 and 300%, check the search
+field, the selected row and its menu. Captures are in the run's directory
+as `launcher-entries-*.png`.
 
 `desktop_check.py --only lever-settings-install` unlocks the same way and
 installs Claude Code from Lever Settings (#632). It opens the window from the
