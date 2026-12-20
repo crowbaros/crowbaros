@@ -928,6 +928,8 @@ fn a_changing_thread_link_clears_stale_highlights_and_keeps_the_open_quote(cx: &
 fn staging_a_passage_keeps_the_last_line_of_the_reply_in_view(cx: &mut TestAppContext) {
     let (view, win) = selected_link(cx, 342., 320.);
     let latest = |win: &mut VisualTestContext| {
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
         let draft = win.debug_bounds("composer-surround").unwrap();
         let fade = win.debug_bounds("drawer-top-fade");
         view.read_with(win, |v, _| {
@@ -942,6 +944,9 @@ fn staging_a_passage_keeps_the_last_line_of_the_reply_in_view(cx: &mut TestAppCo
                 "{last:?} outside {area:?}"
             );
             assert!(last.bottom() <= draft.top());
+            if v.scroll.active.fade_top && last.top() >= area.top() + px(14.) {
+                assert_eq!(fade.unwrap().size.height, px(14.), "line {last:?} in {area:?}");
+            }
             if let Some(fade) = fade {
                 assert!(last.top() >= fade.bottom(), "{last:?} under {fade:?}");
             }

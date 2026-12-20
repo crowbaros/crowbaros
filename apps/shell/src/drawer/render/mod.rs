@@ -960,7 +960,13 @@ impl Render for AgentSurface {
                     .when(fade_top, |area| {
                         area.child(
                             top_fade(p)
-                                .when(compact_thread, |fade| fade.h(px(4.)))
+                                .when(compact_thread, |fade| {
+                                    let reply_with_actions = style::BODY_LINE + style::CONTROL + 8.;
+                                    fade.h_auto()
+                                        .bottom(px(reply_with_actions))
+                                        .min_h(px(4.))
+                                        .max_h(px(14.))
+                                })
                                 .when(view == View::List && !split, |fade| fade.h(px(style::LIST_EDGE - 1.))),
                         )
                     })
