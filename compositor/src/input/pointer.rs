@@ -257,7 +257,7 @@ impl State {
         }
         self.note_seat_input(source, self.seat.pointer_focus().map(|(s, _)| s), pressed, false);
         if let Some((surface, origin)) = self.seat.pointer_focus() {
-            let local = (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1);
+            let local = self.surface_local_at(surface, origin, self.pointer_at());
             self.ensure_human_pointer_wire_focus(surface, local);
             if source == InputSource::Human
                 && pressed
@@ -324,7 +324,7 @@ impl State {
         let Some((surface, origin)) = self.seat.pointer_focus() else {
             return;
         };
-        let local = (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1);
+        let local = self.surface_local_at(surface, origin, self.pointer_at());
         self.ensure_human_pointer_wire_focus(surface, local);
         let sign = if self.seat.input_config().natural_scroll {
             -1.0

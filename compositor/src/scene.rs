@@ -50,6 +50,8 @@ const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 
+pub(crate) type LayerTreeScale = (i32, i32, i32, i32);
+
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
         use crate::model::ask::AskTone;
@@ -770,6 +772,18 @@ impl State {
         Some(self.draw_scene(&scene))
     }
 
+    pub(crate) fn layer_tree_scale(&self, id: SurfaceId) -> Option<LayerTreeScale> {
+        let root = self.root_of(id);
+        let layer = self.layer_of(root)?;
+        if layer.sent.is_empty() {
+            return None;
+        }
+        let (source_width, source_height) = self.surface(root)?.current.size();
+        let (target_width, target_height) = (layer.rect.width, layer.rect.height);
+        (source_width > 0 && source_height > 0 && (source_width, source_height) != (target_width, target_height))
+            .then_some((target_width, source_width, target_height, source_height))
+    }
+
     fn push_layer_tree(
         &self,
         id: SurfaceId,
@@ -777,15 +791,14 @@ impl State {
         to_output: &impl Fn((i32, i32)) -> (i32, i32),
         elements: &mut Vec<Element>,
     ) {
-        let scale = self.surface(id).and_then(|surface| {
-            let (source_width, source_height) = surface.current.size();
-            (source_width > 0 && source_height > 0 && (source_width, source_height) != (target.width, target.height))
-                .then_some((target.width, source_width, target.height, source_height))
-        });
+        let scale = self
+            .layer_tree_scale(id)
+            .filter(|scale| scale.0 == target.width && scale.2 == target.height);
         self.push_tree_scaled(id, to_output((target.x, target.y)), elements, 0, scale);
     }
 
-    /// A surface's corner at `at`. A surface that shows nothing hides its
+    /// A surface and its subsurfaces, in their stacking order, with the
+    /// surface's corner at `at`. A surface that shows nothing hides its
     /// subsurfaces too.
     fn push_tree(&self, id: SurfaceId, at: (i32, i32), elements: &mut Vec<Element>, depth: usize) {
         self.push_tree_scaled(id, at, elements, depth, None);
@@ -808,15 +821,11 @@ impl State {
         for member in &surface.stack {
             if *member == id {
                 let (width, height) = surface.current.size();
-                let (width, height) = scale.map_or(
-                    (width, height),
-                    |(target_width, source_width, target_height, source_height)| {
-                        (
-                            Self::scale_layer_dimension(width, target_width, source_width),
-                            Self::scale_layer_dimension(height, target_height, source_height),
-                        )
-                    },
-                );
+                let (width, height) = scale.map_or((width, height), |scale| {
+                    let (_, width) = Self::scale_layer_span(0, width, scale.0, scale.1);
+                    let (_, height) = Self::scale_layer_span(0, height, scale.2, scale.3);
+                    (width, height)
+                });
                 elements.push(Element::Surface {
                     surface: id,
                     rect: Rect::new(at.0, at.1, width, height),
@@ -828,11 +837,11 @@ impl State {
                 self.push_tree_scaled(
                     *member,
                     (
-                        at.0.saturating_add(scale.map_or(child.position.0, |(target_width, source_width, _, _)| {
-                            Self::scale_layer_dimension(child.position.0, target_width, source_width)
+                        at.0.saturating_add(scale.map_or(child.position.0, |scale| {
+                            Self::scale_layer_dimension(child.position.0, scale.0, scale.1)
                         })),
-                        at.1.saturating_add(scale.map_or(child.position.1, |(_, _, target_height, source_height)| {
-                            Self::scale_layer_dimension(child.position.1, target_height, source_height)
+                        at.1.saturating_add(scale.map_or(child.position.1, |scale| {
+                            Self::scale_layer_dimension(child.position.1, scale.2, scale.3)
                         })),
                     ),
                     elements,
@@ -843,12 +852,21 @@ impl State {
         }
     }
 
-    fn scale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
-        if source <= 0 || target <= 0 {
+    pub(crate) fn scale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
+        if source <= 0 {
             return value;
+        }
+        if target <= 0 {
+            return 0;
         }
         let scaled = i64::from(value) * i64::from(target);
         (scaled / i64::from(source)) as i32
+    }
+
+    pub(crate) fn scale_layer_span(start: i32, size: i32, target: i32, source: i32) -> (i32, i32) {
+        let scaled_start = Self::scale_layer_dimension(start, target, source);
+        let scaled_end = Self::scale_layer_dimension(start.saturating_add(size), target, source);
+        (scaled_start, scaled_end.saturating_sub(scaled_start))
     }
 
     /// Draws a scene with the CPU renderer.

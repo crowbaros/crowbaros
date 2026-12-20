@@ -155,6 +155,7 @@ impl State {
             return;
         }
         let (x, y) = self.pointer_at();
+        let local = self.surface_local_at(surface, origin, (x, y));
         let serial = self.next_serial();
         self.agent_input.record_human_serial(serial);
         let Some(client) = self.clients.get_mut(&client_id) else {
@@ -165,8 +166,8 @@ impl State {
             wl_pointer::Event::Enter {
                 serial,
                 surface: ObjectId(object),
-                surface_x: Fixed::from_f64(x - origin.0),
-                surface_y: Fixed::from_f64(y - origin.1),
+                surface_x: Fixed::from_f64(local.0),
+                surface_y: Fixed::from_f64(local.1),
             },
         );
         if version >= 5 {
@@ -211,7 +212,10 @@ impl State {
         }
         let (x, y) = self.pointer_at();
         let time = self.start_time.elapsed().as_millis() as u32;
-        let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
+        let (sx, sy) = {
+            let local = self.surface_local_at(surface, origin, (x, y));
+            (Fixed::from_f64(local.0), Fixed::from_f64(local.1))
+        };
         self.send_pointer(surface, |_, _| wl_pointer::Event::Motion {
             time,
             surface_x: sx,
@@ -328,7 +332,10 @@ impl State {
                 if let Some(client_id) = client_id {
                     self.leave_client_pointer(client_id);
                 }
-                let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
+                let (sx, sy) = {
+                    let local = self.surface_local_at(surface, origin, (x, y));
+                    (Fixed::from_f64(local.0), Fixed::from_f64(local.1))
+                };
                 let entered = self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
                     serial,
                     surface,
@@ -347,7 +354,8 @@ impl State {
             }
         } else if let Some((surface, origin)) = under {
             self.seat.set_pointer_focus(under);
-            let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
+            let local = self.surface_local_at(surface, origin, (x, y));
+            let (sx, sy) = (Fixed::from_f64(local.0), Fixed::from_f64(local.1));
             if let Some(client_id) = self.surface(surface).map(|s| s.client)
                 && !self.agent_input.client_has_human_pointer_focus(client_id, surface)
             {

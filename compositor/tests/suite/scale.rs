@@ -224,7 +224,7 @@ fn a_layer_buffer_stays_covering_the_output_while_scale_configure_is_pending() {
     let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
         let output = state.add_output("TEST-1", (1920, 1080), 60_000);
         state.set_backend(crowbar_compositor::backend::headless::Headless::default());
-        state.set_output_scale(output, 120).unwrap();
+        state.set_output_scale(output, 240).unwrap();
     });
     let mut shell = compositor.shell();
     shell
@@ -242,7 +242,7 @@ fn a_layer_buffer_stays_covering_the_output_while_scale_configure_is_pending() {
         .unwrap();
 
     let output = compositor.with(|state| state.outputs()[0].number);
-    compositor.with(move |state| state.set_output_scale(output, 240).unwrap());
+    compositor.with(move |state| state.set_output_scale(output, 120).unwrap());
     let image = compositor.with(move |state| state.render_output(output).unwrap());
     assert_eq!(image.pixel(0, 0), Some(0xff11_2233));
     assert_eq!(image.pixel(1919, 1079), Some(0xff11_2233));

@@ -1,4 +1,4 @@
-use crate::{State, geometry::Rect, model::ids::SurfaceId};
+use crate::{State, geometry::Rect, model::ids::SurfaceId, scene::LayerTreeScale};
 
 use crate::model::frame::{self, Part};
 
@@ -71,7 +71,15 @@ impl State {
         if self.locked() {
             let hit = self.layers.iter().rev().find_map(|surface| {
                 (surface.mapped && self.is_lock_screen(surface.surface))
-                    .then(|| self.tree_hit(surface.surface, (surface.rect.x, surface.rect.y), point, 0))
+                    .then(|| {
+                        self.tree_hit_scaled(
+                            surface.surface,
+                            (surface.rect.x, surface.rect.y),
+                            point,
+                            0,
+                            self.layer_tree_scale(surface.surface),
+                        )
+                    })
                     .flatten()
             })?;
             return Some(hit.into());
@@ -84,7 +92,15 @@ impl State {
                         .iter()
                         .rev()
                         .filter(|surface| surface.layer() == kind && self.layer_is_shown(surface))
-                        .find_map(|surface| self.tree_hit(surface.surface, (surface.rect.x, surface.rect.y), point, 0))
+                        .find_map(|surface| {
+                            self.tree_hit_scaled(
+                                surface.surface,
+                                (surface.rect.x, surface.rect.y),
+                                point,
+                                0,
+                                self.layer_tree_scale(surface.surface),
+                            )
+                        })
                 })
                 .map(Hit::from)
         };
@@ -174,26 +190,57 @@ impl State {
         point: (i32, i32),
         depth: usize,
     ) -> Option<(SurfaceId, (i32, i32))> {
+        self.tree_hit_scaled(id, origin, point, depth, None)
+    }
+
+    fn tree_hit_scaled(
+        &self,
+        id: SurfaceId,
+        origin: (i32, i32),
+        point: (i32, i32),
+        depth: usize,
+        scale: Option<LayerTreeScale>,
+    ) -> Option<(SurfaceId, (i32, i32))> {
         let surface = self.surface(id)?;
         surface.current.content.as_ref()?;
         for member in surface.stack.iter().rev() {
             if *member == id {
                 let (width, height) = surface.current.size();
                 let local = (point.0 - origin.0, point.1 - origin.1);
-                let inside = local.0 >= 0 && local.1 >= 0 && local.0 < width && local.1 < height;
+                let (shown_width, shown_height) = scale.map_or((width, height), |scale| {
+                    let (_, width) = State::scale_layer_span(0, width, scale.0, scale.1);
+                    let (_, height) = State::scale_layer_span(0, height, scale.2, scale.3);
+                    (width, height)
+                });
+                let inside = local.0 >= 0 && local.1 >= 0 && local.0 < shown_width && local.1 < shown_height;
+                let source_local = scale.map_or(local, |scale| {
+                    (
+                        unscale_layer_dimension(local.0, scale.0, scale.1),
+                        unscale_layer_dimension(local.1, scale.2, scale.3),
+                    )
+                });
                 let accepts = surface
                     .current
                     .input
                     .as_ref()
-                    .is_none_or(|region| region.contains(local.0, local.1));
+                    .is_none_or(|region| region.contains(source_local.0, source_local.1));
                 if inside && accepts {
                     return Some((id, origin));
                 }
             } else if depth < crate::surface::MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
             {
-                let at = (origin.0 + child.position.0, origin.1 + child.position.1);
-                if let Some(hit) = self.tree_hit(*member, at, point, depth + 1) {
+                let at = (
+                    origin.0
+                        + scale.map_or(child.position.0, |scale| {
+                            State::scale_layer_dimension(child.position.0, scale.0, scale.1)
+                        }),
+                    origin.1
+                        + scale.map_or(child.position.1, |scale| {
+                            State::scale_layer_dimension(child.position.1, scale.2, scale.3)
+                        }),
+                );
+                if let Some(hit) = self.tree_hit_scaled(*member, at, point, depth + 1, scale) {
                     return Some(hit);
                 }
             }
@@ -279,4 +326,26 @@ impl State {
             (f64::from(desktop.0 - origin.0), f64::from(desktop.1 - origin.1)),
         )
     }
+
+    pub(crate) fn surface_local_at(&self, surface: SurfaceId, origin: (f64, f64), point: (f64, f64)) -> (f64, f64) {
+        let local = (point.0 - origin.0, point.1 - origin.1);
+        let Some(scale) = self.layer_tree_scale(surface) else {
+            return local;
+        };
+        (
+            unscale_layer_dimension_f64(local.0, scale.0, scale.1),
+            unscale_layer_dimension_f64(local.1, scale.2, scale.3),
+        )
+    }
+}
+
+fn unscale_layer_dimension(value: i32, target: i32, source: i32) -> i32 {
+    unscale_layer_dimension_f64(f64::from(value), target, source).floor() as i32
+}
+
+fn unscale_layer_dimension_f64(value: f64, target: i32, source: i32) -> f64 {
+    if target <= 0 || source <= 0 {
+        return value;
+    }
+    value * f64::from(source) / f64::from(target)
 }
