@@ -117,6 +117,7 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("lever.json", "libs/crowbar-protocol"),
     ("transfer.json", "libs/crowbar-transfer"),
     ("dock.json", "base/launcher"),
+    ("launcher.json", "base/launcher"),
     ("files.json", "apps/files"),
     (".config/crowbaros", "libs/crowbar-fs"),
     ("/usr/share/crowbaros/themes", "libs/crowbar-theme"),

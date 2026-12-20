@@ -2,6 +2,7 @@
 //! wallpaper transfer, and theme catalog operations.
 
 mod browse;
+pub(super) mod usage;
 pub(super) use browse::{browse_themes, favorite_theme, theme_thumbnail};
 
 use crate::sys::Account;
@@ -137,13 +138,13 @@ pub(super) fn save_dock_pins(person: &Account, pins: &[String]) -> Result<Value,
 fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String> {
     std::fs::create_dir_all(person_config_dir(&person.dir)).map_err(|e| e.to_string())?;
     let folder = open_dir_beneath_nofollow(&person.dir, Path::new(PERSON_CONFIG_DIR)).map_err(|e| e.to_string())?;
-    let path = PathBuf::from(format!("/proc/self/fd/{}/{filename}", folder.as_raw_fd()));
-    let options = crowbar_fs::WriteOptions {
-        refuse_symlink_ancestors: false,
-        ..crowbar_fs::WriteOptions::private()
-    };
-    crowbar_fs::write_atomic(&path, body.to_string().as_bytes(), options).map_err(|e| e.to_string())?;
+    save_in(&folder, filename, body.to_string().as_bytes())?;
     Ok(crate::done())
+}
+
+fn save_in(folder: &File, filename: &str, body: &[u8]) -> Result<(), String> {
+    let path = PathBuf::from(format!("/proc/self/fd/{}/{filename}", folder.as_raw_fd()));
+    crowbar_fs::write_private_atomic(&path, body).map_err(|e| e.to_string())
 }
 
 const PERSON_FILE_REPLACE_RETRIES: usize = 8;

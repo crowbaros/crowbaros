@@ -747,6 +747,30 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
             self.assertFalse((folder / 'appearance.lock').exists())
             self.assertEqual(unrelated.read_bytes(), b'keep this')
 
+    def test_launcher_check_restores_history_without_touching_other_state(self):
+        for present in (False, True):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / 'home'
+                folder = home / '.local/state/crowbaros'
+                folder.mkdir(parents=True)
+                history = folder / 'launcher.json'
+                other = folder / 'other'
+                other.write_bytes(b'keep')
+                if present:
+                    history.write_bytes(b'original')
+                    history.chmod(0o600)
+                paths = ('crowbaros/launcher.json',)
+                for restore in (False, True):
+                    if restore:
+                        history.write_bytes(b'sample')
+                    exec(desktop_session.config_backup_script(
+                        str(home), directory, paths, restore, under='.local/state'), {})
+                self.assertEqual(other.read_bytes(), b'keep')
+                self.assertEqual(history.exists(), present)
+                if present:
+                    self.assertEqual(history.read_bytes(), b'original')
+                    self.assertEqual(history.stat().st_mode & 0o777, 0o600)
+
     def test_config_backup_restores_directories_and_removes_new_ones(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / 'home'

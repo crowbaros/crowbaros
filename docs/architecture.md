@@ -369,6 +369,14 @@ that takes no other program's word for who is asking.
   paths (metadata only for documents, magic-verified bytes for real images).
   The root helper refuses the shell's account, so the shell reaches power
   acts through the launcher service.
+- **Command Launcher search stays local.** The shell ranks its catalog in
+  memory. A worker reads [bounded history](../base/launcher/README.md#command-launcher-history)
+  with `LauncherUsage` on the shell socket. It sends `RecordLauncherUse`
+  with an item ID and optional single search term only when the person
+  chooses a result. Base's launcher service owns the file in the person's
+  state directory. Both ends use the decay and validation rules in
+  `crowbar_protocol::launcher`. The shell keeps session choices while the
+  read is pending or the service is unavailable.
 - **The Model is not part of what CrowbarOS trusts.**
 
 ### An act as root

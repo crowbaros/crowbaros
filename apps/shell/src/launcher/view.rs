@@ -22,11 +22,12 @@ pub(super) struct Layout {
     footer: f32,
     row: f32,
     compact: bool,
+    heading: f32,
     pub(super) rows: usize,
 }
 
 impl Layout {
-    pub(super) fn fit(size: Size<Pixels>) -> Self {
+    pub(super) fn fit(size: Size<Pixels>, sections: usize) -> Self {
         let area = LayerArea::new(size);
         let compact = area.height < 224. || area.width < 360.;
         let (header, footer, row, margin, room) = if compact {
@@ -34,10 +35,17 @@ impl Layout {
         } else {
             (52., 38., ROW_HEIGHT, 12., 16.)
         };
-        let width = area.width_inside(margin, 520.);
+        let width = area.width_inside(margin, 600.);
         let stride = row + ROW_GAP;
-        let rows = area.rows(header + footer + room, stride, PAGE_SIZE);
-        let panel_height = header + footer + rows as f32 * stride;
+        let heading =
+            if sections > 0 && area.usable_height() >= header + footer + room + stride * 2. + 20. * sections as f32 {
+                20.
+            } else {
+                0.
+            };
+        let fixed = header + footer + heading * sections as f32;
+        let rows = area.rows(fixed + room, stride, PAGE_SIZE);
+        let panel_height = fixed + rows as f32 * stride;
         let top = if compact {
             area.centered_top(panel_height)
         } else {
@@ -51,6 +59,7 @@ impl Layout {
             footer,
             row,
             compact,
+            heading,
             rows,
         }
     }
@@ -62,8 +71,10 @@ impl Layout {
     pub(super) fn placeholder(self) -> &'static str {
         if self.width < 286. {
             "Search…"
+        } else if self.width < 385. {
+            "Search the launcher…"
         } else {
-            "Search apps and projects…"
+            "Search apps, commands and projects…"
         }
     }
 
@@ -118,7 +129,28 @@ impl Page {
     }
 }
 
-fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32, p: Palette, compact: bool) -> Div {
+fn item_details(
+    item: &super::LauncherItem,
+    spans: &[std::ops::Range<usize>],
+    m: &crate::model::Model,
+    ink: u32,
+    p: Palette,
+    compact: bool,
+) -> Div {
+    let size = if compact { 16. } else { 20. };
+    let icon = match item.app() {
+        Some(app) => app_icon(app, &m.icons, p.ui, ink, size),
+        None => p.icon(item.kind.icon(), ink, size).into_any_element(),
+    };
+    let title = StyledText::new(item.title.clone()).with_highlights(spans.iter().cloned().map(|span| {
+        (
+            span,
+            HighlightStyle {
+                color: Some(rgb(signal(p.ui)).into()),
+                ..Default::default()
+            },
+        )
+    }));
     div()
         .flex_1()
         .min_w_0()
@@ -132,7 +164,7 @@ fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(app_icon(app, &m.icons, p.ui, ink, if compact { 16. } else { 20. })),
+                .child(icon),
         )
         .child(
             div()
@@ -145,16 +177,16 @@ fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32
                         .line_height(px(18.))
                         .font_weight(p.interface.emphasis())
                         .text_ellipsis()
-                        .child(app.name.clone()),
+                        .child(title),
                 )
-                .when(!compact && !app.description.is_empty(), |d| {
+                .when(!compact && !item.subtitle.is_empty(), |d| {
                     d.child(
                         div()
                             .text_size(p.interface.px(12.))
                             .line_height(px(16.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
-                            .child(app.description.clone()),
+                            .child(item.subtitle.clone()),
                     )
                 }),
         )
@@ -224,26 +256,29 @@ impl Launcher {
     }
 
     fn row(&self, i: usize, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let app = &self.apps[self.matches[i]];
+        let hit = &self.matches[i];
+        let item = &self.items[hit.index];
         let selected = self.selected == i;
         let enabled = self.can_choose(cx);
-        let dock = pinnable(app);
+        let dock = item.app().is_some_and(pinnable);
         let m = self.model.read(cx);
         let color = signal(p.ui);
         let ink = if selected { color } else { p.muted };
         let bg = crowbar_theme::mix(p.canvas, color, 0.10);
-        let name = app.name.clone();
-        let pinned = m.dock.is_pinned(&app.id);
+        let name = item.title.clone();
+        let pinned = dock && m.dock.is_pinned(&item.id);
         let compact = self.layout.compact;
         div()
-            .id(SharedString::from(format!("launcher-result-{}", app.id)))
+            .id(SharedString::from(format!("launcher-result-{}", item.id)))
             .role(Role::ListBoxOption)
             .aria_label(name.clone())
             .aria_selected(selected)
-            .when(app.id.starts_with(crate::catalog::PROJECT_PREFIX), |d| {
-                d.aria_description(app.description.clone())
+            .aria_description(match (pinned, item.subtitle.is_empty()) {
+                (true, false) => format!("{} · In Dock", item.subtitle),
+                (true, true) => "In Dock".to_owned(),
+                (false, true) => item.kind.label().to_owned(),
+                (false, false) => item.subtitle.clone(),
             })
-            .when(pinned, |d| d.aria_description("In Dock"))
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
             .flex_none()
@@ -256,16 +291,23 @@ impl Launcher {
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
             .when(enabled, gpui::Styled::cursor_pointer)
-            .child(app_details(app, m, ink, p, compact))
-            .when(selected && pinned && self.layout.show_pin(), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(p.interface.px(11.5))
-                        .text_color(rgb(ink))
-                        .child("In Dock"),
-                )
-            })
+            .child(item_details(item, &hit.spans, m, ink, p, compact))
+            .when(
+                (selected && pinned && self.layout.show_pin()) || self.layout.width >= 420.,
+                |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .rounded(px(10.))
+                            .bg(rgb(p.surface))
+                            .line_height(px(20.))
+                            .text_size(p.interface.px(11.5))
+                            .text_color(rgb(p.muted))
+                            .child(if pinned { "In Dock" } else { item.kind.label() }),
+                    )
+                },
+            )
             .when(selected && dock && enabled, |d| {
                 let more = div()
                     .id("launcher-actions")
@@ -294,12 +336,14 @@ impl Launcher {
             })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if page.can_select(this, cx) && this.selected != i {
+                    this.navigated = true;
                     this.selected = i;
                     cx.notify();
                 }
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if page.can_select(this, cx) && event.click_count() == 1 {
+                    this.navigated = true;
                     this.selected = i;
                     this.open(w, cx);
                 }
@@ -307,6 +351,7 @@ impl Launcher {
             .when(dock, |d| {
                 d.on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                     if event.is_right_click() && page.can_select(this, cx) {
+                        this.navigated = true;
                         this.selected = i;
                         this.show_menu(w, cx);
                     }
@@ -314,8 +359,22 @@ impl Launcher {
             })
     }
 
+    fn waiting(&self, index: usize) -> bool {
+        matches!(
+            self.items[self.matches[index].index].kind,
+            super::ItemKind::WaitingThread(_)
+        )
+    }
+
+    fn section_start(&self, index: usize) -> bool {
+        self.layout.heading > 0. && (index == self.offset() || self.waiting(index) != self.waiting(index - 1))
+    }
+
     fn selected_top(&self) -> f32 {
-        (self.selected - self.offset()) as f32 * self.layout.stride()
+        let headings = (self.offset()..=self.selected)
+            .filter(|&i| self.section_start(i))
+            .count();
+        (self.selected - self.offset()) as f32 * self.layout.stride() + headings as f32 * self.layout.heading
     }
 
     fn render_menu(&self, menu: &DockMenu, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -383,9 +442,18 @@ impl Launcher {
                     .pr(px(if layout.compact { 2. } else { 8. }))
                     .when(layout.menu_heading(), gpui::Styled::justify_between)
                     .when_some(
-                        self.selected_app()
+                        self.selected_item()
                             .filter(|_| !layout.menu_heading() && action != DockAction::Unavailable),
-                        |d, app| d.child(app_details(app, self.model.read(cx), signal(p.ui), p, layout.compact)),
+                        |d, item| {
+                            d.child(item_details(
+                                item,
+                                &[],
+                                self.model.read(cx),
+                                signal(p.ui),
+                                p,
+                                layout.compact,
+                            ))
+                        },
                     )
                     .when(!layout.menu_heading() && action == DockAction::Unavailable, |d| {
                         d.child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
@@ -552,7 +620,12 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::fit(w.viewport_size());
+        let sections = if self.query.trim().is_empty() && !self.matches.is_empty() {
+            1 + usize::from(self.waiting(0) != self.waiting(self.matches.len() - 1))
+        } else {
+            0
+        };
+        let layout = Layout::fit(w.viewport_size(), sections);
         let p = self.model.read(cx).palette();
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
@@ -600,12 +673,46 @@ impl Render for Launcher {
                     .child("No results found"),
             );
         } else {
-            body = body.role(Role::ListBox).aria_label("Apps and projects");
-            body = body.children(
-                (page.offset..self.matches.len())
-                    .take(layout.rows)
-                    .map(|i| self.row(i, page, p, cx)),
-            );
+            body = body
+                .role(Role::ListBox)
+                .aria_label(if sections > 0 { "Home" } else { "Search results" });
+            let mut group = None;
+            for i in (page.offset..self.matches.len()).take(layout.rows) {
+                if self.section_start(i) {
+                    if let Some(rows) = group.take() {
+                        body = body.child(rows);
+                    }
+                    let label = if self.waiting(i) { "Waiting for you" } else { "Recent" };
+                    group = Some(
+                        div()
+                            .id(label)
+                            .role(Role::Group)
+                            .aria_label(label)
+                            .flex()
+                            .flex_col()
+                            .gap(px(ROW_GAP))
+                            .child(
+                                div()
+                                    .h(px(layout.heading - ROW_GAP))
+                                    .pl(px(layout.row_start()))
+                                    .text_color(rgb(p.muted))
+                                    .text_size(p.interface.px(12.))
+                                    .line_height(px(18.))
+                                    .font_weight(p.interface.emphasis())
+                                    .child(label),
+                            ),
+                    );
+                }
+                let row = self.row(i, page, p, cx);
+                if let Some(rows) = group.take() {
+                    group = Some(rows.child(row));
+                } else {
+                    body = body.child(row);
+                }
+            }
+            if let Some(rows) = group {
+                body = body.child(rows);
+            }
         }
         let panel = div()
             .id("launcher-panel")

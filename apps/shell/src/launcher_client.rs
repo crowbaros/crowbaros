@@ -8,6 +8,7 @@
 pub(crate) mod git;
 pub(crate) mod spelling;
 pub(crate) mod switcher;
+pub(crate) mod usage;
 pub(crate) mod watch;
 
 use anyhow::{Context, Result, bail};
@@ -43,7 +44,7 @@ use crate::theme::Appearance;
 /// What became of a launch the shell asked for.
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
-    Launch(Result<(), String>),
+    Launch(Result<Option<usage::Choice>, String>),
     /// Launching the Agent's sign-in desktop entry.
     AgentLaunch(Result<(), String>),
     /// Launching Lever Settings.
@@ -313,6 +314,14 @@ impl LauncherClient {
             .map(person_entries)
     }
 
+    fn launcher_usage(&self) -> Result<Reply<wire::LauncherUsage>> {
+        self.exchange(&Request::LauncherUsage {}, MAX_REPLY_BYTES)
+    }
+
+    pub(crate) fn record_launcher_use(&self, id: String, query: Option<String>) -> Result<()> {
+        self.done(&Request::RecordLauncherUse { id, query })
+    }
+
     pub(crate) fn wallpaper_pixels(&self, revision: &str) -> Result<UnixStream> {
         let mut socket = UnixStream::connect(self.socket.as_deref().context("No launcher service")?)?;
         socket.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -540,7 +549,7 @@ impl LauncherClient {
         args: Vec<String>,
         compositor: CompositorClient,
         tx: Sender<Event>,
-        wrap: fn(Result<(), String>) -> Event,
+        wrap: impl FnOnce(Result<(), String>) -> Event + Send + 'static,
     ) {
         let client = self.clone();
         std::thread::spawn(move || {
@@ -593,7 +602,21 @@ impl LauncherClient {
     }
 
     pub(crate) fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender<Event>) {
-        self.launch_desktop_async(path, Vec::new(), compositor, tx, Event::Launch);
+        self.launch_desktop_async(path, Vec::new(), compositor, tx, |result| {
+            Event::Launch(result.map(|()| None))
+        });
+    }
+
+    pub(crate) fn launch_from_search(
+        &self,
+        path: PathBuf,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+        choice: usage::Choice,
+    ) {
+        self.launch_desktop_async(path, Vec::new(), compositor, tx, move |result| {
+            Event::Launch(result.map(|()| Some(choice)))
+        });
     }
 
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
@@ -988,6 +1011,71 @@ mod tests {
 
     fn told<T>(result: Result<T>) -> std::result::Result<T, String> {
         result.map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn launcher_history_retries_a_dropped_connection_before_flushing_startup_choices() {
+        let (client, asked) = answering(vec![
+            vec![],
+            line(json!({"ok":true,"entries":[{"id":"earlier","last_used":1,"millionths":1_000_000}]})),
+            line(json!({"ok":true})),
+        ]);
+        let (loaded, received) = crate::channel::channel();
+        let mut history = usage::History::start(client, loaded);
+        history.record(usage::Choice::new("foot.desktop", ""));
+        history.restore(received.recv_blocking().unwrap());
+        let entries = history.usage.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "foot.desktop");
+        assert_eq!(entries[0].weight(entries[0].last_used).to_bits(), 1_f64.to_bits());
+        assert_eq!(entries[1].id, "earlier");
+        drop(history);
+        let asked = asked.join().unwrap();
+        assert_eq!(asked[0].0, json!({"op":"launcher_usage"}));
+        assert_eq!(asked[1].0, asked[0].0);
+        assert_eq!(asked[2].0, json!({"op":"record_launcher_use","id":"foot.desktop"}));
+    }
+
+    #[test]
+    fn a_refused_read_allows_the_next_choice_to_repair_saved_history() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok":false,"error":"Invalid launcher history"})),
+            line(json!({"ok":true})),
+        ]);
+        let (loaded, received) = crate::channel::channel();
+        let mut history = usage::History::start(client, loaded);
+        history.restore(received.recv_blocking().unwrap());
+        assert!(history.usage.entries().is_empty());
+        history.record(usage::Choice::new("foot.desktop", ""));
+        drop(history);
+        let asked = asked.join().unwrap();
+        assert_eq!(asked[1].0, json!({"op":"record_launcher_use","id":"foot.desktop"}));
+    }
+
+    #[test]
+    fn launcher_usage_loads_and_records_only_the_selected_key() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok":true, "entries":[]})),
+            line(json!({"ok":true})),
+            line(json!({"ok":true})),
+        ]);
+        let (loaded, received) = crate::channel::channel();
+        let mut history = usage::History::start(client, loaded);
+        history.record(usage::Choice::new("foot.desktop", " TERM "));
+        history.restore(received.recv_blocking().unwrap());
+        history.record(usage::Choice::new("foot.desktop", "a private multiword query"));
+        assert_eq!(history.usage.entries().len(), 2);
+        drop(history);
+        let asked = asked.join().unwrap();
+        assert_eq!(asked[0].0, json!({"op":"launcher_usage"}));
+        assert_eq!(
+            asked[1].0,
+            json!({"op":"record_launcher_use","id":"foot.desktop","query":"term"})
+        );
+        assert_eq!(asked[2].0, json!({"op":"record_launcher_use","id":"foot.desktop"}));
+        let (client, asked) = answering(vec![line(json!({"ok":true, "entries":[{"id":"invalid"}]}))]);
+        assert!(client.launcher_usage().is_err());
+        asked.join().unwrap();
     }
 
     #[test]

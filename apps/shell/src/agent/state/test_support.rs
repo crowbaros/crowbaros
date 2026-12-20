@@ -7,10 +7,6 @@ impl AgentState {
         &self.working_threads
     }
 
-    pub(crate) fn waiting_threads(&self) -> &[String] {
-        &self.waiting_threads
-    }
-
     pub(crate) fn waits(&self) -> &[WaitWire] {
         &self.waits
     }

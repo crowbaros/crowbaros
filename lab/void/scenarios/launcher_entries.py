@@ -1,13 +1,8 @@
-"""The person's own launcher entry: written in their home, it is in
-the launcher with its own icon, in Dark and in Light, with no restart of the
-shell, and it starts from there.
-
-Run it alone with `lab/void/desktop_check.py --only launcher`."""
 import shlex
 import time
 
 from desktop_session import APPEARANCE_CONFIG
-from scenarios import portal
+from scenarios import compact_notifications, portal
 
 APP_ID = 'com.example.SampleVendor'
 ENTRY = f'{APP_ID}.desktop'
@@ -26,7 +21,7 @@ ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
         '<rect x="4" y="4" width="56" height="56" rx="14" fill="#e0218a"/>'
         '<circle cx="32" cy="32" r="12" fill="#ffffff"/></svg>')
 # The first result's icon, as the launcher draws it on the guest's display.
-FIRST_ICON = (398, 116, 28, 28)
+FIRST_ICON = (354, 112, 40, 40)
 
 
 def _write_entry(session):
@@ -81,8 +76,16 @@ def _in_theme(session, theme):
     # Use session.record instead of failing early so the failure state is still captured.
     read = _open_launcher(session)
     session.record(f"the shell lists the person's entry in {theme}", 'person=1' in read, read or 'no SHELL apps line')
-    session.capture(f'launcher-entries-{theme}')
-    session.type('sample')
+    home = session.region(f'launcher-entries-{theme}', 354, 112, 40, 64)
+    if theme == 'light':
+        session.record('Home remembers the chosen app across a shell restart', _magenta(home) > 60)
+        session.key('ret')
+        chosen = session.wait('Enter on Home opens the most recent app', lambda: _client(session), timeout=20)
+        session.wait('the recent app takes focus', lambda: session.snapshot()['active']['address'] == chosen['address'])
+        session.check('The first recent app has the initial keyboard selection', chosen['class'] == APP_ID)
+        _close_entry(session)
+        _open_launcher(session)
+    session.type('smplvndr' if theme == 'dark' else 'sample')
     time.sleep(1)
     icon = session.region(f'launcher-entries-{theme}-filtered', *FIRST_ICON)
     found = _magenta(icon)
@@ -100,14 +103,57 @@ def _in_theme(session, theme):
     if client:
         time.sleep(1)
         session.capture(f'launcher-entries-{theme}-started')
-        session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
-        session.wait('the entry\'s window closes', lambda: _client(session) is None)
+        if theme == 'dark':
+            _calculation(session, client)
+        _close_entry(session)
     else:
         session.key('esc')
 
 
+def _close_entry(session):
+    session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
+    session.wait('the entry\'s window closes', lambda: _client(session) is None)
+
+
+def _calculation(session, client):
+    session.wait('the chosen app takes focus', lambda: session.snapshot()['active']['address'] == client['address'])
+    opens = session.shell_log().count('SHELL launcher open=true')
+    session.key('meta_l', 'spc')
+    session.wait('Super+Space opens the launcher', lambda: session.shell_log().count('SHELL launcher open=true') > opens)
+    session.type('1280 * 1.25')
+    session.capture('launcher-entries-calculation')
+    session.key('ret')
+    session.wait('the app regains focus', lambda: session.snapshot()['active']['address'] == client['address'])
+    session.check('Enter copies the answer', session.clipboard('text/plain;charset=utf-8', APP_ID) == b'1600')
+
+
+def _compact(session):
+    display = compact_notifications.output(session)
+    original = {key: display[key] for key in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
+    size = (640, 400)
+    try:
+        session.guest.plug_monitor(0, *size)
+        session.wait('the monitor offers 640 × 400',
+                     lambda: any((m['width'], m['height']) == size for m in compact_notifications.output(session)['modes']))
+        compact_notifications.configure(session, dict(name=display['name'], width=size[0], height=size[1], scale=360))
+        _open_launcher(session)
+        session.capture('launcher-entries-compact-home')
+        session.type('smpl')
+        icon = session.region('launcher-entries-compact-filtered', 40, 138, 112, 154)
+        session.record('the chosen app is visible at 300%', _magenta(icon) > 180)
+        session.key('shift', 'f10')
+        time.sleep(0.3)
+        session.capture('launcher-entries-compact-menu')
+        session.key('esc')
+        session.key('esc')
+    finally:
+        session.guest.plug_monitor(0, original['width'], original['height'])
+        compact_notifications.configure(session, original)
+
+
 def launcher_entries(session):
-    with session.backup_config(APPEARANCE_CONFIG):
+    with (session.backup_config(APPEARANCE_CONFIG),
+          session.backup_config(('crowbaros/launcher.json',), under='.local/state')):
         portal._save_dark(session)
         session.wait('the shell follows Dark', lambda: 'SHELL appearance theme=Dark' in session.shell_log())
         _write_entry(session)
@@ -118,6 +164,9 @@ def launcher_entries(session):
             portal._close_settings(session)
             session.wait('the shell follows Light', lambda: 'SHELL appearance theme=Light' in session.shell_log())
             time.sleep(2)
+            session.run('sv restart crowbar-shell')
+            session.ready()
             _in_theme(session, 'light')
+            _compact(session)
         finally:
             _remove_entry(session)

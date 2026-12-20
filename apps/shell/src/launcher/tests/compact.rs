@@ -50,6 +50,7 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
 #[gpui::test]
 fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppContext) {
     let (_, handle, mut view) = opened(cx);
+    view.simulate_input("App");
     view.simulate_keystrokes("pagedown down");
     for (w, h) in [
         (213., 133.),
@@ -65,15 +66,17 @@ fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppC
     ] {
         fits(&mut view, w, h);
         let tree = crowbar_ui::assert_window_tree(&mut view);
-        let selected = tree.find(Role::ListBoxOption, "App 07").unwrap();
-        let input = tree.find(Role::TextInput, "Search apps and projects").unwrap();
+        let selected = tree.find(Role::ListBoxOption, "App 09").unwrap();
+        let input = tree
+            .find(Role::TextInput, "Search apps, commands and projects")
+            .unwrap();
         let footer = view.debug_bounds("Applications footer").unwrap();
         let scale = f64::from(view.update(|w, _| w.scale_factor()));
         let row = selected.bounds.unwrap();
         assert_eq!(selected.selected, Some(true));
         assert!(input.bounds.unwrap().y1 <= row.y0 && row.y1 / scale <= f64::from(f32::from(footer.top())));
         assert!((row.y1 - row.y0) / scale >= 28.);
-        assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 7);
+        assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 9);
     }
 }
 
@@ -132,7 +135,7 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
         .iter()
         .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Files"))
         .unwrap();
-    assert_eq!(files.1.description(), Some("In Dock"));
+    assert_eq!(files.1.description(), Some("Browse and organize documents · In Dock"));
     let more = control_center(&mut view, Role::Button, "Dock actions for Files");
     view.simulate_click(more, Default::default());
     view.run_until_parked();
@@ -176,10 +179,10 @@ fn a_single_row_counts_choices_one_at_a_time(cx: &mut TestAppContext) {
     resize(&mut view, 213., 133.);
     view.simulate_keystrokes("pagedown");
     let tree = crowbar_ui::assert_window_tree(&mut view);
-    assert!(tree.find(Role::Status, "2 of 13").is_some());
+    assert!(tree.find(Role::Status, "2 of 6").is_some());
     resize(&mut view, 320., 200.);
     let tree = crowbar_ui::assert_window_tree(&mut view);
-    assert!(tree.find(Role::Status, "2–3 of 13").is_some());
+    assert!(tree.find(Role::Status, "2–3 of 6").is_some());
 }
 
 #[test]
@@ -287,4 +290,38 @@ fn opening_a_dock_action_beside_a_result_keeps_its_name_in_place(cx: &mut TestAp
     view.run_until_parked();
     let menu = view.debug_bounds("Application name").unwrap();
     assert_eq!(initial.origin, menu.origin);
+}
+
+#[gpui::test]
+fn home_headings_leave_the_first_recent_app_and_its_menu_reachable(cx: &mut TestAppContext) {
+    let (model, _, mut view) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = crate::agent::connected_controller();
+        m.agent
+            .handle_intent(crate::agent::AgentIntent::AsksWaiting(vec!["thread".into()]));
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    view.simulate_keystrokes("down");
+    for (width, height) in [(320., 320.), (512., 400.), (800., 600.)] {
+        fits(&mut view, width, height);
+        let tree = crowbar_ui::assert_window_tree(&mut view);
+        let bounds = |role, name| tree.find(role, name).unwrap().bounds.unwrap();
+        let waiting = bounds(Role::Group, "Waiting for you");
+        let group = bounds(Role::Group, "Recent");
+        let recent = bounds(Role::ListBoxOption, "App 00");
+        assert!(waiting.y1 <= group.y0);
+        assert!(group.y0 < recent.y0 && recent.y1 <= group.y1);
+        view.simulate_keystrokes("shift-f10");
+        fits(&mut view, width, height);
+        let tree = crowbar_ui::assert_window_tree(&mut view);
+        let action = tree
+            .find(Role::MenuItem, "Keep App 00 in Dock")
+            .unwrap()
+            .bounds
+            .unwrap();
+        if width >= 400. {
+            assert!(action.y0 >= recent.y0 && action.y1 <= recent.y1);
+        }
+        view.simulate_keystrokes("escape");
+    }
 }

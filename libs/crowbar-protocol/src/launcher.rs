@@ -26,11 +26,13 @@
 
 mod browse;
 mod trial;
+mod usage;
 pub use browse::{AccentHint, ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
     DraftChoice, DraftReview, EditPreview, EditReady, EditSettings, TrialApplied, TrialCanceled, TrialCommand,
     TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialReview, TrialStatus,
 };
+pub use usage::{LauncherUsage, UsageEntry, usage_token};
 
 /// Single-use invitation sent only to the editor started by Customize.
 pub const TRIAL_INVITATION_ENV: &str = "CROWBAR_THEME_INVITATION";
@@ -382,6 +384,18 @@ pub enum Request {
     SaveDockPins {
         /// Their launcher entry IDs, in order, at most [`MAX_DOCK_PINS`].
         pins: Vec<String>,
+    },
+    /// Read the person's local launcher history. Replies with [`LauncherUsage`].
+    LauncherUsage {},
+    /// Count one selected item, optionally for a normalized [`usage_token`]. Replies with [`Done`].
+    RecordLauncherUse {
+        id: String,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null_string",
+            skip_serializing_if = "Option::is_none"
+        )]
+        query: Option<String>,
     },
     /// The person's own launcher entries, and the icons launcher entries
     /// name, drawn. Replies with [`LauncherEntries`].
@@ -1108,7 +1122,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 44;
+    const REQUEST_VARIANTS: usize = 46;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1156,6 +1170,8 @@ mod tests {
             Request::OpenFolder { .. } => 41,
             Request::TransferStatus {} => 42,
             Request::SetTransferDiscoverable { .. } => 43,
+            Request::LauncherUsage {} => 44,
+            Request::RecordLauncherUse { .. } => 45,
         }
     }
 
@@ -1293,6 +1309,21 @@ mod tests {
                     popped: false,
                 },
                 json!({"op": "save_drawer_place", "fraction": null, "popped": false}),
+            ),
+            (Request::LauncherUsage {}, json!({"op":"launcher_usage"})),
+            (
+                Request::RecordLauncherUse {
+                    id: "foot.desktop".into(),
+                    query: None,
+                },
+                json!({"op":"record_launcher_use","id":"foot.desktop"}),
+            ),
+            (
+                Request::RecordLauncherUse {
+                    id: "foot.desktop".into(),
+                    query: Some("term".into()),
+                },
+                json!({"op":"record_launcher_use","id":"foot.desktop","query":"term"}),
             ),
             (Request::DockPins {}, json!({"op": "dock_pins"})),
             (
@@ -1907,6 +1938,7 @@ mod tests {
             "power_preferences",
             "drawer_place",
             "dock_pins",
+            "launcher_usage",
             "launcher_entries",
             "quick_status",
             "toggle_mute",
@@ -2325,6 +2357,7 @@ mod tests {
             place: Some(json!({"fraction": 0.5, "popped": false})),
         });
         back(SavedDockPins { pins: None });
+        back(LauncherUsage::default());
         back(entries());
         back(ScreenshotSaved {
             name: "screenshot-20261204-132244.png".into(),

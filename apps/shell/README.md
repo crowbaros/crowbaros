@@ -4,7 +4,7 @@ Quick Settings includes a live **Transfer** discoverability switch. It reads
 and changes the person's `crowbar-transfer` setting through the launcher
 service. Incoming transfer approval stays in the Transfer app.
 
-The Rust/GPUI desktop slice: workspace bar, dock, installed-application search,
+The Rust/GPUI desktop slice: workspace bar, dock, command launcher,
 Signal Feather wallpaper, and the Agent's surface. The interface and its assets carry forward to
 Void; Fedora packaging and session hooks are
 [archived](../../docs/archive/fedora-workflow/README.md).
@@ -22,6 +22,10 @@ cargo test --release --locked
 
 CI runs `cargo fmt --check` and
 `cargo clippy --locked --all-targets -- -D warnings` before the tests.
+
+To time launcher ranking on a fixed 512-item sample, run
+`cargo test --release --locked launcher::search::tests::measure_ranked -- --ignored --nocapture`.
+It reports the median and 95th percentile across 1,000 local searches.
 
 To drive the Agent drawer on CrowbarOS, run
 `lab/void/desktop_check.py --only drawer` from the repository root.
@@ -286,13 +290,30 @@ historical behavior evidence, not a current Fedora workflow.
   [Calendar at 300%](docs/assets/calendar-compact.webp) ·
   [Paused timer at 300%](docs/assets/quick-timer-compact.webp)
 - A shield just left of the clock is YOLO mode's switch, described below.
-- In the launcher, type to search. Up and Down or Tab and Shift+Tab move
-  through results. The wheel scrolls the list. Page Up and Page Down move
-  by the number of rows that fit. Enter opens the chosen app or switches to
-  its window. Clear returns to the full list. Escape closes the launcher
-  and returns focus to the previous window. On small desktops the launcher
-  shows just the icon and name for each app. When the In Dock label
-  won't fit, hover over the ellipsis to check whether the app is pinned.
+- Tap Super or press Super+Space for the launcher. **Waiting for you**
+  opens Agent threads with pending requests or asks. **Recent** shows up
+  to six choices, filling spare places with dock pins and built-in apps.
+  Clear returns here. Type to search the whole catalog. Letters can be
+  skipped (`stset` finds Studio Settings) and words can be in any order.
+  Highlighted letters show matches in the name. A keyword such as
+  `snip` also finds Screenshot.
+- Start with `>` for commands or `@` for projects and waiting threads.
+  The launcher reserves `:` for settings pages and `#` for windows and
+  workspaces. A filter with no matching entries shows no results.
+- Up and Down, Ctrl+P and Ctrl+N, or Shift+Tab and Tab move through
+  results. The wheel scrolls and Page Up and Page Down move by the
+  number of visible rows. Enter opens the selection or switches to an
+  existing app window. Escape leaves the dock menu first, then closes
+  the launcher and returns focus to the previous window. On small
+  desktops the launcher keeps the icon, name and actions visible.
+  Hover over the ellipsis to check whether an app is pinned.
+- Repeated choices rise in searches and in **Recent**. The shell asks
+  Base's launcher service to save the item ID and, for a single short
+  search term, the normalized term. Calculations, multiword queries
+  and visits to waiting threads stay out of this history. Pending
+  requests keep their own place above **Recent** until answered.
+  Counts halve every seven days. If the service is unavailable the
+  launcher still learns for this session.
   [Search at 300%](docs/assets/launcher-compact.webp) ·
   [Dock action at 300%](docs/assets/launcher-dock-compact.webp)
 - Search by project name or by any of its folder paths. Click the project

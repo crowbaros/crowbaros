@@ -200,16 +200,24 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 drawer::sync_mark_overlay(model, cx);
             }
             Event::Agent(agent_event) => {
-                let projects = matches!(*agent_event, agent::AgentEvent::Projects(..));
+                let launcher_changed = matches!(
+                    *agent_event,
+                    agent::AgentEvent::Projects(..)
+                        | agent::AgentEvent::Activity { .. }
+                        | agent::AgentEvent::Threads { .. }
+                        | agent::AgentEvent::ThreadChanges { .. }
+                        | agent::AgentEvent::Disconnected
+                );
                 if drawer::handle_agent_event(model, *agent_event, cx) {
                     refresh = true;
                 }
-                if projects {
+                if launcher_changed {
                     launcher::refresh_entries(model, cx);
                 }
             }
             Event::AsksWaiting(threads) => {
                 let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::AsksWaiting(threads)));
+                launcher::refresh_entries(model, cx);
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
@@ -359,7 +367,18 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 launcher::refresh_entries(model, cx);
                 refresh = true;
             }
+            Event::LauncherUsage(usage) => {
+                model.update(cx, |m, _| m.launcher_history.restore(usage));
+                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
+                    let _ = w.update(cx, |v, _, cx| v.history_loaded(cx));
+                }
+            }
             Event::Launch(result) => {
+                let result = result.map(|choice| {
+                    if let Some(choice) = choice {
+                        model.update(cx, |m, _| m.launcher_history.record(choice));
+                    }
+                });
                 if result.is_err() {
                     model.update(cx, |m, _| m.dock_launching.clear());
                 }

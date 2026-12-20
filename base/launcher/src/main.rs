@@ -176,6 +176,7 @@ struct WriteLocks {
     theme: Mutex<()>,
     thumbnail: Mutex<()>,
     dock_pins: Mutex<()>,
+    launcher_usage: Mutex<()>,
     drawer_place: Mutex<()>,
     checkout: Mutex<()>,
     audio: Mutex<()>,
@@ -335,6 +336,12 @@ fn dispatch(
         Request::SaveDrawerColumns { columns } => {
             let _guard = WriteLocks::lock(&writes.drawer_place);
             person_state::save_drawer_columns(person, columns)
+        }
+        Request::LauncherUsage {} => Ok(Reply::Accepted(person_state::usage::read(person)?).to_value()),
+        Request::RecordLauncherUse { id, query } => {
+            let _guard = WriteLocks::lock(&writes.launcher_usage);
+            person_state::usage::record(person, &id, query.as_deref())?;
+            Ok(done())
         }
         Request::DockPins {} => {
             let pins = person_state::dock_pins(&person.dir, person.uid)?;
@@ -916,6 +923,7 @@ fn main() -> ExitCode {
 mod tests {
     mod clone;
     mod transfer;
+    mod usage;
 
     use super::*;
     use crowbar_theme::{
@@ -2273,6 +2281,8 @@ mod tests {
             json!({"op":"clone_repository","args":{"remote":"/source/Book.git","destination":"/home/alex/Book"}}),
             json!({"op": "drawer_place"}),
             json!({"op": "dock_pins"}),
+            json!({"op": "launcher_usage"}),
+            json!({"op": "record_launcher_use", "id":"foot.desktop"}),
             json!({"op": "save_dock_pins", "pins": []}),
             json!({"op": "launcher_entries"}),
             json!({"op": "open_terminal"}),

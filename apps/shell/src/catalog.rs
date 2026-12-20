@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Desktop-file discovery and ranking. Execution belongs to GIO, never a shell.
+//! Desktop-file discovery. Execution belongs to GIO, never a shell.
 //!
 //! Desktop-entry parsing, discovery, and merging live in `crowbar-actions`
 //! (`crowbar_actions::apps`) so the shell's launcher and `crowbar
@@ -45,8 +45,6 @@ impl From<actions_apps::DesktopEntry> for AppEntry {
     }
 }
 
-pub(crate) const PROJECT_PREFIX: &str = "crowbaros:project/";
-
 pub(crate) fn project_icon(icon: &crowbar_protocol::lever::ProjectIcon) -> Icon {
     use crowbar_protocol::lever::ProjectIcon;
     match icon {
@@ -63,7 +61,6 @@ impl AppEntry {
     /// its entry names, or none.
     pub(crate) fn builtin_icon(&self) -> Option<Icon> {
         match self.id.as_str() {
-            id if id.starts_with(PROJECT_PREFIX) => Some(project_icon(&self.icon_name.as_str().into())),
             "chromium.desktop" => Some(Icon::Browser),
             "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => Some(Icon::Terminal),
             id => Icon::native(id),
@@ -221,35 +218,6 @@ pub(crate) fn refresh(client: LauncherClient, tx: Sender<Catalog>) {
     });
 }
 
-pub(crate) fn ranked(apps: &[AppEntry], query: &str) -> Vec<usize> {
-    let q = query.trim().to_lowercase();
-    let terms: Vec<_> = q.split_whitespace().collect();
-    let mut matches: Vec<_> = apps
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| {
-            let name = a.name.to_lowercase();
-            let hay = format!("{} {} {} {}", name, a.description, a.keywords, a.id).to_lowercase();
-            if !terms.iter().all(|t| hay.contains(t)) {
-                return None;
-            }
-            Some((
-                if name == q {
-                    0
-                } else if name.starts_with(&q) {
-                    1
-                } else {
-                    2
-                },
-                name,
-                i,
-            ))
-        })
-        .collect();
-    matches.sort();
-    matches.into_iter().map(|(_, _, i)| i).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,7 +242,7 @@ mod tests {
         assert_eq!(a.name, "Studio Settings");
     }
     #[test]
-    fn localized_names_and_unicode_search() {
+    fn localized_names() {
         let a = parse(
             "a".into(),
             "a".into(),
@@ -283,16 +251,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.name, "Réglages Studio");
-        assert_eq!(ranked(&[a], "réglages"), vec![0]);
-    }
-    #[test]
-    fn prioritizes_names_and_matches_all_words() {
-        let a = parse("a".into(), "a".into(), BASE, "en_US").unwrap();
-        let mut b = a.clone();
-        b.name = "Other".into();
-        b.description = "studio settings".into();
-        assert_eq!(ranked(&[b, a], "studio settings"), vec![1, 0]);
-        assert!(ranked(&[], "missing").is_empty());
     }
     #[test]
     fn chromium_uses_browser_icon_and_matches_wayland_app_ids() {

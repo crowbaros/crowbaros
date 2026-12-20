@@ -215,6 +215,27 @@ Show the page name once in compact windows. Give each system page one **Refresh*
 
 **The Stable Actions Rule.** Keep the status and save/recovery actions reachable while the settings content scrolls.
 
+### Command launcher
+
+Use one column up to 600 logical pixels wide with search above the list
+and a stable footer below. Show up to eight 44px rows with 2px gaps.
+**Waiting for you** comes before **Recent** on Home. Each heading is
+muted and stays out of the keyboard order. Typing searches all items.
+Only show the scope prefix when the person types it.
+
+Align each icon with the title and its muted description. Highlight
+matching title characters in the theme's signal color. Keep the
+selection visible with a tinted row and use a quiet, right-aligned
+label for the type or dock status. On short or narrow desktops, use
+30px rows, omit secondary details and drop headings when needed to
+preserve space for results. Keep the selected row and its actions in
+view at every scale.
+
+Up and Down or Ctrl+P and Ctrl+N move the selection. Page Up and Page
+Down move by the visible row count. Enter chooses, and Escape backs
+out of the open menu before closing the launcher. Keep Shift+F10,
+Menu and right-click available for dock actions.
+
 ## Elevation & Depth
 
 The native surface authors no shadows, blur, translucent layers or entrance animation. Canvas/surface contrast and quiet one-pixel dividers establish depth. Two-pixel control borders communicate interactive state. Native window framing belongs to the compositor; the rounded, shadowed windows in the brand studies do not establish an app-authored frame here.
