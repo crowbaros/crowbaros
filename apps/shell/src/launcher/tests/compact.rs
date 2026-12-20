@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-use super::{app_entry, control_center, opened, second_click};
-use crate::ui::{BAR_HEIGHT, DOCK_HEIGHT};
+use super::{
+    app_entry,
+    commands::{devices, query},
+    control_center, opened, second_click,
+};
+use crate::{
+    launcher::{Launcher, refresh_entries},
+    ui::{DOCK_HEIGHT, bar_strip, text_sizes},
+};
 use gpui::{FontWeight, Role, TestAppContext, TestDispatcher, TextRun, VisualTestContext, font, px, size};
 
 fn resize(view: &mut VisualTestContext, width: f32, height: f32) {
@@ -11,9 +18,13 @@ fn resize(view: &mut VisualTestContext, width: f32, height: f32) {
 
 fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
     resize(view, width, height);
+    let text = view.update(|w, cx| {
+        let launcher = w.root::<Launcher>().unwrap().unwrap();
+        launcher.read(cx).model.read(cx).palette().text_size()
+    });
     let panel = view.debug_bounds("Applications panel").unwrap();
     let footer = view.debug_bounds("Applications footer");
-    let bottom = if height >= 200. {
+    let bottom = if height >= text.grow(200.) {
         height - DOCK_HEIGHT
     } else {
         height - 4.
@@ -21,13 +32,13 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
     assert!(
         panel.left() >= px(4.)
             && panel.right() <= px(width - 4.)
-            && panel.top() >= px(BAR_HEIGHT)
+            && panel.top() >= px(bar_strip(text))
             && panel.bottom() <= px(bottom),
-        "{panel:?} at {width}×{height}"
+        "{panel:?} at {width}×{height} with {text} text"
     );
     if let Some(footer) = footer {
         assert!(
-            footer.size.height >= px(24.) && footer.bottom() <= panel.bottom(),
+            footer.size.height >= px(text.grow(24.)) && footer.bottom() <= panel.bottom(),
             "footer {footer:?} in {panel:?}"
         );
     } else {
@@ -332,5 +343,148 @@ fn home_headings_leave_the_first_recent_app_and_its_menu_reachable(cx: &mut Test
         let action = tree.find(Role::MenuItem, "Open").unwrap().bounds.unwrap();
         assert!(target.y1 <= action.y0);
         view.simulate_keystrokes("escape");
+    }
+}
+
+const DISPLAYS: [(f32, f32); 10] = [
+    (213., 133.),
+    (232., 145.),
+    (256., 160.),
+    (284., 177.),
+    (320., 200.),
+    (365., 228.),
+    (426., 266.),
+    (512., 320.),
+    (640., 400.),
+    (800., 600.),
+];
+
+fn holds_the_largest_text(height: f32) -> bool {
+    height >= 200.
+}
+
+#[test]
+fn search_results_actions_and_hints_follow_the_text_size_between_the_bar_and_dock() {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (model, handle, mut view) = opened(&mut cx);
+    model.update(&mut cx, |m, _| m.quick_status = devices(true));
+    cx.update(|cx| refresh_entries(&model, cx));
+    let scale = f64::from(view.update(|w, _| w.scale_factor()));
+    let device = |length: gpui::Pixels| f64::from(f32::from(length)) * scale;
+    let line = |text: gpui::Pixels| (device(text) * f64::from(std::f32::consts::GOLDEN_RATIO)).round();
+    let roles = [
+        Role::Button,
+        Role::ListBoxOption,
+        Role::MenuItem,
+        Role::TextInput,
+        Role::Heading,
+        Role::Status,
+    ];
+    for (width, height) in DISPLAYS {
+        let (mut fields, mut rows, mut actions, mut hints) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for pixels in text_sizes::WALK {
+            if pixels == 20 && !holds_the_largest_text(height) {
+                continue;
+            }
+            let p = text_sizes::set(&model, pixels, &mut view);
+            let at = format!("{pixels} px text at {width}×{height}");
+            let mut emphasis = p.interface.font();
+            emphasis.weight = p.interface.emphasis();
+
+            view.simulate_keystrokes("ctrl-a backspace");
+            fits(&mut view, width, height);
+            let report = crowbar_ui::assert_window_tree(&mut view);
+            text_sizes::assert_apart(&mut view, &report, &roles);
+            assert!(handle.read_with(&cx, |v, _| v.query.is_empty()).unwrap(), "{at}");
+            let field = report
+                .find(Role::TextInput, "Search apps, commands and projects")
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert_eq!(field.height(), device(p.interface.px(22.)) + 8. * scale, "{at}");
+            let placeholder = handle.read_with(&cx, |v, _| v.layout.placeholder()).unwrap();
+            let needed = text_sizes::shaped(&mut view, placeholder, p.interface.font(), p.interface.px(15.));
+            assert!(needed <= field.width() - 8. * scale, "{at}: {placeholder} in {field:?}");
+            fields.push(field.height());
+
+            query(&mut view, "App");
+            fits(&mut view, width, height);
+            let report = crowbar_ui::assert_window_tree(&mut view);
+            text_sizes::assert_apart(&mut view, &report, &roles);
+            let name = view.debug_bounds("Application name").unwrap();
+            assert_eq!(name.size.height, p.interface.px(18.), "{at}");
+            let needed = text_sizes::shaped(&mut view, "App 00", emphasis.clone(), p.interface.px(13.5));
+            assert!(needed <= device(name.size.width), "{at}: {name:?}");
+            let shown: Vec<_> = report
+                .controls
+                .iter()
+                .filter(|c| c.role == Role::ListBoxOption && !c.hidden)
+                .map(|c| c.bounds.unwrap())
+                .collect();
+            assert!(!shown.is_empty(), "{at}");
+            for row in &shown {
+                assert!(row.height() >= device(name.size.height), "{at}: {row:?}");
+            }
+            rows.push(shown[0].height());
+            let hint = report.find(Role::Status, "Enter open").unwrap().bounds.unwrap();
+            let key = text_sizes::shaped(&mut view, "Enter", emphasis.clone(), p.interface.px(12.));
+            let word = text_sizes::shaped(&mut view, "open", p.interface.font(), p.interface.px(12.));
+            let keycap = line(p.interface.px(12.)) + 4. * scale;
+            assert!((hint.height() - keycap).abs() <= 1., "{at}: {hint:?} for {keycap}");
+            assert!(hint.width() >= key + word + 18. * scale - 1., "{at}: {hint:?}");
+            hints.push(hint.height());
+
+            for search in [">missing", "1/3", "7+"] {
+                query(&mut view, search);
+                fits(&mut view, width, height);
+                let report = crowbar_ui::assert_window_tree(&mut view);
+                text_sizes::assert_apart(&mut view, &report, &roles);
+            }
+
+            for (search, heading, current) in [
+                ("text size", "Text Size", format!("{pixels} px · Current")),
+                ("dpi", "Display Scale · DP-1", "100% · Current".to_owned()),
+            ] {
+                query(&mut view, search);
+                view.simulate_keystrokes("enter");
+                fits(&mut view, width, height);
+                let report = crowbar_ui::assert_window_tree(&mut view);
+                text_sizes::assert_apart(&mut view, &report, &roles);
+                assert!(report.find(Role::Heading, heading).is_some(), "{at}: {heading}");
+                assert!(report.find(Role::MenuItem, &current).is_some(), "{at}: {current}");
+                let label = view.debug_bounds("Launcher action label").unwrap();
+                let needed = line(p.interface.px(13.5));
+                assert!((device(label.size.height) - needed).abs() <= 1., "{at}: {label:?}");
+                let needed = text_sizes::shaped(&mut view, &current, emphasis.clone(), p.interface.px(13.5));
+                assert!(needed <= device(label.size.width), "{at}: {current} in {label:?}");
+                let shown: Vec<_> = report
+                    .controls
+                    .iter()
+                    .filter(|c| c.role == Role::MenuItem && !c.hidden)
+                    .map(|c| c.bounds.unwrap())
+                    .collect();
+                for row in &shown {
+                    assert!(row.height() >= device(label.size.height), "{at}: {row:?}");
+                }
+                actions.push(shown[0].height());
+                view.simulate_keystrokes("escape");
+                view.run_until_parked();
+            }
+        }
+        for text in [&fields, &hints] {
+            assert!(
+                text.windows(2).all(|pair| pair[0] < pair[1]),
+                "{width}×{height}: {text:?}"
+            );
+        }
+        let actions: Vec<_> = actions.iter().copied().step_by(2).collect();
+        for held in [&rows, &actions] {
+            assert!((held[1] - held[0]).abs() < 0.5, "{width}×{height}: {held:?}");
+            if holds_the_largest_text(height) {
+                assert!(text_sizes::grows(held), "{width}×{height}: {held:?}");
+            }
+        }
     }
 }
