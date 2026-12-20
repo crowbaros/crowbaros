@@ -130,7 +130,7 @@ proptest! {
             for (dx,dy,pixel) in pixels.enumerate_pixels() {
                 let column = grid.columns[(x+dx) as usize];
                 let row = grid.rows[(y+dy) as usize];
-                let source = column.zip(row).map(|(x,y)| picture.source[(x,y)]).unwrap_or(Rgba([0;4]));
+                let source = column.zip(row).map_or(Rgba([0;4]), |(x,y)| picture.source[(x,y)]);
                 prop_assert_eq!(source,*pixel);
             }
         }
