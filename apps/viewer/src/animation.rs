@@ -126,7 +126,7 @@ pub(crate) fn decode(
         return Ok(None);
     };
     let summary = timeline.summary;
-    let view = View::whole(summary.dimensions);
+    let view = View::whole(kind, summary.dimensions);
     let bytes = frame_bytes(view.output, limits)?;
     let decoder = Decoder::for_view(kind, &input, &summary, view)?;
     let mut stream = Stream {

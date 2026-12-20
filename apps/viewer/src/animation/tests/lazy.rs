@@ -81,6 +81,32 @@ fn cancelling_an_index_scan_reopens_the_cursor_on_the_same_file() {
     }
 }
 
+#[test]
+fn webp_limits_the_frame_payload_without_counting_trailing_chunks() {
+    let padding = 96u32 << 20;
+    let mut bytes = webp(1);
+    let frame = bytes.windows(4).position(|s| s == b"ANMF").unwrap();
+    let next = bytes.windows(4).rposition(|s| s == b"ANMF").unwrap();
+    let total = bytes.len() as u32 + padding;
+    bytes[4..8].copy_from_slice(&total.to_le_bytes());
+    bytes[frame + 4..frame + 8].copy_from_slice(&((next - frame) as u32 + padding).to_le_bytes());
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&bytes[..next]).unwrap();
+    file.write_all(b"JUNK").unwrap();
+    file.write_all(&padding.to_le_bytes()).unwrap();
+    file.seek(SeekFrom::Current(i64::from(padding))).unwrap();
+    file.write_all(&bytes[next..]).unwrap();
+    let (first, pixels) = decode(&file, Kind::WebP, limits(), Arc::default()).unwrap().unwrap();
+    assert_eq!(pixels, RED);
+    assert_eq!(first.frame(1, Arc::default()).unwrap().1, BLUE);
+
+    let payload = bytes.windows(4).position(|s| s == b"VP8L").unwrap();
+    file.seek(SeekFrom::Start((payload + 4) as u64)).unwrap();
+    file.write_all(&((next - payload) as u32 + padding).to_le_bytes())
+        .unwrap();
+    assert!(decode(&file, Kind::WebP, limits(), Arc::default()).is_err());
+}
+
 fn sparse_webp() -> tempfile::NamedTempFile {
     let mut pairs = webp(3);
     let start = pairs.windows(4).position(|chunk| chunk == b"ANIM").unwrap();

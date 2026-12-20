@@ -399,9 +399,13 @@ that cannot meet its limits reports an error.
 GIF and animated WebP play from a stream. Viewer reads a limited number
 of frame headers at open and continues counting as you play or step.
 File information shows the count and duration once both are known.
-The recent frame history holds at most eight frames and 8 MiB. Stepping back beyond that history
-can require decoding again from the start. Delays under 20 ms play at
-100 ms. SVG drawings use a bounded document after skipping comments,
+The recent frame history holds at most eight frames and 8 MiB. Stepping
+back beyond that history can require decoding again from the start.
+WebP uses an overview above 12 million pixels and reads native detail
+on demand. Its temporary storage limit of 80 MB applies to one encoded
+frame, excluding unrelated chunks. Delays under 20 ms play at 100 ms.
+
+SVG drawings use a bounded document after skipping comments,
 with up to 4 MiB of content, 20,000 nodes, 200,000 path segments and
 128 nested groups. Simple vectors, gradients and text work. Viewer
 refuses document type declarations, linked or embedded images, patterns,

@@ -162,6 +162,37 @@ fn native_regions_reject_invalid_outputs_and_cancel_without_displacing_playback(
 }
 
 #[test]
+fn webp_opens_and_keeps_native_detail_between_the_region_and_frame_budgets() {
+    let size = (4000, 3001);
+    let whole = crate::large_image::full(size);
+    let corner = PixelRect {
+        x: 3998,
+        y: 3000,
+        width: 2,
+        height: 1,
+    };
+    let bytes = animated_webp(size, &[(whole, RED, 2), (corner, BLUE, 2)]);
+    let (first, pixels) = from_bytes(&bytes, Kind::WebP, limits()).unwrap().unwrap();
+    assert_eq!(first.summary.dimensions, size);
+    assert!(crate::vips::validate(size, whole, first.dimensions()).is_ok());
+    assert_eq!(&pixels[pixels.len() - 4..], &RED);
+    let (second, _) = first.frame(1, Arc::default()).unwrap();
+    for (frame, color) in [(first, RED), (second, BLUE)] {
+        let detail = frame.region(corner, (2, 1), Arc::default()).unwrap();
+        assert_eq!(detail.into_raw(), color.repeat(2));
+    }
+}
+
+#[test]
+fn a_lossless_webp_patch_must_match_its_header_even_for_the_external_reader() {
+    let patch = crate::large_image::full((4000, 3001));
+    let mut bytes = animated_webp((10_000, 10_000), &[(patch, RED, 2), (CORNER, BLUE, 2)]);
+    let at = bytes.windows(4).position(|s| s == b"VP8L").unwrap() + 9;
+    bytes[at..at + 4].copy_from_slice(&(4000u32 | (3000 << 14)).to_le_bytes());
+    assert!(from_bytes(&bytes, Kind::WebP, limits()).is_err());
+}
+
+#[test]
 fn a_large_encoded_patch_uses_the_bounded_picture_reader_for_an_overview_and_a_native_crop() {
     let patch = PixelRect {
         x: 6000,
@@ -216,15 +247,25 @@ proptest! {
         width in prop_oneof![1..=20_000u32, 1..=u32::MAX],
         height in prop_oneof![1..=20_000u32, 1..=u32::MAX],
     ) {
-        let view = View::whole((width, height));
-        prop_assert!(view.rect.fits_inside(width, height));
-        prop_assert!(frame_bytes(view.output, limits()).is_ok());
-        let (w, h) = view.output;
-        prop_assert!(w <= width && h <= height);
-        if width.max(height) <= 16_384 && u64::from(width) * u64::from(height) <= MAX_FRAME_BYTES as u64 / 4 {
-            prop_assert_eq!((w, h), (width, height));
-        } else {
-            prop_assert_eq!(w.max(h), 2048);
+        let size = (width, height);
+        for kind in [Kind::Gif, Kind::WebP] {
+            let view = View::whole(kind, size);
+            prop_assert_eq!(view.rect, crate::large_image::full(size));
+            prop_assert!(frame_bytes(view.output, limits()).is_ok());
+            let (w, h) = view.output;
+            prop_assert!(w <= width && h <= height);
+            let fits = match kind {
+                Kind::Gif => frame_bytes(size, limits()).is_ok(),
+                Kind::WebP => {
+                    prop_assert!(crate::vips::validate(size, view.rect, view.output).is_ok());
+                    crate::vips::validate(size, view.rect, size).is_ok()
+                }
+            };
+            if fits {
+                prop_assert_eq!(view.output, size);
+            } else {
+                prop_assert_eq!(w.max(h), 2048);
+            }
         }
     }
 }

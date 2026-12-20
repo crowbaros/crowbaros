@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{MAX_FRAME_BYTES, buffer};
+use super::{Kind, MAX_FRAME_BYTES, buffer};
 use crowbar_markup::PixelRect;
 use std::ops::Range;
 
@@ -13,9 +13,13 @@ pub(super) struct View {
 }
 
 impl View {
-    pub(super) fn whole((width, height): (u32, u32)) -> Self {
+    pub(super) fn whole(kind: Kind, (width, height): (u32, u32)) -> Self {
         let longest = width.max(height);
-        let output = if longest <= 16_384 && u64::from(width) * u64::from(height) <= MAX_FRAME_BYTES as u64 / 4 {
+        let budget = match kind {
+            Kind::Gif => MAX_FRAME_BYTES as u64 / 4,
+            Kind::WebP => crate::vips::REGION_PIXELS,
+        };
+        let output = if longest <= 16_384 && u64::from(width) * u64::from(height) <= budget {
             (width, height)
         } else {
             let side = |extent| {

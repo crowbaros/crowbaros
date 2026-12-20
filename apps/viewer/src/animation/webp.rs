@@ -104,10 +104,8 @@ impl Headers {
                 self.reader.seek_relative(padded as i64)?;
                 continue;
             }
-            if len < 32 || len > MAX_FRAME_BYTES as u64 {
-                return Err(io::Error::other(
-                    "The encoded WebP frame is incomplete or too large to decode safely.",
-                ));
+            if len < 32 {
+                return Err(io::Error::other("Incomplete WebP frame."));
             }
             let mut frame = [0; 16];
             self.reader.read_exact(&mut frame)?;
@@ -151,7 +149,16 @@ impl Headers {
                     self.reader.seek_relative((end - consumed) as i64)?;
                     consumed = end;
                 }
-                b"VP8L" if consumed == 8 => return Ok((consumed, end, false)),
+                b"VP8L" if consumed == 8 && len >= 5 => {
+                    let mut header = [0; 5];
+                    self.reader.read_exact(&mut header)?;
+                    let bits = le32(&header[1..]);
+                    let dimensions = ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1);
+                    if header[0] != 0x2f || bits >> 29 != 0 || dimensions != (rect.width, rect.height) {
+                        return Err(io::Error::other("A WebP frame does not match its dimensions."));
+                    }
+                    return Ok((consumed + 5, end, false));
+                }
                 b"VP8 " if len >= 10 => {
                     let mut header = [0; 10];
                     self.reader.read_exact(&mut header)?;
@@ -263,6 +270,9 @@ impl Patch {
     }
 
     fn pixels(&self, input: &Input, visible: PixelRect, output: (u32, u32)) -> Result<(RgbaImage, bool), String> {
+        if self.bytes > MAX_FRAME_BYTES as u64 {
+            return Err("The encoded WebP frame exceeds the temporary storage budget.".into());
+        }
         let mut source = input.clone();
         source.seek(SeekFrom::Start(self.offset)).map_err(decode_error)?;
         let mut frame = source.take(self.bytes);
