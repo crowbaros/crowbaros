@@ -824,6 +824,7 @@ fn send_again_is_hidden_while_confirming_or_answering() {
         },
         selected_options: Vec::new(),
         custom_answer: String::new(),
+        input_notice: None,
         collapsed: false,
         can_advance: false,
         is_last_question: true,

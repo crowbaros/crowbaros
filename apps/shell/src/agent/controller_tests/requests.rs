@@ -410,9 +410,9 @@ fn a_late_decision_cannot_grant_access_while_its_thread_is_stopping() {
     }
 }
 
-fn question_for_first_thread() -> AgentEvent {
+fn incoming_question(thread: &str) -> AgentEvent {
     parse_agent_event(&json!({
-        "reply":"resumed","thread":"t-1","working":true,"turns":[
+        "reply":"resumed","thread":thread,"working":true,"turns":[
             {"turn":1,"message":"Title","state":"working","requests":[
                 {"request":"same","kind":"question","questions":[{"id":"name","prompt":"Which title?"}]}
             ]}
@@ -423,25 +423,52 @@ fn question_for_first_thread() -> AgentEvent {
 
 #[test]
 fn a_question_waits_for_an_active_paste_or_file_choice_only_on_its_own_draft() {
-    use crate::agent::FileIntake;
-    for source in [FileIntake::Paste, FileIntake::Attach, FileIntake::Reference] {
+    use crate::agent::DraftIntake;
+    for source in [
+        DraftIntake::PasteText,
+        DraftIntake::PasteFiles,
+        DraftIntake::Attach,
+        DraftIntake::Reference,
+    ] {
         for (target, active) in [("t-1", true), ("t-2", true), ("t-1", false)] {
             let mut ctrl = controller_with_two_threads();
-            let file = ctrl.track_files(target, source);
-            let pending = active.then_some(file);
-            ctrl.handle_event(question_for_first_thread());
+            let intake = ctrl.track_intake(target, source);
+            let pending = active.then_some(intake);
+            assert_eq!(
+                ctrl.file_picker_open(),
+                active && matches!(source, DraftIntake::Attach | DraftIntake::Reference)
+            );
+            ctrl.handle_event(incoming_question("t-1"));
             let protects = target == "t-1" && active;
             assert_eq!(ctrl.pending_ask().unwrap().collapsed, protects, "{source:?} {target}");
             assert_eq!(ctrl.pending_question().is_none(), protects);
             drop(pending);
             if protects {
                 ctrl.handle_intent(AgentIntent::DraftChanged("Notes for Friday".into()));
-                ctrl.handle_event(question_for_first_thread());
+                ctrl.handle_event(incoming_question("t-1"));
                 assert_eq!(ctrl.draft_for("t-1"), Some("Notes for Friday"));
                 assert!(ctrl.pending_question().is_none());
                 assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |_| true));
             }
         }
+    }
+}
+
+#[test]
+fn only_an_open_comment_on_this_thread_holds_back_a_question() {
+    for (elsewhere, open) in [(false, true), (false, false), (true, true)] {
+        let mut ctrl = controller_with_two_threads();
+        let comment = open.then_some(ctrl.track_quote());
+        let target = if elsewhere { "t-2" } else { "t-1" };
+        if elsewhere {
+            act(&mut ctrl, ThreadAction::Open(target.into()));
+        }
+        assert_eq!(ctrl.state().thread(), Some(target));
+        ctrl.handle_event(incoming_question(target));
+        let protects = open && !elsewhere;
+        assert_eq!(ctrl.pending_ask().unwrap().collapsed, protects);
+        assert_eq!(ctrl.pending_question().is_none(), protects);
+        drop(comment);
     }
 }
 
@@ -459,7 +486,7 @@ fn selecting_a_delegate_without_words_starts_a_draft_before_a_question_arrives()
     }));
     assert!(ctrl.render_snapshot().staged_delegate.is_some());
     assert!(ctrl.current_draft().is_empty());
-    ctrl.handle_event(question_for_first_thread());
+    ctrl.handle_event(incoming_question("t-1"));
     assert!(ctrl.pending_ask().unwrap().collapsed);
     assert!(ctrl.pending_question().is_none());
     assert!(ctrl.render_snapshot().staged_delegate.is_some());

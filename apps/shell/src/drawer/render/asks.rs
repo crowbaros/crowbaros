@@ -1311,6 +1311,21 @@ impl AgentSurface {
                         .children(actions),
                 )
             })
+            .when_some(q.input_notice.clone(), |field, notice| {
+                field.child(
+                    div()
+                        .id("answer-input-notice")
+                        .role(Role::Status)
+                        .aria_label(notice.clone())
+                        .text_size(px(style::SMALL))
+                        .line_height(px(16.))
+                        .text_color(rgb(p.text))
+                        .w_full()
+                        .truncate()
+                        .child(notice.clone())
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(notice.clone(), p)).into()),
+                )
+            })
             .child(
                 div()
                     .w_full()

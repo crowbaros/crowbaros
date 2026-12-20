@@ -95,6 +95,7 @@ impl AgentController {
             self.asks.pending_question = Some(PendingQuestionState {
                 link,
                 question_index,
+                input_notice: None,
                 collapsed: false,
                 drafts,
                 stashed_composer_draft: to_stash.map(|s| (key, s)),
@@ -151,6 +152,7 @@ impl AgentController {
         if pq.link.turn != turn || pq.link.request != request {
             return;
         }
+        pq.input_notice = None;
         let entry = pq.drafts.entry(question_id).or_default();
         entry.custom.clear();
         entry.ignored = Default::default();
@@ -171,7 +173,7 @@ impl AgentController {
     }
 
     pub(super) fn question_advance(&mut self, request: String, effects: &mut Vec<AgentEffect>) {
-        if self.confirm_promotion() {
+        if self.confirm_promotion() || self.inserting_text() {
             return;
         }
         let Some((turn, req, sending)) = self.asks.structured_question(&self.state) else {
@@ -201,6 +203,7 @@ impl AgentController {
                 .map_or_default(|d| d.custom.clone());
             if let Some(pq) = &mut self.asks.pending_question {
                 pq.question_index = next_idx;
+                pq.input_notice = None;
             }
             self.composer.set_composer_text_only(next_custom, effects);
             let has_quotes = self.composer.has_current_quotes(&self.state);
@@ -235,6 +238,7 @@ impl AgentController {
                 return;
             }
             pq.question_index = pq.question_index.saturating_sub(1);
+            pq.input_notice = None;
             req.questions
                 .get(pq.question_index)
                 .and_then(|q| pq.drafts.get(&q.id))

@@ -1043,6 +1043,151 @@ fn day_question(prompt: &str) -> Value {
 }
 
 #[gpui::test]
+fn a_file_path_picked_for_a_message_cannot_turn_into_a_custom_answer(cx: &mut TestAppContext) {
+    use super::projects::deliver;
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(428.), px(720.)));
+    let mut thread = day_question("When do we leave?");
+    let mut request = thread["turns"][0]["requests"][0].take();
+    thread["turns"][0]["requests"] = json!([]);
+    deliver(&view, win, thread);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Read ");
+    win.run_until_parked();
+    super::click_drawer_control(&view, win, "reference-files");
+    assert!(win.did_prompt_for_paths());
+    request["event"] = json!("request");
+    request["thread"] = json!("parent");
+    request["turn"] = json!(1);
+    deliver(&view, win, request);
+    super::click_drawer_control(&view, win, "answer-question");
+    win.simulate_input("Tomorrow");
+    win.run_until_parked();
+    win.simulate_path_prompt_response(|_| Some(vec!["/work/travel".into()]));
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        let question = m.agent.pending_question().unwrap();
+        assert_eq!(question.custom_answer, "Tomorrow");
+        assert_eq!(m.agent.draft_for("parent"), Some("Read "));
+        assert!(!question.sending);
+    });
+}
+
+#[gpui::test]
+fn a_question_accepts_text_and_references_and_does_not_stage_a_hidden_file(cx: &mut TestAppContext) {
+    use super::projects::{control_bounds, deliver, has};
+    use gpui::{ClipboardItem, Focusable, Image, ImageFormat, Role};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(428.), px(720.)));
+    deliver(&view, win, day_question("Which file?"));
+    assert!(control_bounds(&view, win, "attach-files").is_none());
+    let notice = "Answers accept text only.";
+    win.update(|w, cx| {
+        w.focus(&view.read(cx).input.focus_handle(cx), cx);
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 50, 25, 255]));
+        let image = Image::from_bytes(ImageFormat::Png, crate::capture::png(&pixels).unwrap());
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    });
+    win.simulate_keystrokes("ctrl-v");
+    win.run_until_parked();
+    assert!(has(win, Role::Status, notice));
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().staged_images.is_empty()));
+    super::click_drawer_control(&view, win, "reference-files");
+    assert!(win.did_prompt_for_paths());
+    win.simulate_path_prompt_response(|_| Some(vec!["/work/notes".into()]));
+    win.run_until_parked();
+    assert!(!has(win, Role::Status, notice));
+    win.update(|w, cx| {
+        w.focus(&view.read(cx).input.focus_handle(cx), cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("from Friday".into()));
+    });
+    win.simulate_keystrokes("ctrl-v");
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        let question = m.agent.pending_question().unwrap();
+        assert_eq!(question.custom_answer, "@\"/work/notes\" from Friday");
+        assert!(m.agent.render_snapshot().staged_documents.is_empty());
+        assert!(!question.sending);
+    });
+}
+
+#[gpui::test]
+fn a_delayed_text_paste_belongs_only_to_the_message_or_answer_it_started_in(cx: &mut TestAppContext) {
+    use super::projects::deliver;
+    use gpui::Focusable;
+    use std::time::Duration;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for situation in ["incoming", "reworded", "stopped", "answer", "submit"] {
+        let model = review_drawer(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(428.), px(720.)));
+        let mut thread = day_question("When do we leave?");
+        let mut incoming = thread["turns"][0]["requests"][0].clone();
+        if situation == "incoming" {
+            thread["turns"][0]["requests"] = json!([]);
+        }
+        deliver(&view, win, thread);
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        if situation == "submit" {
+            win.simulate_input("On ");
+            win.run_until_parked();
+        }
+        win.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let (key, _) = this.model.update(cx, |m, _| m.agent.attachment_intake_context());
+                let delay = cx.background_executor().timer(Duration::from_secs(2));
+                let task = cx.background_executor().spawn(async move {
+                    delay.await;
+                    Ok(b"Friday".to_vec())
+                });
+                this.receive_pasted_text(key, task, cx);
+            });
+        });
+        win.run_until_parked();
+        match situation {
+            "incoming" => {
+                incoming["event"] = json!("request");
+                incoming["thread"] = json!("parent");
+                incoming["turn"] = json!(1);
+                deliver(&view, win, incoming);
+            }
+            "reworded" => deliver(&view, win, day_question("When do we return?")),
+            "stopped" => super::click_drawer_control(&view, win, "stop"),
+            "submit" => win.simulate_keystrokes("enter"),
+            _ => {}
+        }
+        win.run_until_parked();
+        win.executor().advance_clock(Duration::from_secs(3));
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            let question = m.agent.pending_question();
+            assert!(m.agent.state().turns()[0].requests[0].sending.is_none(), "{situation}");
+            match situation {
+                "incoming" => {
+                    assert!(question.is_none());
+                    assert_eq!(m.agent.draft_for("parent"), Some("Friday"));
+                }
+                "reworded" => assert!(question.unwrap().custom_answer.is_empty()),
+                "stopped" => assert!(m.agent.current_draft().is_empty()),
+                "submit" => assert_eq!(question.unwrap().custom_answer, "On Friday"),
+                _ => assert_eq!(question.unwrap().custom_answer, "Friday"),
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn incoming_questions_leave_the_keyboard_and_the_selection_in_the_note_until_answer_is_chosen(cx: &mut TestAppContext) {
     use super::projects::deliver;
     use gpui::Focusable;

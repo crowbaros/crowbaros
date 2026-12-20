@@ -2334,7 +2334,7 @@ impl AgentSurface {
                 })
                 .when(!can_send, |btn| {
                     btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28))).child(icon(
-                        if controller.file_progress.is_some() {
+                        if controller.intake_progress.is_some() {
                             "clock"
                         } else {
                             "arrow-up"
@@ -2376,20 +2376,17 @@ impl AgentSurface {
         );
         let mut buttons = self.composer_action_buttons(controller, p, cx);
         let beside_input = if inline_actions { buttons.take() } else { None };
-        let progress = controller
-            .file_progress
-            .filter(|_| controller.pending_question.is_none() && !inline_settings)
-            .map(|label| {
-                div()
-                    .id("file-progress")
-                    .role(Role::Status)
-                    .aria_label(label)
-                    .min_w_0()
-                    .truncate()
-                    .text_size(p.interface.px(style::META))
-                    .text_color(rgb(p.muted))
-                    .child(label)
-            });
+        let progress = controller.intake_progress.filter(|_| !inline_settings).map(|label| {
+            div()
+                .id("intake-progress")
+                .role(Role::Status)
+                .aria_label(label)
+                .min_w_0()
+                .truncate()
+                .text_size(p.interface.px(style::META))
+                .text_color(rgb(p.muted))
+                .child(label)
+        });
         let mut toolbar = div()
             .w_full()
             .pl(px(12.))
@@ -2402,8 +2399,9 @@ impl AgentSurface {
                 .pr(px(12.))
                 .items_center()
                 .justify_between()
-                .child(
+                .child(progress.unwrap_or_else(|| {
                     div()
+                        .id("answer-hint")
                         .flex_1()
                         .min_w_0()
                         .text_size(px(style::SMALL))
@@ -2420,8 +2418,8 @@ impl AgentSurface {
                                     "Enter to submit"
                                 })
                             },
-                        ),
-                )
+                        )
+                }))
                 .child(send)
         } else if review || state.in_side() {
             toolbar
@@ -2811,7 +2809,7 @@ impl AgentSurface {
                     "reference-files",
                 ),
             ] {
-                if !reference && !state.thread_options_available() {
+                if !reference && !self.model.read(cx).agent.accepts_files() {
                     continue;
                 }
                 row = row.child(

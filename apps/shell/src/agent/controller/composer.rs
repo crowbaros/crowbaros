@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 
 use super::project::same_destination;
 use super::types::{
-    AgentEffect, FileIntake, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit, StagedDocument,
+    AgentEffect, DraftIntake, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit, StagedDocument,
     StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
@@ -43,7 +43,7 @@ pub(super) struct Composer {
     removed_quotes: Option<(String, Vec<(usize, StagedQuote)>)>,
     next_quote_id: u64,
     pending_quote: Option<Weak<str>>,
-    pending_files: Vec<(Weak<str>, FileIntake)>,
+    pending_intake: Vec<(Weak<str>, DraftIntake)>,
     pub(super) file_picker: Option<Weak<str>>,
     next_image_id: u64,
     next_document_id: u64,
@@ -78,7 +78,7 @@ impl Composer {
             removed_quotes: None,
             next_quote_id: 1,
             pending_quote: None,
-            pending_files: Vec::new(),
+            pending_intake: Vec::new(),
             file_picker: None,
             next_image_id: 1,
             next_document_id: 1,
@@ -98,7 +98,7 @@ impl Composer {
     pub(super) fn writing_follow_up(&self, state: &AgentState) -> bool {
         !self.current_draft.is_empty()
             || self.has_current_content(state)
-            || self.file_progress(state).is_some()
+            || self.intake_progress(state).is_some()
             || self
                 .pending_quote
                 .as_ref()
@@ -106,30 +106,39 @@ impl Composer {
                 .is_some_and(|target| self.matches_draft_target(state, &target))
     }
 
-    pub(super) fn track_files(&mut self, key: &str, source: FileIntake) -> Arc<str> {
+    pub(super) fn track_intake(&mut self, key: &str, source: DraftIntake) -> Arc<str> {
         let target = Arc::<str>::from(key);
-        self.pending_files.retain(|(file, _)| file.strong_count() > 0);
-        if source != FileIntake::Paste {
+        self.pending_intake.retain(|(pending, _)| pending.strong_count() > 0);
+        if matches!(source, DraftIntake::Attach | DraftIntake::Reference) {
             self.file_picker = Some(Arc::downgrade(&target));
         }
-        self.pending_files.push((Arc::downgrade(&target), source));
+        self.pending_intake.push((Arc::downgrade(&target), source));
         target
     }
 
     pub(super) fn file_picker_busy(&self) -> bool {
-        self.pending_files
-            .iter()
-            .any(|(file, source)| *source != FileIntake::Paste && file.strong_count() > 0)
+        self.pending_intake.iter().any(|(pending, source)| {
+            matches!(source, DraftIntake::Attach | DraftIntake::Reference) && pending.strong_count() > 0
+        })
     }
 
-    pub(super) fn file_progress(&self, state: &AgentState) -> Option<&'static str> {
-        self.pending_files.iter().find_map(|(target, source)| {
-            self.matches_draft_target(state, &target.upgrade()?)
-                .then_some(match source {
-                    FileIntake::Reference => "Inserting paths…",
-                    FileIntake::Paste | FileIntake::Attach => "Preparing files…",
-                })
+    pub(super) fn current_intake(&self, state: &AgentState) -> impl Iterator<Item = DraftIntake> {
+        self.pending_intake
+            .iter()
+            .filter_map(move |(target, source)| self.matches_draft_target(state, &target.upgrade()?).then_some(*source))
+    }
+
+    pub(super) fn intake_progress(&self, state: &AgentState) -> Option<&'static str> {
+        self.current_intake(state).next().map(|source| match source {
+            DraftIntake::PasteText => "Pasting text…",
+            DraftIntake::Reference => "Inserting paths…",
+            DraftIntake::PasteFiles | DraftIntake::Attach => "Preparing files…",
         })
+    }
+
+    pub(super) fn still_pending(&self, target: &Arc<str>) -> bool {
+        let target = Arc::downgrade(target);
+        self.pending_intake.iter().any(|(pending, _)| pending.ptr_eq(&target))
     }
 
     pub(super) fn active_key(&self, state: &AgentState) -> String {
@@ -919,6 +928,8 @@ impl Composer {
     }
 
     pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
+        self.pending_intake
+            .retain(|(_, source)| *source != DraftIntake::PasteText);
         let text = text.into();
         self.current_draft.clone_from(&text);
         if let Some(prev) = effects

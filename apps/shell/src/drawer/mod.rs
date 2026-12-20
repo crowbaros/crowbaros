@@ -2169,10 +2169,15 @@ impl AgentSurface {
     }
 
     fn text_only_notice(&mut self, target_key: String, cx: &mut Context<Self>) {
+        let notice = if self.model.read(cx).agent.pending_question().is_some() {
+            "Answers accept text only."
+        } else {
+            "Only text can be pasted into this thread."
+        };
         self.apply_intake_outcome(
             target_key,
             crate::composer_attachments::IntakeOutcome {
-                notice: Some("Only text can be pasted into this thread.".into()),
+                notice: Some(notice.into()),
                 ..Default::default()
             },
             None,
@@ -2186,9 +2191,9 @@ impl AgentSurface {
         task: Task<crate::composer_attachments::IntakeOutcome>,
         cx: &mut Context<Self>,
     ) {
-        let pending = self
-            .model
-            .update(cx, |m, _| m.agent.track_files(&target_key, agent::FileIntake::Paste));
+        let pending = self.model.update(cx, |m, _| {
+            m.agent.track_intake(&target_key, agent::DraftIntake::PasteFiles)
+        });
         cx.notify();
         let task = task.with_timeout(Duration::from_secs(30), cx.background_executor());
         cx.spawn(async move |this, cx| {
@@ -2207,13 +2212,55 @@ impl AgentSurface {
         .detach();
     }
 
+    fn apply_pasted_text(&mut self, target_key: String, result: Result<Vec<u8>, String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(bytes) if !bytes.is_empty() => {
+                let text = String::from_utf8_lossy(&bytes);
+                self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+            }
+            Ok(_) => {}
+            Err(notice) => self.apply_intake_outcome(
+                target_key,
+                crate::composer_attachments::IntakeOutcome {
+                    notice: Some(notice),
+                    ..Default::default()
+                },
+                None,
+                cx,
+            ),
+        }
+    }
+
+    fn receive_pasted_text(&mut self, target_key: String, task: Task<Result<Vec<u8>, String>>, cx: &mut Context<Self>) {
+        self.cancel_question_auto_advance();
+        let pending = self.model.update(cx, |m, _| {
+            m.agent.track_intake(&target_key, agent::DraftIntake::PasteText)
+        });
+        cx.notify();
+        let task = task.with_timeout(Duration::from_secs(30), cx.background_executor());
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err("The paste timed out. Try again.".into()));
+            let _ = this.update(cx, |this, cx| {
+                let accepts = this.model.read(cx).agent.accepts_input(&pending);
+                drop(pending);
+                if accepts {
+                    this.apply_pasted_text(target_key, result, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn handle_composer_paste(&mut self, cx: &mut Context<Self>) {
         use crate::composer_attachments::{
             ClipboardOfferKind, MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_BYTES, intake_clipboard_image,
             intake_paths_with_inspector, parse_uri_list_bytes, read_bounded, select_paste_mime,
         };
 
-        let text_only = !self.model.read(cx).agent.state().thread_options_available();
+        let text_only = !self.model.read(cx).agent.accepts_files();
         let (target_key, intake_ctx) = self.model.update(cx, |m, _| m.agent.attachment_intake_context());
         let launcher = self.model.read(cx).launcher_client.clone();
 
@@ -2267,30 +2314,12 @@ impl AgentSurface {
                         return;
                     };
                     if owned {
-                        if let Ok(bytes) = read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
-                            && !bytes.is_empty()
-                        {
-                            let text = String::from_utf8_lossy(&bytes).into_owned();
-                            self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                        }
+                        self.apply_pasted_text(target_key, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
                     } else {
-                        let task = cx.background_executor().spawn(async move {
-                            read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
-                                .ok()
-                                .filter(|b| !b.is_empty())
-                                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                        });
-                        cx.spawn(async move |this, cx| {
-                            if let Some(text) = task.await {
-                                let _ = this.update(cx, |this, cx| {
-                                    let agent = &this.model.read(cx).agent;
-                                    if agent.composer_visible() && agent.matches_draft_target(&target_key) {
-                                        this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                                    }
-                                });
-                            }
-                        })
-                        .detach();
+                        let task = cx
+                            .background_executor()
+                            .spawn(async move { read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES) });
+                        self.receive_pasted_text(target_key, task, cx);
                     }
                 }
                 ClipboardOfferKind::UnsupportedImage => {
@@ -2362,20 +2391,21 @@ impl AgentSurface {
 
     fn open_file_picker(&mut self, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
-        if agent.file_picker_busy() || !reference && !agent.state().thread_options_available() {
+        if agent.file_picker_busy() || !reference && !agent.accepts_files() {
             return;
         }
+        self.cancel_question_auto_advance();
         let pointer = window.mouse_position();
         let source = if reference {
-            agent::FileIntake::Reference
+            agent::DraftIntake::Reference
         } else {
-            agent::FileIntake::Attach
+            agent::DraftIntake::Attach
         };
         cx.notify();
 
         let (target_key, intake_ctx, pending) = self.model.update(cx, |m, _| {
             let (key, intake) = m.agent.attachment_intake_context();
-            let pending = m.agent.track_files(&key, source);
+            let pending = m.agent.track_intake(&key, source);
             (key, intake, pending)
         });
         let launcher = self.model.read(cx).launcher_client.clone();
@@ -2411,7 +2441,7 @@ impl AgentSurface {
                 this.model.update(cx, |m, _| m.agent.file_picker_closed());
                 this.quotes.picker_pointer = Some(pointer);
                 let agent = &this.model.read(cx).agent;
-                if agent.composer_visible() && agent.matches_draft_target(&target_key) {
+                if agent.accepts_input(&pending) {
                     window.focus(&this.input.focus_handle(cx), cx);
                     this.model.read(cx).compositor.agent_keyboard(true);
                 }
@@ -2451,15 +2481,16 @@ impl AgentSurface {
                     }
                 })
                 .await;
-            drop(pending);
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(outcome) = outcome {
-                    this.apply_intake_outcome(target_key.clone(), outcome, Some(window), cx);
+                let accepts = this.model.read(cx).agent.accepts_input(&pending);
+                drop(pending);
+                if let Some(outcome) = outcome
+                    && (!reference || accepts)
+                {
+                    this.apply_intake_outcome(target_key, outcome, Some(window), cx);
                 }
-                let agent = &this.model.read(cx).agent;
                 if let Some(text) = paths
-                    && agent.composer_visible()
-                    && agent.matches_draft_target(&target_key)
+                    && accepts
                 {
                     this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
                 }

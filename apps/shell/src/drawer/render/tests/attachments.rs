@@ -949,6 +949,45 @@ fn send_waits_for_the_picker_and_cancel_restores_the_original_message(cx: &mut T
 }
 
 #[gpui::test]
+fn a_stalled_text_paste_keeps_enter_from_sending_half_a_message(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    click_drawer_control(&view, win, "dismiss-attachment-notice");
+    win.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            let (key, _) = this.model.update(cx, |m, _| m.agent.attachment_intake_context());
+            let stalled = cx.background_executor().spawn(std::future::pending());
+            this.receive_pasted_text(key, stalled, cx);
+        });
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let snapshot = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot());
+    let snap = snapshot(win);
+    assert!(!snap.state.sending() && !snap.checking_start && snap.state.turns().is_empty());
+    assert_eq!(snap.send_blocker(), Some("Pasting text…"));
+    assert!(
+        crowbar_ui::capture_window_tree(win)
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Status && node.label() == Some("Pasting text…"))
+    );
+    win.simulate_input("this");
+    win.run_until_parked();
+    win.executor().advance_clock(std::time::Duration::from_secs(31));
+    win.run_until_parked();
+    let snap = snapshot(win);
+    assert_eq!(snap.send_blocker(), None);
+    assert!(
+        snap.attachment_notice
+            .is_some_and(|notice| notice.contains("timed out"))
+    );
+    assert_eq!(snap.draft, "Review this");
+    assert!(!snap.state.sending() && snap.state.turns().is_empty());
+}
+
+#[gpui::test]
 fn a_stalled_file_paste_releases_send_with_a_visible_notice(cx: &mut TestAppContext) {
     let (view, win) = composer(cx, 1);
     click_drawer_control(&view, win, "dismiss-attachment-notice");
@@ -980,7 +1019,7 @@ fn a_stalled_file_paste_releases_send_with_a_visible_notice(cx: &mut TestAppCont
     win.executor().advance_clock(std::time::Duration::from_secs(31));
     win.run_until_parked();
     let snap = snapshot(win);
-    assert_eq!(snap.file_progress, None);
+    assert_eq!(snap.intake_progress, None);
     assert_eq!(snap.send_blocker(), None);
     assert!(
         snap.attachment_notice

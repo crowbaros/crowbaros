@@ -657,8 +657,9 @@ pub(crate) struct StagedDocument {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FileIntake {
-    Paste,
+pub(crate) enum DraftIntake {
+    PasteText,
+    PasteFiles,
     Attach,
     Reference,
 }
@@ -855,6 +856,7 @@ pub(crate) struct PendingQuestionSnapshot {
     pub(crate) active_question: RequestQuestion,
     pub(crate) selected_options: Vec<String>,
     pub(crate) custom_answer: String,
+    pub(crate) input_notice: Option<String>,
     pub(crate) collapsed: bool,
     pub(crate) can_advance: bool,
     pub(crate) is_last_question: bool,

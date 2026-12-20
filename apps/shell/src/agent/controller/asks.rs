@@ -127,6 +127,7 @@ impl Asks {
             active_question: active_q,
             selected_options,
             custom_answer,
+            input_notice: pq.input_notice.clone(),
             collapsed: pq.collapsed,
             can_advance,
             is_last_question: idx + 1 >= req.questions.len(),
@@ -448,6 +449,7 @@ pub(super) struct SavedQuestionProgress {
 pub(super) struct PendingQuestionState {
     pub(super) link: RequestLink,
     pub(super) question_index: usize,
+    pub(super) input_notice: Option<String>,
     pub(super) collapsed: bool,
     pub(super) drafts: HashMap<String, PendingQuestionDraft>,
     pub(super) stashed_composer_draft: Option<(String, String)>,

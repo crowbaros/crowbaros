@@ -1054,6 +1054,7 @@ impl AgentController {
             AgentIntent::DraftChanged(text) => {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
                 if let Some(pq) = &mut self.asks.pending_question {
+                    pq.input_notice = None;
                     let active_qid = self
                         .state
                         .turns()
@@ -1528,7 +1529,14 @@ impl AgentController {
                 documents,
                 notice,
             } => {
-                if self
+                if images.is_empty()
+                    && documents.is_empty()
+                    && let Some(question) = &mut self.asks.pending_question
+                    && question.link.thread == target_key
+                {
+                    question.input_notice = notice;
+                    effects.push(AgentEffect::NotifyDrawer);
+                } else if self
                     .composer
                     .stage_attachments(&self.state, &target_key, images, documents, notice)
                 {

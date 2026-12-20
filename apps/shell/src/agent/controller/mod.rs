@@ -59,6 +59,12 @@ use std::collections::BTreeMap;
 
 use super::state::AgentState;
 use crate::agent::slash::Menu;
+use crowbar_protocol::lever::{RequestLink, RequestQuestion};
+
+pub(crate) struct PendingIntake {
+    target: std::sync::Arc<str>,
+    question: Option<(RequestLink, RequestQuestion)>,
+}
 
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
 #[derive(Debug)]
@@ -245,7 +251,12 @@ impl AgentController {
 
     /// Current structured Q&A ask snapshot without cloning full `AgentState`.
     pub(crate) fn pending_question(&self) -> Option<PendingQuestionSnapshot> {
-        self.asks.pending_question_snapshot(&self.state)
+        let mut question = self.asks.pending_question_snapshot(&self.state)?;
+        if self.inserting_text() {
+            question.can_advance = false;
+            question.is_complete = false;
+        }
+        Some(question)
     }
 
     /// Current head of the unified docked-ask queue without cloning full `AgentState`.
@@ -348,8 +359,37 @@ impl AgentController {
         self.composer.matches_draft_target(&self.state, target_key)
     }
 
-    pub(crate) fn track_files(&mut self, target_key: &str, source: FileIntake) -> std::sync::Arc<str> {
-        self.composer.track_files(target_key, source)
+    pub(crate) fn track_intake(&mut self, target_key: &str, source: DraftIntake) -> PendingIntake {
+        PendingIntake {
+            target: self.composer.track_intake(target_key, source),
+            question: self.input_question(),
+        }
+    }
+
+    fn inserting_text(&self) -> bool {
+        self.composer
+            .current_intake(&self.state)
+            .any(|source| matches!(source, DraftIntake::PasteText | DraftIntake::Reference))
+    }
+
+    fn input_question(&self) -> Option<(RequestLink, RequestQuestion)> {
+        let pending = self.asks.pending_question.as_ref()?;
+        let (_, request, _) = self.asks.structured_question(&self.state)?;
+        Some((
+            pending.link.clone(),
+            request.questions.get(pending.question_index)?.clone(),
+        ))
+    }
+
+    pub(crate) fn accepts_input(&self, pending: &PendingIntake) -> bool {
+        self.composer_visible()
+            && self.matches_draft_target(&pending.target)
+            && self.composer.still_pending(&pending.target)
+            && self.input_question() == pending.question
+    }
+
+    pub(crate) fn accepts_files(&self) -> bool {
+        self.asks.pending_question.is_none() && self.state.thread_options_available()
     }
 
     pub(crate) fn file_picker_open(&self) -> bool {

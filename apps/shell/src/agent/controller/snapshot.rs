@@ -35,7 +35,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) staged_images: Vec<StagedImage>,
     pub(crate) staged_documents: Vec<StagedDocument>,
     pub(crate) staged_delegate: Option<crowbar_protocol::lever::TurnDelegate>,
-    pub(crate) file_progress: Option<&'static str>,
+    pub(crate) intake_progress: Option<&'static str>,
     pub(crate) attachment_notice: Option<String>,
     pub(crate) draft_save_failed: bool,
     pub(crate) draft_threads: HashSet<String>,
@@ -122,8 +122,8 @@ impl AgentRenderSnapshot {
             Some("Checking whether Lever saved the message…")
         } else if self.retryable_receipt.is_some() {
             Some("Check delivery before sending another message")
-        } else if self.file_progress.is_some() {
-            self.file_progress
+        } else if self.intake_progress.is_some() {
+            self.intake_progress
         } else if self.checking_start {
             Some("Checking choices for this folder…")
         } else if state.loading() {
@@ -217,7 +217,7 @@ impl AgentController {
             staged_images: self.composer.current_images(&self.state),
             staged_documents: self.composer.current_documents(&self.state),
             staged_delegate: self.composer.current_delegate(&self.state),
-            file_progress: self.composer.file_progress(&self.state),
+            intake_progress: self.composer.intake_progress(&self.state),
             attachment_notice: self.composer.attachment_notice.clone(),
             draft_save_failed: self.composer.save_failed,
             draft_threads: self.composer.draft_thread_ids(),

@@ -7470,15 +7470,15 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 
 #[test]
 fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
-    use super::FileIntake;
+    use super::DraftIntake;
     for reference_first in [true, false] {
         let mut ctrl = controller_with_two_threads();
         ctrl.handle_intent(AgentIntent::DraftChanged("Keep this note".into()));
-        let elsewhere = ctrl.track_files("t-2", FileIntake::Paste);
-        assert_eq!(ctrl.render_snapshot().file_progress, None);
-        let first = ctrl.track_files("t-1", FileIntake::Paste);
+        let elsewhere = ctrl.track_intake("t-2", DraftIntake::PasteFiles);
+        assert_eq!(ctrl.render_snapshot().intake_progress, None);
+        let first = ctrl.track_intake("t-1", DraftIntake::PasteFiles);
         assert!(!ctrl.file_picker_open());
-        let second = ctrl.track_files("t-1", FileIntake::Reference);
+        let second = ctrl.track_intake("t-1", DraftIntake::Reference);
         assert!(ctrl.file_picker_open());
         let (completed, pending, remaining) = if reference_first {
             (second, first, "Preparing files…")
@@ -7500,7 +7500,7 @@ fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
         assert!(!snap.state.sending());
         drop(pending);
         assert!(!ctrl.file_picker_open());
-        assert!(ctrl.render_snapshot().file_progress.is_none());
+        assert!(ctrl.render_snapshot().intake_progress.is_none());
         assert!(ctrl.render_snapshot().send_blocker().is_none());
         assert!(
             ctrl.handle_intent(AgentIntent::Enter)
