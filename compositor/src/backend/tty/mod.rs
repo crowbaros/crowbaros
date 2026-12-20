@@ -348,7 +348,7 @@ impl Tty {
             if wrote_cursor {
                 plane.front = 1 - plane.front;
             }
-            plane.showing = wanted_cursor;
+            plane.state.committed(wanted_cursor);
         }
         monitor.needs_modeset = false;
         monitor.initial_fallbacks.clear();
@@ -415,7 +415,7 @@ impl Tty {
                     }
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
-                        monitor.commit_failed(&self.device, state, &error);
+                        monitor.commit_failed(state, &error);
                         invalidate_gpu_damage(monitor);
                         monitor.flip_pending = false;
                         state.frame_cancelled(pending.output);
@@ -461,7 +461,7 @@ impl Tty {
                     monitor.needs_modeset = true;
                     // What the display shows when it comes back is not known.
                     if let Some(cursor) = &mut monitor.cursor {
-                        cursor.showing = None;
+                        cursor.state.reset();
                     }
                     if std::mem::take(&mut monitor.flip_pending) {
                         state.frame_cancelled(monitor.output);
@@ -517,7 +517,8 @@ impl Backend for Tty {
         let pointer = state.pointer_image(output);
         let on_plane: Option<Option<CursorShown>> = {
             let monitor = &self.monitors[index];
-            match (&monitor.cursor, pointer, &monitor.buffers) {
+            let cursor = monitor.cursor.as_ref().filter(|plane| plane.state.active());
+            match (cursor, pointer, &monitor.buffers) {
                 (Some(plane), PointerImage::Own { cursor, at }, Buffers::Gpu(_))
                     if cursor.image.width as u32 <= plane.size.0 && cursor.image.height as u32 <= plane.size.1 =>
                 {
@@ -553,7 +554,10 @@ impl Backend for Tty {
                     let (Some(scene), Some(gpu)) = (scene, self.gpu.as_mut()) else {
                         return Drawn::Nothing;
                     };
-                    if monitor.needs_modeset || monitor.damage.changes(state, &scene) {
+                    if monitor.needs_modeset
+                        || monitor.cursor.as_ref().is_some_and(|plane| !plane.state.active())
+                        || monitor.damage.changes(state, &scene)
+                    {
                         let buffer = &mut buffers[back];
                         let age = match buffer.holds {
                             Some(held) if !monitor.needs_modeset => (monitor.frames + 1 - held) as usize,
@@ -597,7 +601,7 @@ impl Backend for Tty {
             let crtc = monitor.scanout.crtc;
             let mut wrote = false;
             if let Some(plane) = &mut monitor.cursor
-                && !plane.shows(wanted.as_ref())
+                && !plane.state.shows(wanted.as_ref())
             {
                 wrote = plane.changes(crtc, wanted.as_ref(), &mut changes);
             }
@@ -630,7 +634,7 @@ impl Backend for Tty {
                     }
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
-                        monitor.commit_failed(&self.device, state, &error);
+                        monitor.commit_failed(state, &error);
                         invalidate_gpu_damage(monitor);
                         self.watch_release_fence(state, None, fence_fd, draw_started, fence_created, sampled);
                         return Drawn::Nothing;
@@ -693,7 +697,7 @@ impl Backend for Tty {
             }
             Err(error) => {
                 let monitor = &mut self.monitors[index];
-                monitor.commit_failed(&self.device, state, &error);
+                monitor.commit_failed(state, &error);
                 if framebuffer.is_some() {
                     invalidate_gpu_damage(monitor);
                 }
@@ -741,7 +745,7 @@ impl Backend for Tty {
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
         let monitor = &self.monitors[index];
         let (buffers, blob) = self
-            .prepare_mode(&monitor.scanout, &monitor.name, &mode)
+            .prepare_mode(&monitor.scanout, &monitor.name, &mode, monitor.cursor.as_ref())
             .map_err(|error| {
                 format!(
                     "{} cannot show {width}x{height} at {} mHz: {error}",
@@ -805,10 +809,10 @@ impl Backend for Tty {
                         .iter_mut()
                         .find(|monitor| monitor.scanout.crtc == flip.crtc)
                     {
-                        if monitor.pending_fence.is_some() {
+                        if !monitor.flip_pending || monitor.pending_fence.is_some() {
                             continue;
                         }
-                        monitor.flip_pending = false;
+                        monitor.finish_flip(&self.device);
                         if !monitor.needs_modeset {
                             state.output_mode_shown(monitor.output);
                         }

@@ -73,6 +73,44 @@ pub(super) struct Monitor {
 /// An image the cursor plane shows, and where its corner is.
 pub(super) type CursorShown = (Rc<CursorImage>, (i32, i32));
 
+pub(super) enum CursorState {
+    Active(Option<CursorShown>),
+    Disabling,
+    AwaitingDisableFlip,
+}
+
+impl CursorState {
+    pub(super) fn active(&self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+
+    pub(super) fn shows(&self, wanted: Option<&CursorShown>) -> bool {
+        match (self, wanted) {
+            (Self::Active(None), None) => true,
+            (Self::Active(Some((image, at))), Some((wanted, wanted_at))) => {
+                Rc::ptr_eq(image, wanted) && at == wanted_at
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn committed(&mut self, wanted: Option<CursorShown>) {
+        *self = if self.active() {
+            Self::Active(wanted)
+        } else {
+            Self::AwaitingDisableFlip
+        };
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = if self.active() {
+            Self::Active(None)
+        } else {
+            Self::Disabling
+        };
+    }
+}
+
 /// The plane the display shows the pointer on, above the frame: moving the
 /// pointer moves the plane, and redraws no frame.
 pub(super) struct CursorPlane {
@@ -89,8 +127,7 @@ pub(super) struct CursorPlane {
     buffers: [DumbBuffer; 2],
     /// Which buffer it shows.
     pub(super) front: usize,
-    /// What it shows: none while it is off.
-    pub(super) showing: Option<CursorShown>,
+    pub(super) state: CursorState,
 }
 
 impl CursorPlane {
@@ -100,25 +137,18 @@ impl CursorPlane {
         }
     }
 
-    pub(super) fn shows(&self, wanted: Option<&CursorShown>) -> bool {
-        match (&self.showing, wanted) {
-            (None, None) => true,
-            (Some((image, at)), Some((wanted, wanted_at))) => Rc::ptr_eq(image, wanted) && at == wanted_at,
-            _ => false,
-        }
+    fn disable_changes(&self) -> [Change; 2] {
+        [(self.plane, self.fb, 0), (self.plane, self.crtc, 0)]
     }
 
     /// The changes that make it show what is wanted, on `crtc`. A new image
     /// is written into the buffer it does not show: true if one was.
     pub(super) fn changes(&mut self, crtc: u32, wanted: Option<&CursorShown>, changes: &mut Vec<Change>) -> bool {
         let Some((image, at)) = wanted else {
-            changes.extend([(self.plane, self.fb, 0), (self.plane, self.crtc, 0)]);
+            changes.extend(self.disable_changes());
             return false;
         };
-        let same_image = self
-            .showing
-            .as_ref()
-            .is_some_and(|(showing, _)| Rc::ptr_eq(showing, image));
+        let same_image = matches!(&self.state, CursorState::Active(Some((showing, _))) if Rc::ptr_eq(showing, image));
         let mut buffer = self.front;
         if !same_image {
             buffer = 1 - self.front;
@@ -495,7 +525,7 @@ impl Tty {
             plane,
             props,
         };
-        let (buffers, mode_blob) = self.prepare_mode(&scanout, &name, &mode)?;
+        let (buffers, mode_blob) = self.prepare_mode(&scanout, &name, &mode, None)?;
         let cursor = match (cursor, &buffers) {
             (Some(id), Buffers::Gpu(_)) => match self.cursor_plane(id) {
                 Ok(plane) => Some(plane),
@@ -533,7 +563,13 @@ impl Tty {
         })
     }
 
-    pub(super) fn prepare_mode(&self, scanout: &Scanout, name: &str, mode: &ModeInfo) -> io::Result<(Buffers, u32)> {
+    pub(super) fn prepare_mode(
+        &self,
+        scanout: &Scanout,
+        name: &str,
+        mode: &ModeInfo,
+        cursor: Option<&CursorPlane>,
+    ) -> io::Result<(Buffers, u32)> {
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
         let gpu_buffers = self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height));
         let buffers = match gpu_buffers {
@@ -554,6 +590,11 @@ impl Tty {
         };
         let mut trial = vec![(scanout.plane, scanout.props.plane_fb, u64::from(buffers.framebuffer(0)))];
         trial.extend(modeset(scanout, (width, height), mode_blob));
+        if let Some(cursor) = cursor
+            && !cursor.state.active()
+        {
+            trial.extend(cursor.disable_changes());
+        }
         if let Err(error) = self.device.commit(&trial, true, true)
             && error.kind() != io::ErrorKind::PermissionDenied
         {
@@ -585,7 +626,7 @@ impl Tty {
             size,
             buffers: dumb_pair(&self.device, size.0, size.1, FORMAT_ARGB8888)?,
             front: 0,
-            showing: None,
+            state: CursorState::Active(None),
         })
     }
 
@@ -600,7 +641,7 @@ impl Tty {
         ];
         // A plane may not stay on a CRTC that is off.
         if let Some(cursor) = &monitor.cursor {
-            changes.extend([(cursor.plane, cursor.fb, 0), (cursor.plane, cursor.crtc, 0)]);
+            changes.extend(cursor.disable_changes());
         }
         if let Err(error) = self.device.commit(&changes, true, false) {
             log::warning!("could not turn {} off: {error}", monitor.name);
@@ -668,12 +709,19 @@ enum CommitRecovery {
     WaitForRedraw,
 }
 
-fn commit_recovery(error: io::ErrorKind, needs_modeset: bool, can_switch: bool, has_cursor: bool) -> CommitRecovery {
+fn commit_recovery(
+    error: io::ErrorKind,
+    needs_modeset: bool,
+    can_switch: bool,
+    cursor: Option<&mut CursorState>,
+) -> CommitRecovery {
+    let active = cursor.filter(|cursor| cursor.active());
     if error == io::ErrorKind::PermissionDenied {
         CommitRecovery::WaitForSession
-    } else if needs_modeset && (can_switch || !has_cursor) {
+    } else if needs_modeset && (can_switch || active.is_none()) {
         CommitRecovery::RecoverMode
-    } else if has_cursor {
+    } else if let Some(cursor) = active {
+        *cursor = CursorState::Disabling;
         CommitRecovery::DrawCursor
     } else {
         CommitRecovery::WaitForRedraw
@@ -681,7 +729,17 @@ fn commit_recovery(error: io::ErrorKind, needs_modeset: bool, can_switch: bool, 
 }
 
 impl Monitor {
-    pub(super) fn commit_failed(&mut self, device: &Device, state: &State, error: &io::Error) {
+    pub(super) fn finish_flip(&mut self, device: &Device) {
+        self.flip_pending = false;
+        if let Some(cursor) = self
+            .cursor
+            .take_if(|cursor| matches!(cursor.state, CursorState::AwaitingDisableFlip))
+        {
+            cursor.release(device);
+        }
+    }
+
+    pub(super) fn commit_failed(&mut self, state: &State, error: &io::Error) {
         log::warning!("could not show a frame on {}: {error}", self.name);
         let output = self.output;
         let trial = state
@@ -689,10 +747,9 @@ impl Monitor {
             .iter()
             .find(|o| o.number == output)
             .and_then(|o| o.trial.as_ref());
-        let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| {
-            !trial.reverting() || self.cursor.is_none()
-        });
-        match commit_recovery(error.kind(), self.needs_modeset, can_switch, self.cursor.is_some()) {
+        let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| !trial.reverting());
+        let cursor = self.cursor.as_mut().map(|cursor| &mut cursor.state);
+        match commit_recovery(error.kind(), self.needs_modeset, can_switch, cursor) {
             CommitRecovery::WaitForSession | CommitRecovery::WaitForRedraw => {}
             CommitRecovery::RecoverMode => {
                 let attempt = trial.map(|trial| trial.timer);
@@ -703,11 +760,8 @@ impl Monitor {
                 }));
             }
             CommitRecovery::DrawCursor => {
-                if let Some(cursor) = self.cursor.take() {
-                    cursor.release(device);
-                    log::warning!("the pointer is drawn with the frame on {}", self.name);
-                    state.remote().send(Box::new(move |state| state.queue_redraw(output)));
-                }
+                log::warning!("the pointer is drawn with the frame on {}", self.name);
+                state.remote().send(Box::new(move |state| state.queue_redraw(output)));
             }
         }
     }
@@ -762,20 +816,65 @@ mod tests {
         for needs_modeset in [false, true] {
             for can_switch in [false, true] {
                 for has_cursor in [false, true] {
+                    let mut state = CursorState::Active(None);
+                    let mut cursor = has_cursor.then_some(&mut state);
                     assert_eq!(
-                        commit_recovery(io::ErrorKind::PermissionDenied, needs_modeset, can_switch, has_cursor),
+                        commit_recovery(
+                            io::ErrorKind::PermissionDenied,
+                            needs_modeset,
+                            can_switch,
+                            cursor.as_deref_mut()
+                        ),
                         CommitRecovery::WaitForSession
                     );
-                    let action = commit_recovery(io::ErrorKind::InvalidInput, needs_modeset, can_switch, has_cursor);
+                    assert!(cursor.as_ref().is_none_or(|state| state.active()));
+                    let action = commit_recovery(io::ErrorKind::InvalidInput, needs_modeset, can_switch, cursor);
                     if needs_modeset && (can_switch || !has_cursor) {
                         assert_eq!(action, CommitRecovery::RecoverMode);
+                        assert!(state.active());
                     } else if has_cursor {
                         assert_eq!(action, CommitRecovery::DrawCursor);
+                        assert!(matches!(state, CursorState::Disabling));
                     } else {
                         assert_eq!(action, CommitRecovery::WaitForRedraw);
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn software_cursor_fallback_keeps_the_plane_until_the_disable_flips() {
+        let image = Rc::new(CursorImage {
+            image: crate::image::Image::new(2, 2),
+            hotspot: (0, 0),
+        });
+        for shown in [None, Some((image, (12, 8)))] {
+            let mut cursor = CursorState::Active(shown.clone());
+            assert!(cursor.shows(shown.as_ref()));
+            let refused = io::ErrorKind::InvalidInput;
+            assert_eq!(
+                commit_recovery(refused, true, false, Some(&mut cursor)),
+                CommitRecovery::DrawCursor
+            );
+            assert!(!cursor.active());
+            assert!(!cursor.shows(None));
+            assert_eq!(
+                commit_recovery(refused, true, false, Some(&mut cursor)),
+                CommitRecovery::RecoverMode
+            );
+            assert_eq!(
+                commit_recovery(refused, false, false, Some(&mut cursor)),
+                CommitRecovery::WaitForRedraw
+            );
+            assert!(matches!(cursor, CursorState::Disabling));
+            cursor.committed(None);
+            assert!(matches!(cursor, CursorState::AwaitingDisableFlip));
+            cursor.reset();
+            assert!(matches!(cursor, CursorState::Disabling));
+            assert!(!cursor.shows(None));
+            cursor.committed(None);
+            assert!(matches!(cursor, CursorState::AwaitingDisableFlip));
         }
     }
 
