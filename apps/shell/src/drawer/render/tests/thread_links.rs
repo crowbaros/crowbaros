@@ -686,3 +686,98 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
             .any(|span| span.look.link.as_deref() == Some("crowbar-thread://t-abc#turn-1"))
     );
 }
+
+fn quote_exhibition_link(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+    let source = format!("[{}](https://example.org)", "Notes for the exhibition. ".repeat(12));
+    let (view, win) = drawer(cx, &source);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
+            let anchor = SelectionPoint {
+                segment: segment.segment_ix,
+                offset: 0,
+            };
+            v.quotes.selection = Some(ThreadSelection {
+                scope: segment.scope,
+                anchor,
+                head: SelectionPoint {
+                    offset: segment.display_text.len(),
+                    ..anchor
+                },
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            });
+            assert!(v.open_quote_popover_from_selection(w, cx));
+        });
+    });
+    win.run_until_parked();
+    (view, win)
+}
+
+#[gpui::test]
+fn adding_a_quote_keeps_typing_in_the_original_message(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    win.simulate_input("See page 4.");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    win.simulate_input(" and continue");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.staged_quotes[0].comment, "See page 4.");
+        assert_eq!(snap.draft, "Keep this draft and continue");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn a_long_link_and_comment_leave_the_quote_actions_inside_the_drawer(cx: &mut TestAppContext) {
+    for (width, height, action) in [(320., 320., "Add"), (360., 384., "Cancel"), (480., 800., "Add")] {
+        let (view, win) = quote_exhibition_link(cx);
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        let note = "Please review.\n".repeat(12);
+        win.simulate_input(&note);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        for label in ["Add", "Cancel"] {
+            let bounds = tree.find(Role::Button, label).unwrap().bounds.unwrap();
+            assert!(bounds.x0 >= 0. && bounds.x1 <= f64::from(width) * scale);
+            assert!(
+                bounds.y0 >= 0. && bounds.y1 <= f64::from(height) * scale,
+                "{height} {bounds:?}"
+            );
+        }
+        assert_eq!(super::focus_button(win, action), if action == "Add" { 1 } else { 2 });
+        super::press_and_hold(win, "enter");
+        if action == "Add" {
+            win.simulate_input(" and continue");
+            win.run_until_parked();
+        }
+        view.read_with(win, |v, cx| {
+            assert!(!v.has_quote_popover());
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert!(!snap.state.sending());
+            assert_eq!(
+                snap.draft,
+                if action == "Add" {
+                    "Keep this draft and continue"
+                } else {
+                    "Keep this draft"
+                }
+            );
+            if action == "Add" {
+                assert_eq!(snap.staged_quotes.len(), 1);
+                assert_eq!(snap.staged_quotes[0].comment, note);
+                assert!(snap.staged_quotes[0].markdown.contains("https://example.org"));
+            } else {
+                assert!(snap.staged_quotes.is_empty());
+            }
+        });
+    }
+}

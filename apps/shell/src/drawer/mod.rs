@@ -1935,11 +1935,14 @@ impl AgentSurface {
             .update(cx, |input, cx| input.begin_comment(comment, cx));
         let field = self.quotes.comment_input.focus_handle(cx);
         if self.quotes.comment_blur.is_none() {
-            self.quotes.comment_blur = Some(cx.on_blur(&field, window, |this, window, cx| {
-                if this.quote_editing_id().is_some() && !this.has_lightbox() {
-                    this.finish_quote_popover(false, window, cx);
-                }
-            }));
+            self.quotes.comment_blur =
+                Some(
+                    cx.on_focus_out(&self.quotes.controls.card, window, |this, _, window, cx| {
+                        if this.quote_editing_id().is_some() && !this.has_lightbox() {
+                            this.finish_quote_popover(false, window, cx);
+                        }
+                    }),
+                );
         }
         window.focus(&field, cx);
         cx.notify();
@@ -2043,7 +2046,6 @@ impl AgentSurface {
         let Some((popover, comment)) = self.take_comment(cx) else {
             return;
         };
-        let was_editing = popover.editing_id.is_some();
         let intent = match popover.editing_id {
             Some(id) => AgentIntent::UpdateQuote { id, comment },
             None => AgentIntent::AddQuote {
@@ -2059,12 +2061,7 @@ impl AgentSurface {
         self.quotes.copied = false;
         self.dispatch_intent(intent, window, cx);
         if refocus {
-            let next = if was_editing {
-                self.input.focus_handle(cx)
-            } else {
-                self.focus.clone()
-            };
-            window.focus(&next, cx);
+            self.focus_composer(window, cx);
         }
         cx.notify();
     }

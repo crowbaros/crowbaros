@@ -952,3 +952,119 @@ fn a_stalled_file_paste_releases_send_with_a_visible_notice(cx: &mut TestAppCont
     assert_eq!(snap.draft, "Review this");
     assert!(!snap.state.sending() && snap.state.turns().is_empty());
 }
+
+#[gpui::test]
+fn tab_in_an_open_quote_keeps_the_comment_separate_until_an_action_is_chosen(cx: &mut TestAppContext) {
+    for (label, steps, key) in [
+        ("Save", 1, "enter"),
+        ("Cancel", 2, "enter"),
+        ("Remove quote", 3, "space"),
+    ] {
+        let (view, win) = composer(cx, 0);
+        win.update(|w, _| w.activate_window());
+        win.run_until_parked();
+        click_drawer_control(&view, win, "dismiss-attachment-notice");
+        let ids = passages(&view, win, 2);
+        win.simulate_resize(size(px(360.), px(320.)));
+        win.run_until_parked();
+        click_drawer_control(&view, win, &format!("staged-quote:{}", ids[0]));
+        let comment = "A note for the first passage.\n".repeat(11);
+        win.simulate_input(&comment);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(focus_button(win, label), steps);
+        let area = win.debug_bounds("staged-material").unwrap();
+        let buttons = win.debug_bounds("staged-quote-open-save").unwrap();
+        assert!(buttons.top() >= area.top() && buttons.bottom() <= area.bottom());
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.quote_editing_id(), Some(ids[0]));
+            assert!(
+                v.model.read(cx).agent.render_snapshot().staged_quotes[0]
+                    .comment
+                    .is_empty()
+            );
+        });
+        for _ in 0..steps {
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+        }
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+        let field = win.debug_bounds("staged-quote-comment").unwrap();
+        assert!(area.top() <= field.top() && field.bottom() <= area.bottom());
+        assert_eq!(focus_button(win, label), steps);
+        press_and_hold(win, key);
+        win.simulate_input("notes");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert!(!v.has_quote_popover());
+            assert_eq!(snap.draft, "Review notes");
+            assert!(!snap.state.sending());
+            assert_eq!(snap.staged_quotes.last().unwrap().id, ids[1]);
+            assert_eq!(snap.staged_quotes.len(), if label == "Remove quote" { 1 } else { 2 });
+            assert_eq!(
+                snap.staged_quotes[0].comment,
+                if label == "Save" { comment.as_str() } else { "" }
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn clicking_cancel_on_a_quote_discards_the_edit_and_leaves_the_message_ready(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    win.update(|w, _| w.activate_window());
+    win.run_until_parked();
+    click_drawer_control(&view, win, "dismiss-attachment-notice");
+    let ids = passages(&view, win, 1);
+    click_drawer_control(&view, win, &format!("staged-quote:{}", ids[0]));
+    win.simulate_input("Draft correction");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(win);
+    assert!(tree.find(Role::Button, "Cancel").is_some());
+    click_drawer_control(&view, win, "staged-quote-open-cancel");
+    win.simulate_input("the original");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(!v.has_quote_popover());
+        assert_eq!(snap.draft, "Review the original");
+        assert_eq!(snap.staged_quotes[0].id, ids[0]);
+        assert!(snap.staged_quotes[0].comment.is_empty());
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn a_staged_comment_is_kept_only_on_leaving_the_card_or_saving(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    win.update(|w, _| w.activate_window());
+    win.run_until_parked();
+    click_drawer_control(&view, win, "dismiss-attachment-notice");
+    let ids = passages(&view, win, 2);
+    click_drawer_control(&view, win, &format!("staged-quote:{}", ids[0]));
+    win.simulate_input("Check the date.");
+    assert_eq!(focus_button(win, "Cancel"), 2);
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.quote_editing_id(), Some(ids[0]));
+        assert!(
+            v.model.read(cx).agent.render_snapshot().staged_quotes[0]
+                .comment
+                .is_empty()
+        );
+    });
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    win.simulate_input("the plan");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(!v.has_quote_popover());
+        assert_eq!(snap.staged_quotes[0].comment, "Check the date.");
+        assert_eq!(snap.staged_quotes[1].id, ids[1]);
+        assert_eq!(snap.draft, "Review the plan");
+        assert!(!snap.state.sending());
+    });
+}

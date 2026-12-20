@@ -790,8 +790,11 @@ historical behavior evidence, not a current Fedora workflow.
 - Quotes, attached files and the selected delegate scroll together above
   the message. Tab or Shift+Tab to a file to open it or to its remove
   button to leave it out. Enter and Space activate the focused button.
-  Focus a quote to edit its comment with Enter. Press Enter again to
-  save or Escape to cancel. **Clear quotes** removes all the quotes.
+  Focus a quote to edit its comment with Enter. In the comment, press
+  Enter to save or Escape to cancel. Tab and Shift+Tab move between
+  the comment and its actions. Leaving the card saves the edit.
+  Adding a quote from a reply returns the keyboard to the message.
+  **Clear quotes** removes all the quotes.
   After removing one or more quotes, Shift+Tab from the message reaches
   **Undo** for six seconds. It stays available while focused.
   **Clear files** removes the images and documents. The text, quotes

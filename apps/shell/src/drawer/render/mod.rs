@@ -137,10 +137,11 @@ impl AgentSurface {
     /// Tab or Shift+Tab: to the request chooser first, then an open menu or
     /// quote, then the header menu, and otherwise along the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.request_key(if forward { "down" } else { "up" }, window, cx)
-            || self.thread_menu_open()
-            || self.has_quote_popover()
-        {
+        if self.request_key(if forward { "down" } else { "up" }, window, cx) || self.thread_menu_open() {
+            return;
+        }
+        if self.has_quote_popover() {
+            self.step_quote_focus(forward, window, cx);
             return;
         }
         if let Some(keys) = self.header_keys()
@@ -1071,7 +1072,9 @@ impl Render for AgentSurface {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
-                if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
+                if this.has_quote_popover() {
+                    this.step_quote_focus(true, w, cx);
+                } else if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
@@ -1080,7 +1083,9 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 if this.navigation().choosing_request() || this.thread_menu.is_some() {
                     cx.propagate();
-                } else if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
+                } else if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox())
+                    && this.quote_comment_focused(w, cx)
+                {
                     this.confirm_quote_popover(w, cx);
                 } else if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);

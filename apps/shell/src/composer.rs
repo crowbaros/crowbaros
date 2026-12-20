@@ -194,7 +194,6 @@ pub(crate) struct Composer {
     pub(crate) list_open: bool,
     /// The list has a rail beside it, which takes Left and Right.
     pub(crate) rail_open: bool,
-    /// When true, Tab does not move focus out of this composer (used in modal popovers).
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
     is_thread_input: bool,
@@ -539,7 +538,9 @@ impl Composer {
             && let Some(edit) = markdown_edit::list_indent_edit(self.state.text(), self.state.selected_range(), false)
             && self.apply_text_edit(edit, Input::Finished, cx)
         {
-        } else if !self.trap_tab {
+        } else if self.trap_tab {
+            cx.propagate();
+        } else {
             window.focus_next(cx);
         }
     }
@@ -557,10 +558,7 @@ impl Composer {
         {
             return;
         }
-        if self.trap_tab {
-            return;
-        }
-        if self.is_thread_input {
+        if self.trap_tab || self.is_thread_input {
             cx.propagate();
         } else {
             window.focus_prev(cx);

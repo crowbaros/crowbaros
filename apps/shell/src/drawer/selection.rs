@@ -201,6 +201,24 @@ pub(crate) fn decode_png_thumbnail_shaped(data_base64: &str, shape: f32) -> Opti
     decode_png_base64_bounded(data_base64, THUMBNAIL_MAX_EDGE, Some(shape)).map(|(_, _, render)| render)
 }
 
+pub(super) struct QuoteControls {
+    pub(super) card: FocusHandle,
+    pub(super) remove: FocusHandle,
+    pub(super) cancel: FocusHandle,
+    pub(super) confirm: FocusHandle,
+}
+
+impl QuoteControls {
+    fn new(cx: &App) -> Self {
+        Self {
+            card: cx.focus_handle(),
+            remove: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            confirm: cx.focus_handle(),
+        }
+    }
+}
+
 /// View-local state for thread text selection, the floating Quote comment popover,
 /// thumbnail image decoding cache, and full-size image lightbox, owned by
 /// `AgentSurface` through one encapsulated field.
@@ -214,6 +232,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) copied: bool,
     pub(crate) popover: Option<QuotePopoverState>,
     pub(crate) comment_input: Entity<Composer>,
+    pub(super) controls: QuoteControls,
     /// The person asked to see every staged quote, not the newest few.
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
@@ -251,6 +270,7 @@ impl QuoteSelection {
             copied: false,
             popover: None,
             comment_input,
+            controls: QuoteControls::new(cx),
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
