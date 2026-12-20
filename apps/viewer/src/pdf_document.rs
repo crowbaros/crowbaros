@@ -1268,6 +1268,74 @@ mod tests {
         assert_eq!(hit.rects, [layout.words[0].bounds]);
     }
 
+    #[gpui::test]
+    fn ctrl_wheel_zooms_a_pdf_around_the_pointer_in_the_real_pane(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_sizes(&[612, 612, 612]);
+        cx.update(crate::init);
+        let (view, win) =
+            cx.add_window_view(|window, cx| crate::Viewer::new(Some(file.path().to_path_buf()), window, cx));
+        win.run_until_parked();
+        for _ in 0..3 {
+            win.simulate_keystrokes("ctrl-=");
+        }
+        win.run_until_parked();
+        let anchor = |win: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                let handle = viewer.scroll.0.borrow();
+                let bounds = handle.base_handle.bounds();
+                let (layout_width, row_height) = viewer.pdf_layout();
+                let frame = crate::view_model::PdfZoomFrame {
+                    layout_width,
+                    row_height,
+                    scroll_x: viewer.pdf_scroll_x,
+                    scroll_y: f32::from(handle.base_handle.offset().y),
+                };
+                let rel = at - bounds.origin;
+                let pane = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                crate::view_model::pdf_anchor_at(frame, pane, (f32::from(rel.x), f32::from(rel.y)), 3, |p| {
+                    viewer.pdf_page_aspect(p)
+                })
+                .unwrap()
+            })
+        };
+        let bounds = win.update(|_, cx| view.read(cx).scroll.0.borrow().base_handle.bounds());
+        assert!(f32::from(bounds.size.width) > 0.0, "the page pane has been laid out");
+        let at = bounds.origin + gpui::point(bounds.size.width * 0.7, bounds.size.height * 0.45);
+        let before = anchor(win, at);
+        let zoom = win.update(|_, cx| view.read(cx).view.zoom);
+        win.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+            modifiers: gpui::Modifiers::control(),
+            ..Default::default()
+        });
+        win.run_until_parked();
+        let after = anchor(win, at);
+        win.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.view.zoom > zoom * 1.1, "a Ctrl+wheel notch zooms in");
+            assert!(viewer.pdf_scroll_x > 0.0, "the zoomed page scrolls toward the pointer");
+        });
+        assert_eq!(after.page, before.page);
+        assert!((after.x_norm - before.x_norm).abs() < 0.01, "{before:?} {after:?}");
+        assert!((after.y_norm - before.y_norm).abs() < 0.01, "{before:?} {after:?}");
+
+        let plain = anchor(win, at);
+        win.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+            ..Default::default()
+        });
+        win.run_until_parked();
+        let zoom_now = win.update(|_, cx| view.read(cx).view.zoom);
+        assert!(
+            (zoom_now - zoom * crate::quiet::ZOOM_STEP).abs() < 1e-3,
+            "a plain wheel scrolls pages"
+        );
+        assert_ne!(anchor(win, at), plain, "the page moved under the pointer instead");
+    }
+
     fn fixture_with_streams(streams: &[&str]) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let page_count = streams.len();

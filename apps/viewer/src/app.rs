@@ -1586,7 +1586,65 @@ impl Viewer {
         }
     }
 
+    fn zoom_pdf_at(&mut self, target: f32, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(Document::Pdf(doc)) = &self.document else {
+            return;
+        };
+        let count = doc.page_count();
+        let bounds = self.scroll.0.borrow().base_handle.bounds();
+        let pane = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let at = pointer - bounds.origin;
+        let at = (f32::from(at.x), f32::from(at.y));
+        let (layout_width, row_height) = self.pdf_layout();
+        let frame = view_model::PdfZoomFrame {
+            layout_width,
+            row_height,
+            scroll_x: self.pdf_scroll_x,
+            scroll_y: f32::from(self.scroll.0.borrow().base_handle.offset().y),
+        };
+        let Some(anchor) = view_model::pdf_anchor_at(frame, pane, at, count, |page| self.pdf_page_aspect(page)) else {
+            return;
+        };
+        self.scale = ImageScale::Manual;
+        self.view.zoom_by(target / self.view.zoom);
+        let (layout_width, row_height) = self.pdf_layout();
+        let (scroll_x, scroll_y) = view_model::pdf_scroll_for_anchor(
+            anchor,
+            layout_width,
+            row_height,
+            pane,
+            at,
+            count,
+            self.pdf_page_aspect(anchor.page),
+        );
+        self.pdf_scroll_x = scroll_x;
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(Point::new(px(0.), px(scroll_y)));
+        let page = view_model::page_from_scroll(scroll_y, row_height, count);
+        if page != self.page {
+            self.fill.leave_page();
+            self.page = page;
+            self.text_page = None;
+            self.page_text.clear();
+            self.page_selection = None;
+        }
+        self.fetch_pages(cx);
+        self.fetch_tiles(cx);
+        self.fetch_thumbnails(cx);
+        self.flash(format!("{:.0}%", self.view.zoom * 100.), cx);
+        cx.notify();
+    }
+
     fn zoom_to(&mut self, target: f32, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if let Some(pointer) = pointer
+            && matches!(self.document, Some(Document::Pdf(_)))
+            && f32::from(self.scroll.0.borrow().base_handle.bounds().size.width) > 0.
+        {
+            return self.zoom_pdf_at(target, pointer, cx);
+        }
         let before = self.view.zoom;
         let (old_pane_w, _) = self.pdf_pane_size();
         let center_norm = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), old_pane_w);

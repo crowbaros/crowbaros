@@ -35,9 +35,10 @@ a small notice at the bottom.
 Animated GIF and WebP pictures play when they open. `Space` plays or pauses,
 and `.` and `,` step one frame forward or back, which also pauses. The
 footer shows the frame, and the frame stays as you rotate, copy or pin it.
-A mouse wheel zooms a picture around the
-pointer, as does a pinch. A trackpad scroll pans it, and Ctrl+wheel zooms
-PDF pages. `?` lists every shortcut.
+A mouse wheel zooms a picture around the pointer, as does a pinch. A
+trackpad scroll pans it. On a PDF, Ctrl+wheel and a pinch zoom around the
+pointer and keep the spot under it in place where the page can scroll that
+far; a plain wheel scrolls the pages. `?` lists every shortcut.
 
 Use **Ask Agent** to quote selected text from the current PDF page.
 Without a visible selection Viewer offers the file path and, for PDFs,
