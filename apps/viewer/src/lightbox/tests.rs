@@ -117,6 +117,12 @@ fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut Te
     for (key, label) in [("2", "Swipe divider"), ("3", "Overlay opacity")] {
         win.simulate_keystrokes(key);
         win.run_until_parked();
+        for variant in ["1 · left.png", "2 · right.png"] {
+            assert!(
+                crowbar_ui::assert_window_tree(win).find(Role::Image, variant).is_some(),
+                "{key}: {variant}"
+            );
+        }
         for shortcut in ["ctrl-shift-w", "ctrl-shift-p"] {
             win.simulate_keystrokes(shortcut);
             win.run_until_parked();
@@ -176,9 +182,59 @@ fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut Te
         viewer.read_with(win, |v, _| {
             assert!((v.lightbox.as_ref().unwrap().fraction() - 0.4).abs() < 0.001);
         });
+        let at = center(win, Role::Image, "2 · right.png") + point(px(55.), px(0.));
+        win.simulate_click(at, Default::default());
+        win.run_until_parked();
+        win.update(|w, cx| assert!(viewer.read(cx).focus.is_focused(w)));
         win.simulate_keystrokes("4");
         win.run_until_parked();
         win.update(|w, cx| assert!(viewer.read(cx).focus.is_focused(w)));
+    }
+}
+
+#[gpui::test]
+fn grid_announces_each_decision_and_ignores_scroll_beyond_the_last_variant(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = photo(dir.path(), "a.png", 10);
+    let others = vec![photo(dir.path(), "b.png", 20), photo(dir.path(), "c.png", 30)];
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first), w, cx));
+    win.simulate_resize(size(px(720.), px(480.)));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-d");
+    win.simulate_path_prompt_response(|_| Some(others));
+    win.run_until_parked();
+    for (keys, expected) in [
+        ("right p", "Picked variant 2 of 3."),
+        ("p", "Unpicked variant 2 of 3."),
+        ("x", "Rejected variant 2 of 3."),
+        ("x", "Restored variant 2 of 3."),
+    ] {
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        assert!(
+            crowbar_ui::assert_window_tree(win)
+                .find(Role::Status, expected)
+                .is_some(),
+            "{expected}"
+        );
+    }
+    let second = center(win, Role::Image, "2 · b.png");
+    let third = center(win, Role::Image, "3 · c.png");
+    for (at, factor) in [
+        (point(second.x, third.y), 1.),
+        (second, quiet::wheel_factor(0.5, false)),
+    ] {
+        win.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(point(0., 0.5)),
+            ..Default::default()
+        });
+        win.run_until_parked();
+        viewer.read_with(win, |s, _| {
+            let zoom = s.lightbox.as_ref().unwrap().zoom;
+            assert!((zoom - factor).abs() < 0.001, "{zoom} != {factor}");
+        });
     }
 }
 

@@ -192,6 +192,7 @@ impl Lightbox {
                 if !view.busy
                     && let Some(session) = &mut view.lightbox
                 {
+                    view.status.clear();
                     view.slider_focus.focus(w, cx);
                     session.drag = Some(Drag::Slider { left: GAP, width });
                     session.motion(e.position, w.viewport_size());
@@ -207,6 +208,11 @@ impl Lightbox {
         let (cols, iw, ih) = self.panes(w.viewport_size());
         let cell = iw + GAP;
         let row = ih + GAP + CAPTION;
+        let count = if self.mode == Mode::Grid {
+            self.items.len()
+        } else {
+            cols
+        };
         let mut stage = div()
             .relative()
             .w(px(width))
@@ -214,11 +220,15 @@ impl Lightbox {
             .flex_none()
             .overflow_hidden()
             .on_scroll(cx.listener(move |v, e: &ScrollEvent, w, cx| {
-                let delta = f32::from(e.delta.pixel_delta(px(32.)).y);
+                let delta = f32::from(e.delta.pixel_delta(px(1.)).y);
                 let factor = quiet::wheel_factor(delta, e.delta.precise());
-                let x = (f32::from(e.position.x) - GAP).rem_euclid(cell);
+                let x = f32::from(e.position.x) - GAP;
                 let top = crowbar_ui::TITLEBAR_HEIGHT + TOOLS + GAP + CAPTION;
-                let y = (f32::from(e.position.y) - top).rem_euclid(row);
+                let y = f32::from(e.position.y) - top;
+                if x < 0. || y < 0. || (y / row).floor() * cols as f32 + (x / cell).floor() >= count as f32 {
+                    return;
+                }
+                let (x, y) = (x % cell, y % row);
                 if x <= iw && y <= ih && (factor - 1.).abs() > f32::EPSILON {
                     let anchor = gpui::point(px(x - iw / 2.), px(y - ih / 2.));
                     Self::run(v, Command::Zoom(factor, anchor), w, cx);
@@ -252,6 +262,7 @@ impl Lightbox {
                                     if !view.busy
                                         && let Some(session) = &mut view.lightbox
                                     {
+                                        view.status.clear();
                                         session.select(index);
                                         session.drag = Some(Drag::Pan(e.position));
                                         cx.notify();
@@ -271,33 +282,38 @@ impl Lightbox {
                 .gap_2()
                 .children(pair.map(|i| self.caption(i, p, cx))),
         );
+        let layer = |index| {
+            self.picture(index, width, h)
+                .id(("proof-image", index))
+                .role(Role::Image)
+                .aria_label(self.label(index))
+        };
         let mut stack = rect(0., CAPTION, width, h).overflow_hidden().on_mouse_down(
             MouseButton::Left,
-            cx.listener(|view, e: &MouseDownEvent, _, cx| {
+            cx.listener(|view, e: &MouseDownEvent, w, cx| {
                 if !view.busy
                     && let Some(session) = &mut view.lightbox
                 {
+                    view.focus.focus(w, cx);
                     session.drag = Some(Drag::Pan(e.position));
                     cx.notify();
                 }
             }),
         );
         if let Some(index) = self.blink {
-            stack = stack.child(self.picture(index, width, h));
+            stack = stack.child(layer(index));
         } else if swipe {
             stack = stack
-                .child(self.picture(self.peer, width, h))
+                .child(layer(self.peer))
                 .child(
                     rect(0., 0., width * self.curtain, h)
                         .bg(rgb(p.canvas))
                         .overflow_hidden()
-                        .child(self.picture(0, width, h)),
+                        .child(layer(0)),
                 )
                 .child(self.slider(width, h, view, w, cx));
         } else {
-            stack = stack
-                .child(self.picture(0, width, h))
-                .child(self.picture(self.peer, width, h).opacity(self.opacity));
+            stack = stack.child(layer(0)).child(layer(self.peer).opacity(self.opacity));
         }
         stage.child(stack).when(!swipe, |d| {
             d.child(rect(0., CAPTION + h, width, 32.).child(self.slider(width, 32., view, w, cx)))

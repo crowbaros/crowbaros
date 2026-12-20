@@ -270,6 +270,21 @@ impl Lightbox {
                 .detach();
             }
             Command::Pin | Command::Theme => view.status = "Pick an image first.".into(),
+            Command::Pick | Command::Reject => {
+                session.apply(command, w.viewport_size());
+                let action = if matches!(command, Command::Pick) {
+                    if session.winner == Some(session.selected) {
+                        "Picked"
+                    } else {
+                        "Unpicked"
+                    }
+                } else if session.selected().rejected {
+                    "Rejected"
+                } else {
+                    "Restored"
+                };
+                view.status = format!("{action} variant {} of {}.", session.selected + 1, session.items.len());
+            }
             _ => {
                 session.apply(command, w.viewport_size());
                 if matches!(command, Command::Mode(_)) {
