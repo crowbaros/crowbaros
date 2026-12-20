@@ -92,6 +92,7 @@ impl State {
         let positions = self.outputs.iter().map(|o| (o.number, o.position)).collect();
         self.flush_pending_layout_persist();
         self.switch_output_mode(number, mode, None)?;
+        self.seat.reset_scale_scroll();
         let deadline_ns = monotonic_ns().saturating_add(duration.as_nanos() as u64);
         let timer = self.set_timer(Instant::now() + duration, TimerKey::OutputTrial(number));
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {

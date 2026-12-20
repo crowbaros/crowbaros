@@ -437,6 +437,30 @@ fn a_saved_neighbor_still_sits_beside_a_confirmed_mode_after_restart() {
 }
 
 #[test]
+fn partial_scale_scrolls_cannot_cross_a_mode_trial() {
+    use crowbar_compositor::InputSource;
+    for delta in [0., -5., -20.] {
+        let compositor = plugged(layout_file("trial-scroll-partial"));
+        compositor.pointer(500, 400);
+        let mut control = Control::connect(&compositor);
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, 125, true, 1);
+            state.pointer_axis_from(InputSource::Human, 0., -5., 2);
+        });
+        let deadline = trial(&mut control);
+        compositor.with(move |state| state.pointer_axis_from(InputSource::Human, 0., delta, 3));
+        assert_eq!(decide(&mut control, "revert_output", deadline), OK);
+        compositor.with(|state| state.pointer_axis_from(InputSource::Human, 0., -10., 4));
+        assert_eq!(scales(&compositor)[0], 120);
+        compositor.with(|state| {
+            state.pointer_axis_from(InputSource::Human, 0., -5., 5);
+            state.handle_key_from(InputSource::Human, 125, false, 6);
+        });
+        assert_eq!(scales(&compositor)[0], 126);
+    }
+}
+
+#[test]
 fn scroll_saves_and_disconnect_never_capture_the_trial_mode() {
     use crowbar_compositor::InputSource;
     let path = layout_file("trial-scroll");
