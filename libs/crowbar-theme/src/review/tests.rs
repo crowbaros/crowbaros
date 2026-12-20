@@ -364,6 +364,41 @@ fn studio_keeps_status_and_terminal_hues_while_mono_is_fully_neutral() {
 }
 
 #[test]
+fn foot_keeps_its_own_font_at_the_default_text_size_and_scales_it_to_the_half_point_elsewhere() {
+    use crate::generators::{FOOT_FONT, FOOT_POINTS};
+    use crate::typography::TextSize;
+
+    let shipped = format!("font={FOOT_FONT}:size={FOOT_POINTS}");
+    assert!(
+        include_str!("../../../../base/desktop/foot.ini")
+            .lines()
+            .any(|line| line == shipped)
+    );
+    let mut previous = 0.;
+    for size in TextSize::STOPS {
+        let mut active = ActiveTheme::fallback();
+        active.text_size = size;
+        let ini = render_foot_ini(&active);
+        let main = ini.split_once("[colors-dark]").unwrap().0;
+        let fonts = main.lines().filter(|line| line.starts_with("font=")).collect::<Vec<_>>();
+        assert!(!ini.split_once("[colors-dark]").unwrap().1.contains("font="));
+        let points = if size.is_default() {
+            assert!(fonts.is_empty(), "{fonts:?}");
+            FOOT_POINTS
+        } else {
+            let [font] = fonts[..] else { panic!("{fonts:?}") };
+            let points = font.strip_prefix(&format!("font={FOOT_FONT}:size=")).unwrap();
+            points.parse::<f32>().unwrap()
+        };
+        assert_eq!((points * 2.).fract(), 0., "{size}");
+        assert!(points > previous, "{size}");
+        let exact = FOOT_POINTS * f32::from(size.px()) / 13.;
+        assert!((points - exact).abs() <= 0.25, "{size}");
+        previous = points;
+    }
+}
+
+#[test]
 fn first_boot_foot_colors_match_the_generated_default() {
     let dark = ActiveTheme::fallback();
     let foot = include_str!("../../../../base/desktop/foot.ini");

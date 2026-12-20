@@ -297,6 +297,7 @@ fn commit_preferences(
     let sync_apps = selected
         || changes.studio.is_some()
         || changes.high_contrast.is_some()
+        || changes.text_size.is_some()
         || edits.is_some_and(PersonalizationDraft::edits_accents)
         || first_desktop;
     with_motion(motion, draft.skip_transitions(), || {

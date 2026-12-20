@@ -502,6 +502,7 @@ impl SavedAppearance {
             && edits.design.is_none()
             && edits.studio.is_none()
             && edits.high_contrast.is_none()
+            && edits.text_size.is_none()
             && edits.accents.is_empty())
         .then(|| edits.apps.keys().copied().collect())
     }

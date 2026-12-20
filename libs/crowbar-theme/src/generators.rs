@@ -4,10 +4,20 @@
 use crate::{
     ActiveTheme,
     color::{hex, hex_bare},
+    typography::TextSize,
 };
 use std::fmt::Write as _;
 
 /// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
+pub(crate) const FOOT_FONT: &str = "IBM Plex Mono";
+pub(crate) const FOOT_POINTS: f32 = 10.5;
+
+fn foot_font(size: TextSize) -> Option<String> {
+    let scale = f32::from(size.px()) / f32::from(TextSize::DEFAULT.px());
+    let points = (FOOT_POINTS * scale * 2.).round() / 2.;
+    (!size.is_default()).then(|| format!("font={FOOT_FONT}:size={points}"))
+}
+
 pub fn render_foot_ini(active: &ActiveTheme) -> String {
     let c = &active.colors;
     let initial = if active.studio || active.appearance.is_dark() {
@@ -39,6 +49,9 @@ pub fn render_foot_ini(active: &ActiveTheme) -> String {
     );
     let _ = writeln!(out, "[main]");
     let _ = writeln!(out, "initial-color-theme={initial}");
+    if let Some(font) = foot_font(active.text_size) {
+        let _ = writeln!(out, "{font}");
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "[colors-dark]");
     out.push_str(&body);
