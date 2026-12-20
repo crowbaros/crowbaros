@@ -106,3 +106,31 @@ def run(session):
         session.check('the named action runs without a prompt', len(sends()) == 2)
         session.capture('launcher-agent-10-result')
         session.key('esc')
+
+        ask('please no-cmd')
+        session.key('ctrl', 'ret')
+        waiting = session.wait('the scripted command waits for a decision',
+                               lambda: (v := session.agent_view()) and v['drawer_up'] and stub.waiting_request(v)
+                               and v['state']['mark'] == 'waiting' and v, timeout=45)
+        request = stub.waiting_request(waiting)['request']
+        hide()
+        launcher_entries._open_launcher(session)
+        session.capture('launcher-agent-11-waiting-home')
+        session.key('shift', '2')
+        session.type('waiting')
+        session.capture('launcher-agent-12-waiting-filter')
+        session.key('ret')
+        opened = session.wait('the selected thread still has the original request',
+                              lambda: (v := session.agent_view()) and v['drawer_up']
+                              and stub.control(v, f'answer:{request}:no') and v)
+        session.check('opening a waiting thread leaves the decision to the person',
+                      opened['state']['thread'] == waiting['state']['thread']
+                      and stub.waiting_request(opened)['request'] == request and len(sends()) == 3)
+        session.capture('launcher-agent-13-decision')
+        session.key('alt', '3')
+        turn = session.wait('the person declines the command',
+                            lambda: (t := session.agent_view()['state']['turns'][0])
+                            and t['state']['kind'] != 'working' and t)
+        session.check('the declined command did not run', turn['requests'][0]['answer'] == 'no'
+                      and not any(act.get('state') == 'done' for act in turn.get('acts', [])))
+        hide()
