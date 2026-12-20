@@ -586,7 +586,9 @@ pub(crate) fn cycle_subtitle(view: &mut Viewer, cx: &mut Context<Viewer>) {
 pub(crate) fn cycle_audio(view: &mut Viewer, cx: &mut Context<Viewer>) {
     if let Some(Document::Media(media)) = &mut view.document {
         let count = media.latest.source.info.audio_tracks().count();
-        if count == 0 {
+        if count < 2 {
+            view.report("No other audio tracks.", cx);
+            cx.notify();
             return;
         }
         let index = (media.audio_index + 1) % count;
@@ -1465,6 +1467,7 @@ pub(crate) mod tests {
                     panic!()
                 };
                 media.preferences.subtitle_language = Some("fr".into());
+                media.preferences.audio_language = Some("ja".into());
             });
         });
         win.simulate_keystrokes("c");
@@ -1476,6 +1479,16 @@ pub(crate) mod tests {
             };
             assert_eq!(media.preferences.subtitle_language.as_deref(), Some("fr"));
             assert_eq!(s.status, "No subtitles available.");
+        });
+        win.simulate_keystrokes("a");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            let Some(Document::Media(media)) = &s.document else {
+                panic!()
+            };
+            assert_eq!(media.preferences.audio_language.as_deref(), Some("ja"));
+            assert_eq!(s.status, "No other audio tracks.");
         });
         for height in [12., 32.] {
             win.run_until_parked();
