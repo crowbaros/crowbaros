@@ -59,7 +59,9 @@ turn without opening the details.
 
 The person can try a theme on the desktop, keep it or go back. They can
 lock a choice such as a font or wallpaper across themes, save a combination
-as a profile, and create and share a theme in Theme Studio. Studio Settings
+as a profile, and create and share a theme in Theme Studio. One text size,
+separate from display scale and from the theme, sets how large type is on
+every surface, and Quick Settings changes it in a step. Studio Settings
 and the shell offer the same choices where the person uses them.
 
 The Agent uses the same actions. Asked for alternatives, it can prepare
@@ -99,7 +101,7 @@ learns from choices on this account without calling a Model.
 The launcher also opens shell tools and shows the state of available
 controls. The person can mute sound or the microphone, change wireless
 connections and Transfer visibility, cycle the wallpaper or choose a
-display scale. Lock takes effect immediately. Sleep, restart and shut
+display scale or a text size. Lock takes effect immediately. Sleep, restart and shut
 down go through the same power controls as Quick Settings. Restart and
 shut down always need a second choice in the launcher, even in YOLO
 mode. Fulcrum still decides when a power act needs an ask.

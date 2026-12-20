@@ -1200,6 +1200,7 @@ These fields identify the saved choice even under Studio Mode.
 | `cursor` | [Cursor family and size](#cursors), sources and local adjustments. |
 | `apps` | [Application colors](#application-colors), availability and integration support for Editor, Foot and Ghostty. |
 | `studio`, `reduced_motion`, `high_contrast` | Saved Studio Mode, reduced motion and high contrast switches. |
+| `text_size` | The person's [text size](#text-size): body text in pixels, for every theme and display. |
 | `contrast_adjusted` | The displayed palette needed a readability repair. This stays false in Studio Mode and high contrast. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
@@ -1303,24 +1304,40 @@ values. An empty object, `null` and unknown settings are refused. The
 reply and the before and after choices in history include all nine
 settings. Undo checks for later edits to each control separately.
 
+### Text size
+
+```sh
+crowbar appearance set --text-size 16
+crowbar appearance set --input '{"text_size":13}'
+```
+
+`--text-size` takes 11, 12, 13, 14, 15, 16, 18 or 20: the size of body
+text in pixels. Every other text size keeps its proportion to it. Any
+other number is refused. It is the person's, so a theme change, a preset
+or a wallpaper never moves it, and it is separate from each display's
+scale. History records it as `text-size` with the size before and after,
+and undo restores the earlier one. Saving it also rewrites foot's
+generated settings, so the next terminal window opens at the matching
+size.
+
 ### Typography
 
 Choose a [font pair](../../apps/studio-settings/README.md#typography)
-or edit just one font. The lock in this example keeps the large
-interface font across theme switches. The smaller monospace text
+or edit just one font. The lock in this example keeps the bold
+interface font across theme switches. The semibold monospace text
 belongs to the current theme.
 
 ```sh
-crowbar appearance set --font-pair modern --interface-size large --lock-interface true
-crowbar appearance set --monospace-size small --monospace-weight semibold
+crowbar appearance set --font-pair modern --interface-weight bold --lock-interface true
+crowbar appearance set --monospace-weight semibold
 crowbar appearance get --json
 crowbar appearance set --input '{"typography":{"monospace_family":"ibm-plex-mono"}}'
 crowbar appearance set --lock-interface false --reset-fonts both
 ```
 
 Use `--interface-family` or `--monospace-family` for a single family.
-Each role also accepts `small`, `medium` or `large` for size and
-`regular`, `semibold` or `bold` for weight. `--lock-interface` and
+Each role also accepts `regular`, `semibold` or `bold` for weight. Size
+is not a font's: one [text size](#text-size) sizes both. `--lock-interface` and
 `--lock-monospace` take `true` or `false`.
 
 In one request, `reset` clears the local `interface`, `monospace` or

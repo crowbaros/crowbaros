@@ -354,8 +354,13 @@ The appearance watch and trial commands check the most recent reset
 number. An immediate status query or cancellation after a terminal
 reset cannot reuse an old preview while notification is pending.
 
+`set_text_size` takes `px`, the body text size in pixels, and saves it as
+the person's [text size](../../libs/crowbar-theme/README.md#text-size)
+through the appearance action. A value that is not one of the eight stops
+is refused. It changes no theme, wallpaper or display.
+
 Successful `apply_theme`, `set_background`, `cycle_background`,
-`follow_theme_wallpaper` and `reset_appearance` replies include the
+`set_text_size`, `follow_theme_wallpaper` and `reset_appearance` replies include the
 `theme_id` and `revision` that request committed. If writing app
 configuration fails after the choice commits, the successful reply
 includes a short `notice` naming the app to check. Replies omit the person's file paths.

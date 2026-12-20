@@ -98,6 +98,16 @@ The person's adjustments to a theme and the choices they lock across themes.
 A named combination of a theme, variant, style and personal choices the
 person can restore together.
 
+**Display scale**:
+How large one display draws everything on it, as a percentage. Each
+display has its own.
+
+**Text size**:
+The size of body text in pixels, which every other text size follows in
+proportion. The person has one, for every theme and display. It changes
+type and leaves spacing and icons alone.
+_Avoid_: font size, font scale, zoom
+
 ## The Agent
 
 **Agent**:

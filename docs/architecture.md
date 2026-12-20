@@ -271,6 +271,17 @@ click-through OSD and in Quick Settings (reading `outputs` and applying
 `configure_output`), while Studio Settings applies scale and position
 immediately.
 
+Text size is the person's and not a display's, so Fulcrum has no part in
+it. It is a field of the [saved appearance](../libs/crowbar-theme/README.md#text-size)
+beside reduced motion, with the same history. Studio Settings and the
+`crowbar` command write it through `crowbar-actions`. The shell, which cannot
+write the person's files, asks Base's launcher with `set_text_size`, and its
+Quick Settings row and launcher command share the queue that orders its
+other quick changes. Every reader follows the appearance it already watches:
+apps scale each designed size through `crowbar_ui`'s palette, the portal
+serves GTK's `text-scaling-factor`, and the generated foot settings carry the
+font size a new terminal opens at.
+
 For resolution and refresh changes, Studio Settings sends `trial_output`
 with the connector and exact mode. Fulcrum switches without saving, starts
 a 15-second timer and replies with the output name and a deadline in

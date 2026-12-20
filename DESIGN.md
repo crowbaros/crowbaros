@@ -201,7 +201,9 @@ The default interface face is Manrope. Technical text uses IBM Plex Mono. GPUI l
 
 Page headings use the title role, setting names use section, and explanations and status use supporting. Appearance names the current choice in 23px bold type. Theme and wallpaper names use 13px and 12px semibold type. On [About](apps/studio-settings/README.md#about), muted labels sit beside values in technical type. In narrow windows, the values stack below the labels. Long values wrap, and spacing separates the rows. The Studio Settings version and software each have their own row.
 
-Use the person's [interface and monospace choices](apps/studio-settings/README.md#typography) for ordinary text. Keep the two sizes independent. In a preview, set the family name and example in the face the person can actually see. When a family is missing, name it beside its bundled fallback. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts. Use the supplied outlined logo master for the wordmark.
+Use the person's [interface and monospace choices](apps/studio-settings/README.md#typography) for ordinary text. In a preview, set the family name and example in the face the person can actually see. When a family is missing, name it beside its bundled fallback.
+
+Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes above are designed beside 13px body text. At another text size, each role keeps its proportion to the body and rounds to a whole pixel, and a line height given in pixels scales with it. Text size is one choice for every theme and display, from 11px to 20px, and is separate from display scale. It changes type alone. A row, button, field or bar grows only as far as its text needs and never shrinks below its design. Gaps, padding, icons, borders and corners stay with density and display scale. When text still does not fit, truncate it with an ellipsis before it overlaps a control or clips. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts and of text size. Use the supplied outlined logo master for the wordmark.
 
 ## Layout
 
@@ -267,7 +269,8 @@ For a control, name the change in the title and put its current state
 or level below it. If the requested state already holds, say so in
 the title. Omit unavailable devices. **Display Scale →** opens steps
 for the display under the launcher. Name that display above the list
-and mark its current scale.
+and mark its current scale. **Text Size →** opens the eight text sizes
+and marks the current one. It names no display.
 
 The first choice of **Restart** or **Shut Down** turns the selected
 row into a question with a warning icon. Keep Enter to confirm and Esc

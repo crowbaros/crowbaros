@@ -239,15 +239,20 @@ historical behavior evidence, not a current Fedora workflow.
   launcher service does not answer has Base's pins, and a change made while
   it does not answer is not kept.
 - Click Quick Settings at the top right to adjust the volume, display
-  brightness, or display scale. Click a slider or drag and release it. Escape
+  brightness, display scale, or text size. Click a slider or drag and release it. Escape
   cancels a drag. Tab and Shift+Tab move between controls. On a slider, arrows
   move by five percentage points and Home and End reach the limits. Display
   Scale adjusts the active display in real time in 5% steps from 100% to 300%
   using stepped `−` and `+` buttons, Left/Right arrows (and Home/End) when
   focused, or the mouse wheel over the row; on multi-display setups it targets
   the display Quick Settings opened on (falling back to the primary display)
-  and shows its name. The speaker button mutes output without changing the
-  volume. The microphone, Wi-Fi and Bluetooth switches show their current
+  and shows its name. Text Size sits below it and works the same way: `−`
+  and `+`, Left/Right and Home/End when focused, or the mouse wheel over the
+  row step through 11, 12, 13, 14, 15, 16, 18 and 20 px. It changes the size
+  of type in the shell, the Agent drawer and open apps at once, for every
+  theme and display, and leaves display scale, spacing and icons alone. A new
+  terminal opens at the matching size. The speaker button mutes output
+  without changing the volume. The microphone, Wi-Fi and Bluetooth switches show their current
   state. Brightness appears on displays with a backlight. Studio Settings opens
   from the bottom of the panel.
   On a small desktop the heading stays in view. Use the wheel or drag the
@@ -363,7 +368,8 @@ historical behavior evidence, not a current Fedora workflow.
   but an app could not update its settings, the launcher stays open and
   names the app to check. **Display Scale →** opens the current
   display's scale choices in five-point steps from
-  100% to 300%. Type to filter, press Enter to apply or Escape to go
+  100% to 300%. **Text Size →** opens the eight text sizes with the
+  current one marked. Type to filter, press Enter to apply or Escape to go
   back. A failed request leaves an explanation with the query.
 - Repeated choices rise in searches and in **Recent**. The shell asks
   Base's launcher service to save the item ID and, for a single short
