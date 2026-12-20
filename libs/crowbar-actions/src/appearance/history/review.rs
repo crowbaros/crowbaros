@@ -159,6 +159,7 @@ impl HistoryResult {
                     | AppearanceField::Studio
                     | AppearanceField::ReducedMotion
                     | AppearanceField::HighContrast
+                    | AppearanceField::TextSize
             ) {
                 let mut value = UndoValue {
                     field,

@@ -3871,6 +3871,38 @@ fn typography_actions_retain_a_locked_choice_and_expose_the_adjustment_underneat
 }
 
 #[test]
+fn reviewing_an_undo_of_a_text_size_names_the_size_now_and_the_size_it_would_restore() {
+    let fx = Fixture::new("text-size-review");
+    let set = |px| {
+        run_json("appearance", "set", json!({"text_size": px}), &fx.paths)
+            .unwrap()
+            .1
+    };
+    assert_eq!(set(16)["revision"], 1);
+    assert_eq!(set(18)["revision"], 2);
+    let request = ThemeUndoArgs {
+        revision: Some(1),
+        expected_revision: Some(2),
+        ..Default::default()
+    };
+    let review = undo(&fx.paths, &request).unwrap();
+    assert_eq!(review.status, HistoryStatus::NeedsDecision);
+    assert_eq!(review.conflicts, [AppearanceField::TextSize]);
+    let size = review
+        .values
+        .iter()
+        .find(|value| value.field == AppearanceField::TextSize)
+        .unwrap();
+    assert_eq!((size.current.as_str(), size.proposed.as_str()), ("18 px", "13 px"));
+    assert!(
+        review
+            .undo_overlaps()
+            .any(|line| line.contains("18 px") && line.contains("13 px"))
+    );
+    assert_eq!(get(&fx.paths).unwrap().text_size.px(), 18);
+}
+
+#[test]
 fn typography_lock_is_idempotent_and_a_preset_rechecks_the_reviewed_choice() {
     let fx = Fixture::new("font-pin");
     let set = |args| run_json("appearance", "set", args, &fx.paths).unwrap().1;
