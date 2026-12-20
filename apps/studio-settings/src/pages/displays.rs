@@ -485,13 +485,16 @@ impl DisplaysState {
     ) -> Option<u64> {
         let (mode, status) = match decision {
             OutputDecision::Keep => (confirm.applied, "Display mode updated."),
-            OutputDecision::Revert => (confirm.previous, "Display mode reverted."),
+            OutputDecision::Revert if outcome.still_showing(&confirm.trial.name, confirm.previous) => {
+                (confirm.previous, "Display mode reverted.")
+            }
+            OutputDecision::Revert => (confirm.previous, "Display trial ended."),
         };
         let showing = outcome.still_showing(&confirm.trial.name, confirm.applied);
         if self.settle_mode(&confirm.trial.name, outcome, mode, status).is_some() || !showing {
             return None;
         }
-        if decision == OutputDecision::Keep && now < confirm.deadline {
+        if decision == OutputDecision::Keep {
             return Some(self.arm_confirm(confirm, now));
         }
         confirm.seconds_left = 0;
@@ -788,7 +791,13 @@ impl DisplaysPage {
                     this.navigation.reveal = true;
                 }
                 if let Some(id) = retry {
-                    if this.page == PageId::Displays {
+                    if this.page == PageId::Displays
+                        && page
+                            .state
+                            .mode_confirm
+                            .as_ref()
+                            .is_some_and(|confirm| confirm.seconds_left > 0)
+                    {
                         page.start_mode_countdown(id, cx);
                     } else {
                         page.revert_mode(cx);
@@ -1689,6 +1698,48 @@ mod tests {
         assert_eq!(state.tick_mode_confirm(retry, deadline), None);
         assert!(state.mode_confirm.is_none());
         assert_eq!(state.footer_status(), "Display mode updated.");
+    }
+
+    #[test]
+    fn a_lost_keep_reply_at_expiry_disables_keep_and_a_stale_revert_cannot_claim_it_restored_a_mode() {
+        let (mut state, request) = applying_mode();
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(15);
+        state
+            .finish_mode_apply(
+                request,
+                ModeOutcome {
+                    result: Ok((trial(), deadline)),
+                    outputs: Ok(vec![applied_output()]),
+                },
+                now,
+            )
+            .unwrap();
+        let confirm = state.begin_mode_decision(OutputDecision::Keep).unwrap();
+        let retry = state.finish_mode_decision(
+            confirm,
+            OutputDecision::Keep,
+            ModeOutcome {
+                result: Err(DisplayError::Failed("reply unavailable".into())),
+                outputs: Ok(vec![applied_output()]),
+            },
+            deadline,
+        );
+        assert!(retry.is_some());
+        assert!(state.begin_mode_decision(OutputDecision::Keep).is_none());
+        let confirm = state.begin_mode_decision(OutputDecision::Revert).unwrap();
+        state.finish_mode_decision(
+            confirm,
+            OutputDecision::Revert,
+            ModeOutcome {
+                result: Ok(()),
+                outputs: Ok(vec![applied_output()]),
+            },
+            deadline,
+        );
+        assert_eq!(state.footer_status(), "Display trial ended.");
+        assert_eq!(state.async_state.value().unwrap().outputs[0].width, 1280);
+        assert!(state.mode_confirm.is_none());
     }
 
     #[test]

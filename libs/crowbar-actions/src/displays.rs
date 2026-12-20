@@ -316,6 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn an_absolute_trial_deadline_counts_only_the_time_still_available() {
+        let clock = || Duration::try_from(rustix::time::clock_gettime(rustix::time::ClockId::Monotonic)).unwrap();
+        let before = clock();
+        for deadline in [Duration::ZERO, before, before + Duration::from_secs(8)] {
+            let trial = OutputTrial {
+                name: "DP-1".into(),
+                deadline_ns: i64::try_from(deadline.as_nanos()).unwrap(),
+            };
+            let remaining = trial_remaining(&trial);
+            assert!((deadline.saturating_sub(clock())..=deadline.saturating_sub(before)).contains(&remaining));
+        }
+    }
+
+    #[test]
     fn an_apply_that_stops_partway_names_the_displays_it_configured() {
         let path = socket_path("partway");
         let _ = std::fs::remove_file(&path);
