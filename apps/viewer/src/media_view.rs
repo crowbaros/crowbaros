@@ -1443,6 +1443,7 @@ pub(crate) mod tests {
                 let actual = media.latest.state;
                 let mut next = Update {
                     source: media.latest.source.clone(),
+                    completed_jump: media.latest.completed_jump,
                     state: actual,
                     image: None,
                 };
