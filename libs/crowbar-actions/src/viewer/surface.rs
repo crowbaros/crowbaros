@@ -28,6 +28,9 @@ pub fn validate_presentation(presentation: &Presentation) -> Result<(), ActionEr
             &a.paths
         }
         Presentation::Compare(a) => {
+            if a.paths.len() > MAX_VARIANTS {
+                return Err(invalid(&format!("Compare at most {MAX_VARIANTS} files.")));
+            }
             if a.paths.len() < 2 || (a.mode != Mode::Grid && a.paths.len() != 2) {
                 return Err(invalid("Compare two files or choose grid for more."));
             }
@@ -301,6 +304,27 @@ mod tests {
         });
         jump(&citation(), root.path(), Some("t-one")).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn grid_requests_and_their_schema_use_the_lightbox_limit() {
+        let descriptor = crate::describe::descriptor_for(crate::describe::ActionId::ViewerCompare);
+        let paths = &descriptor.input_schema["properties"]["paths"];
+        for count in 0..=apps::MAX_START_ARGS + 1 {
+            let request = Presentation::Compare(CompareArgs {
+                paths: (0..count).map(|n| format!("/picture-{n}.png")).collect(),
+                mode: Mode::Grid,
+                target: None,
+                thread: None,
+            });
+            assert_eq!(
+                validate_presentation(&request).is_ok(),
+                (2..=12).contains(&count),
+                "{count} files"
+            );
+        }
+        assert_eq!(paths["minItems"], 2);
+        assert_eq!(paths["maxItems"], 12);
     }
 
     #[test]

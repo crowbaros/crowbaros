@@ -24,7 +24,7 @@ pub(super) fn describe(id: ActionId) -> ActionDescriptor {
     let at = json!({"type":"string","minLength":1,"maxLength":24,"description":"Seconds or [HH:]MM:SS, up to six decimal places."});
     let query = json!({"type":"string","minLength":1,"maxLength":512});
     let target = json!({"type":"string","enum":["agent","person"],"description":"Defaults to the caller's workspace. A thread targeting the person offers a quiet Inspect in Viewer card."});
-    let mut paths = json!({"type":"array","minItems":1,"maxItems":64,"items":path});
+    let mut paths = json!({"type":"array","minItems":1,"maxItems":crate::apps::MAX_START_ARGS,"items":path});
     let png = json!({"type":"object","required":["kind","output","width","height"],"properties":{"kind":{"const":"png"},"output":output,"width":{"type":"integer"},"height":{"type":"integer"}}});
     let surface = json!({"type":"object","required":["status"],"properties":{"status":{"enum":["started","jumped","offered"]},"inspect":{"type":"object"},"target":{"enum":["agent","person"]},"window":{"type":"string"}}});
     let (summary, detail, required, properties, answer) = match id {
@@ -65,6 +65,7 @@ pub(super) fn describe(id: ActionId) -> ActionDescriptor {
         ),
         ActionId::ViewerCompare => {
             paths["minItems"] = Value::from(2);
+            paths["maxItems"] = Value::from(crate::viewer::MAX_VARIANTS);
             (
                 "Compare visuals in Viewer or offer a comparison.",
                 "Use two files for side-by-side (default), swipe or onion. Use grid for more. A thread can offer the person a card with --for person.",

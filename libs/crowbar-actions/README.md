@@ -684,7 +684,7 @@ array for `region`.
 
 Open takes one folder or a list of files in order. Choose a page or media
 time. Compare takes two files in `side-by-side` (the default), `swipe` or
-`onion` mode. Use `grid` for two or more. The `--thread` quote destination
+`onion` mode. Use `grid` for 2–12 files. The `--thread` quote destination
 defaults to the calling thread and a thread may name only itself. Jump
 takes a Viewer ID from `crowbar windows list` and a time or page. A page
 can carry a highlight query or `x,y,width,height` in PDF points from the

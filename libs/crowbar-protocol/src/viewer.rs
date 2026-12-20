@@ -6,6 +6,7 @@ pub const VIEWER_PROGRAM: &str = "crowbaros-viewer";
 pub const HEADLESS: &str = "--headless";
 pub const INSPECT: &str = "inspect-in-viewer";
 pub const MAX_REPLY: usize = 255 * 1024;
+pub const MAX_VARIANTS: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -96,7 +96,6 @@ impl Drop for IdleInhibitor {
 }
 
 impl SocketWindows {
-
     pub(crate) fn own_window(&self, app_id: &str) -> Result<Option<WindowInfo>, ActionError> {
         let (answer, owned) = self.list_with_owners()?;
         let mut matches = super::settle(answer)?
