@@ -12,6 +12,7 @@ const SUBSEQUENCE: usize = 400;
 const TRANSPOSITION: usize = 310;
 const ALIAS: usize = 300;
 const ALIAS_PREFIX: usize = 200;
+const SCATTERED: usize = 150;
 const METADATA: usize = 100;
 
 #[derive(Debug, PartialEq)]
@@ -159,14 +160,18 @@ fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) ->
         spans.push(at..at + c.len_utf8());
         at += c.len_utf8();
     }
-    if spans.len() > before {
-        let gaps = at - spans[before].start - term.len();
-        return Some(SUBSEQUENCE - gaps.min(80));
+    let matched = spans.len() - before;
+    if matched > 0 {
+        let gaps = name[spans[before].start..at].chars().count() - matched;
+        if gaps <= 4 * matched {
+            return Some(SUBSEQUENCE - gaps.min(80));
+        }
     }
     if term.len() >= 5
         && term.is_ascii()
         && let Some(range) = transposed(name, term)
     {
+        spans.truncate(before);
         spans.push(range);
         return Some(TRANSPOSITION);
     }
@@ -179,6 +184,9 @@ fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) ->
     }
     if partial {
         return Some(ALIAS_PREFIX);
+    }
+    if matched > 0 {
+        return Some(SCATTERED);
     }
     item.metadata.contains(term).then_some(METADATA)
 }
@@ -265,6 +273,44 @@ mod tests {
             assert_eq!(order("settings Studio"), ["prefix", "a", "z"]);
             assert!(order("studio missing").is_empty());
             items.rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn long_scattered_title_matches_leave_questions_first_and_keep_local_results_reachable() {
+        let ask = || LauncherItem::new("ask".into(), "Ask Agent".into(), String::new(), "", ItemKind::Ask);
+        let first_two = |title: &str, query: &str, aliases: &str| {
+            let candidate = LauncherItem::new(
+                "window".into(),
+                title.into(),
+                String::new(),
+                aliases,
+                ItemKind::Window {
+                    address: "1".into(),
+                    app: None,
+                },
+            );
+            ranked(&[candidate, ask()], &Query::parse(query), &LauncherUsage::default(), 0)
+                .into_iter()
+                .map(|hit| hit.index)
+                .collect::<Vec<_>>()
+        };
+        let window = "Windows release highlights — Memory analysis for Linux applications and output devices";
+        assert_eq!(first_two(window, "why is my fan loud", ""), [1, 0]);
+        assert_eq!(first_two(window, "#why is my fan loud", ""), [0]);
+        assert_eq!(first_two(window, "windows memory", ""), [0]);
+        for filler in ["x", "目", "📄"] {
+            for count in 0..=64 {
+                let gap = filler.repeat(count);
+                let title = format!("w{gap}h{gap}y");
+                let order = first_two(&title, "why", "");
+                if count <= 6 {
+                    assert_eq!(order, [0], "{title}");
+                } else {
+                    assert_eq!(order, [1, 0], "{title}");
+                }
+                assert_eq!(first_two(&title, "why", "why"), [0]);
+            }
         }
     }
 
