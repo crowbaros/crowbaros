@@ -1328,7 +1328,7 @@ To exercise a private Void pair, use a fresh private trial folder outside
 Git. Set `CROWBAR_IDLE_TRIAL` to its absolute path in two terminals. Use
 [Base's verification and installation](../base/README.md#murmuration-idle-art)
 to prepare an `edition` directory there owned by the test user. Save a
-Balanced preference with `XDG_CONFIG_HOME="$CROWBAR_IDLE_TRIAL/.config" crowbar idle-art set --profile balanced`.
+Balanced preference with `HOME="$CROWBAR_IDLE_TRIAL" crowbar idle-art set --profile balanced`.
 Start the launcher peer from the repository root with
 `cargo test --locked -p crowbar-launcher nested_idle_visit -- --ignored`.
 Once the trial folder contains the `idle` socket, run
