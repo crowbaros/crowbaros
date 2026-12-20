@@ -15,7 +15,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, launcher_entries, notifications, portal, shell
+from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell
 import stub_model
 import test_guest
 
@@ -53,6 +53,26 @@ class FakeQmp:
 
     def close(self):
         pass
+
+
+class PlaybackChecks(unittest.TestCase):
+    @patch('scenarios.default_apps.time.sleep')
+    def test_only_a_moving_viewer_with_the_selected_title_counts_as_playback(self, _sleep):
+        session = Mock()
+        session.person.return_value = ('person', '/home/person')
+        for title, status, end, expected in (
+            ('Other.wav', 'Playing', 800000, None),
+            ('Tone.wav', 'Paused', 800000, None),
+            ('Tone.wav', 'Playing', 100000, None),
+            ('Tone.wav', 'Playing', 800000, (100000, 800000)),
+        ):
+            session.run.side_effect = [f'variant array [ xesam:title variant {title} ]', f'variant {status}',
+                                       'variant int64 100000', f'variant int64 {end}']
+            self.assertEqual(default_apps.playback_sample(session, 'Tone.wav'), expected)
+        self.assertIn('--dest=org.mpris.MediaPlayer2.crowbaros_viewer', session.run.call_args.args[0])
+        session.run.side_effect = ['boolean true', 'boolean false']
+        self.assertFalse(default_apps.player_absent(session))
+        self.assertTrue(default_apps.player_absent(session))
 
 
 class ScreenshotChecks(unittest.TestCase):

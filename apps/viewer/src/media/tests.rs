@@ -86,7 +86,7 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
     let root = tempfile::tempdir().unwrap();
     for ext in ["mp4", "mkv", "wav"] {
         let path = fixture(root.path(), ext);
-        let (player, rx) = Playback::start(path.clone()).unwrap();
+        let (player, rx) = Playback::start(path.clone(), false).unwrap();
         let first = until(&rx, |u| u.state.paused);
         let info = &first.source.info;
         assert!(info.streams.iter().any(|s| s.codec_type == "audio"));
@@ -216,7 +216,7 @@ fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_save
 fn closing_playback_releases_queued_readers_even_if_an_offer_still_exists() {
     let dir = tempfile::tempdir().unwrap();
     let path = fixture(dir.path(), "mp4");
-    let (player, updates) = Playback::start(path).unwrap();
+    let (player, updates) = Playback::start(path, false).unwrap();
     until(&updates, |u| u.state.paused);
     let frames = player.frames.clone();
     let strip = frames.preview().unwrap();
@@ -339,5 +339,178 @@ proptest::proptest! {
     #[test]
     fn valid_times_round_trip_through_milliseconds(ms in 0..9_000_000_000_000_u64) {
         proptest::prop_assert_eq!(milliseconds(ms as f64/1000.),Some(ms));
+    }
+}
+
+#[test]
+fn the_boost_is_bounded_and_an_unavailable_output_does_not_stop_playback() {
+    let root = tempfile::tempdir().unwrap();
+    let (player, rx) = Playback::start(fixture(root.path(), "wav"), false).unwrap();
+    until(&rx, |u| u.state.paused);
+    player.send(Control::SetVolume(170.)).unwrap();
+    until(&rx, |u| u.state.gain == Some(150.));
+    player.send(Control::SetVolume(65.)).unwrap();
+    let lower = until(&rx, |u| u.state.gain != Some(150.));
+    assert_eq!(lower.state.volume, 65.);
+    assert_eq!(lower.state.gain, Some(65.));
+    player.send(Control::Pause(false)).unwrap();
+    let playing = until(&rx, |u| !u.state.paused && u.state.position.unwrap() > 0.15);
+    assert_eq!(playing.state.volume, 65.);
+}
+
+pub(crate) fn captioned_movie(root: &Path, video: &Path) -> PathBuf {
+    let subtitle = root.join("movie.en.srt");
+    fs::write(&subtitle, b"1\n00:00:00,000 --> 00:00:02,999\nCaptions\n").unwrap();
+    let movie = root.join("movie.mkv");
+    assert!(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(video)
+            .arg("-i")
+            .arg(&subtitle)
+            .args([
+                "-map",
+                "0:v",
+                "-map",
+                "0:a",
+                "-map",
+                "0:a",
+                "-map",
+                "1:s",
+                "-c",
+                "copy",
+                "-metadata:s:a:0",
+                "language=jpn",
+                "-metadata:s:a:1",
+                "language=eng",
+                "-metadata:s:s:0",
+                "language=fra"
+            ])
+            .arg(&movie)
+            .status()
+            .unwrap()
+            .success()
+    );
+    movie
+}
+
+#[test]
+fn the_player_keeps_the_open_subtitle_until_teardown() {
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path(), "mp4");
+    let subtitle = path.with_extension("en.srt");
+    fs::write(
+        &subtitle,
+        b"1
+00:00:00,000 --> 00:00:02,999
+Captions
+",
+    )
+    .unwrap();
+    let file = crate::playback_state::sibling_subtitles(&path).pop().unwrap();
+    let descriptor = Arc::downgrade(&file.file);
+    fs::remove_file(subtitle).unwrap();
+    let (player, rx) = Playback::start(path, false).unwrap();
+    until(&rx, |u| u.state.paused);
+    player.send(Control::AddSubtitle(file)).unwrap();
+    until(&rx, |u| {
+        assert_eq!(u.state.subtitle_failures, 0);
+        u.state.subtitle == Some(1)
+    });
+    assert!(descriptor.upgrade().is_some());
+    drop(player);
+    assert!(descriptor.upgrade().is_none());
+}
+
+#[test]
+fn a_subtitle_that_outgrows_its_limit_before_selection_cannot_be_loaded() {
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path(), "mp4");
+    let subtitle = path.with_extension("en.srt");
+    fs::write(&subtitle, b"1\n00:00:00,000 --> 00:00:02,999\nCaptions\n").unwrap();
+    let track = crate::playback_state::sibling_subtitles(&path).pop().unwrap();
+    let (player, rx) = Playback::start(path, false).unwrap();
+    until(&rx, |u| u.state.paused);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&subtitle)
+        .unwrap()
+        .set_len((8 << 20) + 1)
+        .unwrap();
+    player.send(Control::AddSubtitle(track)).unwrap();
+    let failed = until(&rx, |u| u.state.subtitle_failures > 0 || u.state.subtitle.is_some());
+    assert_eq!(failed.state.subtitle, None);
+    assert_eq!(failed.state.subtitle_failures, 1);
+    player.send(Control::Seek(1500)).unwrap();
+    until(&rx, |u| u.state.paused && u.state.position.unwrap() >= 1.4);
+}
+
+#[test]
+fn each_unreadable_subtitle_reports_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let (player, rx) = Playback::start(fixture(root.path(), "mp4"), false).unwrap();
+    until(&rx, |u| u.state.paused);
+    for count in 1..=2 {
+        let unreadable = crate::playback_state::SubtitleFile {
+            file: Arc::new(fs::File::open(root.path()).unwrap()),
+            demuxer: "srt",
+            language: None,
+        };
+        player.send(Control::AddSubtitle(unreadable)).unwrap();
+        until(&rx, |u| u.state.subtitle_failures == count);
+    }
+}
+
+#[test]
+fn embedded_and_sibling_subtitles_select_once_and_can_be_disabled() {
+    let root = tempfile::tempdir().unwrap();
+    let movie = captioned_movie(root.path(), &fixture(root.path(), "mp4"));
+    let subtitle = root.path().join("movie.en.srt");
+    for ext in ["ass", "vtt"] {
+        assert!(
+            Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-i"])
+                .arg(&subtitle)
+                .arg(movie.with_extension(ext))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let subtitles = crate::playback_state::sibling_subtitles(&movie);
+    assert_eq!(subtitles.len(), 3);
+    fs::remove_file(subtitle).unwrap();
+    let (player, rx) = Playback::start(movie, false).unwrap();
+    let first = until(&rx, |u| u.state.paused);
+    assert_eq!(first.state.subtitle, None);
+    let info = &first.source.info;
+    assert_eq!(
+        info.audio_tracks()
+            .next()
+            .and_then(crate::media_worker::Info::stream_language),
+        Some("jpn")
+    );
+    assert_eq!(
+        info.subtitle_tracks()
+            .next()
+            .and_then(crate::media_worker::Info::stream_language),
+        Some("fra")
+    );
+    for _ in 0..2 {
+        player.send(Control::SubtitleTrack(Some(1))).unwrap();
+        until(&rx, |u| u.state.subtitle == Some(1));
+        for (index, subtitle) in subtitles.iter().enumerate() {
+            player.send(Control::AddSubtitle(subtitle.clone())).unwrap();
+            until(&rx, |u| {
+                assert_eq!(
+                    u.state.subtitle_failures, 0,
+                    "{} subtitle load failed",
+                    subtitle.demuxer
+                );
+                u.state.subtitle == Some(index as i64 + 2)
+            });
+        }
+        player.send(Control::SubtitleTrack(None)).unwrap();
+        until(&rx, |u| u.state.subtitle.is_none());
     }
 }

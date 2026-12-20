@@ -14,9 +14,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 pub(crate) enum Control {
     Pause(bool),
     Seek(u64),
+    Relative(i64),
+    FrameStep(bool),
+    SetVolume(f64),
+    SetMute(bool),
+    SetSpeed(f64),
+    SetLoop(bool),
+    AudioTrack(Option<u32>),
+    SubtitleTrack(Option<u32>),
+    AddSubtitle(crate::playback_state::SubtitleFile),
 }
 
 pub(crate) struct Update {
@@ -127,7 +137,7 @@ pub(crate) struct Playback {
 }
 
 impl Playback {
-    pub(crate) fn start(path: PathBuf) -> Result<(Self, Updates), String> {
+    pub(crate) fn start(path: PathBuf, muted: bool) -> Result<(Self, Updates), String> {
         let (control, commands) = bounded(16);
         let (frames, requests) = Frames::new();
         let (tx, rx) = bounded(1);
@@ -136,7 +146,7 @@ impl Playback {
         let owner = thread::Builder::new()
             .name("viewer-playback".into())
             .spawn(move || {
-                let result = run(&path, commands, requests, &tx, &stopped);
+                let result = run(&path, muted, commands, requests, &tx, &stopped);
                 if let Err(error) = result {
                     let _ = tx.force_send(Err(error));
                 }
@@ -178,6 +188,7 @@ impl Drop for Playback {
 
 fn run(
     path: &Path,
+    muted: bool,
     commands: Receiver<Control>,
     requests: Readers,
     tx: &ResultChannel<Update>,
@@ -187,7 +198,7 @@ fn run(
     if stopped.load(Ordering::Acquire) {
         return Ok(());
     }
-    let player = Player::open(&source)?;
+    let player = Player::open(&source, muted)?;
     thread::scope(|scope| {
         thread::Builder::new()
             .name("viewer-frames".into())
@@ -206,7 +217,7 @@ fn run(
 }
 
 fn play(
-    player: Player,
+    mut player: Player,
     source: &Arc<Source>,
     commands: Receiver<Control>,
     tx: &ResultChannel<Update>,
@@ -214,18 +225,32 @@ fn play(
 ) -> Result<(), String> {
     let mut state = State {
         paused: true,
+        volume: 100.,
+        speed: 1.,
         ..Default::default()
     };
     let mut image = None;
     let mut deadline = Some(Instant::now() + Duration::from_secs(12));
     while !stopped.load(Ordering::Acquire) {
+        let previous = state;
         while let Ok(cmd) = commands.try_recv() {
             match cmd {
                 Control::Pause(paused) => player.pause(paused)?,
                 Control::Seek(ms) => player.seek(ms)?,
+                Control::Relative(ms) => player.seek_relative(ms)?,
+                Control::FrameStep(forward) => player.frame_step(forward)?,
+                Control::SetVolume(value) => player.volume(value, &state)?,
+                Control::SetMute(muted) => player.mute(muted)?,
+                Control::SetSpeed(value) => player.speed(value)?,
+                Control::SetLoop(enabled) => player.loop_file(enabled)?,
+                Control::AudioTrack(track) => player.select_audio(track)?,
+                Control::SubtitleTrack(track) => player.select_subtitle(track)?,
+                Control::AddSubtitle(subtitle) if !subtitle.is_regular_and_bounded() => {
+                    state.subtitle_failures = state.subtitle_failures.wrapping_add(1);
+                }
+                Control::AddSubtitle(subtitle) => player.add_subtitle(subtitle.file, subtitle.demuxer)?,
             }
         }
-        let previous = state;
         player.events(&mut state)?;
         let frame = player.render()?;
         let changed = frame.is_some() || previous != state;

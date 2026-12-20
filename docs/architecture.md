@@ -823,6 +823,46 @@ lookup and extraction four seconds together. This leaves two seconds for
 encoding and delivery. The reader scales large attachments to Quote's
 1920-pixel edge limit. Save and copy keep source resolution. Closing the
 session cancels both readers and joins them and the playback thread.
+The grid uses the same bounded frame reader for one hovered tile at a
+time. It checks the tile's file identity before and after reading, drops
+stale results and never opens libmpv. Subtitle discovery pins up to 32
+regular sibling files of at most 8 MiB each and skips symbolic links.
+The player opens them by descriptor with the SRT, WebVTT or ASS demuxer
+for the extension.
+
+Each media window serves MPRIS on the session bus. The first uses
+`org.mpris.MediaPlayer2.crowbaros_viewer`. Further players add an instance
+suffix from their unique bus name. Switching tracks keeps the window's
+connection and publishes a fresh track ID and navigation controls.
+Commands wake the player even when it is paused. Status, title, duration
+and volume changes signal the desktop.
+Position is read on demand. A separate worker holds a
+`crowbar_actions::windows::IdleInhibitor` only during playback, even if
+the session bus is unavailable. Pause, end of file, replacement and close
+release it. Pictures and PDFs own neither service.
+
+Fulcrum accepts `inhibit_idle` from `crowbar_windows_v1` version 5. It
+requires an unlocked desktop and exactly one mapped app window matching
+both the caller's positive kernel peer PID and its Lever thread attribution.
+The request takes no window or process identifier. Destroying the operation
+or closing the connection removes the inhibitor. The same visibility check
+as Wayland idle inhibition keeps only outputs showing that surface awake.
+
+Viewer stores up to 128 resume positions in
+`$XDG_STATE_HOME/crowbaros-viewer/positions.json`. SHA-256 keys cover
+path, size and modification time, keeping raw filenames out of the file.
+A worker coalesces outstanding saves, locks the state directory to merge
+other windows' changes and publishes a private file by atomic rename.
+It drops the position at EOF and skips positions for recordings of five
+minutes or less. Volume and language preferences survive completion.
+
+The playback worker selects libmpv's PipeWire output in channel mode.
+Up to 100%, `ao-volume` sets the stream level and software gain stays at
+unity. Above 100%, the stream stays at unity and only the player boosts the
+signal, up to 150%. Until the audio output offers a stream level, the
+player applies the requested level in software. It assigns the two levels
+again when the output becomes available or changes. No control selects
+a system sink or another stream.
 
 ## Inside Fulcrum and inside Lever
 

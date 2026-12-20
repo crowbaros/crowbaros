@@ -3,7 +3,8 @@
 Viewer (`crowbaros-viewer`, `com.crowbaros.Viewer`) opens images, PDFs, video and
 audio in a native GPUI window. It follows CrowbarOS's theme and uses the shared
 `crowbar-ui` typography and palette. Base registers Viewer as the default for
-PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, JPEG XL, and PDF files.
+PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, JPEG XL, PDF and the
+[audio and video formats in its desktop entry](packaging/com.crowbaros.Viewer.desktop).
 
 Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
@@ -105,7 +106,7 @@ a field or a button has focus.
 | Delete / Ctrl+Z | Move to Trash / undo the last move |
 | Ctrl+Shift+D | Toggle the comparison after an update |
 | N / P | Next / previous sibling image or PDF page |
-| Home / End | First / last sibling image or PDF page |
+| Home / End | First / last picture, PDF page or playlist entry. In a single recording, seek to the start / end |
 | Space | Play or pause an animation |
 | . / , | Next / previous animation frame |
 | I or Ctrl+I | Show or hide Image tools |
@@ -139,7 +140,9 @@ and PDFs with other PDFs. Opening a video in a folder with audio selects
 the music group, which skips album covers. The grid shows all supported files.
 Selecting multiple files in Files or passing several paths starts a playlist
 in the supplied order, including repeated files, without adding siblings.
-Video tiles show a still frame. Audio tiles identify the media type.
+Move across a video tile to scrub through a short strip of silent previews.
+Leaving the tile cancels the request. Hovering never opens a player.
+Audio tiles identify the media type.
 
 **Move to Trash** uses the same [home Trash as Files](../files/README.md).
 Deleting an open file advances to the next file or, at the end, the previous
@@ -147,12 +150,43 @@ one. Deleting from the grid keeps the grid open. **Undo** restores the most
 recent move in this folder or playlist. If the original name is taken, the
 restored file gets a copy name. Earlier moves remain in Trash in Files.
 
-## Video and audio
+## Audio and video
 
-Opening a local video or audio file loads `libmpv` and starts paused.
-Space plays or pauses. The left and right arrows move five seconds.
-Press I for **Media tools** to see tracks and chapters, or click a
-preview to seek. Viewer keeps the opened file for playback and capture.
+Opening a local recording loads `libmpv` and starts paused.
+Press Space to play or pause. Move over the timeline
+to enlarge it and preview a nearby video frame. Click to seek. Vertical
+marks show chapters. **Media tools** lists tracks and chapters and offers
+the current video frame for copying, saving, wallpaper and Theme Studio.
+
+| Keys | Playback action |
+| --- | --- |
+| F6 | Move focus between the timeline and the recording |
+| Left / Right | Seek back or forward five seconds. Hold Shift for one second. |
+| 0–9 | Jump to a tenth of the duration, starting at zero |
+| , / . | Step one frame back or forward and pause |
+| Page Up / Page Down | Go to the previous or next chapter |
+| [ / ] / Backspace | Slow down, speed up or reset to normal speed |
+| R | Toggle looping |
+| Enter at the end | Play the next item in the current group or playlist |
+| Up / Down or scroll | Change this player's volume up to 150% |
+| M | Mute or unmute |
+| A / C | Cycle audio tracks or subtitles |
+
+Viewer can use embedded text subtitles and nearby SRT, WebVTT and ASS
+files. For example, alongside `clip.mkv` use `clip.srt` or `clip.en.vtt`.
+A language tag lets Viewer match the track to your preference. If the
+audio is in another language, Viewer looks for subtitles in the desktop
+language. Cycling past the last track turns subtitles off. Media tools
+reports unsupported bitmap subtitles.
+
+Viewer remembers the volume and language choices. Recordings longer than
+five minutes resume where you left off. Reaching the end clears the saved
+position. Viewer stores up to 128 positions under hashed file identifiers
+in `$XDG_STATE_HOME/crowbaros-viewer/positions.json`. Without that setting,
+the directory is `~/.local/state/crowbaros-viewer`.
+
+A media window accepts MPRIS controls even when paused. While playing, a
+visible window keeps its output awake. Closing the file releases both.
 
 Ctrl+C copies the current frame at its source size. Ctrl+S saves a PNG in
 Files. Ctrl+Shift+W pins it as wallpaper and Ctrl+Shift+P saves a copy to
@@ -235,6 +269,7 @@ cargo test --locked
 ../../target/release/crowbaros-viewer --version
 ../../target/release/crowbaros-viewer picture.png
 ../../target/release/crowbaros-viewer document.pdf
+../../target/release/crowbaros-viewer recording.webm
 ../../target/release/crowbaros-viewer pictures/
 ../../target/release/crowbaros-viewer draft.png notes.pdf final.png
 ```
@@ -247,7 +282,11 @@ whose dimensions exceed the decoder's budget are refused.
 From the repository root, run `lab/void/desktop_check.py --only viewer`
 to [review captures](../../lab/void/README.md#review-a-viewer-change)
 of image rotation, sibling navigation, PDF search, a jump to page 12 and
-visual quotes in both themes.
+visual quotes in both themes. The `default-apps` scenario checks playback
+from Files. To test remote playback controls locally with a private bus,
+install `dbus-daemon` and `dbus-run-session`, then run
+`CROWBAR_HOST_BUS_TESTS=1 cargo test --locked -p crowbaros-viewer media`.
+The playback tests generate their own fixtures and use a null audio output.
 
 The full `lab/void/desktop_check.py` builds and tests Viewer
 in Base's Void build root, verifies its binary hash and libraries, then opens

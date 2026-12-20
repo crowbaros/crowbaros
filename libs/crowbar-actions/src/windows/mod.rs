@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ActionError;
 
-pub use client::SocketWindows;
+pub use client::{IdleInhibitor, SocketWindows};
 pub use door::{DEFAULT_ACTIONS_SOCKET, Door, ENV_ACTIONS_SOCKET, resolve_door};
 
 /// The lowest workspace number.

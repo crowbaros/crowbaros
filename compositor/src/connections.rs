@@ -250,7 +250,9 @@ impl State {
                 self.dmabufs.params.remove(params);
             }
             ObjectKind::SyncobjTimeline(timeline) => self.forget_timeline(*timeline),
-            ObjectKind::IdleInhibitor(inhibitor) => self.forget_inhibitor(*inhibitor),
+            ObjectKind::IdleInhibitor(inhibitor) | ObjectKind::WindowsOp(Some(inhibitor)) => {
+                self.forget_inhibitor(*inhibitor);
+            }
             ObjectKind::Exported(export) => self.forget_export(*export),
             ObjectKind::Imported(import) => self.forget_import(*import),
             ObjectKind::ThreadSocket(Some(sock_id)) => self.close_thread_socket(*sock_id, false),

@@ -46,6 +46,7 @@ pub(crate) const CANVAS_PADDING: f32 = 16.;
 pub(crate) struct Viewer {
     pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
+    pub(crate) slider_focus: FocusHandle,
     pub(crate) window_controls_focus: crowbar_ui::WindowControlFocus,
     pub(crate) field: Entity<InputState>,
     pub(crate) text_field: Entity<TextareaState>,
@@ -108,6 +109,9 @@ pub(crate) struct Viewer {
     pub(crate) motion: fn() -> bool,
     pub(crate) generation: u64,
     pub(crate) opening_media: Option<media::Playback>,
+    pub(crate) media_muted: bool,
+    pub(crate) timeline_hover: bool,
+    pub(crate) scrub_at: Option<u64>,
     pdf_busy: bool,
     viewport: Size<Pixels>,
     pub(crate) window_scale_factor: f32,
@@ -132,6 +136,7 @@ impl Viewer {
             fill: Default::default(),
             wallpaper_source,
             focus: cx.focus_handle(),
+            slider_focus: cx.focus_handle(),
             window_controls_focus: crowbar_ui::WindowControlFocus::new(cx),
             field: cx.new(|cx| InputState::new(w, cx)),
             text_field: cx.new(|cx| TextareaState::new(w, cx)),
@@ -193,6 +198,9 @@ impl Viewer {
             motion: animation::saved_motion,
             generation: 0,
             opening_media: None,
+            media_muted: false,
+            timeline_hover: false,
+            scrub_at: None,
             pdf_busy: false,
             viewport: w.viewport_size(),
             window_scale_factor: w.scale_factor(),
@@ -276,6 +284,10 @@ impl Viewer {
 
     fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.load(Request::Open(paths), cx);
+    }
+
+    pub(crate) fn can_step_file(&self, forward: bool) -> bool {
+        self.collection.neighbor(forward).is_some()
     }
 
     pub(crate) fn step_file(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -368,19 +380,34 @@ impl Viewer {
                         s.status.clear();
                         s.show_grid();
                     }
-                    Ok(Outcome::Media(collection, path, status)) => {
-                        media_view::open(s, path, cx, move |view, result, cx| {
-                            if let Err(error) = result {
-                                view.open_failed(collection, error, &status, reload, fresh, cx);
-                                return;
-                            }
-                            if fresh {
-                                view.trash.clear();
-                            }
-                            view.hide_grid();
-                            view.collection = collection;
-                            view.report(status, cx);
-                        });
+                    Ok(Outcome::Media(collection, path, status, watch)) => {
+                        let autoplay = !fresh
+                            && !s.grid.visible
+                            && matches!(&s.document, Some(Document::Media(media)) if media.advancing());
+                        media_view::open(
+                            s,
+                            path,
+                            autoplay,
+                            move |s, result, cx| {
+                                if let Err(error) = result {
+                                    s.open_failed(collection, error, &status, reload, fresh, cx);
+                                    return;
+                                }
+                                if fresh {
+                                    s.trash.clear();
+                                }
+                                if !reload {
+                                    s.hide_grid();
+                                }
+                                s.collection = collection;
+                                s.watch = watch.map(|watch| watch.listen(s.generation, cx));
+                                if !reload && status.is_empty() {
+                                    s.flash_position(cx);
+                                }
+                                s.report(status, cx);
+                            },
+                            cx,
+                        );
                     }
                     Ok(Outcome::Document(collection, Err(error), status)) => {
                         s.open_failed(collection, error, &status, reload, fresh, cx);
@@ -509,11 +536,8 @@ impl Viewer {
             self.watch = Some(watch.listen(self.generation, cx));
         }
         eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
-        if !pdf
-            && !reload
-            && let Some((index, count)) = self.position()
-        {
-            self.flash(format!("{} / {count}", index + 1), cx);
+        if !pdf && !reload {
+            self.flash_position(cx);
         }
         self.fetch_pages(cx);
         self.fetch_tiles(cx);
@@ -544,6 +568,8 @@ impl Viewer {
         self.dismiss_previous();
         self.drag = None;
         self.pinch = quiet::Pinch::default();
+        self.timeline_hover = false;
+        self.scrub_at = None;
         self.match_index = 0;
         self.search_skipped_pages = 0;
         self.reveal_match = false;
@@ -564,7 +590,6 @@ impl Viewer {
         for raster in self.tile_cache.reset() {
             self.retired.push(raster.image);
         }
-        self.opening_media = None;
         if let Some(Document::Media(media)) = self.document.take() {
             media.retire(&mut self.retired);
         }
@@ -1536,6 +1561,10 @@ impl Viewer {
     }
 
     pub(crate) fn step_frame(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if matches!(self.document, Some(Document::Media(_))) {
+            media_view::frame(self, forward, cx);
+            return;
+        }
         let Some(playback) = &mut self.playback else {
             return;
         };
@@ -2032,6 +2061,12 @@ impl Viewer {
         self.status = message;
     }
 
+    fn flash_position(&mut self, cx: &mut Context<Self>) {
+        if let Some((index, count)) = self.collection.position() {
+            self.flash(format!("{} / {count}", index + 1), cx);
+        }
+    }
+
     pub(crate) fn flash(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         if !self.layers().chrome_shown() {
             self.show_hud(message.into(), cx);
@@ -2104,6 +2139,7 @@ impl Viewer {
     fn update_panel(&mut self, panel: quiet::Panel, reveal: bool, w: &mut Window, cx: &mut Context<Self>) {
         use quiet::Panel;
         let available = match panel {
+            Panel::Timeline => matches!(self.document, Some(Document::Media(_))),
             Panel::Inspector => matches!(self.document, Some(Document::Image(..) | Document::Media(_))),
             _ => matches!(self.document, Some(Document::Pdf(_))) && (panel != Panel::Text || !self.fill.active),
         };
@@ -2121,6 +2157,13 @@ impl Viewer {
         self.edge_controls = false;
         self.hud.clear();
         match panel {
+            Panel::Timeline => {
+                if self.slider_focus.is_focused(w) {
+                    self.focus.focus(w, cx);
+                } else {
+                    self.slider_focus.focus(w, cx);
+                }
+            }
             Panel::Inspector => {
                 self.inspector = reveal || !self.inspector;
                 media_view::previews(self, cx);
@@ -2146,7 +2189,7 @@ impl Viewer {
                 }
             }
         }
-        if panel != Panel::Inspector {
+        if matches!(panel, Panel::Text | Panel::Outline | Panel::Thumbnails) {
             self.fit_pdf_panels(self.outline.focus.is_focused(w));
             self.reanchor_pdf_horizontal(center);
             self.refresh_pdf_layout(cx);
@@ -2176,18 +2219,18 @@ impl Viewer {
                 let page = if last { doc.page_count().saturating_sub(1) } else { 0 };
                 self.select_page(page, cx);
             }
-            Some(Document::Image(..)) => {
+            Some(Document::Media(media)) if !self.collection.is_playlist() => {
+                if let Some(command) = media.boundary(last) {
+                    media_view::control(self, command, cx);
+                }
+            }
+            Some(Document::Image(..) | Document::Media(_)) => {
                 if let Some(index) = self.collection.end(last)
                     && Some(index) != self.collection.current
                 {
                     let mut collection = self.collection.clone();
                     collection.advance(index);
                     self.load(Request::Select(collection, String::new()), cx);
-                }
-            }
-            Some(Document::Media(media)) => {
-                if let Some(command) = media.boundary(last) {
-                    media_view::control(self, command, cx);
                 }
             }
             None => {}

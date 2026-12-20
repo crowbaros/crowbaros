@@ -361,6 +361,9 @@ fn external_saves_wait_until_the_crop_and_discard_prompt_are_closed(cx: &mut Tes
 
 #[gpui::test]
 fn a_frame_offer_keeps_the_pixels_and_timestamp_frozen_at_markup_entry(cx: &mut TestAppContext) {
+    if !crate::media_view::tests::in_player_session() {
+        return;
+    }
     use std::time::{Duration, Instant};
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();

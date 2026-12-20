@@ -1995,6 +1995,7 @@ dependencies = [
  "crowbar-theme",
  "crowbar-ui",
  "flate2",
+ "futures-lite",
  "gif",
  "gpui-component",
  "gpui-kit-assets",
@@ -2012,6 +2013,7 @@ dependencies = [
  "sha2 0.10.9",
  "skrifa 0.44.0",
  "tempfile",
+ "zbus 5.19.0",
 ]
 
 [[package]]

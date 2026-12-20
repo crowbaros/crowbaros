@@ -24,6 +24,10 @@ use crate::{
 pub(crate) const IDLE_INHIBIT_VERSION: u32 = 1;
 
 impl State {
+    pub(crate) fn inhibit_surface(&mut self, inhibitor: InhibitorId, surface: SurfaceId) {
+        self.idle_inhibitors.surfaces.insert(inhibitor, surface);
+    }
+
     pub(crate) fn idle_inhibit_manager_request(
         &mut self,
         client_id: ClientId,
@@ -42,7 +46,7 @@ impl State {
             1,
             ObjectKind::IdleInhibitor(inhibitor),
         )?;
-        self.idle_inhibitors.surfaces.insert(inhibitor, surface_id);
+        self.inhibit_surface(inhibitor, surface_id);
         Ok(())
     }
 

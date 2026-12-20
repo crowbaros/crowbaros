@@ -33,6 +33,41 @@ fn pointer_to_pdf_points(
     Some((nx * page_width_pts, ny * page_height_pts))
 }
 
+pub(crate) fn slider(
+    mut element: gpui::Stateful<gpui::Div>,
+    value: f64,
+    maximum: f64,
+    step: f64,
+    cx: &Context<Viewer>,
+    apply: impl Fn(&mut Viewer, f64, &mut Context<Viewer>) + Copy + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::accesskit::{Action, ActionData};
+    for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+        let viewer = cx.weak_entity();
+        element = element.on_a11y_action(action, move |data, _, cx| {
+            let next = match (action, data) {
+                (Action::Increment, _) => value + step,
+                (Action::Decrement, _) => value - step,
+                (Action::SetValue, Some(ActionData::NumericValue(n))) => *n,
+                (Action::SetValue, Some(ActionData::Value(text))) => {
+                    let Ok(n) = text.parse() else { return };
+                    n
+                }
+                _ => return,
+            };
+            if next.is_finite() {
+                let _ = viewer.update(cx, |view, cx| apply(view, next.clamp(0., maximum), cx));
+            }
+        });
+    }
+    element
+        .role(Role::Slider)
+        .aria_numeric_value(value)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(maximum)
+        .aria_numeric_value_step(step)
+}
+
 impl Viewer {
     fn symbol(
         &self,
@@ -123,6 +158,13 @@ impl Render for Viewer {
         for image in self.retired.drain(..) {
             let _ = w.drop_image(image);
         }
+        if self.slider_focus.is_focused(w)
+            && (self.grid.visible
+                || !self.layers().chrome_shown()
+                || !matches!(self.document, Some(Document::Media(_))))
+        {
+            self.focus.focus(w, cx);
+        }
         if let Some(confirmation) = self.fill_confirmation(w, cx) {
             return confirmation;
         }
@@ -143,6 +185,7 @@ impl Render for Viewer {
         let p = self.palette;
         let has = self.document.is_some();
         let playing_media = matches!(self.document, Some(Document::Media(_)));
+        let frame_available = matches!(&self.document, Some(Document::Media(media)) if media.frame().is_some());
         let pdf = matches!(self.document, Some(Document::Pdf(_)));
         let title = self
             .path
@@ -873,7 +916,11 @@ impl Render for Viewer {
         let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden().child(
             div()
                 .id("canvas")
-                .key_context(shortcuts::CANVAS)
+                .key_context(if playing_media {
+                    "ViewerCanvas ViewerMedia"
+                } else {
+                    shortcuts::CANVAS
+                })
                 .track_focus(&self.focus)
                 .role(Role::Group)
                 .aria_label(if has { "Picture or page" } else { "No file open" })
@@ -994,6 +1041,26 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_action(cx.listener(Self::ask_agent))
+            .on_action(cx.listener(|s, _: &SmallPrevious, _, cx| media_view::seek_relative(s, -1000, cx)))
+            .on_action(cx.listener(|s, _: &SmallNext, _, cx| media_view::seek_relative(s, 1000, cx)))
+            .on_action(cx.listener(|s, a: &SeekTenth, _, cx| media_view::seek_tenth(s, a.0, cx)))
+            .on_action(cx.listener(|s, _: &PlayNext, _, cx| {
+                if matches!(&s.document, Some(Document::Media(media)) if media.ended()) {
+                    s.step_file(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|s, _: &ChapterPrevious, _, cx| media_view::chapter(s, false, cx)))
+            .on_action(cx.listener(|s, _: &ChapterNext, _, cx| media_view::chapter(s, true, cx)))
+            .on_action(cx.listener(|s, _: &SpeedDown, _, cx| media_view::speed(s, -1, cx)))
+            .on_action(cx.listener(|s, _: &SpeedUp, _, cx| media_view::speed(s, 1, cx)))
+            .on_action(cx.listener(|s, _: &SpeedReset, _, cx| media_view::speed(s, 0, cx)))
+            .on_action(cx.listener(|s, _: &ToggleLoop, _, cx| media_view::loop_playback(s, cx)))
+            .on_action(cx.listener(|s, _: &VolumeUp, _, cx| media_view::volume(s, true, cx)))
+            .on_action(cx.listener(|s, _: &VolumeDown, _, cx| media_view::volume(s, false, cx)))
+            .on_action(cx.listener(|s, _: &FocusSlider, w, cx| s.toggle_panel(quiet::Panel::Timeline, w, cx)))
+            .on_action(cx.listener(|s, _: &ToggleMute, _, cx| media_view::mute(s, cx)))
+            .on_action(cx.listener(|s, _: &CycleSubtitle, _, cx| media_view::cycle_subtitle(s, cx)))
+            .on_action(cx.listener(|s, _: &CycleAudio, _, cx| media_view::cycle_audio(s, cx)))
             .on_action(cx.listener(|s, _: &ToggleGrid, w, cx| s.toggle_grid(w, cx)))
             .on_action(cx.listener(|s, _: &PreviousFile, _, cx| s.step_file(false, cx)))
             .on_action(cx.listener(|s, _: &NextFile, _, cx| s.step_file(true, cx)))
@@ -1246,8 +1313,7 @@ impl Render for Viewer {
                             )
                         })
                         .when(has && !self.fill.active, |footer| {
-                            let ready = (self.visible_raster().is_some()
-                                || matches!(&self.document, Some(Document::Media(media)) if media.frame().is_some()))
+                            let ready = (self.visible_raster().is_some() || frame_available)
                                 && !self.busy
                                 && self.prompt.is_none();
                             footer
@@ -1292,9 +1358,12 @@ impl Render for Viewer {
                                         .child(format!("{} / {}", playback.displayed() + 1, playback.count())),
                                 )
                         })
-                        .when(has && !pdf, |footer| {
-                            footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
-                        })
+                        .when(
+                            matches!(self.document, Some(Document::Image(..))) || frame_available,
+                            |footer| {
+                                footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
+                            },
+                        )
                         .when(pdf, |footer| {
                             let (_, count) = self.position().unwrap_or_default();
                             footer

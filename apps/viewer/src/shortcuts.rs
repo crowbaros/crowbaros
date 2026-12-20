@@ -3,6 +3,8 @@ use super::*;
 
 pub(crate) const CANVAS: &str = "ViewerCanvas";
 const ON_CANVAS: &str = "ViewerCanvas && !Input && !Signing && !ViewerMarkup";
+const MEDIA: &str = "ViewerCanvas && ViewerMedia && !Input && !Signing && !ViewerMarkup";
+const PICTURE: &str = "ViewerCanvas && !ViewerMedia && !Input && !Signing && !ViewerMarkup";
 const ANYWHERE: &str = "Viewer";
 const WITH_SHEET: &str = "Viewer || ViewerShortcuts";
 const OUTSIDE_TEXT: &str = "Viewer && !Input";
@@ -67,6 +69,22 @@ pub(crate) enum Command {
     PreviousFile,
     NextFile,
     OpenTile,
+    SmallPrevious,
+    SmallNext,
+    ChapterPrevious,
+    ChapterNext,
+    SpeedDown,
+    SpeedUp,
+    SpeedReset,
+    ToggleLoop,
+    VolumeUp,
+    VolumeDown,
+    FocusSlider,
+    ToggleMute,
+    CycleSubtitle,
+    CycleAudio,
+    SeekTenth,
+    PlayNext,
 }
 
 pub(crate) struct Shortcut {
@@ -121,11 +139,11 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     key(&["-"], ON_CANVAS, Command::ZoomOut, "- / Ctrl+-", "Zoom out"),
     hidden(&["ctrl-=", "ctrl-+"], ANYWHERE, Command::ZoomIn),
     hidden(&["ctrl--"], ANYWHERE, Command::ZoomOut),
-    key(&["0"], ON_CANVAS, Command::Fit, "0 / Ctrl+0", "Fit to window"),
-    key(&["1"], ON_CANVAS, Command::Actual, "1 / Ctrl+1", "Actual size"),
+    key(&["0"], PICTURE, Command::Fit, "0 / Ctrl+0", "Fit to window"),
+    key(&["1"], PICTURE, Command::Actual, "1 / Ctrl+1", "Actual size"),
     hidden(&["ctrl-0"], ANYWHERE, Command::Fit),
     hidden(&["ctrl-1"], ANYWHERE, Command::Actual),
-    key(&["r"], ON_CANVAS, Command::Rotate, "R / Ctrl+R", "Rotate clockwise"),
+    key(&["r"], PICTURE, Command::Rotate, "R / Ctrl+R", "Rotate clockwise"),
     hidden(&["ctrl-r"], ANYWHERE, Command::Rotate),
     key(
         &["shift-r"],
@@ -163,7 +181,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         PLAIN,
         Command::Next,
         "Left / Right",
-        "Previous / next, or pan a wide page",
+        "Browse, pan a page or seek five seconds",
     ),
     hidden(&["left"], PLAIN, Command::Previous),
     key(&["down"], PLAIN, Command::PanDown, "Up / Down", "Pan a PDF"),
@@ -173,15 +191,9 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         ON_CANVAS,
         Command::TogglePlayback,
         "Space",
-        "Play or pause an animation",
+        "Play or pause media or animation",
     ),
-    key(
-        &["."],
-        ON_CANVAS,
-        Command::NextFrame,
-        ". / ,",
-        "Next / previous animation frame",
-    ),
+    key(&["."], ON_CANVAS, Command::NextFrame, ". / ,", "Next / previous frame"),
     hidden(&[","], ON_CANVAS, Command::PreviousFrame),
     key(
         &["home"],
@@ -316,6 +328,58 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     ),
     key(&["alt-left"], PLAIN, Command::PreviousFile, "Alt+Left", "Previous file"),
     key(&["alt-right"], PLAIN, Command::NextFile, "Alt+Right", "Next file"),
+    key(
+        &["shift-left"],
+        MEDIA,
+        Command::SmallPrevious,
+        "Shift+Left / Shift+Right",
+        "Seek one second",
+    ),
+    hidden(&["shift-right"], MEDIA, Command::SmallNext),
+    key(
+        &["pageup"],
+        MEDIA,
+        Command::ChapterPrevious,
+        "Page Up / Page Down",
+        "Previous or next chapter",
+    ),
+    hidden(&["pagedown"], MEDIA, Command::ChapterNext),
+    key(
+        &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+        MEDIA,
+        Command::SeekTenth,
+        "0–9",
+        "Seek to a tenth of the recording",
+    ),
+    key(&["["], MEDIA, Command::SpeedDown, "[ / ]", "Slow down or speed up"),
+    hidden(&["]"], MEDIA, Command::SpeedUp),
+    key(
+        &["backspace"],
+        MEDIA,
+        Command::SpeedReset,
+        "Backspace",
+        "Reset playback speed",
+    ),
+    key(&["r"], MEDIA, Command::ToggleLoop, "R", "Loop this recording"),
+    key(&["up"], MEDIA, Command::VolumeUp, "Up / Down", "Adjust playback volume"),
+    hidden(&["down"], MEDIA, Command::VolumeDown),
+    key(
+        &["f6"],
+        MEDIA,
+        Command::FocusSlider,
+        "F6",
+        "Focus or leave the timeline",
+    ),
+    key(&["m"], MEDIA, Command::ToggleMute, "M", "Mute or unmute"),
+    key(&["c"], MEDIA, Command::CycleSubtitle, "C", "Change subtitles"),
+    key(&["a"], MEDIA, Command::CycleAudio, "A", "Change audio track"),
+    key(
+        &["enter"],
+        MEDIA,
+        Command::PlayNext,
+        "Enter",
+        "Play the next file at the end",
+    ),
     hidden(&["ctrl-m"], GRID, Command::ToggleGrid),
     hidden(&["escape"], GRID, Command::Dismiss),
     hidden(&["ctrl-o"], GRID, Command::Open),
@@ -399,6 +463,22 @@ fn bind(key: &'static str, command: Command, context: &'static str) -> KeyBindin
         Command::ComparePrevious => KeyBinding::new(key, ComparePrevious, context),
         Command::PreviousFile => KeyBinding::new(key, PreviousFile, context),
         Command::NextFile => KeyBinding::new(key, NextFile, context),
+        Command::SmallPrevious => KeyBinding::new(key, SmallPrevious, context),
+        Command::SmallNext => KeyBinding::new(key, SmallNext, context),
+        Command::ChapterPrevious => KeyBinding::new(key, ChapterPrevious, context),
+        Command::ChapterNext => KeyBinding::new(key, ChapterNext, context),
+        Command::SpeedDown => KeyBinding::new(key, SpeedDown, context),
+        Command::SpeedUp => KeyBinding::new(key, SpeedUp, context),
+        Command::SpeedReset => KeyBinding::new(key, SpeedReset, context),
+        Command::ToggleLoop => KeyBinding::new(key, ToggleLoop, context),
+        Command::VolumeUp => KeyBinding::new(key, VolumeUp, context),
+        Command::VolumeDown => KeyBinding::new(key, VolumeDown, context),
+        Command::FocusSlider => KeyBinding::new(key, FocusSlider, context),
+        Command::ToggleMute => KeyBinding::new(key, ToggleMute, context),
+        Command::CycleSubtitle => KeyBinding::new(key, CycleSubtitle, context),
+        Command::CycleAudio => KeyBinding::new(key, CycleAudio, context),
+        Command::PlayNext => KeyBinding::new(key, PlayNext, context),
+        Command::SeekTenth => KeyBinding::new(key, SeekTenth(key.as_bytes()[0] - b'0'), context),
         Command::OpenTile => KeyBinding::new(key, OpenTile, context),
     }
 }
@@ -417,12 +497,21 @@ mod tests {
 
     fn sheet_label(key: &str) -> String {
         match key {
+            "f6" => "F6".into(),
             "tab" => "Tab".into(),
             "space" => "Space".into(),
             "escape" => "Esc".into(),
             "home" => "Home".into(),
             "end" => "End".into(),
             "shift-r" => "Shift+R".into(),
+            "shift-left" => "Shift+Left".into(),
+            "shift-right" => "Shift+Right".into(),
+            "pageup" => "Page Up".into(),
+            "pagedown" => "Page Down".into(),
+            "up" => "Up".into(),
+            "down" => "Down".into(),
+            "backspace" => "Backspace".into(),
+            "enter" => "Enter".into(),
             single if single.chars().count() == 1 => single.to_uppercase(),
             other => other.into(),
         }
@@ -453,7 +542,13 @@ mod tests {
         for shortcut in SHORTCUTS {
             for key in shortcut.keys {
                 if plain_typing(key) {
-                    assert_eq!(shortcut.context, ON_CANVAS, "{key} would take typing from a field");
+                    assert!(
+                        shortcut.context.starts_with(CANVAS)
+                            && shortcut.context.contains("!Input")
+                            && shortcut.context.contains("!Signing")
+                            && shortcut.context.contains("!ViewerMarkup"),
+                        "{key} would take typing from a field"
+                    );
                 }
             }
         }
@@ -466,8 +561,12 @@ mod tests {
             .iter()
             .filter_map(|shortcut| shortcut.row.map(|(keys, _)| keys))
             .collect::<Vec<_>>();
-        for shortcut in SHORTCUTS.iter().filter(|shortcut| shortcut.context == ON_CANVAS) {
+        for shortcut in SHORTCUTS.iter().filter(|shortcut| shortcut.context.starts_with(CANVAS)) {
             for key in shortcut.keys {
+                if shortcut.command == Command::SeekTenth {
+                    assert!(shown.contains(&"0–9"));
+                    continue;
+                }
                 let label = sheet_label(key);
                 assert!(
                     shown

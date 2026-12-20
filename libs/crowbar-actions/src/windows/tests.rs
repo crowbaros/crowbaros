@@ -328,3 +328,11 @@ fn a_disabled_client_never_connects() {
     let err = SocketWindows::disabled().list().unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unavailable);
 }
+
+#[test]
+fn a_disabled_door_cannot_acquire_an_idle_inhibitor() {
+    let Err(error) = SocketWindows::disabled().inhibit_idle() else {
+        panic!("disabled actions opened an inhibitor");
+    };
+    assert_eq!(error.kind, ErrorKind::Unavailable);
+}

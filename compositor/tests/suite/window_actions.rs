@@ -289,6 +289,7 @@ fn a_locked_desktop_refuses_every_window_action() {
             listed @ Listed::Windows { .. } => panic!("a locked desktop listed its windows: {listed:?}"),
         }
         for answer in [
+            client.inhibit_idle().unwrap().1,
             client.show_workspace(2).unwrap(),
             client.move_window(&one_id, 2).unwrap(),
             client.focus_window(&one_id).unwrap(),
@@ -830,4 +831,64 @@ fn a_thread_may_move_an_apps_dialog_off_the_shells_window_the_person_types_in() 
     compositor.key(KEY_A, false);
     assert_eq!(compositor.with(|state| state.window_rects()).len(), 1);
     assert!(shell.roundtrip().is_ok());
+}
+
+#[test]
+fn idle_inhibition_tracks_visibility_and_ends_on_destroy_or_disconnect() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let _window = app.open_toplevel("video", "viewer", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut client = person(&compositor);
+    let window = id_of(&mut client, "video");
+    let (op, answer) = client.inhibit_idle().unwrap();
+    assert_eq!(answer, Answer::Done);
+    assert!(compositor.with(|state| state.idle_inhibited()));
+    assert_eq!(client.minimize_window(&window).unwrap(), Answer::Done);
+    assert!(!compositor.with(|state| state.idle_inhibited()));
+    assert_eq!(compositor.with(|state| state.idle_inhibitor_count()), 1);
+    assert_eq!(client.unminimize_window(&window).unwrap(), Answer::Done);
+    assert!(compositor.with(|state| state.idle_inhibited()));
+    client.destroy_op(op).unwrap();
+    listed(&mut client);
+    assert_eq!(compositor.with(|state| state.idle_inhibitor_count()), 0);
+    assert_eq!(client.inhibit_idle().unwrap().1, Answer::Done);
+    drop(client);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while compositor.with(|state| state.idle_inhibitor_count()) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(compositor.with(|state| state.idle_inhibitor_count()), 0);
+}
+
+#[test]
+fn idle_inhibition_requires_one_reachable_window_of_the_same_process_and_thread() {
+    let compositor = Compositor::start();
+    let mut client = person(&compositor);
+    assert_eq!(client.inhibit_idle().unwrap().1.name(), "not_found");
+    let mut shell = compositor.shell();
+    let _agent = shell
+        .open_toplevel("Agent", AGENT_APP_ID, (200, 120), 0xff20_4080)
+        .unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(client.inhibit_idle().unwrap().1.name(), "not_found");
+    let mut app = compositor.app();
+    let _window = app.open_toplevel("video", "viewer", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-video").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+    assert_eq!(thread.inhibit_idle().unwrap().1.name(), "not_found");
+    for pid in [0, std::process::id() + 1] {
+        compositor.with(move |state| state.set_peer_pid_of_window("video", pid));
+        assert_eq!(client.inhibit_idle().unwrap().1.name(), "not_found");
+    }
+    compositor.with(|state| state.set_peer_pid_of_window("video", std::process::id()));
+    let _second = app.open_toplevel("video", "viewer", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(client.inhibit_idle().unwrap().1.name(), "not_found");
+    assert_eq!(compositor.with(|state| state.idle_inhibitor_count()), 0);
+    let mut old = WindowsClient::connect_at(&compositor.person_actions_socket(), 4).unwrap();
+    assert_eq!(old.starting_app().unwrap(), Answer::Done);
+    assert!(old.inhibit_idle().is_err());
 }

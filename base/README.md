@@ -287,7 +287,7 @@ launcher service stay at `0`,
 that PipeWire and WirePlumber answer `wpctl status` as the person,
 that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
 that restarting PipeWire's service leaves one new `pipewire-pulse` and one WirePlumber,
-that `org.bluez` answers on system D-Bus, that `mpv` links cleanly and handles default video and audio MIME types, that the compositor answers the unlock helper's
+that `org.bluez` answers on system D-Bus, that Viewer handles default video and audio MIME types and its media runtime links cleanly, that the compositor answers the unlock helper's
 `lock`, that Lever answers version 1 and `status` on its surface and person
 sockets for the shell and the person alone, runs as the person in the
 launcher's app environment with its state theirs alone, owns its delegated

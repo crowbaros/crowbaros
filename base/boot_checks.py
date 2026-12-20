@@ -974,14 +974,14 @@ def bluetooth_reachable(out):
             and "array [" in out)
 
 
-def mpv_defaults_ready(out):
-    """Whether `mpv --version` runs cleanly, its linked libraries resolve, and
-    `video/mp4` + `audio/mpeg` default to `mpv.desktop`."""
+def viewer_media_defaults_ready(out):
+    """Whether the media runtime links cleanly and Viewer owns media MIME defaults."""
     lines = labelled(out)
-    return (only(lines, "video") == "mpv.desktop"
-            and only(lines, "audio") == "mpv.desktop"
+    return (only(lines, "video") == "com.crowbaros.Viewer.desktop"
+            and only(lines, "audio") == "com.crowbaros.Viewer.desktop"
             and bool(only(lines, "mpv")) and only(lines, "mpv").startswith("mpv ")
             and only(lines, "conf") == "yes"
+            and only(lines, "libmpv") == "yes"
             and "=> /" in out and "not found" not in out)
 
 
@@ -1983,14 +1983,15 @@ CHECKS = [
      "org.freedesktop.DBus.ObjectManager.GetManagedObjects 2>&1); rc=$?; "
      "echo \"dbus-exit $rc\"; printf '%s\\n' \"$out\"",
      lambda out: bluetooth_reachable(out)),
-    ("mpv runs cleanly as the person and handles video and audio MIME defaults",
+    ("Viewer handles video and audio MIME defaults and its media runtime loads",
      PERSON_IN_GUEST
      + "echo \"video $(su -s /bin/sh \"$u\" -c 'xdg-mime query default video/mp4')\"; "
      "echo \"audio $(su -s /bin/sh \"$u\" -c 'xdg-mime query default audio/mpeg')\"; "
      "echo \"mpv $(su -s /bin/sh \"$u\" -c 'mpv --version | head -n 1')\"; "
      "test -f /etc/mpv/mpv.conf && echo 'conf yes' || echo 'conf no'; "
-     "ldd /usr/bin/mpv",
-     lambda out: mpv_defaults_ready(out)),
+     "test -r /usr/lib/libmpv.so.2 && echo 'libmpv yes' || echo 'libmpv no'; "
+     "ldd /usr/bin/mpv /usr/lib/libmpv.so.2",
+     lambda out: viewer_media_defaults_ready(out)),
     ("OpenCode, ripgrep, and git are on PATH, and OpenCode's license ships with it",
      "echo \"opencode-path $(command -v opencode)\"; "
      "echo \"opencode-license $(head -n 1 /usr/share/licenses/opencode/LICENSE)\"; "

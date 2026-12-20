@@ -180,6 +180,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                     (format!("unminimize_window {window}"), id.0, false)
                 }
                 crowbar_windows_v1::Request::StartingApp { id } => ("starting_app".to_string(), id.0, false),
+                crowbar_windows_v1::Request::InhibitIdle { .. } => panic!("the CLI must not request idle inhibition"),
                 crowbar_windows_v1::Request::Destroy => {
                     seen.push("destroy".to_string());
                     continue;

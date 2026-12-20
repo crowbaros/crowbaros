@@ -6,7 +6,10 @@
 use crate::media_worker::Source;
 use libloading::Library;
 use std::{
+    collections::BTreeMap,
     ffi::{CStr, CString, c_char, c_int, c_void},
+    fs::File,
+    os::fd::{AsRawFd, RawFd},
     ptr::{self, null_mut},
     sync::{Arc, OnceLock},
     thread::{self, Thread},
@@ -19,6 +22,24 @@ const DOUBLE: c_int = 5;
 const POSITION: u64 = 1;
 const PAUSED: u64 = 2;
 const END: u64 = 3;
+const VOLUME: u64 = 4;
+const MUTED: u64 = 5;
+const SPEED: u64 = 6;
+const GAIN: u64 = 7;
+const OUTPUT_CHANGE: u64 = 8;
+const SUBTITLE: u64 = 9;
+const ADD_SUBTITLE: u64 = 10;
+const AUDIO: u64 = 11;
+const INT64: c_int = 4;
+
+fn stream_levels(value: f64, channel_available: bool) -> (f64, f64) {
+    let level = if value.is_finite() { value.clamp(0., 150.) } else { 0. };
+    if channel_available {
+        (level.min(100.), level.max(100.))
+    } else {
+        (100., level)
+    }
+}
 
 #[repr(C)]
 struct Event {
@@ -85,6 +106,8 @@ pub(crate) struct Player {
     context: Handle,
     size: Option<(u32, u32)>,
     owner: Arc<Thread>,
+    requested_volume: Option<f64>,
+    subtitles: BTreeMap<RawFd, Arc<File>>,
 }
 
 extern "C" fn wake(owner: Handle) {
@@ -105,9 +128,27 @@ pub(crate) struct State {
     pub(crate) paused: bool,
     pub(crate) ended: bool,
     pub(crate) ready: bool,
+    pub(crate) restarts: u64,
+    pub(crate) volume: f64,
+    pub(crate) channel_volume: Option<f64>,
+    pub(crate) gain: Option<f64>,
+    pub(crate) muted: bool,
+    pub(crate) speed: f64,
+    pub(crate) audio: Option<i64>,
+    pub(crate) subtitle: Option<i64>,
+    pub(crate) subtitle_failures: u64,
 }
 
 impl State {
+    pub(crate) fn at_volume(&self, target: f64) -> bool {
+        let (channel, gain) = stream_levels(target, self.channel_volume.is_some());
+        (self.channel_volume.unwrap_or(100.) - channel).abs() < 0.01 && (self.gain.unwrap_or(100.) - gain).abs() < 0.01
+    }
+
+    fn update_volume(&mut self) {
+        self.volume = (self.channel_volume.unwrap_or(100.) * self.gain.unwrap_or(100.) / 100.).clamp(0., 150.);
+    }
+
     pub(crate) fn observe_position(&mut self, time: f64) {
         if time.is_finite() && crate::media_worker::milliseconds(time.max(0.)).is_some() {
             self.position = Some(time.max(0.));
@@ -116,7 +157,7 @@ impl State {
 }
 
 impl Player {
-    pub(crate) fn open(source: &Source) -> Result<Self, String> {
+    pub(crate) fn open(source: &Source, muted: bool) -> Result<Self, String> {
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
         let api = API
             .get_or_init(|| Api::load().map_err(|_| "Install libmpv 2 to play media.".to_owned()))
@@ -132,6 +173,8 @@ impl Player {
             context: null_mut(),
             size: source.info.render_size(),
             owner: Arc::new(thread::current()),
+            requested_volume: None,
+            subtitles: BTreeMap::new(),
         };
         let option = |key: &CStr, value: &CStr| checked(unsafe { (api.option)(handle, key.as_ptr(), value.as_ptr()) });
         for (key, value) in [
@@ -140,6 +183,7 @@ impl Player {
             (c"ytdl", c"no"),
             (c"terminal", c"no"),
             (c"sub-auto", c"no"),
+            (c"sid", c"no"),
             (c"audio-file-auto", c"no"),
             (c"cover-art-auto", c"no"),
             (c"demuxer", c"lavf"),
@@ -147,7 +191,11 @@ impl Player {
             (c"vo", c"libmpv"),
             (c"keep-open", c"yes"),
             (c"pause", c"yes"),
+            (c"mute", if muted { c"yes" } else { c"no" }),
             (c"audio-client-name", c"CrowbarOS Viewer"),
+            (c"ao", c"pipewire"),
+            (c"pipewire-volume-mode", c"channel"),
+            (c"volume-max", c"150"),
             (c"vd-lavc-threads", c"4"),
         ] {
             option(key, value)?;
@@ -184,12 +232,27 @@ impl Player {
             checked((api.observe)(handle, POSITION, time.as_ptr(), DOUBLE))?;
             checked((api.observe)(handle, PAUSED, c"pause".as_ptr(), FLAG))?;
             checked((api.observe)(handle, END, c"eof-reached".as_ptr(), FLAG))?;
+            checked((api.observe)(handle, VOLUME, c"ao-volume".as_ptr(), DOUBLE))?;
+            checked((api.observe)(handle, GAIN, c"volume".as_ptr(), DOUBLE))?;
+            checked((api.observe)(handle, MUTED, c"mute".as_ptr(), FLAG))?;
+            checked((api.observe)(handle, AUDIO, c"current-tracks/audio/id".as_ptr(), INT64))?;
+            checked((api.observe)(handle, SPEED, c"speed".as_ptr(), DOUBLE))?;
+            checked((api.observe)(
+                handle,
+                SUBTITLE,
+                c"current-tracks/sub/id".as_ptr(),
+                INT64,
+            ))?;
         }
         player.command(&["loadfile", &source.descriptor_path(), "replace"])?;
         Ok(player)
     }
 
     fn command(&self, args: &[&str]) -> Result<(), String> {
+        self.command_with_reply(args, 0)
+    }
+
+    fn command_with_reply(&self, args: &[&str], key: u64) -> Result<(), String> {
         let values = args
             .iter()
             .map(|s| CString::new(*s))
@@ -197,7 +260,7 @@ impl Player {
             .map_err(|e| e.to_string())?;
         let mut argv = values.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
         argv.push(ptr::null());
-        checked(unsafe { (self.api.command)(self.handle, 0, argv.as_ptr()) })
+        checked(unsafe { (self.api.command)(self.handle, key, argv.as_ptr()) })
     }
 
     pub(crate) fn pause(&self, paused: bool) -> Result<(), String> {
@@ -208,16 +271,95 @@ impl Player {
         self.command(&["seek", &format!("{}.{:03}", ms / 1000, ms % 1000), "absolute+exact"])
     }
 
+    pub(crate) fn seek_relative(&self, ms: i64) -> Result<(), String> {
+        self.command(&["seek", &format!("{:.3}", ms as f64 / 1000.), "relative+exact"])
+    }
+    pub(crate) fn frame_step(&self, forward: bool) -> Result<(), String> {
+        self.command(&[if forward { "frame-step" } else { "frame-back-step" }])
+    }
+    pub(crate) fn volume(&mut self, value: f64, state: &State) -> Result<(), String> {
+        self.requested_volume = Some(value);
+        self.apply_volume(state)
+    }
+
+    fn apply_volume(&self, state: &State) -> Result<(), String> {
+        let Some(value) = self.requested_volume else {
+            return Ok(());
+        };
+        let (channel, gain) = stream_levels(value, state.channel_volume.is_some());
+        if state.channel_volume.is_some() {
+            self.command_with_reply(&["set", "ao-volume", &channel.to_string()], OUTPUT_CHANGE)?;
+        }
+        self.command(&["set", "volume", &gain.to_string()])
+    }
+    pub(crate) fn mute(&self, muted: bool) -> Result<(), String> {
+        self.command(&["set", "mute", if muted { "yes" } else { "no" }])
+    }
+    pub(crate) fn speed(&self, value: f64) -> Result<(), String> {
+        self.command(&["set", "speed", &value.clamp(0.25, 4.).to_string()])
+    }
+    pub(crate) fn loop_file(&self, enabled: bool) -> Result<(), String> {
+        self.command(&["set", "loop-file", if enabled { "inf" } else { "no" }])
+    }
+    pub(crate) fn select_audio(&self, track: Option<u32>) -> Result<(), String> {
+        self.command(&["set", "aid", &track.map_or_else(|| "no".into(), |n| n.to_string())])
+    }
+    pub(crate) fn select_subtitle(&self, track: Option<u32>) -> Result<(), String> {
+        self.command(&["set", "sid", &track.map_or_else(|| "no".into(), |n| n.to_string())])
+    }
+    pub(crate) fn add_subtitle(&mut self, file: Arc<File>, demuxer: &str) -> Result<(), String> {
+        self.command(&["set", "demuxer-lavf-format", demuxer])?;
+        let descriptor = format!("/proc/self/fd/{}", file.as_raw_fd());
+        self.command_with_reply(&["sub-add", &descriptor, "cached"], ADD_SUBTITLE)?;
+        self.subtitles.insert(file.as_raw_fd(), file);
+        Ok(())
+    }
+
     pub(crate) fn events(&self, state: &mut State) -> Result<(), String> {
         loop {
             let event = unsafe { &*(self.api.event)(self.handle, 0.) };
             match event.id {
                 0 => return Ok(()),
                 1 | 7 | 24 => return Err("Media playback stopped unexpectedly.".into()),
+                5 if event.key == ADD_SUBTITLE => {
+                    if event.error < 0 {
+                        state.subtitle_failures = state.subtitle_failures.wrapping_add(1);
+                    }
+                }
+                5 if event.key == OUTPUT_CHANGE => {
+                    if event.error < 0 && state.channel_volume.take().is_some() {
+                        state.update_volume();
+                        self.apply_volume(state)?;
+                    }
+                }
                 5 => checked(event.error)?,
-                21 => state.ready = true,
+                18 => self.apply_volume(state)?,
+                21 => {
+                    state.ready = true;
+                    state.restarts = state.restarts.wrapping_add(1);
+                }
                 22 if !event.data.is_null() => {
                     let prop = unsafe { &*event.data.cast::<Property>() };
+                    if matches!(event.key, SUBTITLE | AUDIO) {
+                        let destination = if event.key == SUBTITLE {
+                            &mut state.subtitle
+                        } else {
+                            &mut state.audio
+                        };
+                        *destination =
+                            (prop.format == INT64 && !prop.data.is_null()).then(|| unsafe { *prop.data.cast::<i64>() });
+                        continue;
+                    }
+                    if event.key == VOLUME {
+                        let available = state.channel_volume.is_some();
+                        state.channel_volume = (prop.format == DOUBLE && !prop.data.is_null())
+                            .then(|| unsafe { *prop.data.cast::<f64>() });
+                        state.update_volume();
+                        if state.channel_volume.is_some() != available {
+                            self.apply_volume(state)?;
+                        }
+                        continue;
+                    }
                     if prop.data.is_null() {
                         continue;
                     }
@@ -228,6 +370,12 @@ impl Player {
                         }
                         (PAUSED, FLAG) => state.paused = unsafe { *prop.data.cast::<c_int>() != 0 },
                         (END, FLAG) => state.ended = unsafe { *prop.data.cast::<c_int>() != 0 },
+                        (GAIN, DOUBLE) => {
+                            state.gain = Some(unsafe { *prop.data.cast::<f64>() });
+                            state.update_volume();
+                        }
+                        (MUTED, FLAG) => state.muted = unsafe { *prop.data.cast::<c_int>() != 0 },
+                        (SPEED, DOUBLE) => state.speed = unsafe { *prop.data.cast::<f64>() }.clamp(0.25, 4.),
                         _ => {}
                     }
                 }
@@ -268,6 +416,25 @@ impl Drop for Player {
                 (self.api.free)(self.context);
             }
             (self.api.terminate)(self.handle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_levels;
+
+    proptest::proptest! {
+        #[test]
+        fn only_one_stage_changes_gain_at_any_volume(value in -200_f64..400.) {
+            let (channel, gain) = stream_levels(value, true);
+            proptest::prop_assert!((0.0..=100.).contains(&channel));
+            proptest::prop_assert!((100.0..=150.).contains(&gain));
+            proptest::prop_assert!(channel >= 100. || gain <= 100.);
+            let (absent, fallback) = stream_levels(value, false);
+            proptest::prop_assert_eq!(absent.to_bits(), 100_f64.to_bits());
+            proptest::prop_assert_eq!(fallback.to_bits(), value.clamp(0., 150.).to_bits());
+            proptest::prop_assert!((channel * gain / 100. - value.clamp(0., 150.)).abs() < 1e-10);
         }
     }
 }

@@ -34,7 +34,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
-| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
+| Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
 | [Shell launcher opening](#measure-launch-performance) | `lab/void/launch_timing.py --only launcher` | Idle and stalled service timings in `launch-timing.json` |
 | [Typing, clicks and scrolling](#measure-interaction-performance) | `lab/void/interaction_timing.py` | Editor captures and input, sample and movement times in `interaction-timing.json` |
@@ -616,12 +616,21 @@ In Light, frames 10–12 show a save on page 12. The heading turns green,
 the clipboard includes the new title and Ctrl+Shift+D compares the pages.
 
 Check that the picture and PDF windows have no playback library loaded.
+In `viewer-player-01` through `03`, move across the first tile. Red turns
+blue and then green without registering a player on MPRIS. In 04, press F
+and then F6. Check that the window returns with a dashed outline on the
+timeline. Shift+Right moves one second and F6 returns focus to the clip.
+Hover over the timeline for a blue preview, then press Page Down to reach
+the blue chapter. English captions appear over the French track. C hides
+them. Check the forward and backward frame steps and the change in volume
+from 150% to 145% in the log.
+
 In `viewer-media-01` through `08`, start a red clip, seek five seconds
 to blue, inspect the tracks and previews, copy and save the same frame,
 then pin it as wallpaper. Check the time and blue pixels in Quote for
 both a frame and a selected region. In Light, check the red frame
 in Theme Studio and the separate audio window in frames 09–11.
-In 12–14, Space starts the track, the clock advances and Space pauses it.
+In 12–13, Space starts the track, the clock advances and MPRIS pauses it.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
@@ -865,8 +874,9 @@ and playback from Files. Packages searches a local XBPS repository with a
 single fixture, previews an install, update and removal, and confirms each
 through Fulcrum. The check reads the installed version and payload after each
 transaction and restores the guest's repository configuration. Files opens
-a WAV and a WebM by double-click. The check reads mpv's selected track,
-filename and advancing playback position over its IPC socket. The host needs
+a WAV and a WebM by double-click. The check starts playback with Space,
+reads the file title, status and advancing position from Viewer's MPRIS
+player, and checks that the player exits with its window. The host needs
 `ffmpeg` to generate the media. Both scenarios also run in the full suite.
 
 `desktop_check.py --only portal` boots the same image, unlocks, and runs the

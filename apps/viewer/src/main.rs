@@ -7,6 +7,7 @@ mod handoff;
 mod image_document;
 mod markup;
 mod media;
+mod media_desktop;
 mod media_view;
 mod media_worker;
 mod modern;
@@ -14,6 +15,7 @@ mod mpv_ffi;
 mod pdf_document;
 mod pdf_layout;
 mod pdf_outline;
+mod playback_state;
 mod quiet;
 mod render;
 mod shortcuts;
@@ -26,7 +28,8 @@ use gpui::{
     Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Image,
     ImageFormat, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PinchEvent, Pixels,
     Point, RenderImage, Role, ScrollEvent, ScrollHandle, ScrollStrategy, Size, Subscription, UniformListScrollHandle,
-    Window, WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px, rgb, rgba, size, uniform_list,
+    Window, WindowBounds, WindowOptions, actions, canvas, div, img, prelude::*, px, relative, rgb, rgba, size,
+    uniform_list,
 };
 use gpui_component::{
     Root,
@@ -41,6 +44,10 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = viewer, no_json)]
+struct SeekTenth(u8);
+
 actions!(
     viewer,
     [
@@ -49,6 +56,21 @@ actions!(
         MarkUp,
         AskArea,
         SaveCopy,
+        PlayNext,
+        SmallPrevious,
+        SmallNext,
+        ChapterPrevious,
+        ChapterNext,
+        SpeedDown,
+        SpeedUp,
+        SpeedReset,
+        ToggleLoop,
+        VolumeUp,
+        VolumeDown,
+        FocusSlider,
+        ToggleMute,
+        CycleSubtitle,
+        CycleAudio,
         Quit,
         ZoomIn,
         ZoomOut,

@@ -17,6 +17,40 @@ pub(crate) struct Grid {
     cache: view_model::PageCache<Tile>,
     visible_items: Range<usize>,
     cancelled: Arc<AtomicBool>,
+    hover: Option<Hover>,
+    decoding: bool,
+}
+
+struct Hover {
+    index: usize,
+    fraction: f32,
+    cancelled: Arc<AtomicBool>,
+    frames: Option<Vec<Raster>>,
+}
+
+impl Hover {
+    fn frame(&self) -> Option<&Raster> {
+        let frames = self.frames.as_ref()?;
+        let i = (self.fraction * frames.len() as f32) as usize;
+        frames.get(i.min(frames.len().saturating_sub(1)))
+    }
+}
+
+impl Drop for Hover {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+fn hover_frames(target: &FileTarget, cancelled: &AtomicBool) -> Option<Vec<Raster>> {
+    target.verify().ok()?;
+    let source = media_worker::Source::open(target.path(), cancelled).ok()?;
+    let frames = source.strip(cancelled).ok()?;
+    target.verify().ok()?;
+    frames
+        .into_iter()
+        .map(|(_, frame)| Raster::new(frame.width(), frame.height(), frame.into_raw()))
+        .collect()
 }
 
 struct Tile {
@@ -46,7 +80,21 @@ impl Grid {
         self.cancelled.store(true, Ordering::Release);
         self.cancelled = Arc::default();
         self.visible_items = 0..0;
-        self.cache.reset().into_iter().filter_map(|t| t.raster.map(|r| r.image))
+        let frames = self.clear_hover();
+        self.cache
+            .reset()
+            .into_iter()
+            .filter_map(|t| t.raster.map(|r| r.image))
+            .chain(frames)
+    }
+
+    fn clear_hover(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + use<> {
+        self.hover
+            .take()
+            .and_then(|mut hover| hover.frames.take())
+            .into_iter()
+            .flatten()
+            .map(|r| r.image)
     }
 
     pub(in crate::app) fn reveal(&self, index: usize, width: Pixels) {
@@ -75,6 +123,8 @@ impl Default for Grid {
             cache: view_model::PageCache::new(),
             visible_items: 0..0,
             cancelled: Arc::default(),
+            hover: None,
+            decoding: false,
         }
     }
 }
@@ -116,6 +166,10 @@ impl UniformListDecoration for TileWindow {
         cx.defer(move |cx| {
             let _ = viewer.update(cx, |s, cx| {
                 if s.grid.visible && items != s.grid.visible_items && items.end <= s.collection.paths.len() {
+                    if s.grid.hover.as_ref().is_some_and(|hover| !items.contains(&hover.index)) {
+                        s.retired.extend(s.grid.clear_hover());
+                        cx.notify();
+                    }
                     s.grid.visible_items = items.clone();
                     for old in s.grid.cache.set_window(items.clone(), items) {
                         if let Some(raster) = old.raster {
@@ -155,6 +209,67 @@ fn preview(path: &Path, cancelled: &AtomicBool) -> Option<Raster> {
 }
 
 impl Viewer {
+    fn hover_tile(&mut self, index: usize, fraction: f32, cx: &mut Context<Self>) {
+        if !self.grid.visible || !self.grid.visible_items.contains(&index) {
+            return;
+        }
+        if let Some(hover) = &mut self.grid.hover
+            && hover.index == index
+        {
+            let before = hover.frame().map(|f| f.image.clone());
+            hover.fraction = fraction;
+            if let (Some(old), Some(new)) = (before, hover.frame())
+                && !Arc::ptr_eq(&old, &new.image)
+            {
+                cx.notify();
+            }
+            return;
+        }
+        self.retired.extend(self.grid.clear_hover());
+        self.grid.hover = Some(Hover {
+            index,
+            fraction,
+            cancelled: Arc::default(),
+            frames: None,
+        });
+        self.fetch_hover(cx);
+        cx.notify();
+    }
+
+    fn fetch_hover(&mut self, cx: &mut Context<Self>) {
+        let Some(hover) = &self.grid.hover else { return };
+        if self.grid.decoding || hover.frames.is_some() {
+            return;
+        }
+        let index = hover.index;
+        let Some(target) = self.grid.target(index).cloned() else {
+            return;
+        };
+        let cancelled = hover.cancelled.clone();
+        self.grid.decoding = true;
+        let task = cx.background_executor().spawn(async move {
+            let frames = hover_frames(&target, &cancelled).unwrap_or_default();
+            (target, cancelled, frames)
+        });
+        cx.spawn(async move |this, cx| {
+            let (target, cancelled, frames) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.grid.decoding = false;
+                if s.grid.visible
+                    && s.grid.target(index) == Some(&target)
+                    && let Some(hover) = &mut s.grid.hover
+                    && Arc::ptr_eq(&cancelled, &hover.cancelled)
+                {
+                    hover.frames = Some(frames);
+                    cx.notify();
+                } else if cancelled.load(Ordering::Acquire) {
+                    s.fetch_hover(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn fetch_grid_tiles(&mut self, cx: &mut Context<Self>) {
         if !self.grid.visible {
             return;
@@ -188,6 +303,7 @@ impl Viewer {
                     }
                 }
                 s.fetch_grid_tiles(cx);
+                s.fetch_hover(cx);
                 cx.notify();
             });
         })
@@ -208,6 +324,7 @@ impl Viewer {
     }
 
     fn resize_tiles(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.retired.extend(self.grid.clear_hover());
         self.grid.size = self.grid.size.saturating_add_signed(delta).min(SIZES.len() - 1);
         self.reveal_tile();
         cx.notify();
@@ -264,13 +381,18 @@ impl Viewer {
             count,
             selected,
         };
-        let images = self
+        let mut images = self
             .grid
             .cache
             .entries()
             .iter()
             .filter_map(|(&i, tile)| tile.raster.as_ref().map(|r| (i, r.image.clone())))
             .collect::<BTreeMap<_, _>>();
+        if let Some(hover) = &self.grid.hover
+            && let Some(frame) = hover.frame()
+        {
+            images.insert(hover.index, frame.image.clone());
+        }
         let pending = self
             .grid
             .visible_items
@@ -329,6 +451,35 @@ impl Viewer {
                                 .border_color(rgb(if i == selected { p.focus } else { p.canvas }))
                                 .hover(move |style| style.bg(rgb(p.surface)).underline())
                                 .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx))
+                                .when(browser::kind(&paths[i]) == browser::Kind::Video, |tile| {
+                                    let motion = viewer.clone();
+                                    let exit = viewer.clone();
+                                    let bounds = std::rc::Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
+                                    let paint = bounds.clone();
+                                    tile.child(
+                                        canvas(move |b, _, _| paint.set(Some(b)), |_, (), _, _| ())
+                                            .absolute()
+                                            .inset_0(),
+                                    )
+                                    .on_mouse_move(move |event, _, cx| {
+                                        if let Some(b) = bounds.get() {
+                                            let x = f32::from(event.position.x - b.origin.x);
+                                            let fraction = (x / f32::from(b.size.width).max(1.)).clamp(0., 1.);
+                                            let _ = motion.update(cx, |s, cx| s.hover_tile(i, fraction, cx));
+                                        }
+                                    })
+                                    .on_hover(move |inside, _, cx| {
+                                        if *inside {
+                                            return;
+                                        }
+                                        let _ = exit.update(cx, |s, cx| {
+                                            if s.grid.hover.as_ref().is_some_and(|hover| hover.index == i) {
+                                                s.retired.extend(s.grid.clear_hover());
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                })
                                 .on_click(move |_, _, cx| {
                                     let _ = viewer.update(cx, |s, cx| s.open_tile(i, cx));
                                 })
@@ -387,6 +538,10 @@ impl Viewer {
             .role(Role::Group)
             .aria_label("Viewer")
             .key_context("ViewerGrid")
+            .on_mouse_exit(cx.listener(|s, _, _, cx| {
+                s.retired.extend(s.grid.clear_hover());
+                cx.notify();
+            }))
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
             .on_action(cx.listener(|s, _: &Quit, w, cx| {
@@ -553,6 +708,57 @@ mod tests {
         cx.simulate_keystrokes("ctrl-m home escape");
         cx.run_until_parked();
         cx.update(|_, cx| assert!(!viewer.read(cx).grid.visible));
+    }
+
+    #[gpui::test]
+    fn scrubbing_video_tiles_is_silent_and_leaving_releases_the_strip(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let clip = crate::media::tests::fixture(root.path(), "mp4");
+        let still = root.path().join("poster.png");
+        image::RgbaImage::new(8, 4).save(&still).unwrap();
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([root.path().to_owned()], w, cx));
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        let bounds = tree.find(Role::ListBoxOption, "a clip.mp4").unwrap().bounds.unwrap();
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let point = |fraction: f64| {
+            gpui::point(
+                px(((bounds.x0 + fraction * (bounds.x1 - bounds.x0)) / scale) as f32),
+                px((bounds.y0.midpoint(bounds.y1) / scale) as f32),
+            )
+        };
+        win.simulate_mouse_move(point(0.1), None, Default::default());
+        win.run_until_parked();
+        let (first, flag) = win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.document.is_none() && s.opening_media.is_none());
+            let hover = s
+                .grid
+                .hover
+                .as_ref()
+                .unwrap_or_else(|| panic!("bounds {bounds:?} scale {scale} visible {:?}", s.grid.visible_items));
+            assert!((2..=6).contains(&hover.frames.as_ref().unwrap().len()));
+            let frame = hover.frame().unwrap();
+            assert!(frame.width <= 144 && frame.height <= 90);
+            (frame.image.clone(), hover.cancelled.clone())
+        });
+        win.simulate_mouse_move(point(0.9), None, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            let last = s.grid.hover.as_ref().unwrap().frame().unwrap();
+            assert!(first.as_bytes(0).unwrap()[2] > 200);
+            assert!(last.image.as_bytes(0).unwrap()[0] > 200);
+            assert!(s.document.is_none() && s.opening_media.is_none());
+        });
+        win.simulate_mouse_move(gpui::point(px(3.), px(3.)), None, Default::default());
+        win.run_until_parked();
+        assert!(flag.load(Ordering::Acquire));
+        win.update(|_, cx| assert!(viewer.read(cx).grid.hover.is_none()));
+        let target = FileTarget::inspect(&clip).unwrap();
+        std::fs::write(clip, b"replaced").unwrap();
+        assert!(hover_frames(&target, &AtomicBool::new(false)).is_none());
     }
 
     #[gpui::test]
