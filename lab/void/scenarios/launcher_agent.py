@@ -80,3 +80,29 @@ def run(session):
                       len(sends()) == 2 and reopened['state']['turns'][0]['message'] in (question, 'editor'))
         session.capture('launcher-agent-07-reopened')
         hide()
+
+        folder = stub.tmp + '/LauncherBook'
+        session.python(f'from pathlib import Path\nPath({folder!r}).mkdir()', stub.person)
+        saved = stub.lever_surface({'op': 'open-project', 'path': folder})
+        session.check('Lever saves the LauncherBook project', saved['reply'] == 'project-saved')
+        action = {'id': 'proof', 'name': 'Build proof', 'command': 'pwd > proof.txt'}
+        updated = stub.lever_surface({'op': 'update-project', 'project': saved['project'], 'scripts': [action]})
+        session.check('Lever saves the named action', updated['reply'] == 'project-updated')
+        session.wait('the shell lists LauncherBook',
+                     lambda: any(p['id'] == saved['project'] for p in session.agent_view().get('projects', [])))
+
+        launcher_entries._open_launcher(session)
+        session.key('shift', '2')
+        session.type('build proof')
+        session.capture('launcher-agent-08-action')
+        session.key('tab')
+        session.check('review leaves the saved command unexecuted',
+                      session.guest.ssh(f'test ! -e {folder}/proof.txt', check=False).returncode == 0)
+        session.capture('launcher-agent-09-review')
+        session.key('up')
+        session.key('ret')
+        session.wait('Run executes the action in the saved folder',
+                     lambda: session.guest.ssh(f'cat {folder}/proof.txt', check=False).stdout.strip() == folder)
+        session.check('the named action runs without a prompt', len(sends()) == 2)
+        session.capture('launcher-agent-10-result')
+        session.key('esc')
