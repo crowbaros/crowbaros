@@ -891,6 +891,8 @@ of at most four million pixels. It applies the marks to each strip before
 writing a full-resolution copy or reducing the pixels for Quote. A single
 stream has 512 MiB for the encoded rows. Larger crops use successive
 streams. Rotated or spliced regions can request strips separately.
+The clipboard sink refuses any write beyond 128 MiB. Disk exports
+can use libvips directly with a 512 MiB output limit.
 
 GIF and animated WebP have separate cursors for frame headers and pixels.
 Opening reads up to 2,048 frame headers for files up to 256 KiB and two

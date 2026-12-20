@@ -18,14 +18,14 @@ const CANCELLED: &str = "Saving the picture was cancelled.";
 const BAND_PIXELS: u32 = 4_000_000;
 const MAX_BYTES: u64 = 512 << 20;
 
-struct Writer<'a> {
-    file: &'a File,
+struct Writer<'a, W> {
+    output: W,
     remaining: u64,
     until: Instant,
     cancelled: &'a AtomicBool,
 }
 
-impl Write for Writer<'_> {
+impl<W: Write> Write for Writer<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(io::Error::other(CANCELLED));
@@ -33,13 +33,13 @@ impl Write for Writer<'_> {
         if buf.len() as u64 > self.remaining || Instant::now() >= self.until {
             return Err(io::Error::other(LIMIT));
         }
-        let written = self.file.write(buf)?;
+        let written = self.output.write(buf)?;
         self.remaining -= written as u64;
         Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.output.flush()
     }
 }
 
@@ -172,12 +172,12 @@ impl Plan {
         Ok(Self { columns, rows, ink })
     }
 
-    fn write(&self, original: &Original, file: &File, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
+    fn write(&self, original: &Original, output: impl Write, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
         let width = self.columns.length;
         let height = self.rows.length;
         let until = Instant::now() + Duration::from_secs(90);
         let writer = Writer {
-            file,
+            output,
             remaining: MAX_BYTES,
             until,
             cancelled,
@@ -303,6 +303,17 @@ impl Plan {
 }
 
 impl Original {
+    pub(crate) fn write_png(
+        &self,
+        picture: &Picture,
+        native: Option<PixelRect>,
+        output: impl Write,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        self.source.check(cancelled)?;
+        Plan::new(self, picture, native)?.write(self, output, cancelled)
+    }
+
     pub(crate) fn save(
         &self,
         picture: &Picture,
@@ -322,7 +333,7 @@ impl Original {
             let rect = geometry::original(selection, self.source.raw, orientation).ok_or(LIMIT)?;
             vips::save(file, rect, orientation, out, cancelled)?;
         } else {
-            Plan::new(self, picture, native)?.write(self, out, cancelled)?;
+            self.write_png(picture, native, out, cancelled)?;
         }
         self.source.check(cancelled)
     }

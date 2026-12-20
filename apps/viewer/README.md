@@ -419,9 +419,15 @@ exceed the output budget.
 **Save copy** and **Copy** keep full picture resolution. Viewer can
 process a marked picture in strips of up to four million pixels.
 It applies redactions before reducing the result for Quote. Large
-picture exports have a 512 MiB output limit and a copied PNG must fit
-within 128 MiB. If the operation
-cannot finish safely, select a smaller area or save a copy to disk.
+picture exports have a 512 MiB output limit. Copy encodes into a
+buffer that stops at 128 MiB. It streams original rows, including for
+rotated pictures. If the operation cannot finish safely, select a
+smaller area or save a copy to disk.
+
+Base mounts `/tmp` in memory. A resized detail or a rotated disk export
+can use an intermediate PNG of up to 512 MiB. A mirrored rotation can
+use two during the transform. The final file for Save copy is prepared
+in the chosen folder. Closing the temporary files releases their space.
 The [large originals check](../../lab/void/README.md#review-large-originals)
 exercises these reads and measures memory in the Void guest.
 

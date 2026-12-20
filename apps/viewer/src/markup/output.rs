@@ -4,12 +4,41 @@ use crowbar_fs::FileTarget;
 use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 use std::{
     fs::File,
-    io::{Read, Seek},
+    io::{self, Write},
     path::Path,
     sync::{Arc, atomic::AtomicBool},
 };
 
-const CLIPBOARD_BYTES: u64 = 128 << 20;
+const CLIPBOARD_BYTES: usize = 128 << 20;
+const CLIPBOARD_LIMIT: &str = "This full-resolution PNG exceeds the clipboard budget. Save a copy instead.";
+
+struct Clipboard {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl Write for Clipboard {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        if self.exceeded || chunk.len() > self.limit - self.bytes.len() {
+            self.exceeded = true;
+            return Err(io::Error::other(CLIPBOARD_LIMIT));
+        }
+        let required = self.bytes.len() + chunk.len();
+        if required > self.bytes.capacity() {
+            let capacity = self.bytes.capacity().saturating_mul(2).max(required).min(self.limit);
+            self.bytes
+                .try_reserve_exact(capacity - self.bytes.len())
+                .map_err(io::Error::other)?;
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 pub(super) struct Output {
     pub(super) picture: Picture,
@@ -38,17 +67,25 @@ impl Raster {
     }
 
     pub(crate) fn clipboard(&self, cancelled: &Arc<AtomicBool>) -> Result<Vec<u8>, String> {
-        let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
-        self.output()?.write(&output, cancelled)?;
-        let len = output.metadata().map_err(|e| e.to_string())?.len();
-        if len > CLIPBOARD_BYTES {
-            return Err("This full-resolution PNG exceeds the clipboard budget. Save a copy instead.".into());
+        self.clipboard_with_limit(cancelled, CLIPBOARD_BYTES)
+    }
+
+    fn clipboard_with_limit(&self, cancelled: &Arc<AtomicBool>, limit: usize) -> Result<Vec<u8>, String> {
+        let mut png = Clipboard {
+            bytes: Vec::new(),
+            limit,
+            exceeded: false,
+        };
+        let result = if let Some(source) = &self.original {
+            source.write_png(&self.output()?.picture, None, &mut png, cancelled)
+        } else {
+            encode(&mut png, &self.pixels()?)
+        };
+        if png.exceeded {
+            return Err(CLIPBOARD_LIMIT.into());
         }
-        output.rewind().map_err(|e| e.to_string())?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len as usize).map_err(|e| e.to_string())?;
-        output.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        Ok(bytes)
+        result?;
+        Ok(png.bytes)
     }
 }
 
@@ -125,7 +162,7 @@ impl Output {
     }
 }
 
-fn encode(file: &File, pixels: &RgbaImage) -> Result<(), String> {
+fn encode(file: impl Write, pixels: &RgbaImage) -> Result<(), String> {
     PngEncoder::new(file)
         .write_image(
             pixels.as_raw(),
@@ -164,4 +201,57 @@ fn publish(path: &Path, write: impl FnOnce(&File) -> Result<(), String>) -> Resu
         return Err("The destination changed while saving this copy.".into());
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn the_clipboard_never_accepts_a_chunk_beyond_its_limit(
+            limit in 0usize..4096,
+            lengths in proptest::collection::vec(0usize..256, 0..80)
+        ) {
+            let mut png = Clipboard { bytes: Vec::new(), limit, exceeded: false };
+            let mut total = 0;
+            for length in lengths {
+                let before = png.bytes.len();
+                total += length;
+                let result = png.write_all(&vec![1; length]);
+                if total > limit {
+                    prop_assert!(png.exceeded && result.is_err());
+                    prop_assert_eq!(png.bytes.len(), before);
+                    prop_assert!(png.write_all(&[2]).is_err());
+                    break;
+                }
+                prop_assert!(result.is_ok() && !png.exceeded);
+                prop_assert_eq!(png.bytes.len(), total);
+                prop_assert!(png.bytes.capacity() <= limit);
+            }
+        }
+    }
+
+    #[test]
+    fn the_clipboard_limit_applies_while_encoding_native_and_rotated_pixels() {
+        let file = tempfile::Builder::new().suffix(".svg").tempfile().unwrap();
+        std::fs::write(file.path(), r#"<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="32"><rect width="8192" height="32" fill="blue"/></svg>"#).unwrap();
+        let image = crate::image_document::load_image(file.path()).unwrap();
+        let cancel = Arc::default();
+        for raster in [
+            Raster::new(25, 15, vec![4; 25 * 15 * 4]).unwrap(),
+            Raster::photo(&image, 0, 0).unwrap(),
+            Raster::photo(&image, 0, 1).unwrap(),
+        ] {
+            let complete = raster.clipboard(&cancel).unwrap();
+            let decoded = image::load_from_memory(&complete).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), raster.dimensions());
+            assert_eq!(raster.clipboard_with_limit(&cancel, complete.len()).unwrap(), complete);
+            assert_eq!(
+                raster.clipboard_with_limit(&cancel, complete.len() - 1).unwrap_err(),
+                CLIPBOARD_LIMIT
+            );
+        }
+    }
 }

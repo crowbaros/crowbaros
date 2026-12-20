@@ -815,6 +815,11 @@ fn an_original_is_checked_for_changes_and_cancelled_exports_are_never_published(
             expected = image::imageops::rotate90(&expected);
         }
         assert!(expected == copied, "Rotation {turns}");
+        let clipboard = raster.clipboard(&Arc::default()).unwrap();
+        assert!(
+            image::load_from_memory(&clipboard).unwrap().into_rgba8() == expected,
+            "Clipboard rotation {turns}"
+        );
         std::fs::remove_file(name).unwrap();
     }
     assert_eq!(std::fs::read(&path).unwrap(), data);
