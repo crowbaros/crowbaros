@@ -350,7 +350,18 @@ impl AgentController {
     }
 
     pub(crate) fn file_picker_open(&self) -> bool {
-        self.composer.file_picker_open()
+        self.composer
+            .file_picker
+            .as_ref()
+            .is_some_and(|file| file.strong_count() > 0)
+    }
+
+    pub(crate) fn file_picker_closed(&mut self) {
+        self.composer.file_picker = None;
+    }
+
+    pub(crate) fn file_picker_busy(&self) -> bool {
+        self.composer.file_picker_busy()
     }
 
     /// Active attachment key (thread ID or unsent draft ID) and intake context snapshot

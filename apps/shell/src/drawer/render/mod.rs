@@ -183,6 +183,7 @@ impl Render for AgentSurface {
         let behind_picker = model.agent.file_picker_open()
             && !self.popped
             && !active.address.is_empty()
+            && active.class == "com.crowbaros.Files"
             && active.output == self.output;
         if previous.behind_file_picker != behind_picker {
             window.set_input_region(if behind_picker { Some(&[]) } else { None });

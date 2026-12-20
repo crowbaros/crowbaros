@@ -2356,7 +2356,7 @@ impl AgentSurface {
 
     fn open_file_picker(&mut self, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
-        if agent.file_picker_open() || !reference && !agent.state().thread_options_available() {
+        if agent.file_picker_busy() || !reference && !agent.state().thread_options_available() {
             return;
         }
         let pointer = window.mouse_position();
@@ -2392,11 +2392,28 @@ impl AgentSurface {
                 },
                 None => None,
             };
+            let picked = match picked {
+                Some(result) => result,
+                None => {
+                    let client = launcher.clone();
+                    cx.background_executor()
+                        .spawn(async move { client.pick_files_for_draft(reference).map_err(|e| e.to_string()) })
+                        .await
+                }
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.model.update(cx, |m, _| m.agent.file_picker_closed());
+                this.quotes.picker_pointer = Some(pointer);
+                let agent = &this.model.read(cx).agent;
+                if agent.composer_visible() && agent.matches_paste_target(&target_key) {
+                    window.focus(&this.input.focus_handle(cx), cx);
+                    this.model.read(cx).compositor.agent_keyboard(true);
+                }
+                cx.notify();
+            });
             let (paths, outcome) = cx
                 .background_executor()
                 .spawn(async move {
-                    let picked =
-                        picked.unwrap_or_else(|| launcher.pick_files_for_draft(reference).map_err(|e| e.to_string()));
                     match picked {
                         Ok(paths) if paths.is_empty() => (None, None),
                         Ok(paths) if reference => match crate::composer_attachments::file_references(&paths) {
@@ -2430,17 +2447,15 @@ impl AgentSurface {
                 .await;
             drop(pending);
             let _ = this.update_in(cx, |this, window, cx| {
-                this.quotes.picker_pointer = Some(pointer);
                 if let Some(outcome) = outcome {
                     this.apply_intake_outcome(target_key.clone(), outcome, Some(window), cx);
                 }
                 let agent = &this.model.read(cx).agent;
-                if agent.composer_visible() && agent.matches_paste_target(&target_key) {
-                    if let Some(text) = paths {
-                        this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                    }
-                    window.focus(&this.input.focus_handle(cx), cx);
-                    this.model.read(cx).compositor.agent_keyboard(true);
+                if let Some(text) = paths
+                    && agent.composer_visible()
+                    && agent.matches_paste_target(&target_key)
+                {
+                    this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
                 }
                 cx.notify();
             });

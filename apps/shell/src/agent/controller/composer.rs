@@ -43,6 +43,7 @@ pub(super) struct Composer {
     removed_quotes: Option<(String, Vec<(usize, StagedQuote)>)>,
     next_quote_id: u64,
     pending_files: Vec<(Weak<str>, FileIntake)>,
+    pub(super) file_picker: Option<Weak<str>>,
     next_image_id: u64,
     next_document_id: u64,
     next_unsent_id: u64,
@@ -76,6 +77,7 @@ impl Composer {
             removed_quotes: None,
             next_quote_id: 1,
             pending_files: Vec::new(),
+            file_picker: None,
             next_image_id: 1,
             next_document_id: 1,
             next_unsent_id: 1,
@@ -88,11 +90,14 @@ impl Composer {
     pub(super) fn track_files(&mut self, key: &str, source: FileIntake) -> Arc<str> {
         let target = Arc::<str>::from(key);
         self.pending_files.retain(|(file, _)| file.strong_count() > 0);
+        if source != FileIntake::Paste {
+            self.file_picker = Some(Arc::downgrade(&target));
+        }
         self.pending_files.push((Arc::downgrade(&target), source));
         target
     }
 
-    pub(super) fn file_picker_open(&self) -> bool {
+    pub(super) fn file_picker_busy(&self) -> bool {
         self.pending_files
             .iter()
             .any(|(file, source)| *source != FileIntake::Paste && file.strong_count() > 0)

@@ -405,6 +405,31 @@ fn an_approval_leaves_the_attachments_and_stop_available_with_a_long_draft(cx: &
 }
 
 #[gpui::test]
+fn preparing_a_picked_file_keeps_send_blocked_but_releases_the_drawer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedule.txt");
+    std::fs::write(&path, "Monday").unwrap();
+    let (view, win) = composer(cx, 0);
+    click_drawer_control(&view, win, "attach-files");
+    let picking = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.file_picker_open());
+    assert!(picking(win));
+    win.simulate_path_prompt_response(|_| Some(vec![path]));
+    while picking(win) {
+        assert!(win.executor().tick());
+    }
+    let snapshot = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot());
+    let preparing = snapshot(win);
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.file_picker_busy()));
+    assert_eq!(preparing.send_blocker(), Some("Preparing files…"));
+    assert!(preparing.staged_documents.is_empty());
+    win.run_until_parked();
+    let ready = snapshot(win);
+    assert_eq!(ready.send_blocker(), None);
+    assert_eq!(ready.staged_documents[0].name, "schedule.txt");
+    assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.file_picker_busy()));
+}
+
+#[gpui::test]
 fn the_docked_drawer_steps_aside_while_the_file_picker_has_the_keyboard(cx: &mut TestAppContext) {
     for popped in [false, true] {
         let (view, win) = composer(cx, 1);
@@ -412,17 +437,28 @@ fn the_docked_drawer_steps_aside_while_the_file_picker_has_the_keyboard(cx: &mut
             win.update(|_, cx| view.update(cx, |v, _| v.popped = popped));
             click_drawer_control(&view, win, button);
             assert!(win.did_prompt_for_paths());
-            win.update(|w, cx| {
-                view.read(cx).model.clone().update(cx, |m, _| {
-                    m.snapshot.active.address = "picker".into();
-                    m.snapshot.active.class = "com.crowbaros.Files".into();
-                    m.snapshot.active.output = "Virtual-1".into();
+            for (class, output, visible) in [
+                ("com.crowbaros.Editor", "Virtual-1", true),
+                ("com.crowbaros.Files", "Virtual-2", true),
+                ("com.crowbaros.Files", "Virtual-1", popped),
+                ("com.crowbaros.Editor", "Virtual-1", true),
+            ] {
+                win.update(|w, cx| {
+                    view.read(cx).model.clone().update(cx, |m, _| {
+                        m.snapshot.active.address = "active".into();
+                        m.snapshot.active.class = class.into();
+                        m.snapshot.active.output = output.into();
+                    });
+                    w.refresh();
                 });
-                w.refresh();
-            });
-            win.run_until_parked();
-            assert_eq!(win.debug_bounds("composer-surround").is_some(), popped);
-            assert_eq!(projects::control_bounds(&view, win, "send").is_some(), popped);
+                win.run_until_parked();
+                assert_eq!(
+                    win.debug_bounds("composer-surround").is_some(),
+                    visible,
+                    "{class} {output}"
+                );
+                assert_eq!(projects::control_bounds(&view, win, "send").is_some(), visible);
+            }
             win.simulate_path_prompt_response(|_| None);
             win.run_until_parked();
             assert!(win.debug_bounds("composer-surround").is_some());
@@ -453,6 +489,7 @@ fn closing_a_picker_under_the_pointer_does_not_cover_the_new_draft_with_a_tip(cx
         win.update(|w, cx| {
             view.read(cx).model.clone().update(cx, |m, _| {
                 m.snapshot.active.address = "picker".into();
+                m.snapshot.active.class = "com.crowbaros.Files".into();
                 m.snapshot.active.output = "Virtual-1".into();
             });
             w.refresh();

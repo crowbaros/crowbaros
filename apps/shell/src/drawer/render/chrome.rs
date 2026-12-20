@@ -2796,7 +2796,7 @@ impl AgentSurface {
         }
         let mut row = div().flex_none().flex().items_center().gap(px(2.));
         if show_attach {
-            let enabled = !self.model.read(cx).agent.file_picker_open();
+            let enabled = !self.model.read(cx).agent.file_picker_busy();
             let hover_bg = if p.is_dark() {
                 style::mix(field_fill(p), p.text, 0.08)
             } else {
