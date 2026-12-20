@@ -50,9 +50,13 @@ Settings under **Power** or runs `crowbar idle-art set --profile automatic`.
 `crowbar idle-art get` reports the saved opt-in and whether the installed
 pair verifies. `crowbar idle-art disable` removes the preference.
 
-The launcher reads `$XDG_CONFIG_HOME/murmuration/idle.json` (by default
-`~/.config/murmuration/idle.json`) before launch and again after the player
-greets it. The record contains the five choices below and an optional
+The launcher reads `~/.config/murmuration/idle.json` before launch and
+again after the player greets it. An absolute `XDG_CONFIG_HOME` in the
+launcher's service environment replaces `~/.config`. Setting it only
+in a terminal directs the CLI to a separate file and leaves the running
+service and Studio Settings on their usual path.
+
+The record contains the five choices below and an optional
 `schema_version` of 1, in at most 1,024 bytes. A missing, malformed or
 symlinked file leaves playback off.
 
