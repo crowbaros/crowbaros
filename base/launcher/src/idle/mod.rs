@@ -10,6 +10,7 @@ use rustix::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    fmt::Write as _,
     fs,
     io::{self, IoSliceMut, Read, Write},
     mem::MaybeUninit,
@@ -147,10 +148,12 @@ fn start(settings: &IdleArtSettings, supplies: &Path) -> String {
     )
 }
 
+#[cfg(test)]
 trait StartRecord {
     fn start(&self, supplies: &Path) -> String;
 }
 
+#[cfg(test)]
 impl StartRecord for IdleArtSettings {
     fn start(&self, supplies: &Path) -> String {
         start(self, supplies)
@@ -185,7 +188,7 @@ fn verified(edition: &Path, owner: u32) -> bool {
         if !trusted(&meta) || meta.len() == 0 || io::copy(&mut file, &mut digest).is_err() {
             return false;
         }
-        actual.push_str(&format!("{:x}  {name}\n", digest.finalize()));
+        let _ = writeln!(actual, "{:x}  {name}", digest.finalize());
     }
     actual.as_bytes() == expected
 }
