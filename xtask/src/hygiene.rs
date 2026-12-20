@@ -335,6 +335,16 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/viewer"],
     },
     OutsideInterface {
+        name: "vips",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "vipsheader",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
         name: "heif-convert",
         spelled_by: &[],
         started_by: &["apps/viewer"],

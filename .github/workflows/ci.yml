@@ -340,7 +340,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config patch \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libfontconfig-dev libfreetype-dev poppler-utils qpdf ffmpeg \
+            libfontconfig-dev libfreetype-dev poppler-utils qpdf ffmpeg libvips-tools \
             libheif-examples libheif-plugin-libde265 libheif-plugin-dav1d libjxl-tools libmpv2
 
       - name: Use the linker defaults for Fontconfig
