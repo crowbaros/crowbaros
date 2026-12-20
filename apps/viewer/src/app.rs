@@ -1218,7 +1218,7 @@ impl Viewer {
                 cx,
             );
         } else {
-            self.step(forward, cx);
+            self.step_file(forward, cx);
         }
     }
 

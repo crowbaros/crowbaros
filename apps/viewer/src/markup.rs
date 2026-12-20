@@ -198,12 +198,17 @@ impl Viewer {
             return;
         }
         let frame = if let Some(Document::Media(media)) = &self.document {
+            let Some(frame) = media.frame() else {
+                self.report("Audio has no video frame to mark up.", cx);
+                cx.notify();
+                return;
+            };
             if let Err(error) = media.freeze() {
-                self.status = error;
+                self.report(error, cx);
                 cx.notify();
                 return;
             }
-            media.frame()
+            Some(frame)
         } else {
             None
         };

@@ -436,7 +436,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[gpui::test]
-    fn home_and_end_seek_to_the_bounds_of_the_recording(cx: &mut gpui::TestAppContext) {
+    fn audio_seeks_to_its_bounds_ignores_markup_and_steps_to_the_next_file(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("recording.wav");
@@ -457,7 +457,9 @@ mod tests {
                 .success()
         );
         cx.update(init);
-        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+        let photo = dir.path().join("poster.png");
+        image::RgbaImage::new(5, 8).save(&photo).unwrap();
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([path, photo.clone()], w, cx));
         for (key, expected) in [(None, 0), (Some("end"), 12_000), (Some("home"), 0)] {
             if let Some(key) = key {
                 win.simulate_keystrokes(key);
@@ -479,5 +481,29 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        win.simulate_keystrokes("space");
+        let start = Instant::now();
+        let wait = |win: &mut gpui::VisualTestContext, elapsed| loop {
+            win.run_until_parked();
+            if win.update(|_, cx| {
+                matches!(&viewer.read(cx).document, Some(Document::Media(media)) if !media.latest.state.paused && media.position() > elapsed)
+            }) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        wait(win, 0);
+        win.simulate_keystrokes("tab ctrl-e");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.markup.is_none());
+            assert_eq!(s.hud.text(), Some("Audio has no video frame to mark up."));
+        });
+        wait(win, 350);
+        win.simulate_keystrokes("n");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&photo)));
     }
 }
