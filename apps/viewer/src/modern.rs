@@ -40,8 +40,7 @@ impl Format {
 
     pub(crate) fn decoders(self) -> &'static [Decoder] {
         match self {
-            Format::Heic => &[Decoder::HeifDec, Decoder::HeifConvert, Decoder::Ffmpeg],
-            Format::Avif => &[Decoder::Ffmpeg, Decoder::HeifDec, Decoder::HeifConvert],
+            Format::Heic | Format::Avif => &[Decoder::HeifDec, Decoder::HeifConvert, Decoder::Ffmpeg],
             Format::JpegXl => &[Decoder::Ffmpeg, Decoder::Djxl],
         }
     }
@@ -129,8 +128,13 @@ fn ffmpeg_arguments(input: &Path, output: &Path) -> Vec<OsString> {
     args
 }
 
-fn heif_arguments(input: &Path, output: &Path) -> Vec<OsString> {
-    vec!["--quiet".into(), input.into(), output.into()]
+fn heif_arguments(decoder: Decoder, input: &Path, output: &Path) -> Vec<OsString> {
+    let mut args = vec!["--quiet".into()];
+    if decoder == Decoder::HeifDec {
+        args.extend(["--codec-threads", "2", "--tile-threads", "2"].map(OsString::from));
+    }
+    args.extend([input.into(), output.into()]);
+    args
 }
 
 fn djxl_arguments(input: &Path, output: &Path) -> Vec<OsString> {
@@ -148,12 +152,20 @@ fn attempt(decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Fa
         output: MAX_PNG_BYTES,
         wall: DECODE_TIMEOUT,
     };
-    let into = Output::File(&output);
     let dir = scratch.path();
+    let first = dir.join("decoded-1.png");
+    let outputs: [&Path; 2] = [&output, &first];
+    let into = Output::FirstFile(&outputs);
     match decoder {
         Decoder::Ffmpeg => run_bounded_in(dir, FFMPEG, &ffmpeg_arguments(&input, &output), limits, into),
-        Decoder::HeifDec => run_bounded_in(dir, HEIF_DEC, &heif_arguments(&input, &output), limits, into),
-        Decoder::HeifConvert => run_bounded_in(dir, HEIF_CONVERT, &heif_arguments(&input, &output), limits, into),
+        Decoder::HeifDec => run_bounded_in(dir, HEIF_DEC, &heif_arguments(decoder, &input, &output), limits, into),
+        Decoder::HeifConvert => run_bounded_in(
+            dir,
+            HEIF_CONVERT,
+            &heif_arguments(decoder, &input, &output),
+            limits,
+            into,
+        ),
         Decoder::Djxl => run_bounded_in(dir, DJXL, &djxl_arguments(&input, &output), limits, into),
     }
 }
@@ -257,7 +269,15 @@ mod tests {
         assert_eq!(args[whitelist + 1], "file");
         assert!(whitelist < at, "the whitelist must apply to the input");
         assert_eq!(
-            heif_arguments(input, output),
+            heif_arguments(Decoder::HeifDec, input, output),
+            ["--quiet", "--codec-threads", "2", "--tile-threads", "2"]
+                .map(OsString::from)
+                .into_iter()
+                .chain([input.into(), output.into()])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            heif_arguments(Decoder::HeifConvert, input, output),
             [OsString::from("--quiet"), input.into(), output.into()]
         );
         assert_eq!(
@@ -272,11 +292,13 @@ mod tests {
     }
 
     #[test]
-    fn every_format_has_a_fallback_and_heic_starts_with_libheif() {
+    fn every_format_has_a_fallback_and_heic_and_avif_start_with_libheif() {
         for format in [Format::Heic, Format::Avif, Format::JpegXl] {
             assert!(format.decoders().len() >= 2, "{format:?}");
         }
-        assert_eq!(Format::Heic.decoders()[0], Decoder::HeifDec);
+        for format in [Format::Heic, Format::Avif] {
+            assert_eq!(format.decoders()[0], Decoder::HeifDec);
+        }
         assert_eq!(Format::JpegXl.decoders(), [Decoder::Ffmpeg, Decoder::Djxl]);
     }
 
@@ -317,6 +339,14 @@ mod tests {
                 picture.get_pixel(15, 11)
             );
         }
+    }
+
+    #[test]
+    fn a_heic_collection_shows_the_first_picture() {
+        let pair = include_bytes!("testdata/pair.heic");
+        let picture = reference(pair, Format::Heic, &[Decoder::HeifDec, Decoder::HeifConvert]);
+        assert_eq!(picture.dimensions(), (32, 24));
+        assert!(close(picture[(0, 0)], [255, 0, 0]));
     }
 
     #[test]

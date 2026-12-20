@@ -208,12 +208,13 @@ decoded frame within the same 40 megapixel budget and at most 2,000 frames;
 one with more is refused rather than cut short. Delays under 20 ms play at
 100 ms, as browsers do.
 
-HEIC, AVIF and JPEG XL are recognized by their contents, not their names.
-Viewer copies the file into a private folder and has a decoder turn its first
-picture into a PNG there. HEIC goes to libheif's `heif-dec` (or
-`heif-convert`) first, because Void's ffmpeg 6.1 cannot read HEIF. AVIF and
-JPEG XL go to `ffmpeg` first, then to `heif-dec` or `djxl` if ffmpeg cannot
-read them. Each decoder runs with a cleared environment, in that folder, and
+Viewer recognizes HEIC, AVIF and JPEG XL by their contents. It copies the
+file into a private folder and has a decoder turn its first picture into a
+PNG there. For HEIC and AVIF, Viewer tries libheif's `heif-dec` or
+`heif-convert` before `ffmpeg`. Void's ffmpeg 6.1 cannot read many HEIC
+files and can lose AVIF rotation and transparency. For JPEG XL, Viewer
+tries `ffmpeg` and then `djxl`.
+Each decoder runs with a cleared environment, in that folder, and
 is limited to 2 GiB of memory, 15 seconds of CPU, 20 seconds in all and
 192 MiB of output. ffmpeg reads local files only. The folder is removed
 afterwards. The PNG then passes the same header, dimension and decode

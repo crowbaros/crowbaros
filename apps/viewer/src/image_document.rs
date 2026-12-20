@@ -557,6 +557,23 @@ mod tests {
     }
 
     #[test]
+    fn a_translucent_avif_keeps_its_rotation_and_alpha() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("translucent.avif");
+        fs::write(&path, include_bytes!("testdata/rotated-alpha.avif")).unwrap();
+        let picture = load_image(&path).unwrap();
+        assert_eq!((picture.width, picture.height), (12, 16));
+        assert!(
+            picture
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|[r, g, b, alpha]| { *r > 240 && *g < 12 && *b < 12 && alpha.abs_diff(127) <= 1 })
+        );
+    }
+
+    #[test]
     fn a_mislabeled_avif_requires_a_png_copy_for_theme_studio() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("not-a-jpeg.jpg");
