@@ -203,8 +203,7 @@ impl State {
     }
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {
-        self.cancel_client_gesture(id);
-
+        self.forget_client_gesture(id);
         self.agent_input_client_disconnected(id);
         self.forget_client_agent_ops(id);
         self.forget_client_captures(id);

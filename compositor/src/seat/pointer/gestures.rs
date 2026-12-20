@@ -101,13 +101,6 @@ impl State {
         let Some((client_id, surface_object)) = self.surface(surface).map(|s| (s.client, ObjectId(s.object))) else {
             return;
         };
-        self.ensure_human_pointer_wire_focus(
-            surface,
-            (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1),
-        );
-        if !self.agent_input.client_has_human_pointer_focus(client_id, surface) {
-            return;
-        }
         let Some(client) = self.client(client_id) else { return };
         let objects: Vec<_> = client
             .objects
@@ -123,7 +116,15 @@ impl State {
         if objects.is_empty() {
             return;
         }
+        self.ensure_human_pointer_wire_focus(
+            surface,
+            (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1),
+        );
+        if !self.agent_input.client_has_human_pointer_focus(client_id, surface) {
+            return;
+        }
         let serial = self.next_serial();
+        self.record_human_serial(serial);
         let Some(client) = self.client_mut(client_id) else {
             return;
         };
@@ -214,7 +215,10 @@ impl State {
                         },
                     );
                 }
-                _ => break,
+                _ => {
+                    self.seat.begin_gesture(active);
+                    return;
+                }
             }
         }
         active.time = time;

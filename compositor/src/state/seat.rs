@@ -3,7 +3,11 @@
 
 use crate::{
     State,
-    model::{cursor::Cursor, ids::SurfaceId, seat::InputConfig},
+    model::{
+        cursor::Cursor,
+        ids::{ClientId, SurfaceId},
+        seat::InputConfig,
+    },
 };
 
 impl State {
@@ -63,10 +67,14 @@ impl State {
     pub(crate) fn keyboard_focus_surface(&self) -> Option<SurfaceId> {
         self.seat.keyboard_focus()
     }
-}
 
-impl State {
-    pub(crate) fn cancel_client_gesture(&mut self, client: crate::model::ids::ClientId) {
+    pub(crate) fn forget_client_gesture(&mut self, client: ClientId) {
+        if self.seat.gesture().is_some_and(|active| active.client == client) {
+            self.seat.take_gesture();
+        }
+    }
+
+    pub(crate) fn cancel_client_gesture(&mut self, client: ClientId) {
         if self.seat.gesture().is_some_and(|active| active.client == client) {
             self.cancel_pointer_gesture();
         }
@@ -80,7 +88,7 @@ impl State {
 
     pub(crate) fn send_gesture_end(
         &mut self,
-        client_id: crate::model::ids::ClientId,
+        client_id: ClientId,
         kind: fulcrum_sys::libinput::GestureKind,
         objects: Vec<u32>,
         time: u32,
@@ -92,6 +100,7 @@ impl State {
         };
 
         let serial = self.next_serial();
+        self.record_human_serial(serial);
         let Some(client) = self.client_mut(client_id) else {
             return;
         };
