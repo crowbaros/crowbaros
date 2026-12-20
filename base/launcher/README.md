@@ -109,6 +109,20 @@ on a refusal from the watch or a lost connection. It reconnects with
 increasing delays and resumes with the latest snapshot. Drafts, checks,
 suggestions and temporary ignores stay in the shell.
 
+## Command Launcher history
+
+Only the shell's socket accepts `launcher_usage` and `record_launcher_use`.
+The first reads the person's recent choices. The second takes a stable
+item ID of up to 255 bytes and, when available, one normalized search term
+of up to 48 bytes. Base supplies the time. A selection counts once for
+the item and once for its term, if any. Each count loses half its weight
+every seven days.
+
+The service serializes updates and atomically replaces
+`~/.local/state/crowbaros/launcher.json` with a private file. It keeps the
+96 most recent item and term records together. The shell ranks locally
+and can keep using its session history while the service is unavailable.
+
 ## The Agent’s surface
 
 The launcher alone writes `drawer.json`. The shell reads the saved place with
