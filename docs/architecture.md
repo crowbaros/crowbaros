@@ -384,6 +384,13 @@ that takes no other program's word for who is asking.
   discover declared desktop actions. The shell sends only the desktop
   entry path and action ID. Base checks the entry again and gives the
   selected action to GIO without invoking a shell.
+- **Launcher controls share the Quick Settings queue.** Opening the
+  launcher schedules a device read. Each change waits for its own reply
+  from Base or Fulcrum. Slider updates may combine only while queued
+  and without a waiting caller. The shell checks the display target
+  before applying a scale. A second choice in the launcher is required
+  for restart and shut down before sending a power request to Base.
+  Fulcrum and the root helper keep their existing authority.
 - **The Model is not part of what CrowbarOS trusts.**
 
 ### An act as root

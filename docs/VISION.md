@@ -93,6 +93,14 @@ result opens the page in its app's window and protects unsaved work.
 The person can type a calculation and copy its answer. The launcher
 learns from choices on this account without calling a Model.
 
+The launcher also opens shell tools and shows the state of available
+controls. The person can mute sound or the microphone, change wireless
+connections and Transfer visibility, cycle the wallpaper or choose a
+display scale. Lock takes effect immediately. Sleep, restart and shut
+down go through the same power controls as Quick Settings. Restart and
+shut down always need a second choice in the launcher, even in YOLO
+mode. Fulcrum still decides when a power act needs an ask.
+
 ## The Agent
 
 1. **Always reachable.** One gesture, Super+L, brings the Agent up over

@@ -10,7 +10,8 @@ mod view;
 use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
 use actions::Sheet;
-use items::{ItemKind, LauncherItem, entries};
+use crowbar_actions::power::PowerAct;
+use items::{Command, ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
 
 use crowbar_ui::{TextInput, TextInputStyle};
@@ -25,6 +26,7 @@ use crate::{
 const PAGE_SIZE: usize = 8;
 const ROW_HEIGHT: f32 = 44.;
 const ROW_GAP: f32 = 2.;
+const CHECKING_DEVICES: &str = "Checking devices. Try again in a moment.";
 
 pub(crate) struct Launcher {
     model: Entity<Model>,
@@ -40,6 +42,11 @@ pub(crate) struct Launcher {
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
     menu: Option<Sheet>,
+    confirming: Option<PowerAct>,
+    session: u64,
+    devices_failed: bool,
+    device_read: Option<Task<()>>,
+    _activation: Subscription,
     menu_focus: FocusHandle,
     _subscription: Subscription,
 }
@@ -48,6 +55,9 @@ impl Popover for Launcher {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         self.menu = None;
+        self.device_read = None;
+        self.confirming = None;
+        self.session += 1;
         self.busy = false;
         self.error = None;
         window.set_layer_mapped(false);
@@ -55,7 +65,32 @@ impl Popover for Launcher {
 }
 
 impl Launcher {
+    fn read_devices(&mut self, cx: &mut Context<Self>) {
+        if !self.model.read(cx).launcher_client.is_configured() {
+            return;
+        }
+        let session = self.session;
+        let reply = crate::quick_settings::read_devices(&self.model, cx);
+        self.device_read = Some(cx.spawn(async move |this, cx| {
+            let ready = matches!(reply.recv().await, Ok(Ok(())));
+            let _ = this.update(cx, |this, cx| {
+                if this.session != session {
+                    return;
+                }
+                this.devices_failed = !ready;
+                if ready {
+                    log::info!("SHELL launcher devices=ready");
+                }
+                this.set_apps(this.model.read(cx).apps.clone(), cx);
+                cx.notify();
+            });
+        }));
+    }
+
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.session += 1;
+        self.devices_failed = false;
+        self.confirming = None;
         self.items = entries(apps, self.model.read(cx));
         self.query.clear();
         self.rank(cx);
@@ -68,6 +103,7 @@ impl Launcher {
         self.input.update(cx, TextInput::clear);
         window.focus(&self.input.focus_handle(cx), cx);
         window.set_layer_mapped(true);
+        self.read_devices(cx);
         cx.notify();
     }
 
@@ -101,9 +137,22 @@ impl Launcher {
     }
 
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
-        let items = entries(apps, self.model.read(cx));
+        let model = self.model.read(cx);
+        let mut items = entries(apps, model);
+        if self.error.as_deref() == Some(CHECKING_DEVICES)
+            && !model.quick_requests.reading()
+            && model.quick_requests.pending().is_none()
+        {
+            self.error = None;
+            cx.notify();
+        }
+        if self.devices_failed {
+            items.retain(|item| !matches!(item.kind, ItemKind::Command(command) if command.is_control()));
+        }
         if items != self.items {
             self.refresh_ranking(Some(items), cx);
+        } else if self.menu.as_ref().is_some_and(Sheet::is_scale) {
+            cx.notify();
         }
     }
 
@@ -125,6 +174,11 @@ impl Launcher {
             self.selected = index;
         }
         self.reveal();
+        if let Some(act) = self.confirming
+            && !matches!(self.selected_item().map(|item| &item.kind), Some(ItemKind::Command(Command::Power(current))) if *current == act)
+        {
+            self.confirming = None;
+        }
         cx.notify();
     }
 
@@ -166,6 +220,7 @@ impl Launcher {
         self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - self.layout.rows) as f32);
         let offset = self.offset();
         if offset != previous {
+            self.confirming = None;
             self.navigated = true;
             self.selected = offset + self.selected.saturating_sub(previous).min(self.layout.rows - 1);
             cx.notify();
@@ -183,107 +238,12 @@ impl Launcher {
                 i.saturating_sub(self.layout.rows)
             }
         };
+        self.confirming = None;
         self.navigated = true;
         self.selected = move_by_page(self.selected);
         self.scroll_rows = move_by_page(self.offset()) as f32;
         self.reveal();
         cx.notify();
-    }
-
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_choose(cx) {
-            return;
-        }
-        if let Some(result) = crowbar_calc::launcher_result(&self.query) {
-            if let Ok(value) = result {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.to_string()));
-                self.close(window, cx);
-            }
-            return;
-        }
-        let Some(item) = self.selected_item() else { return };
-        let choice = || Choice::new(&item.id, Query::parse(&self.query).text);
-        let m = self.model.read(cx);
-        match &item.kind {
-            ItemKind::Screenshot => {
-                let tx = m.tx.clone();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
-                self.close(window, cx);
-                let _ = tx.send(crate::events::Event::Screenshot);
-            }
-            ItemKind::Setting(entry) => {
-                let compositor = m.compositor.clone();
-                let launcher_client = m.launcher_client.clone();
-                let tx = m.tx.carrying();
-                let entry = *entry;
-                let choice = choice();
-                self.busy = true;
-                self.error = None;
-                launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
-                cx.notify();
-            }
-            ItemKind::WaitingThread(id) => {
-                if !m.agent.can_open_desktop_target() || !m.agent.state().connected() {
-                    self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
-                    cx.notify();
-                    return;
-                }
-                let id = id.clone();
-                let output = m.displays.first().cloned().unwrap_or_default();
-                let width = window.viewport_size().width.into();
-                self.close(window, cx);
-                crate::drawer::open_to_target(&self.model, Some(id), output, width, cx);
-            }
-            ItemKind::Project { id, primary, .. } => {
-                if !m.agent.project().get(id).is_some_and(|p| p.primary == *primary) {
-                    self.error = Some("This project changed. Choose it again.".into());
-                    cx.notify();
-                    return;
-                }
-                if !m.agent.can_open_project_panel() || !m.agent.can_open_desktop_target() {
-                    self.error = Some("Projects are unavailable. Check the Agent’s surface.".into());
-                    cx.notify();
-                    return;
-                }
-                let id = id.clone();
-                let output = m.displays.first().cloned().unwrap_or_default();
-                let width = window.viewport_size().width.into();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
-                self.close(window, cx);
-                crate::drawer::open_project(&self.model, id, output, width, cx);
-            }
-            ItemKind::Window { address, .. } => {
-                let address = address.clone();
-                let compositor = m.compositor.clone();
-                self.close(window, cx);
-                compositor.focus_window(address);
-            }
-            ItemKind::Workspace(id) => {
-                let id = *id;
-                let compositor = m.compositor.clone();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
-                self.close(window, cx);
-                compositor.focus_workspace(id);
-            }
-            ItemKind::AgentWorkspace(thread) => {
-                let thread = thread.clone();
-                let compositor = m.compositor.clone();
-                self.close(window, cx);
-                compositor.show_agent_workspace(thread);
-            }
-            ItemKind::DesktopAction { app, action } => self.launch_action(app.clone(), action.clone(), cx),
-            ItemKind::App(app) => {
-                if let Some(client) = m.recent_window(app) {
-                    let address = client.address.clone();
-                    let compositor = m.compositor.clone();
-                    self.model.update(cx, |m, _| m.launcher_history.record(choice()));
-                    self.close(window, cx);
-                    compositor.focus_window(address);
-                } else {
-                    self.launch(SearchLaunch::App(app.path.clone()), cx);
-                }
-            }
-        }
     }
 
     fn launch_new(&mut self, cx: &mut Context<Self>) {
@@ -375,6 +335,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 let subscription = cx.observe(&input, |this: &mut Launcher, input, cx| {
                     let query = input.read(cx).text().to_string();
                     if query != this.query {
+                        this.confirming = None;
                         this.query = query;
                         this.rank(cx);
                         this.selected = 0;
@@ -399,9 +360,21 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     error: None,
                     busy: false,
                     menu: None,
+                    session: 0,
+                    devices_failed: false,
+                    device_read: None,
+                    confirming: None,
+                    _activation: cx.observe_window_activation(w, |this: &mut Launcher, w, cx| {
+                        if !w.is_window_active() && this.confirming.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
                     _subscription: subscription,
                 };
                 launcher.rank(cx);
+                if mapped {
+                    launcher.read_devices(cx);
+                }
                 launcher
             })
         },

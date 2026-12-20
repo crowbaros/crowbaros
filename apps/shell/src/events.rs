@@ -7,6 +7,8 @@ pub(crate) enum Event {
     /// The person pressed Super+Enter for their default terminal.
     Terminal,
     ThemeSwitcher,
+    YoloSwitch(bool),
+    DevicesChanged,
     BackgroundSwitcher,
     AppearanceSettings,
     ResetAppearance,

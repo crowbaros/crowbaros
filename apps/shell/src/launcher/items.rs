@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+mod commands;
 mod windows;
+
+pub(super) use commands::Command;
 
 use crate::{
     catalog::{self, AppEntry},
@@ -30,7 +33,7 @@ pub(super) enum ItemKind {
         icon: Icon,
         identity: Option<crowbar_protocol::lever::DirectoryIdentity>,
     },
-    Screenshot,
+    Command(Command),
     Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
     WaitingThread(String),
     Window {
@@ -46,7 +49,7 @@ impl ItemKind {
         match self {
             Self::Window { .. } | Self::Workspace(_) | Self::AgentWorkspace(_) => Domain::Window,
             Self::App(_) | Self::DesktopAction { .. } => Domain::App,
-            Self::Screenshot => Domain::Command,
+            Self::Command(_) => Domain::Command,
             Self::Setting(_) => Domain::Setting,
             Self::Project { .. } | Self::WaitingThread(_) => Domain::Agent,
         }
@@ -58,7 +61,7 @@ impl ItemKind {
             Self::Workspace(_) | Self::AgentWorkspace(_) => "Workspace",
             Self::App(_) => "App",
             Self::DesktopAction { .. } => "Action",
-            Self::Screenshot => "Command",
+            Self::Command(_) => "Command",
             Self::Setting(_) => "Setting",
             Self::Project { .. } => "Project",
             Self::WaitingThread(_) => "Waiting",
@@ -71,7 +74,7 @@ impl ItemKind {
             Self::Workspace(_) => Icon::Display,
             Self::AgentWorkspace(_) => Icon::PanelRight,
             Self::App(app) => app.builtin_icon().unwrap_or(Icon::Application),
-            Self::Screenshot => Icon::Display,
+            Self::Command(command) => command.icon(),
             Self::Setting(entry) => super::settings::icon(entry.icon),
             Self::Project { icon, .. } => *icon,
             Self::WaitingThread(_) => Icon::PanelRight,
@@ -140,7 +143,7 @@ impl LauncherItem {
 }
 
 type Provider = fn(&Model, &mut Vec<LauncherItem>);
-const PROVIDERS: &[Provider] = &[projects, commands, settings, waiting, windows::provide];
+const PROVIDERS: &[Provider] = &[projects, commands::provide, settings, waiting, windows::provide];
 
 pub(super) fn entries(apps: Vec<AppEntry>, model: &Model) -> Vec<LauncherItem> {
     let mut items = Vec::with_capacity(apps.len());
@@ -182,16 +185,6 @@ fn projects(model: &Model, items: &mut Vec<LauncherItem>) {
         )
         .with_metadata(&project.folders.join(" "))
     }));
-}
-
-fn commands(_: &Model, items: &mut Vec<LauncherItem>) {
-    items.push(LauncherItem::new(
-        "crowbaros:screenshot".into(),
-        "Screenshot".into(),
-        "Capture and edit a region, window, or display".into(),
-        "print screen capture annotate redact snip",
-        ItemKind::Screenshot,
-    ));
 }
 
 fn settings(_: &Model, items: &mut Vec<LauncherItem>) {

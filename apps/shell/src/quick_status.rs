@@ -39,29 +39,36 @@ pub(crate) enum DeviceRequest {
     Step(Level, i32),
 }
 
+/// Where a request's caller learns whether Base or Fulcrum carried it out.
+pub(crate) type Done = async_channel::Sender<Result<(), String>>;
+
 #[derive(Default)]
-pub(crate) struct DeviceRequests(std::collections::VecDeque<DeviceRequest>);
+pub(crate) struct DeviceRequests {
+    queue: std::collections::VecDeque<(DeviceRequest, Option<Done>)>,
+}
 
 impl DeviceRequests {
     pub(crate) fn enqueue(&mut self, request: DeviceRequest) -> bool {
-        let idle = self.0.is_empty();
+        let idle = self.queue.is_empty();
         if !idle && request == DeviceRequest::ReadTransfer {
             return false;
         }
-        if self.0.len() > 1 {
-            match (self.0.back_mut(), &request) {
+        if self.queue.len() > 1
+            && let Some((queued, None)) = self.queue.back_mut()
+        {
+            match (queued, &request) {
                 (
-                    Some(DeviceRequest::Set(Change::Level(level, percent))),
+                    DeviceRequest::Set(Change::Level(level, percent)),
                     DeviceRequest::Set(Change::Level(target, value)),
                 ) if *level == *target => {
                     *percent = *value;
                     return false;
                 }
                 (
-                    Some(DeviceRequest::Set(Change::DisplayScale {
+                    DeviceRequest::Set(Change::DisplayScale {
                         output: queued,
                         scale_120,
-                    })),
+                    }),
                     DeviceRequest::Set(Change::DisplayScale {
                         output: target,
                         scale_120: next,
@@ -70,18 +77,46 @@ impl DeviceRequests {
                     *scale_120 = *next;
                     return false;
                 }
-                (Some(DeviceRequest::Read), DeviceRequest::Read) => return false,
-                (Some(DeviceRequest::ReadOutputs), DeviceRequest::ReadOutputs) => return false,
+                (DeviceRequest::Read, DeviceRequest::Read) => return false,
+                (DeviceRequest::ReadOutputs, DeviceRequest::ReadOutputs) => return false,
                 _ => {}
             }
         }
-        self.0.push_back(request);
+        self.queue.push_back((request, None));
         idle
     }
 
+    /// Queues `request` on its own, never merged with another, and tells
+    /// `done` how it ended once its turn comes. True if the queue was idle.
+    pub(crate) fn enqueue_waiting(&mut self, request: DeviceRequest, done: Done) -> bool {
+        let idle = self.queue.is_empty();
+        if request == DeviceRequest::Read
+            && self.queue.len() > 1
+            && let Some((DeviceRequest::Read, Some(previous))) = self.queue.back_mut()
+            && previous.is_closed()
+        {
+            *previous = done;
+            return false;
+        }
+        self.queue.push_back((request, Some(done)));
+        idle
+    }
+
+    /// Ends the request in front, telling whoever waits on it `result`, and
+    /// returns the next.
+    pub(crate) fn finish(&mut self, result: Result<(), String>) -> Option<DeviceRequest> {
+        if let Some((_, Some(done))) = self.queue.pop_front() {
+            let _ = done.try_send(result);
+        }
+        self.requests().next().cloned()
+    }
+
     pub(crate) fn advance(&mut self) -> Option<DeviceRequest> {
-        self.0.pop_front();
-        self.0.front().cloned()
+        self.finish(Ok(()))
+    }
+
+    fn requests(&self) -> impl DoubleEndedIterator<Item = &DeviceRequest> {
+        self.queue.iter().map(|(request, _)| request)
     }
 
     pub(crate) fn level(&self, level: Level, status: &QuickStatus) -> u32 {
@@ -89,7 +124,7 @@ impl DeviceRequests {
             Level::Volume => status.audio.volume,
             Level::Brightness => status.brightness.percent,
         };
-        self.0.iter().fold(current, |value, request| match request {
+        self.requests().fold(current, |value, request| match request {
             DeviceRequest::Set(Change::Level(target, percent)) if *target == level => *percent,
             DeviceRequest::Step(target, delta) if *target == level => {
                 let next = value.saturating_add_signed(*delta);
@@ -104,7 +139,7 @@ impl DeviceRequests {
 
     pub(crate) fn display_scale_120(&self, output: &str, status: &QuickStatus) -> Option<u32> {
         let current = status.display_scale.scale_of(output)?;
-        Some(self.0.iter().fold(current, |value, request| match request {
+        Some(self.requests().fold(current, |value, request| match request {
             DeviceRequest::Set(Change::DisplayScale {
                 output: target,
                 scale_120,
@@ -114,11 +149,11 @@ impl DeviceRequests {
     }
 
     pub(crate) fn reading(&self) -> bool {
-        self.0.contains(&DeviceRequest::Read)
+        self.requests().any(|request| *request == DeviceRequest::Read)
     }
 
     pub(crate) fn pending(&self) -> Option<&Change> {
-        self.0.iter().rev().find_map(|request| match request {
+        self.requests().rev().find_map(|request| match request {
             DeviceRequest::Set(change) => Some(change),
             _ => None,
         })
@@ -470,6 +505,173 @@ pub(crate) fn parse_quick_status(reply: &wire::QuickStatus) -> QuickStatus {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Queue(Sample),
+        Wait(Sample),
+        Finish(bool),
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Sample {
+        Volume(u32),
+        Scale(u32),
+        Read,
+        Wifi(bool),
+    }
+
+    impl Sample {
+        fn request(self) -> DeviceRequest {
+            match self {
+                Self::Volume(percent) => DeviceRequest::Set(Change::Level(Level::Volume, percent)),
+                Self::Scale(scale_120) => DeviceRequest::Set(Change::DisplayScale {
+                    output: "DP-1".into(),
+                    scale_120,
+                }),
+                Self::Read => DeviceRequest::Read,
+                Self::Wifi(on) => DeviceRequest::Set(Change::Wifi(on)),
+            }
+        }
+    }
+
+    fn sequences<const N: usize>(alphabet: &[Op]) -> impl Iterator<Item = [Op; N]> {
+        (0..alphabet.len().pow(N as u32)).map(|mut index| {
+            std::array::from_fn(|_| {
+                let op = alphabet[index % alphabet.len()];
+                index /= alphabet.len();
+                op
+            })
+        })
+    }
+
+    #[test]
+    fn a_waited_request_runs_unchanged_and_hears_exactly_its_own_outcome() {
+        use Sample::{Read, Scale, Volume, Wifi};
+        let alphabet = [
+            Op::Queue(Volume(40)),
+            Op::Queue(Volume(60)),
+            Op::Queue(Scale(150)),
+            Op::Queue(Read),
+            Op::Wait(Volume(50)),
+            Op::Wait(Scale(180)),
+            Op::Wait(Read),
+            Op::Wait(Wifi(false)),
+            Op::Finish(true),
+            Op::Finish(false),
+        ];
+        for ops in sequences::<6>(&alphabet) {
+            let mut queue = DeviceRequests::default();
+            let mut running: Option<DeviceRequest> = None;
+            let mut unheard = std::collections::VecDeque::new();
+            for op in &ops {
+                let mut finished = None;
+                match *op {
+                    Op::Queue(request) => {
+                        if queue.enqueue(request.request()) {
+                            assert!(running.replace(request.request()).is_none(), "{ops:?}");
+                        }
+                    }
+                    Op::Wait(request) => {
+                        let (done, outcome) = async_channel::bounded(1);
+                        if queue.enqueue_waiting(request.request(), done) {
+                            assert!(running.replace(request.request()).is_none(), "{ops:?}");
+                        }
+                        unheard.push_back((request.request(), outcome));
+                    }
+                    Op::Finish(ok) => {
+                        if let Some(current) = running.take() {
+                            let result = if ok { Ok(()) } else { Err("Base refused".to_owned()) };
+                            running = queue.finish(result.clone());
+                            finished = Some((current, result));
+                        }
+                    }
+                }
+                let heard: Vec<_> = unheard
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, (request, outcome))| outcome.try_recv().ok().map(|r| (at, request.clone(), r)))
+                    .collect();
+                assert!(heard.len() <= 1, "{ops:?}: one finish told {} waiters", heard.len());
+                if let Some((at, request, result)) = heard.into_iter().next() {
+                    assert_eq!(at, 0, "{ops:?}: a waiter heard before an older one");
+                    assert_eq!(
+                        finished,
+                        Some((request, result)),
+                        "{ops:?}: a waiter heard another request's outcome, or its request was merged"
+                    );
+                    unheard.pop_front();
+                }
+            }
+            let queued = queue
+                .queue
+                .iter()
+                .filter_map(|(request, done)| done.as_ref().map(|_| request));
+            assert!(
+                queued.eq(unheard.iter().map(|(request, _)| request)),
+                "{ops:?}: a waiter lost its place"
+            );
+            assert_eq!(running.as_ref(), queue.requests().next(), "{ops:?}");
+        }
+    }
+
+    #[test]
+    fn plain_requests_still_merge_behind_the_one_running_but_never_into_a_waited_one() {
+        let volume = |percent| DeviceRequest::Set(Change::Level(Level::Volume, percent));
+        let mut queue = DeviceRequests::default();
+        assert!(queue.enqueue(DeviceRequest::Read));
+        assert!(!queue.enqueue(volume(40)));
+        assert!(!queue.enqueue(volume(45)));
+        assert_eq!(
+            queue.requests().cloned().collect::<Vec<_>>(),
+            [DeviceRequest::Read, volume(45)]
+        );
+
+        let (done, outcome) = async_channel::bounded(1);
+        assert!(!queue.enqueue_waiting(volume(50), done));
+        assert!(!queue.enqueue(volume(55)));
+        assert_eq!(
+            queue.requests().cloned().collect::<Vec<_>>(),
+            [DeviceRequest::Read, volume(45), volume(50), volume(55)]
+        );
+        assert_eq!(queue.level(Level::Volume, &QuickStatus::default()), 55);
+        assert_eq!(queue.pending(), Some(&Change::Level(Level::Volume, 55)));
+
+        assert_eq!(queue.advance(), Some(volume(45)));
+        assert_eq!(queue.advance(), Some(volume(50)));
+        assert!(outcome.try_recv().is_err());
+        assert_eq!(queue.finish(Err("No output".into())), Some(volume(55)));
+        assert_eq!(outcome.try_recv(), Ok(Err("No output".into())));
+        assert_eq!(queue.advance(), None);
+        assert!(!queue.reading() && queue.pending().is_none());
+    }
+
+    #[test]
+    fn reopening_search_never_piles_up_abandoned_device_reads() {
+        let mut queue = DeviceRequests::default();
+        assert!(queue.enqueue(DeviceRequest::Set(Change::Mute)));
+        for _ in 0..256 {
+            let (done, outcome) = async_channel::bounded(1);
+            assert!(!queue.enqueue_waiting(DeviceRequest::Read, done));
+            drop(outcome);
+        }
+        let (done, outcome) = async_channel::bounded(1);
+        assert!(!queue.enqueue_waiting(DeviceRequest::Read, done));
+        assert_eq!(queue.advance(), Some(DeviceRequest::Read));
+        assert_eq!(queue.finish(Err("Service offline".into())), None);
+        assert_eq!(outcome.try_recv(), Ok(Err("Service offline".into())));
+    }
+
+    #[test]
+    fn a_waiter_that_stopped_listening_does_not_hold_up_the_queue() {
+        let mut queue = DeviceRequests::default();
+        let (done, outcome) = async_channel::bounded(1);
+        drop(outcome);
+        assert!(queue.enqueue_waiting(DeviceRequest::Set(Change::Mute), done));
+        assert!(!queue.enqueue(DeviceRequest::Set(Change::Microphone)));
+        assert_eq!(queue.finish(Ok(())), Some(DeviceRequest::Set(Change::Microphone)));
+        assert_eq!(queue.advance(), None);
+    }
 
     #[test]
     fn volume_and_brightness_clamping() {

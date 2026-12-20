@@ -165,10 +165,27 @@ pub(super) fn watch_transfer(cx: &mut Context<QuickSettingsPopover>) {
     .detach();
 }
 
-pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
-    if !model.update(cx, |m, _| m.quick_requests.enqueue(request.clone())) {
-        return;
+pub(super) fn dispatch(model: &Entity<Model>, request: DeviceRequest, cx: &mut App) {
+    if model.update(cx, |m, _| m.quick_requests.enqueue(request.clone())) {
+        run(model, request, cx);
     }
+}
+
+/// Queues `request` behind any Quick Settings or media key work and returns
+/// where its outcome arrives once Base or Fulcrum answers.
+pub(crate) fn dispatch_waiting(
+    model: &Entity<Model>,
+    request: DeviceRequest,
+    cx: &mut App,
+) -> async_channel::Receiver<Result<(), String>> {
+    let (done, outcome) = async_channel::bounded(1);
+    if model.update(cx, |m, _| m.quick_requests.enqueue_waiting(request.clone(), done)) {
+        run(model, request, cx);
+    }
+    outcome
+}
+
+fn run(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
     let model = model.clone();
     let (launcher, compositor) = {
         let m = model.read(cx);
@@ -195,8 +212,9 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                 {
                     return model.update(cx, |m, _| m.quick_requests.advance());
                 }
+                let outcome = result.as_ref().map(drop).map_err(Clone::clone);
                 let next = model.update(cx, |m, _| {
-                    let next = m.quick_requests.advance();
+                    let next = m.quick_requests.finish(outcome);
                     if let Ok(update) = result
                         && let Some(event) = update.publish(&mut m.quick_status)
                         && !request.superseded_by(next.as_ref())
@@ -205,6 +223,9 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                     }
                     next
                 });
+                if request != DeviceRequest::Read {
+                    let _ = model.read(cx).tx.send(Event::DevicesChanged);
+                }
                 if let Some(handle) = model.read(cx).popover::<QuickSettingsPopover>() {
                     let _ = handle.update(cx, |panel, _, cx| {
                         if request == DeviceRequest::Read && !model.read(cx).quick_requests.reading() {

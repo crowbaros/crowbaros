@@ -388,7 +388,6 @@ impl LauncherClient {
         Ok(saved)
     }
 
-    #[cfg(test)]
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
         self.theme_applied(&Request::CycleBackground {}, None)

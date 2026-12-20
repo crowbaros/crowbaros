@@ -327,6 +327,25 @@ historical behavior evidence, not a current Fedora workflow.
   **New Incognito Window**. Search for these by name or choose them
   from the app's actions. Base reads the declared action from the app's
   desktop entry and runs it through GIO.
+- **Lock Screen** locks immediately. **Sleep** asks Base to suspend.
+  For **Restart** or **Shut Down**, press Enter once to see the question
+  and again to confirm. Escape, changing the selection or editing the
+  query cancels. This step also applies in YOLO mode. Fulcrum handles
+  any further ask.
+- **Screenshot**, **Clipboard History**, **Character Picker** and
+  **Quick Themes** open the same tools as their desktop shortcuts.
+  **YOLO Mode** opens the duration picker when off. When active,
+  **Turn Off YOLO Mode** turns it off with one press.
+- The launcher reads devices in the background each time it opens.
+  Search for `wifi off`, `bluetooth`, `mute`, `mic` or `transfer` to
+  see the current state and change it. Controls appear only for
+  available devices. A request for the current state leaves it alone.
+  **Cycle Wallpaper** chooses the next picture. If the picture is saved
+  but an app could not update its settings, the launcher stays open and
+  names the app to check. **Display Scale →** opens the current
+  display's scale choices in five-point steps from
+  100% to 300%. Type to filter, press Enter to apply or Escape to go
+  back. A failed request leaves an explanation with the query.
 - Repeated choices rise in searches and in **Recent**. The shell asks
   Base's launcher service to save the item ID and, for a single short
   search term, the normalized term. Calculations, multiword queries

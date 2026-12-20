@@ -86,6 +86,17 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
+            Event::DevicesChanged => launcher::refresh_entries(model, cx),
+            Event::YoloSwitch(on) => {
+                let m = model.read(cx);
+                if m.agent.state().yolo_mode() == on
+                    && m.active_popover.is_none()
+                    && m.lock.is_none()
+                    && !m.snapshot.locked
+                {
+                    yolo::press_switch(model.clone(), chrome::Bar::shield_center, cx);
+                }
+            }
             Event::ThemeSwitcher => appearance::toggle_theme_switcher(model.clone(), cx),
             Event::BackgroundSwitcher => appearance::switcher::open_backgrounds(model.clone(), cx),
             Event::AppearanceSettings => {
@@ -172,6 +183,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     let _ = handle.update(cx, |_, _, cx| cx.notify());
                     quick_settings::refresh_display_scales(model, cx);
                 }
+                if model.read(cx).popover::<launcher::Launcher>().is_some() {
+                    launcher::refresh_entries(model, cx);
+                    quick_settings::refresh_display_scales(model, cx);
+                }
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
@@ -190,6 +205,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 if let Some(handle) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
                     let _ = handle.update(cx, |_, _, cx| cx.notify());
                 }
+                launcher::refresh_entries(model, cx);
                 quick_settings::show_osd_with_detail(
                     model,
                     quick_status::OsdKind::DisplayScale,
@@ -240,6 +256,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         allowances: root.allowances,
                     })
                 });
+                launcher::refresh_entries(model, cx);
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }

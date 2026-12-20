@@ -7,6 +7,10 @@ pub(super) fn pages() -> &'static [SettingsPageEntry] {
     &ALL_SETTINGS_PAGES
 }
 
+pub(super) fn matches_intent(page: &SettingsPageEntry, phrase: &str) -> bool {
+    page.slug == "displays" && phrase == "display"
+}
+
 pub(super) fn icon(name: &str) -> Icon {
     match name {
         "palette" => Icon::Palette,
@@ -73,7 +77,7 @@ mod tests {
             "Screenshot".into(),
             "Capture and edit a region, window, or display".into(),
             "print screen capture",
-            ItemKind::Screenshot,
+            ItemKind::Command(crate::launcher::Command::Screenshot),
         ));
 
         let scoped = ranked(&items, &Query::parse(":"), &Default::default(), 0);

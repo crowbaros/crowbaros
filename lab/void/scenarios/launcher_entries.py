@@ -232,6 +232,89 @@ def _windows(session):
     _close_entry(session)
 
 
+def _command(session, text):
+    ready = session.shell_log().count('SHELL launcher devices=ready')
+    _open_launcher(session)
+    session.wait('the launcher reads live device state',
+                 lambda: session.shell_log().count('SHELL launcher devices=ready') > ready)
+    session.type(text)
+
+
+def _confirmation(session, compact=False):
+    name = 'compact-shutdown' if compact else 'restart'
+    act = 'poweroff' if compact else 'reboot'
+    offset = len(session.shell_log())
+    _command(session, 'shutdown' if compact else 'restart')
+    session.capture(f'launcher-entries-{name}')
+    session.key('ret')
+    session.wait('Enter asks for confirmation', lambda: f'SHELL launcher confirming={act}' in session.shell_log()[offset:])
+    session.capture(f'launcher-entries-{name}-confirm')
+    session.key('down' if compact else 'esc')
+    time.sleep(0.3)
+    session.capture(f'launcher-entries-{name}-cancel')
+    session.key('esc')
+    session.check(f'Canceling {name} leaves the power request unsent', 'SHELL launcher power=' not in session.shell_log()[offset:])
+
+
+def _tools(session):
+    for query, name, opened in [
+        ('>paste', 'clipboard', 'picker open=true kind=History'),
+        ('>emoji', 'characters', 'picker open=true kind=Characters'),
+        ('>snip', 'screenshot', 'screenshot open=true'),
+        ('>quick themes', 'quick-themes', 'theme-switcher open=true'),
+        ('>yolo', 'yolo', 'yolo-menu open=true'),
+    ]:
+        _command(session, query)
+        offset = len(session.shell_log())
+        session.key('ret')
+        session.wait(f'{name} opens', lambda: 'SHELL ' + opened in session.shell_log()[offset:])
+        time.sleep(0.4)
+        session.capture(f'launcher-entries-{name}')
+        session.key('esc')
+        time.sleep(0.4)
+    session.wait('YOLO duration picker closes', lambda: 'SHELL yolo-menu open=false' in session.shell_log()[offset:])
+    session.check('The shell tools open and YOLO mode stays off',
+                  'SHELL yolo-menu duration=' not in session.shell_log()[offset:])
+
+
+def _controls(session):
+    person, _ = session.person()
+    wpctl = f'chpst -u {person}:{person} env XDG_RUNTIME_DIR=/run/user/$(id -u {person}) wpctl'
+
+    def muted():
+        return '[MUTED]' in session.run(f'{wpctl} get-volume @DEFAULT_AUDIO_SINK@')
+
+    original = muted()
+    try:
+        for state in [not original, original]:
+            word = 'mute' if state else 'unmute'
+            _command(session, word)
+            session.capture(f'launcher-entries-{word}')
+            session.key('ret')
+            session.wait(f'{word} changes the output', lambda: muted() == state)
+            session.check(f'{word} reaches the current output', muted() == state)
+    finally:
+        if muted() != original:
+            session.run(f'{wpctl} set-mute @DEFAULT_AUDIO_SINK@ {int(original)}')
+    output = compact_notifications.output(session)
+    start = output['scale']
+    step = 6 if start < 360 else -6
+    try:
+        _command(session, 'display scale')
+        session.key('ret')
+        time.sleep(0.3)
+        session.capture('launcher-entries-scale')
+        session.key('down' if step > 0 else 'up')
+        session.capture('launcher-entries-scale-next')
+        session.key('ret')
+        session.wait('the launcher applies the next scale step',
+                     lambda: compact_notifications.output(session)['scale'] == start + step)
+        session.check('Display Scale changes the active output by five points',
+                      compact_notifications.output(session)['name'] == output['name'])
+    finally:
+        compact_notifications.configure(session, dict(name=output['name'], scale=start))
+
+
 def _compact(session):
     display = compact_notifications.output(session)
     original = {key: display[key] for key in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
@@ -252,6 +335,13 @@ def _compact(session):
         session.key('down')
         session.capture('launcher-entries-compact-menu-next')
         session.key('esc')
+        session.key('esc')
+        _confirmation(session, compact=True)
+        _command(session, '>dpi')
+        session.key('ret')
+        time.sleep(0.3)
+        session.capture('launcher-entries-compact-scale')
+        session.key('backspace')
         session.key('esc')
     finally:
         session.guest.plug_monitor(0, original['width'], original['height'])
@@ -277,6 +367,9 @@ def launcher_entries(session):
             _settings_pages(session)
             _lever_pages(session)
             _windows(session)
+            _confirmation(session)
+            _tools(session)
+            _controls(session)
             _compact(session)
         finally:
             _remove_entry(session)
