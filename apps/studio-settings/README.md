@@ -594,10 +594,11 @@ in place.
 
 **Scale** and **Position** take effect immediately. Click **−** or **+** to
 change scale in 5% steps, or choose **100%**, **125%**, **150%** or **200%**.
-Click the percentage or Tab to it to use the keyboard. Each press of
-**Left** or **Right** changes the scale one step. **Home** sets 100% and
-**End** sets 300%. A check mark identifies the active preset. The logical
-size shows how much space the desktop has at that scale.
+Click the percentage or Tab to it to use the keyboard. **Left** or **Down**
+lowers the scale one step. **Right** or **Up** raises it one step.
+**Home** sets 100% and **End** sets 300%. A check mark identifies the
+active preset. The logical size shows how much space the desktop has at
+that scale.
 
 If the desktop shrinks too far for a floating window, Settings maximizes
 to keep the controls in reach. Snapped windows stay in place. On the

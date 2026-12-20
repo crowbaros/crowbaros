@@ -68,12 +68,28 @@ impl Scale {
             .aria_min_numeric_value(scale_percent(MIN_SCALE) as f64)
             .aria_max_numeric_value(scale_percent(MAX_SCALE) as f64)
             .aria_numeric_value_step(scale_percent(SCALE_STEP) as f64)
-            .aria_description("Use Left and Right to adjust. Home sets 100%, End sets 300%.")
+            .aria_description("Left or Down lowers scale. Right or Up raises it. Home sets 100%, End sets 300%.")
             .p_0()
             .min_h(px(24.))
             .min_w(px(52.))
             .justify_center()
-            .child(value);
+            .child(value)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let scale = match event.keystroke.key.as_str() {
+                    "left" | "down" => lower,
+                    "right" | "up" => higher,
+                    "home" => MIN_SCALE,
+                    "end" => MAX_SCALE,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                if enabled && !event.is_held && current != scale {
+                    this.pages.displays.apply_scale(selected, scale, cx);
+                }
+            }));
         let focus = self.value.clone();
         let stepper = div()
             .flex()
@@ -102,23 +118,7 @@ impl Scale {
                     higher > current,
                 )
                 .w(px(28.)),
-            )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                let scale = match event.keystroke.key.as_str() {
-                    "left" | "down" => lower,
-                    "right" | "up" => higher,
-                    "home" => MIN_SCALE,
-                    "end" => MAX_SCALE,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                if enabled && !event.is_held && current != scale {
-                    this.pages.displays.apply_scale(selected, scale, cx);
-                }
-            }));
+            );
         let presets = SCALE_PRESETS.into_iter().zip(&self.presets).map(|(scale, focus)| {
             let label = format_scale(scale);
             let selected = current == scale;

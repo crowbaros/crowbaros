@@ -124,6 +124,17 @@ fn scale_buttons_keyboard_and_presets_apply_immediately_and_stop_at_the_limits(c
     assert_scale(cx, 100);
     click_control(cx, Role::Button, "Increase scale");
     assert_scale(cx, 105);
+    for (tab, button, key) in [
+        ("tab", "Increase scale", "down"),
+        ("shift-tab", "Decrease scale", "end"),
+    ] {
+        click_control(cx, Role::SpinButton, "Scale");
+        keypress(cx, tab);
+        focused(cx, Role::Button, button);
+        keypress(cx, key);
+        assert_scale(cx, 105);
+        assert_eq!(fulcrum.fetch_outputs().unwrap()[0].scale, 126);
+    }
     click_control(cx, Role::Button, "Decrease scale");
     assert_scale(cx, 100);
     click_control(cx, Role::SpinButton, "Scale");
@@ -132,6 +143,8 @@ fn scale_buttons_keyboard_and_presets_apply_immediately_and_stop_at_the_limits(c
         ("right", 105),
         ("right", 110),
         ("left", 105),
+        ("up", 110),
+        ("down", 105),
         ("end", 300),
         ("right", 300),
         ("left", 295),
