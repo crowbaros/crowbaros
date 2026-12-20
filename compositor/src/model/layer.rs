@@ -34,6 +34,7 @@ pub(crate) struct LayerSurface {
     /// Where it is on the desktop, from the last arrangement.
     pub rect: Rect,
     pub(crate) sent: Vec<u32>,
+    pub(crate) awaiting_commit: bool,
     pub(crate) configured: bool,
     pub(crate) initial_commit: bool,
     pub mapped: bool,

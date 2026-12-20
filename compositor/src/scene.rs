@@ -50,6 +50,13 @@ const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 
+#[derive(Clone, Copy)]
+struct LayerTreeTransform {
+    source_at: (i32, i32),
+    root_at: (i32, i32),
+    scale: Option<(i32, i32, i32, i32)>,
+}
+
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
         use crate::model::ask::AskTone;
@@ -780,14 +787,35 @@ impl State {
         let scale = self
             .layer_tree_scale(id)
             .filter(|scale| scale.0 == target.width && scale.2 == target.height);
-        self.push_tree_scaled(id, to_output((target.x, target.y)), elements, 0, scale);
+        let origin = to_output((target.x, target.y));
+        self.push_tree_scaled(
+            id,
+            origin,
+            elements,
+            0,
+            LayerTreeTransform {
+                source_at: (0, 0),
+                root_at: origin,
+                scale,
+            },
+        );
     }
 
     /// A surface and its subsurfaces, in their stacking order, with the
     /// surface's corner at `at`. A surface that shows nothing hides its
     /// subsurfaces too.
     fn push_tree(&self, id: SurfaceId, at: (i32, i32), elements: &mut Vec<Element>, depth: usize) {
-        self.push_tree_scaled(id, at, elements, depth, None);
+        self.push_tree_scaled(
+            id,
+            at,
+            elements,
+            depth,
+            LayerTreeTransform {
+                source_at: (0, 0),
+                root_at: at,
+                scale: None,
+            },
+        );
     }
 
     fn push_tree_scaled(
@@ -796,7 +824,7 @@ impl State {
         at: (i32, i32),
         elements: &mut Vec<Element>,
         depth: usize,
-        scale: Option<(i32, i32, i32, i32)>,
+        transform: LayerTreeTransform,
     ) {
         let Some(surface) = self.surface(id) else {
             return;
@@ -807,9 +835,9 @@ impl State {
         for member in &surface.stack {
             if *member == id {
                 let (width, height) = surface.current.size();
-                let (width, height) = scale.map_or((width, height), |scale| {
-                    let (_, width) = Self::scale_layer_span(0, width, scale.0, scale.1);
-                    let (_, height) = Self::scale_layer_span(0, height, scale.2, scale.3);
+                let (width, height) = transform.scale.map_or((width, height), |scale| {
+                    let (_, width) = Self::scale_layer_span(transform.source_at.0, width, scale.0, scale.1);
+                    let (_, height) = Self::scale_layer_span(transform.source_at.1, height, scale.2, scale.3);
                     (width, height)
                 });
                 elements.push(Element::Surface {
@@ -820,19 +848,39 @@ impl State {
             } else if depth < MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
             {
+                let child_source_at = (
+                    transform.source_at.0.saturating_add(child.position.0),
+                    transform.source_at.1.saturating_add(child.position.1),
+                );
                 self.push_tree_scaled(
                     *member,
-                    (
-                        at.0.saturating_add(scale.map_or(child.position.0, |scale| {
-                            Self::scale_layer_dimension(child.position.0, scale.0, scale.1)
-                        })),
-                        at.1.saturating_add(scale.map_or(child.position.1, |scale| {
-                            Self::scale_layer_dimension(child.position.1, scale.2, scale.3)
-                        })),
+                    transform.scale.map_or(
+                        (
+                            at.0.saturating_add(child.position.0),
+                            at.1.saturating_add(child.position.1),
+                        ),
+                        |scale| {
+                            (
+                                transform.root_at.0.saturating_add(Self::scale_layer_dimension(
+                                    child_source_at.0,
+                                    scale.0,
+                                    scale.1,
+                                )),
+                                transform.root_at.1.saturating_add(Self::scale_layer_dimension(
+                                    child_source_at.1,
+                                    scale.2,
+                                    scale.3,
+                                )),
+                            )
+                        },
                     ),
                     elements,
                     depth + 1,
-                    scale,
+                    LayerTreeTransform {
+                        source_at: child_source_at,
+                        root_at: transform.root_at,
+                        scale: transform.scale,
+                    },
                 );
             }
         }

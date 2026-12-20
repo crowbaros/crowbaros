@@ -2,6 +2,13 @@ use crate::{State, geometry::Rect, model::ids::SurfaceId};
 
 type LayerTreeScale = (i32, i32, i32, i32);
 
+#[derive(Clone, Copy)]
+struct LayerTreeTransform {
+    source_at: (i32, i32),
+    root_origin: (i32, i32),
+    scale: Option<LayerTreeScale>,
+}
+
 use crate::model::frame::{self, Part};
 
 enum Hit {
@@ -19,7 +26,7 @@ impl State {
     pub(crate) fn layer_tree_scale(&self, id: SurfaceId) -> Option<LayerTreeScale> {
         let root = self.root_of(id);
         let layer = self.layer_of(root)?;
-        if layer.sent.is_empty() {
+        if !layer.awaiting_commit {
             return None;
         }
         let (source_width, source_height) = self.surface(root)?.current.size();
@@ -91,7 +98,11 @@ impl State {
                             (surface.rect.x, surface.rect.y),
                             point,
                             0,
-                            self.layer_tree_scale(surface.surface),
+                            LayerTreeTransform {
+                                source_at: (0, 0),
+                                root_origin: (surface.rect.x, surface.rect.y),
+                                scale: self.layer_tree_scale(surface.surface),
+                            },
                         )
                     })
                     .flatten()
@@ -112,7 +123,11 @@ impl State {
                                 (surface.rect.x, surface.rect.y),
                                 point,
                                 0,
-                                self.layer_tree_scale(surface.surface),
+                                LayerTreeTransform {
+                                    source_at: (0, 0),
+                                    root_origin: (surface.rect.x, surface.rect.y),
+                                    scale: self.layer_tree_scale(surface.surface),
+                                },
                             )
                         })
                 })
@@ -204,7 +219,17 @@ impl State {
         point: (i32, i32),
         depth: usize,
     ) -> Option<(SurfaceId, (i32, i32))> {
-        self.tree_hit_scaled(id, origin, point, depth, None)
+        self.tree_hit_scaled(
+            id,
+            origin,
+            point,
+            depth,
+            LayerTreeTransform {
+                source_at: (0, 0),
+                root_origin: origin,
+                scale: None,
+            },
+        )
     }
 
     fn tree_hit_scaled(
@@ -213,7 +238,7 @@ impl State {
         origin: (i32, i32),
         point: (i32, i32),
         depth: usize,
-        scale: Option<LayerTreeScale>,
+        transform: LayerTreeTransform,
     ) -> Option<(SurfaceId, (i32, i32))> {
         let surface = self.surface(id)?;
         surface.current.content.as_ref()?;
@@ -221,13 +246,13 @@ impl State {
             if *member == id {
                 let (width, height) = surface.current.size();
                 let local = (point.0 - origin.0, point.1 - origin.1);
-                let (shown_width, shown_height) = scale.map_or((width, height), |scale| {
-                    let (_, width) = scale_layer_span(0, width, scale.0, scale.1);
-                    let (_, height) = scale_layer_span(0, height, scale.2, scale.3);
+                let (shown_width, shown_height) = transform.scale.map_or((width, height), |scale| {
+                    let (_, width) = scale_layer_span(transform.source_at.0, width, scale.0, scale.1);
+                    let (_, height) = scale_layer_span(transform.source_at.1, height, scale.2, scale.3);
                     (width, height)
                 });
                 let inside = local.0 >= 0 && local.1 >= 0 && local.0 < shown_width && local.1 < shown_height;
-                let source_local = scale.map_or(local, |scale| {
+                let source_local = transform.scale.map_or(local, |scale| {
                     (
                         unscale_layer_dimension(local.0, scale.0, scale.1),
                         unscale_layer_dimension(local.1, scale.2, scale.3),
@@ -244,17 +269,41 @@ impl State {
             } else if depth < crate::surface::MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
             {
+                let child_source_at = (
+                    transform.source_at.0.saturating_add(child.position.0),
+                    transform.source_at.1.saturating_add(child.position.1),
+                );
                 let at = (
-                    origin.0
-                        + scale.map_or(child.position.0, |scale| {
-                            scale_layer_dimension(child.position.0, scale.0, scale.1)
+                    transform
+                        .scale
+                        .map_or(origin.0.saturating_add(child.position.0), |scale| {
+                            transform.root_origin.0.saturating_add(scale_layer_dimension(
+                                child_source_at.0,
+                                scale.0,
+                                scale.1,
+                            ))
                         }),
-                    origin.1
-                        + scale.map_or(child.position.1, |scale| {
-                            scale_layer_dimension(child.position.1, scale.2, scale.3)
+                    transform
+                        .scale
+                        .map_or(origin.1.saturating_add(child.position.1), |scale| {
+                            transform.root_origin.1.saturating_add(scale_layer_dimension(
+                                child_source_at.1,
+                                scale.2,
+                                scale.3,
+                            ))
                         }),
                 );
-                if let Some(hit) = self.tree_hit_scaled(*member, at, point, depth + 1, scale) {
+                if let Some(hit) = self.tree_hit_scaled(
+                    *member,
+                    at,
+                    point,
+                    depth + 1,
+                    LayerTreeTransform {
+                        source_at: child_source_at,
+                        root_origin: transform.root_origin,
+                        scale: transform.scale,
+                    },
+                ) {
                     return Some(hit);
                 }
             }
