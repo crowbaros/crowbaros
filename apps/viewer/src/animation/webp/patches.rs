@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use super::super::{
-    Frame, MAX_FRAME_BYTES,
+    Frame, Input, MAX_FRAME_BYTES,
     canvas::{Canvas, View, coverage},
     decode_error, frame_delay,
-    input::Input,
 };
 use crowbar_markup::PixelRect;
 use image::{ImageDecoder, RgbaImage};

@@ -2,7 +2,7 @@
 
 mod patches;
 
-use super::{Frame, Summary, buffer, decode_error, frame_delay, input::Input};
+use super::{Frame, Input, Summary, buffer, decode_error, frame_delay};
 use image_webp::{LoopCount, WebPDecoder};
 pub(super) use patches::Patches;
 use std::io::BufReader;

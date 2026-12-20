@@ -14,7 +14,7 @@ use std::{
 const TIME_LIMIT: Duration = Duration::from_secs(20);
 
 #[derive(Clone)]
-pub(super) struct Input {
+pub(crate) struct Input {
     file: Arc<File>,
     size: u64,
     modified: Option<SystemTime>,
@@ -28,7 +28,7 @@ struct Operation {
 }
 
 impl Input {
-    pub(super) fn new(file: &File, cancelled: Arc<AtomicBool>) -> io::Result<Self> {
+    pub(crate) fn new(file: &File, cancelled: Arc<AtomicBool>) -> io::Result<Self> {
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::other("Viewer opens regular files only."));
@@ -45,51 +45,51 @@ impl Input {
         })
     }
 
-    pub(super) fn start(&self, cancelled: Arc<AtomicBool>) -> io::Result<()> {
+    pub(crate) fn start(&self, cancelled: Arc<AtomicBool>) -> io::Result<()> {
         *self
             .operation
             .lock()
-            .map_err(|_| io::Error::other("Animation reader failed."))? = Operation {
+            .map_err(|_| io::Error::other("Image reader failed."))? = Operation {
             cancelled,
             start: Instant::now(),
         };
         self.verify()
     }
 
-    pub(super) fn verify(&self) -> io::Result<()> {
+    pub(crate) fn verify(&self) -> io::Result<()> {
         self.check()?;
         let metadata = self.file.metadata()?;
         if metadata.len() != self.size || metadata.modified().ok() != self.modified {
-            return Err(io::Error::other("The animation changed while reading it."));
+            return Err(io::Error::other("The image changed while reading it."));
         }
         Ok(())
     }
 
-    pub(super) fn check(&self) -> io::Result<()> {
+    pub(crate) fn check(&self) -> io::Result<()> {
         let operation = self
             .operation
             .lock()
-            .map_err(|_| io::Error::other("Animation reader failed."))?;
+            .map_err(|_| io::Error::other("Image reader failed."))?;
         if operation.cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::other("Animation reading was cancelled."));
+            return Err(io::Error::other("Image reading was cancelled."));
         }
         if operation.start.elapsed() >= TIME_LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Reading this animation took too long.",
+                "Reading this image took too long.",
             ));
         }
         Ok(())
     }
 
-    pub(super) fn cancellation(&self) -> io::Result<Arc<AtomicBool>> {
+    pub(crate) fn cancellation(&self) -> io::Result<Arc<AtomicBool>> {
         self.operation
             .lock()
             .map(|op| op.cancelled.clone())
-            .map_err(|_| io::Error::other("Animation reader failed."))
+            .map_err(|_| io::Error::other("Image reader failed."))
     }
 
-    pub(super) fn size(&self) -> u64 {
+    pub(crate) fn size(&self) -> u64 {
         self.size
     }
 }
@@ -113,7 +113,7 @@ impl Seek for Input {
             SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
             SeekFrom::End(delta) => self.size.checked_add_signed(delta),
         }
-        .ok_or_else(|| io::Error::other("Invalid animation offset."))?;
+        .ok_or_else(|| io::Error::other("Invalid image offset."))?;
         Ok(self.position)
     }
 }

@@ -3,7 +3,7 @@
 
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -124,6 +124,20 @@ pub(crate) fn load_image_until(path: &Path, cancelled: Arc<AtomicBool>) -> Resul
         None
     };
     let dimensions = native_format.and_then(|_| header_dimensions(&head).ok());
+    if native_format == Some(ImageFormat::Bmp)
+        && let Some(dimensions) = dimensions
+        && (head.get(30..34) != Some(&[0; 4]) || head.get(14..18) == Some(&12u32.to_le_bytes()))
+    {
+        let input = crate::image_input::Input::new(&file, cancelled).map_err(|e| e.to_string())?;
+        let mut reader = ImageReader::with_format(BufReader::new(input.clone()), ImageFormat::Bmp);
+        reader.limits(limits());
+        let decoder = reader
+            .into_decoder()
+            .map_err(|e| format!("Cannot decode bitmap: {e}"))?;
+        let image = decode(decoder, ImageFormat::Bmp, dimensions, size, false)?;
+        input.verify().map_err(|e| e.to_string())?;
+        return Ok(image);
+    }
     if size <= INLINE_BYTES
         && (modern.is_some()
             || dimensions.is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= crate::vips::REGION_PIXELS))
@@ -198,8 +212,21 @@ fn load_modern(bytes: &[u8], format: crate::modern::Format) -> Result<LoadedImag
 
 fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, String> {
     let BoundedReader { reader, format } = reader(bytes)?;
-    let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
-    // Re-validate full bytes and bit depth in case the file changed after the header read.
+    let decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
+    let animated = format == ImageFormat::Png
+        && image::codecs::png::PngDecoder::new(Cursor::new(bytes))
+            .and_then(|decoder| decoder.is_apng())
+            .unwrap_or(false);
+    decode(decoder, format, dimensions, bytes.len() as u64, animated)
+}
+
+fn decode(
+    mut decoder: impl ImageDecoder,
+    format: ImageFormat,
+    dimensions: (u32, u32),
+    size: u64,
+    animated: bool,
+) -> Result<LoadedImage, String> {
     check_dimensions(decoder.dimensions().0, decoder.dimensions().1)?;
     if decoder.dimensions() != dimensions || decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err("The image changed while opening or exceeds the decode memory limit.".into());
@@ -209,15 +236,9 @@ fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, St
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut metadata = vec![
         ("Format".into(), format!("{format:?}")),
-        ("File size".into(), format!("{} bytes", bytes.len())),
+        ("File size".into(), format!("{size} bytes")),
         ("Color".into(), format!("{:?}", decoder.color_type())),
     ];
-    let animated = match format {
-        ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(&bytes))
-            .and_then(|decoder| decoder.is_apng())
-            .unwrap_or(false),
-        _ => false,
-    };
     if animated {
         metadata.push(("Animation".into(), "Yes".into()));
     }
@@ -696,6 +717,37 @@ mod tests {
         assert_eq!(detail[(0, 0)].0, [0; 4]);
         assert_eq!(detail[(1, 1)].0, [255, 17, 0, 255]);
         assert!(load_image_until(&path, Arc::new(AtomicBool::new(true))).is_err());
+    }
+
+    #[test]
+    fn a_compressed_bitmap_reads_its_rows_even_when_the_file_has_large_trailing_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.bmp");
+        let mut bytes = [0u8; 66];
+        bytes[0..2].copy_from_slice(b"BM");
+        for (at, value) in [
+            (2, 66u32),
+            (10, 62),
+            (14, 40),
+            (18, 3),
+            (22, 1),
+            (30, 1),
+            (34, 4),
+            (46, 2),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[26] = 1;
+        bytes[28] = 8;
+        bytes[58..].copy_from_slice(&[10, 20, 30, 0, 3, 1, 0, 1]);
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&bytes).unwrap();
+        for size in [66, (65 << 20) + 1] {
+            file.set_len(size).unwrap();
+            let image = load_image(&path).unwrap();
+            assert_eq!(image.dimensions(), (3, 1));
+            assert_eq!(image.rgba, [30, 20, 10, 255].repeat(3));
+        }
     }
 
     #[test]

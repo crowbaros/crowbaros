@@ -6,6 +6,7 @@ mod file_kind;
 mod handoff;
 mod headless;
 mod image_document;
+mod image_input;
 mod jump;
 mod large_image;
 mod lightbox;

@@ -2,12 +2,11 @@
 
 mod canvas;
 mod gif;
-mod input;
 mod webp;
 
+use crate::image_input::Input;
 use canvas::View;
 use crowbar_markup::PixelRect;
-use input::Input;
 use std::{
     collections::VecDeque,
     fmt,

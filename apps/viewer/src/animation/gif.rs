@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Frame, Summary, buffer,
+    Frame, Input, Summary, buffer,
     canvas::{Canvas, View, coverage},
     decode_error, frame_delay,
-    input::Input,
 };
 use ::gif::{DecodeOptions, Decoder, DisposalMethod, MemoryLimit, Repeat};
 use std::{num::NonZeroU64, time::Duration};
