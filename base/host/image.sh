@@ -116,8 +116,11 @@ for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$pa
 install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
 if [ -n "${MURMURATION_PAIR:-}" ]; then
-  python3 "$REPO_ROOT/base/host/install-murmuration.py" "$MURMURATION_PAIR" \
-    "$R/usr/local/lib/murmuration"
+  python3 "$REPO_ROOT/base/murmuration.py" "$R/usr/local/lib/murmuration"
+  install -d "$R/usr/share/licenses/murmuration"
+  for notice in LICENSE THIRD-PARTY.txt COPYRIGHT-library.html Fjord.json; do
+    ln -s "../../../local/lib/murmuration/$notice" "$R/usr/share/licenses/murmuration/$notice"
+  done
 fi
 sh "$REPO_ROOT/base/host/install-spelling.sh" "$R"
 install -d "$R/usr/share/crowbaros/recipes"

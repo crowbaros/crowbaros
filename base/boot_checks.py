@@ -2410,3 +2410,43 @@ def checks_after_a_panic():
     """Each check Base must pass once it has come back from `PANIC`, as
     `(name, user, command, ok)`."""
     return as_run(AFTER_A_PANIC)
+
+
+def murmuration_checks():
+    return as_run([
+        ("the launcher and Fulcrum share a restricted idle invitation socket",
+         "set -e; s=/run/crowbar-idle/socket; test -S \"$s\"; "
+         "stat -c '%U %G %a' /run/crowbar-idle \"$s\"; "
+         "tr '\\0' '\\n' < /proc/$(pgrep -u crowbar-compositor)/cmdline | grep -FxA1 -- --idle-art-socket",
+         lambda out: out.splitlines() == [
+             "root crowbar-compositor 750", "root crowbar-compositor 660",
+             "--idle-art-socket", "/run/crowbar-idle/socket"]),
+        ("Fjord verifies, reads its offline pack, greets the launcher and cancels while still opted out",
+         r"""cd /usr/local/lib/murmuration && timeout 45 python3 -I - <<'PYTHON'
+import json, select, subprocess
+from pathlib import Path
+
+for name in ("LICENSE", "THIRD-PARTY.txt", "COPYRIGHT-library.html", "Fjord.json"):
+    if not Path("/usr/share/licenses/murmuration", name).samefile(name):
+        raise SystemExit("missing Fjord notice")
+status = json.loads(subprocess.check_output(["crowbar", "idle-art", "get", "--json"]))
+if status["installed"] is not True or status["enabled"] is not False:
+    raise SystemExit("expected a verified, opt-in pair")
+manifest = subprocess.check_output(["./fjord", "inspect", "--pack", "Fjord.pack"], timeout=30)
+if json.loads(manifest) != json.loads(Path("Fjord.json").read_bytes()):
+    raise SystemExit("unexpected Fjord manifest")
+with subprocess.Popen(["./fjord", "watch", "--desktop-v1", "--pack", "Fjord.pack"],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+    try:
+        if not select.select([child.stdout], [], [], 2)[0] or child.stdout.readline(21) != b"murmuration/1 ready\n":
+            raise SystemExit("invalid desktop greeting")
+        tail, _ = child.communicate(timeout=2)
+        if tail or child.returncode:
+            raise SystemExit("failed to cancel before start")
+    finally:
+        if child.poll() is None:
+            child.kill()
+print("Fjord verified and cancelled")
+PYTHON""",
+         lambda out: out.strip() == "Fjord verified and cancelled", "person"),
+    ])

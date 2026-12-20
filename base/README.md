@@ -9,7 +9,7 @@ lab ran them. It has no apply engine and no generations.
 base/void_base.py check          # build, boot, check, record a log, power off
 base/void_base.py build          # install the Void roots, build the desktop, write the boot disk
                                  # (--lab-account to ignore your account file, as the checks do)
-                                 # (--murmuration-pair DIRECTORY to install a tested Fjord pair)
+                                 # (--murmuration-pair DIRECTORY --murmuration-record FILE for Fjord)
 base/void_base.py boot --clean   # fresh copy of the latest build (default)
 base/void_base.py boot --persistent  # keep this guest across boots
                                  # add --window to either boot to see the desktop
@@ -85,20 +85,39 @@ directory to return to it later.
 
 ### Murmuration idle art
 
-Builds normally omit the optional Fjord player and pack. To install a tested
-pair, use the staged directory produced by Murmuration's `stage.py` with the
-Void-compatible player and matching pack:
+Builds normally omit the optional Fjord player and pack. For a private test
+image, use the directory produced by Murmuration's
+[`stage.py`](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md)
+and the trusted Void build record used to produce it. Keep the original
+record separately from the staged files. A copy of the pair's own
+`edition.json` cannot establish its origin.
 
 ```sh
-base/void_base.py build --murmuration-pair /private/releases/fjord-<version>
+base/void_base.py build --murmuration-pair /private/releases/fjord \
+  --murmuration-record /private/records/fjord-void.json
 ```
 
-Base validates the two pins, the offline manifest, the player and pack before
-publishing `/usr/local/lib/murmuration` in the new image. It also installs the
-release record and dependency notices beside the runtime files. A failed or
-interrupted image build leaves the preceding image intact. Build the next
-pair into a new image and keep the preceding image or snapshot for rollback.
-The source directory is read only by the build and is never copied into Git.
+The independent record pins the source revision, target, compiler, registry
+package count, Void root, glibc versions and SHA-256 digests of the executable,
+pack and Cargo lockfile. The builder chooses the trusted record. Base checks
+it before compilation, compares the offline manifest with the one inside
+the pack and verifies all nine copied files again before installing them
+together in `/usr/local/lib/murmuration`. The licences and art credits are
+also available under `/usr/share/licenses/murmuration`.
+
+Use `check` with the same two options to boot a fresh lab image, check the
+private socket and opt-in state, inspect the installed pack, and exercise
+the player's greeting and cancellation. For playback, open **Power** in
+Studio Settings, enable **Fjord idle art** and leave the unlocked desktop
+idle for two minutes with screen lock set later. See the
+[launcher](launcher/README.md#idle-art) for playback choices.
+
+Build upgrades into a new image. A failed build leaves the preceding image
+intact. Retain that image or a system snapshot for rollback. Keep private
+records, binaries and artwork out of Git. Before distributing an image with
+Fjord, clear the [asset rights](https://github.com/crowbaros/murmuration/blob/main/ASSETS.md),
+review the complete notices including the `libwebp-sys` wrapper attribution,
+and select an approved release record.
 
 The VM is QEMU with KVM, OVMF firmware, virtio disk and network, SSH
 forwarded to `127.0.0.1:22240`, and for the desktop a virtio GPU, keyboard, and
