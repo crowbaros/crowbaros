@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
+mod rows;
 use crate::{
     child::{self, Failure, Limits},
     render_queue::reserve,
 };
 use crowbar_markup::PixelRect;
 use image::{ImageDecoder, RgbaImage, metadata::Orientation};
+pub(crate) use rows::read_bands;
 use std::{ffi::OsString, fs::File, io::Cursor, sync::atomic::AtomicBool, time::Duration};
 
 const INPUT: &str = "/proc/self/fd/0";
@@ -20,6 +22,7 @@ const EXPORT: Limits = Limits {
     output: 512 << 20,
     ..DECODE
 };
+pub(crate) const STREAM_PIXELS: u64 = EXPORT.output / 5;
 const OPTIONS: [&str; 2] = ["--vips-concurrency=1", "--vips-cache-max=0"];
 
 fn failure(error: Failure) -> String {
@@ -72,9 +75,9 @@ pub(crate) fn inspect(file: &File, cancelled: &AtomicBool) -> Result<((u32, u32)
     Ok((dimensions, orientation))
 }
 
-fn crop(rect: PixelRect) -> Vec<OsString> {
+fn crop(rect: PixelRect, output: &str) -> Vec<OsString> {
     let mut args = OPTIONS.map(OsString::from).to_vec();
-    args.extend(["crop", SEQUENTIAL, OUTPUT].map(OsString::from));
+    args.extend(["crop", SEQUENTIAL, output].map(OsString::from));
     args.extend([rect.x, rect.y, rect.width, rect.height].map(|value| value.to_string().into()));
     args
 }
@@ -118,12 +121,12 @@ pub(crate) fn read_region(
     let _permit = reserve(cancelled)?;
     let temporary;
     let (input, args) = if output == (rect.width, rect.height) {
-        (file, crop(rect))
+        (file, crop(rect, OUTPUT))
     } else if (rect.width, rect.height) == dimensions {
         (file, resize(output))
     } else {
         temporary = tempfile::tempfile().map_err(|e| e.to_string())?;
-        write(file, &crop(rect), &temporary, cancelled)?;
+        write(file, &crop(rect, OUTPUT), &temporary, cancelled)?;
         (&temporary, resize(output))
     };
     let bytes = child::run_bounded_with_input("vips", &args, DECODE, Some(input), cancelled).map_err(failure)?;
@@ -145,7 +148,7 @@ pub(crate) fn save(
 ) -> Result<(), String> {
     let _permit = reserve(cancelled)?;
     let (operation, argument) = match orientation {
-        Orientation::NoTransforms => return write(file, &crop(rect), out, cancelled),
+        Orientation::NoTransforms => return write(file, &crop(rect, OUTPUT), out, cancelled),
         Orientation::Rotate90 => ("rot", "d90"),
         Orientation::Rotate180 => ("rot", "d180"),
         Orientation::Rotate270 => ("rot", "d270"),
@@ -155,7 +158,7 @@ pub(crate) fn save(
         Orientation::Rotate270FlipH => ("rot", "d270"),
     };
     let temp = tempfile::tempfile().map_err(|e| e.to_string())?;
-    write(file, &crop(rect), &temp, cancelled)?;
+    write(file, &crop(rect, OUTPUT), &temp, cancelled)?;
     let transform = |operation: &str, argument: &str| {
         let mut args = OPTIONS.map(OsString::from).to_vec();
         args.extend([operation, INPUT, OUTPUT, argument].map(OsString::from));

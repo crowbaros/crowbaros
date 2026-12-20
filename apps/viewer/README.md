@@ -414,8 +414,10 @@ Use a page region to export detail from a scan whose full page would
 exceed the output budget.
 
 **Save copy** and **Copy** keep full picture resolution. Viewer can
-write a marked picture in strips. Large picture exports have a 512 MiB
-output limit and a copied PNG must fit within 128 MiB. If the operation
+process a marked picture in strips of up to four million pixels.
+It applies redactions before reducing the result for Quote. Large
+picture exports have a 512 MiB output limit and a copied PNG must fit
+within 128 MiB. If the operation
 cannot finish safely, select a smaller area or save a copy to disk.
 The [large originals check](../../lab/void/README.md#review-large-originals)
 exercises these reads and measures memory in the Void guest.

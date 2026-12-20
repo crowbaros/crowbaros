@@ -683,6 +683,47 @@ fn quote_flattens_a_marked_native_crop_before_resizing_it() {
 }
 
 #[test]
+fn redactions_crossing_streamed_bands_match_the_native_copy_and_the_quote() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poster.png");
+    let color = image::Rgba([33, 68, 113, 179]);
+    RgbaImage::from_pixel(4096, 1024, color).save(&path).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(9 << 20)
+        .unwrap();
+    let image = image_document::load_image(&path).unwrap();
+    let mut output = Raster::photo(&image, 0, 0).unwrap().output().unwrap();
+    assert_eq!(output.picture.source.dimensions(), (2048, 512));
+    output.picture.crop = PixelRect {
+        x: 12,
+        y: 2,
+        width: 2024,
+        height: 508,
+    };
+    output.picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(1000., 470.),
+        end: Pt::from_xy(1060., 509.),
+        color: 0,
+        width: 1.,
+    });
+    let mut expected = RgbaImage::from_pixel(4048, 1016, color);
+    for y in 936..1014 {
+        for x in 1976..2096 {
+            expected[(x, y)] = image::Rgba([0, 0, 0, 255]);
+        }
+    }
+    let saved = dir.path().join("copy.png");
+    output.save(&saved, &Arc::default()).unwrap();
+    assert!(image::open(saved).unwrap().into_rgba8() == expected);
+    let actual = output.attachment("Crop", &Arc::default()).unwrap();
+    assert!(actual == quote::png(&expected, "Crop").unwrap());
+}
+
+#[test]
 fn every_native_pixel_touched_by_a_redaction_is_opaque_at_fractional_scales() {
     let dir = tempfile::tempdir().unwrap();
     let path = panorama(dir.path());

@@ -85,6 +85,37 @@ pub(crate) fn run_bounded_to_file(
     output.rewind().map_err(Failure::Io)
 }
 
+pub(crate) fn stream_bounded<T>(
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    input: &File,
+    cancelled: &AtomicBool,
+    read: impl FnOnce(&mut std::io::Take<File>) -> T,
+) -> Result<T, Failure> {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let scratch = tempfile::tempdir().map_err(Failure::Io)?;
+    let (reader, writer) = UnixStream::pair().map_err(Failure::Io)?;
+    reader.set_read_timeout(Some(limits.wall)).map_err(Failure::Io)?;
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let output = File::from(OwnedFd::from(writer));
+                run_bounded_io(scratch.path(), program, args, limits, output, Some(input), cancelled)
+            })
+            .map_err(Failure::Io)?;
+        let mut stream = File::from(OwnedFd::from(reader)).take(limits.output);
+        let result = read(&mut stream);
+        let exhausted = stream.limit() == 0;
+        drop(stream);
+        let status = worker.join().map_err(|_| Failure::Exit)?;
+        if exhausted {
+            return Err(Failure::TooLarge);
+        }
+        status.map(|()| result)
+    })
+}
+
 fn collect_bounded(
     scratch: &Path,
     program: &str,
@@ -223,6 +254,42 @@ mod tests {
         assert!(matches!(
             run_bounded("printf", &["0123456789".into()], limits(5)),
             Err(Failure::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn the_stream_stops_at_its_output_limit_and_reaps_a_stalled_reader() {
+        use std::io::Write;
+        let mut input = tempfile::tempfile().unwrap();
+        input.write_all(b"12345").unwrap();
+        let stop = AtomicBool::new(false);
+        for limit in [4, 5, 6] {
+            input.rewind().unwrap();
+            let mut bytes = Vec::new();
+            let result = stream_bounded("cat", &[], limits(limit), &input, &stop, |reader| {
+                reader.read_to_end(&mut bytes)
+            });
+            assert_eq!(bytes, &b"12345"[..(limit as usize).min(5)]);
+            if limit <= 5 {
+                assert!(matches!(result, Err(Failure::TooLarge)));
+            } else {
+                assert_eq!(result.unwrap().unwrap(), 5);
+            }
+        }
+        let slow = Limits {
+            wall: Duration::from_millis(50),
+            ..limits(64)
+        };
+        let start = Instant::now();
+        let result = stream_bounded("sleep", &["5".into()], slow, &input, &stop, |reader| {
+            reader.read(&mut [0])
+        });
+        assert!(matches!(result, Err(Failure::Timeout)));
+        assert!(start.elapsed() < Duration::from_secs(4));
+        stop.store(true, Ordering::Release);
+        assert!(matches!(
+            stream_bounded("cat", &[], limits(64), &input, &stop, |_| {}),
+            Err(Failure::Timeout)
         ));
     }
 

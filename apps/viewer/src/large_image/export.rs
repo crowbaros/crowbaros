@@ -195,6 +195,26 @@ impl Plan {
         writer.finish().map_err(|e| e.to_string())
     }
 
+    fn contiguous<'a>(&self, original: &'a Original, row: &Run, y: u32) -> Option<(&'a File, PixelRect)> {
+        let Reader::Picture { file, bitmap: None, .. } = &original.source.reader else {
+            return None;
+        };
+        let [column] = self.columns.runs.as_slice() else {
+            return None;
+        };
+        if original.orientation() != image::metadata::Orientation::NoTransforms {
+            return None;
+        }
+        let width = self.columns.length;
+        let rect = PixelRect {
+            x: column.source?,
+            y: row.source? + (y - row.start),
+            width,
+            height: (row.end - y).min((vips::STREAM_PIXELS / u64::from(width)) as u32),
+        };
+        Some((file, rect))
+    }
+
     fn render(
         &self,
         original: &Original,
@@ -210,6 +230,22 @@ impl Plan {
                 original.source.check(cancelled)?;
                 if Instant::now() >= until {
                     return Err(LIMIT.into());
+                }
+                if row.end - y > lines
+                    && let Some((file, rect)) = self.contiguous(original, row, y)
+                {
+                    if !rect.fits_inside(original.source.raw.0, original.source.raw.1) {
+                        return Err(LIMIT.into());
+                    }
+                    vips::read_bands(file, rect, lines, cancelled, |offset, mut band| {
+                        if Instant::now() >= until {
+                            return Err(LIMIT.into());
+                        }
+                        self.overlay(&mut band, row, y + offset);
+                        accept(y + offset, band)
+                    })?;
+                    y += rect.height;
+                    continue;
                 }
                 let count = lines.min(row.end - y);
                 let mut band = RgbaImage::new(width, count);
