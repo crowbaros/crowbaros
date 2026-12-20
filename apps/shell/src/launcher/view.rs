@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{DockAction, DockMenu, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, pinnable};
+use super::{
+    Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT,
+    actions::{Action, Sheet},
+    pinnable,
+};
 use crate::{
     icons::app_icon,
     model::Popover,
@@ -9,8 +13,8 @@ use crate::{
 };
 use crowbar_ui::Icon;
 use crowbar_ui::{
-    TextInput, bind_activate,
-    compact::{shortcut, signal},
+    TextInput,
+    compact::{keycap, shortcut, signal},
 };
 use gpui::{prelude::*, *};
 
@@ -96,10 +100,6 @@ impl Layout {
         if self.compact { 6. } else { 10. }
     }
 
-    fn menu_heading(self) -> bool {
-        self.width < 340.
-    }
-
     fn result_height(self, preferred: f32) -> f32 {
         if self.compact || self.rows == 1 {
             self.row
@@ -138,9 +138,25 @@ fn item_details(
     compact: bool,
 ) -> Div {
     let size = if compact { 16. } else { 20. };
-    let icon = match item.app() {
-        Some(app) => app_icon(app, &m.icons, p.ui, ink, size),
-        None => p.icon(item.kind.icon(), ink, size).into_any_element(),
+    let app = match &item.kind {
+        super::ItemKind::Window { app: Some(id), .. } | super::ItemKind::DesktopAction { app: id, .. } => {
+            m.apps.iter().find(|app| app.id == *id)
+        }
+        _ => item.app(),
+    };
+    let action_icon = match &item.kind {
+        super::ItemKind::DesktopAction { action, .. } => app
+            .and_then(|entry| entry.actions.iter().find(|a| a.id == *action))
+            .and_then(|a| m.icons.get(&a.icon_name)),
+        _ => None,
+    };
+    let icon = if let Some((_, image)) = action_icon {
+        img(image.clone()).size(px(size)).into_any_element()
+    } else {
+        match app {
+            Some(app) => app_icon(app, &m.icons, p.ui, ink, size),
+            None => p.icon(item.kind.icon(), ink, size).into_any_element(),
+        }
     };
     let title = StyledText::new(item.title.clone()).with_highlights(spans.iter().cloned().map(|span| {
         (
@@ -195,21 +211,75 @@ fn item_details(
 impl Launcher {
     fn search(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let layout = self.layout;
-        if layout.menu_heading()
-            && let Some(menu) = &self.menu
-        {
-            return div().h(px(layout.header)).px(px(12.)).flex().items_center().child(
+        if let Some(menu) = &self.menu {
+            let step = |id: &'static str, label: &'static str, icon, delta| {
                 div()
-                    .id("launcher-menu-target")
-                    .role(Role::Heading)
-                    .aria_label(menu.name.clone())
-                    .debug_selector(|| "Dock action target".into())
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_size(p.interface.px(13.5))
-                    .font_weight(p.interface.emphasis())
-                    .child(menu.name.clone()),
-            );
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .child(p.icon(icon, p.muted, 15.))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.click_count() == 1 {
+                            this.step_menu(delta, cx);
+                        }
+                    }))
+            };
+            return div()
+                .h(px(layout.header))
+                .px(px(layout.inset()))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id("launcher-dismiss-menu")
+                        .role(Role::Button)
+                        .aria_label("Back to search")
+                        .size(px(28.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .child(p.icon(Icon::ArrowLeft, p.muted, 15.))
+                        .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                            if event.click_count() == 1 {
+                                this.close_menu(w, cx);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("launcher-menu-target")
+                        .role(Role::Heading)
+                        .aria_label(menu.name.clone())
+                        .debug_selector(|| "Action target".into())
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .text_size(p.interface.px(13.5))
+                        .font_weight(p.interface.emphasis())
+                        .child(menu.name.clone()),
+                )
+                .when(menu.matches.len() > layout.rows, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .child(step("action-up", "Previous action", Icon::ChevronUp, -1))
+                            .child(step("action-down", "Next action", Icon::ChevronDown, 1)),
+                    )
+                });
         }
         let clear = !self.query.is_empty();
         let label = if clear { "Clear search" } else { "Close launcher" };
@@ -308,11 +378,11 @@ impl Launcher {
                     )
                 },
             )
-            .when(selected && dock && enabled, |d| {
+            .when(selected && enabled, |d| {
                 let more = div()
                     .id("launcher-actions")
                     .role(Role::Button)
-                    .aria_label(format!("Dock actions for {name}"))
+                    .aria_label(format!("Actions for {name}"))
                     .size(px(28.))
                     .flex_none()
                     .flex()
@@ -328,9 +398,9 @@ impl Launcher {
                         }
                     }));
                 let tip = if pinned && !self.layout.show_pin() {
-                    "In Dock · Shift+F10"
+                    "In Dock · Tab"
                 } else {
-                    "Dock actions · Shift+F10"
+                    "Actions · Tab"
                 };
                 d.child(hint(more, tip.into(), p))
             })
@@ -348,15 +418,13 @@ impl Launcher {
                     this.open(w, cx);
                 }
             }))
-            .when(dock, |d| {
-                d.on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-                    if event.is_right_click() && page.can_select(this, cx) {
-                        this.navigated = true;
-                        this.selected = i;
-                        this.show_menu(w, cx);
-                    }
-                }))
-            })
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if event.is_right_click() && page.can_select(this, cx) {
+                    this.navigated = true;
+                    this.selected = i;
+                    this.show_menu(w, cx);
+                }
+            }))
     }
 
     fn waiting(&self, index: usize) -> bool {
@@ -370,113 +438,84 @@ impl Launcher {
         self.layout.heading > 0. && (index == self.offset() || self.waiting(index) != self.waiting(index - 1))
     }
 
-    fn selected_top(&self) -> f32 {
-        let headings = (self.offset()..=self.selected)
-            .filter(|&i| self.section_start(i))
-            .count();
-        (self.selected - self.offset()) as f32 * self.layout.stride() + headings as f32 * self.layout.heading
-    }
-
-    fn render_menu(&self, menu: &DockMenu, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let action = self.menu_action(menu, cx);
-        let name = &menu.name;
-        let (label, spoken) = match action {
-            DockAction::Keep => ("Keep in Dock", format!("Keep {name} in Dock")),
-            DockAction::Remove => ("Remove from Dock", format!("Remove {name} from Dock")),
-            DockAction::Full => ("Dock is full", "Dock is full".into()),
-            DockAction::Unavailable => ("Unavailable", format!("Dock action for {name} unavailable")),
-        };
-        let enabled = matches!(action, DockAction::Keep | DockAction::Remove);
+    fn render_menu(&self, menu: &Sheet, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let layout = self.layout;
-        let control = div()
-            .id("launcher-menu-pin")
-            .role(Role::MenuItem)
-            .aria_label(spoken)
-            .aria_disabled(!enabled)
-            .track_focus(&self.menu_focus)
-            .flex_none()
-            .h(px(if layout.compact { 28. } else { 30. }))
-            .px(px(if layout.compact { 8. } else { 10. }))
-            .flex()
-            .items_center()
-            .rounded(px(7.))
-            .text_size(p.interface.px(12.5))
-            .font_weight(p.interface.emphasis())
-            .child(label)
-            .when(enabled, |d| {
-                d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)).cursor_pointer()
-            })
-            .when(!enabled, |d| d.text_color(rgb(p.muted)));
-        let view = cx.weak_entity();
-        let top = layout.header + if layout.menu_heading() { 0. } else { self.selected_top() };
-        div()
+        let offset = menu.offset(layout.rows);
+        let revision = self.results_revision;
+        let mut body = div()
             .id("launcher-menu")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_click(cx.listener(|this, _, w, cx| {
-                this.close_menu(w, cx);
-            }))
-            .child(
+            .role(Role::Menu)
+            .aria_label(format!("Actions for {}", menu.name))
+            .flex()
+            .flex_col()
+            .gap(px(ROW_GAP));
+        if menu.matches.is_empty() {
+            return body.track_focus(&self.menu_focus).child(
                 div()
-                    .id("launcher-menu-row")
-                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, w, cx| {
-                        if event.button == MouseButton::Right {
-                            cx.stop_propagation();
-                            this.close_menu(w, cx);
-                        }
-                    }))
-                    .role(Role::Menu)
-                    .aria_label(format!("Dock actions for {name}"))
-                    .absolute()
-                    .left(px(layout.inset()))
-                    .right(px(layout.inset()))
-                    .top(px(top))
+                    .id("no-actions")
+                    .role(Role::Status)
+                    .aria_label("No matching actions")
                     .h(px(layout.row))
-                    .rounded(px(8.))
-                    .bg(rgb(p.surface))
                     .flex()
                     .items_center()
-                    .gap(px(if layout.compact { 4. } else { 8. }))
-                    .pl(px(if layout.menu_heading() { 2. } else { layout.row_start() }))
-                    .pr(px(if layout.compact { 2. } else { 8. }))
-                    .when(layout.menu_heading(), gpui::Styled::justify_between)
-                    .when_some(
-                        self.selected_item()
-                            .filter(|_| !layout.menu_heading() && action != DockAction::Unavailable),
-                        |d, item| {
-                            d.child(item_details(
-                                item,
-                                &[],
-                                self.model.read(cx),
-                                signal(p.ui),
-                                p,
-                                layout.compact,
-                            ))
-                        },
-                    )
-                    .when(!layout.menu_heading() && action == DockAction::Unavailable, |d| {
-                        d.child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
-                    })
-                    .child(bind_activate(control, enabled, move |w, cx| {
-                        let _ = view.update(cx, |this, cx| this.activate_menu(w, cx));
-                    }))
-                    .child(
-                        div()
-                            .id("launcher-dismiss-menu")
-                            .role(Role::Button)
-                            .aria_label("Back to search")
-                            .size(px(28.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.canvas)))
-                            .child(p.icon(Icon::Close, p.muted, 15.)),
-                    ),
-            )
+                    .px(px(layout.row_start()))
+                    .child("No matching actions"),
+            );
+        }
+        for index in (offset..menu.matches.len()).take(layout.rows) {
+            let Some(action) = menu.action(index) else { continue };
+            let enabled = menu.enabled(action, self, cx);
+            let selected = menu.selected == index;
+            let name = &menu.name;
+            let spoken = match action {
+                Action::Keep | Action::Remove if !enabled => format!("Dock action for {name} unavailable"),
+                Action::Keep => format!("Keep {name} in Dock"),
+                Action::Remove => format!("Remove {name} from Dock"),
+                _ => action.label().to_owned(),
+            };
+            let color = signal(p.ui);
+            let label = if !enabled && matches!(action, Action::Keep | Action::Remove) {
+                "Unavailable"
+            } else {
+                action.label()
+            };
+            let row = div()
+                .id(("launcher-action", index))
+                .role(Role::MenuItem)
+                .aria_label(spoken)
+                .aria_disabled(!enabled)
+                .h(px(layout.row))
+                .px(px(layout.row_start()))
+                .flex()
+                .items_center()
+                .rounded(px(8.))
+                .text_size(p.interface.px(13.5))
+                .font_weight(p.interface.emphasis())
+                .when(selected, |d| {
+                    d.track_focus(&self.menu_focus)
+                        .bg(rgb(crowbar_theme::mix(p.canvas, color, 0.10)))
+                })
+                .when(!enabled, |d| d.text_color(rgb(p.muted)))
+                .child(div().flex_1().min_w_0().text_ellipsis().child(label.to_owned()))
+                .when(matches!(action, Action::New) && layout.width >= 340., |d| {
+                    d.child(keycap("Shift+Enter", p.ui))
+                })
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                            if event.click_count() == 1
+                                && this.results_revision == revision
+                                && this.layout == layout
+                                && this.menu.as_ref().is_some_and(|m| m.offset(layout.rows) == offset)
+                            {
+                                this.activate_menu(index, w, cx);
+                            }
+                        }))
+                });
+            body = body.child(row);
+        }
+        body
     }
 
     fn math(
@@ -538,9 +577,23 @@ impl Launcher {
             .text_size(p.interface.px(12.))
             .text_color(rgb(p.muted));
         if let Some(menu) = &self.menu {
-            let enabled = matches!(self.menu_action(menu, cx), DockAction::Keep | DockAction::Remove);
+            let prompt = if !menu.filter.is_empty() {
+                format!("Filter · {}", menu.filter)
+            } else if menu.matches.len() > self.layout.rows {
+                format!("{} of {}", menu.selected + 1, menu.matches.len())
+            } else {
+                "Type to filter".into()
+            };
             return bar
-                .when(enabled, |d| d.child(shortcut("Enter", "apply", p.ui)))
+                .child(
+                    div()
+                        .id("action-filter")
+                        .role(Role::Status)
+                        .aria_label(prompt.clone())
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(prompt),
+                )
                 .child(shortcut("Esc", "back", p.ui));
         }
         if let Some(error) = &self.error {
@@ -591,18 +644,12 @@ impl Launcher {
                 .text_ellipsis()
                 .child(count),
         );
-        let dock = self.selected_app().is_some_and(pinnable);
-        let label = if self.selected_app().is_some_and(|app| {
-            self.model
-                .read(cx)
-                .snapshot
-                .clients
-                .iter()
-                .any(|c| app.matches_class(&c.class))
-        }) {
-            "switch"
-        } else {
-            "open"
+        let label = match self.selected_item().map(|item| &item.kind) {
+            Some(
+                super::ItemKind::Window { .. } | super::ItemKind::Workspace(_) | super::ItemKind::AgentWorkspace(_),
+            ) => "switch",
+            Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
+            _ => "open",
         };
         bar.child(
             div()
@@ -611,7 +658,7 @@ impl Launcher {
                 .items_center()
                 .gap(px(12.))
                 .when(total > 1 && width >= 355., |d| d.child(shortcut("↑ ↓", "choose", p.ui)))
-                .when(dock && width >= 462., |d| d.child(shortcut("Shift+F10", "dock", p.ui)))
+                .when(width >= 440., |d| d.child(shortcut("Tab", "actions", p.ui)))
                 .child(shortcut("Enter", label, p.ui))
                 .when(width >= 355., |d| d.child(shortcut("Esc", "close", p.ui))),
         )
@@ -620,7 +667,7 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = if self.query.trim().is_empty() && !self.matches.is_empty() {
+        let sections = if self.menu.is_none() && self.query.trim().is_empty() && !self.matches.is_empty() {
             1 + usize::from(self.waiting(0) != self.waiting(self.matches.len() - 1))
         } else {
             0
@@ -651,10 +698,8 @@ impl Render for Launcher {
             .flex()
             .flex_col()
             .gap(px(ROW_GAP));
-        let mut top = layout.top;
-        if self.menu.is_some() && layout.menu_heading() {
-            top += self.selected_top();
-            body = body.h(px(layout.row));
+        if let Some(menu) = &self.menu {
+            body = body.child(self.render_menu(menu, p, cx));
         } else if let Some(result) = calculation {
             body = body.child(self.math(result, wrap_error, page, p, cx));
         } else if self.matches.is_empty() {
@@ -734,15 +779,14 @@ impl Render for Launcher {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.search(p, cx))
             .child(body)
-            .when(!wrap_error, |d| d.child(self.footer(layout.width, math, p, cx)))
-            .when_some(self.menu.as_ref(), |d, menu| d.child(self.render_menu(menu, p, cx)));
+            .when(!wrap_error, |d| d.child(self.footer(layout.width, math, p, cx)));
         div()
             .id("launcher-backdrop")
             .size_full()
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(top))
+            .pt(px(layout.top))
             .bg(rgba(0x080d1270))
             .font(p.interface.font())
             .text_color(rgb(p.text))
@@ -753,6 +797,14 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Close, w, cx| this.dismiss(w, cx)))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
+            .when(self.menu.is_some(), |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, w, cx| {
+                        this.close_menu(w, cx);
+                    }),
+                )
+            })
             .child(panel)
     }
 }

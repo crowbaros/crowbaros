@@ -70,6 +70,7 @@ mod tests {
             keywords: String::new(),
             icon_name: String::new(),
             mime_types: Vec::new(),
+            actions: Vec::new(),
         }
     }
 

@@ -227,11 +227,9 @@ historical behavior evidence, not a current Fedora workflow.
   only window, choose Show window or Restore underneath it.
   [Files at 300%](docs/assets/dock-files-compact.webp) ·
   [Restore at 300%](docs/assets/dock-restore-compact.webp)
-- To keep an app in the dock or remove it, right-click its launcher row,
-  choose the ellipsis on the selected row, or press Shift+F10. The action
-  appears beside the app or under its name on a narrow desktop. Click it
-  or press Enter or Space to apply it. Escape or a click elsewhere
-  returns to search.
+- To keep an app in the dock or remove it, select its launcher row and
+  press Tab. Choose **Keep in Dock** or **Remove from Dock**.
+  Click the action or press Enter. Space also works when the filter is empty.
   The pins are kept in `~/.config/crowbaros/dock.json`, which Base's launcher
   service writes and reads for the shell (`save_dock_pins`, `dock_pins`),
   at most 32 launcher entry IDs that fit one request; a full dock offers no
@@ -302,15 +300,33 @@ historical behavior evidence, not a current Fedora workflow.
   in Studio Settings and `:harnesses` finds Harnesses in Lever Settings.
   Enter focuses the app's existing window or opens one directly on that
   page. Finish unsaved edits in that window before changing pages.
-  The launcher reserves `#` for windows and workspaces. A filter with no
-  matching entries shows no results.
-- Up and Down, Ctrl+P and Ctrl+N, or Shift+Tab and Tab move through
-  results. The wheel scrolls and Page Up and Page Down move by the
-  number of visible rows. Enter opens the selection or switches to an
-  existing app window. Escape leaves the dock menu first, then closes
-  the launcher and returns focus to the previous window. On small
-  desktops the launcher keeps the icon, name and actions visible.
-  Hover over the ellipsis to check whether an app is pinned.
+  Use `#` for windows and workspaces. A filter with no matching entries
+  shows no results.
+- Search for a window by its title, application name or window class.
+  Enter switches to that window, restoring it if minimized. Search for
+  **Workspace 1** through **Workspace 9** or an Agent's workspace by its
+  thread title or project to switch there directly.
+- Up and Down or Ctrl+P and Ctrl+N move through results. The wheel scrolls
+  and Page Up and Page Down move by the number of visible rows. Enter on
+  an app switches to its most recently active personal window or starts
+  the app. **Shift+Enter** on an app or a window with a known app
+  requests a new window even when one is open.
+  The launcher uses the app's `new-window` action when available. Otherwise
+  it starts the app again, and the app decides whether to reuse a window.
+- **Tab** opens actions for the selected result. Shift+F10, Menu, the
+  ellipsis and right-click also open actions. Type to filter them. After
+  you start typing, Space separates words in the filter. Press Enter to
+  run the selected action.
+  Escape or Backspace with an empty filter returns to the same result.
+  Escape in search closes the launcher. On small desktops the launcher
+  keeps the selected action in view as you move through the list.
+- Choose a window's actions to focus it, close it or move it to the
+  current workspace. For a Settings result, open the page or copy its
+  URI to the clipboard. A project's actions open it in Agent or open
+  its primary folder in Files. Apps can offer extra actions such as
+  **New Incognito Window**. Search for these by name or choose them
+  from the app's actions. Base reads the declared action from the app's
+  desktop entry and runs it through GIO.
 - Repeated choices rise in searches and in **Recent**. The shell asks
   Base's launcher service to save the item ID and, for a single short
   search term, the normalized term. Calculations, multiword queries

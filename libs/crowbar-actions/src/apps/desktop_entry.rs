@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use super::types::{DesktopEntry, personal_home_dir};
+use super::types::{DesktopAction, DesktopEntry, personal_home_dir};
 use super::uri::is_valid_uri;
 
 /// The largest launcher entry read, in bytes: 64 KiB. The catalog here,
@@ -201,6 +201,134 @@ pub fn main_group_pairs(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+fn localized(fields: &BTreeMap<&str, &str>, key: &str, locale: &str) -> String {
+    let lang = locale.split('_').next().unwrap_or(locale);
+    [format!("{key}[{locale}]"), format!("{key}[{lang}]"), key.to_string()]
+        .iter()
+        .find_map(|key| fields.get(key.as_str()).map(|value| unescape(value)))
+        .unwrap_or_default()
+}
+
+fn action_exec(exec: &str, path: &Path) -> Option<String> {
+    let mut expanded = String::with_capacity(exec.len());
+    let mut location = None;
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            expanded.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'k' => {
+                let uri = location.get_or_insert_with(|| {
+                    format!("file://{}", crowbar_fs::percent_encode_path(path).replace('%', "%%"))
+                });
+                expanded.push_str(uri);
+                if expanded.len() as u64 > MAX_DESKTOP_ENTRY_BYTES {
+                    return None;
+                }
+            }
+            code => {
+                expanded.push('%');
+                expanded.push(code);
+            }
+        }
+    }
+    (expanded.len() as u64 <= MAX_DESKTOP_ENTRY_BYTES).then_some(expanded)
+}
+
+/// A single-action application entry for GIO, using the parent application's
+/// field codes and launch settings. Only a declared action of a visible app
+/// can supply its command.
+pub fn action_entry(
+    path: &Path,
+    text: &str,
+    id: &str,
+    locale: &str,
+    runs_try_exec: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let locale = locale.split(['.', '@']).next().unwrap_or_default();
+    let app = parse_desktop_entry_with(String::new(), path.to_owned(), text, locale, runs_try_exec)?;
+    let action = app.actions.iter().find(|a| a.id == id)?;
+    let exec = action_exec(&action.exec, path)?;
+    let mut entry = format!("[Desktop Entry]\nType=Application\nExec={exec}\n");
+    for (key, value) in main_group_pairs(text) {
+        if matches!(
+            key,
+            "Name" | "Icon" | "Terminal" | "Path" | "StartupNotify" | "StartupWMClass"
+        ) || key.starts_with("Name[")
+        {
+            entry.push_str(key);
+            entry.push('=');
+            entry.push_str(value);
+            entry.push('\n');
+        }
+    }
+    (entry.len() as u64 <= MAX_DESKTOP_ENTRY_BYTES).then_some(entry)
+}
+
+/// Icon names of visible, declared actions, for the launcher's bounded icon lookup.
+pub fn action_icons(text: &str, locale: &str) -> impl Iterator<Item = String> {
+    let declared = main_group_pairs(text)
+        .filter(|(key, _)| *key == "Actions")
+        .last()
+        .map_or("", |(_, value)| value);
+    desktop_actions(text, declared, locale)
+        .into_iter()
+        .map(|action| action.icon_name)
+        .filter(|icon| !icon.is_empty())
+}
+
+fn desktop_actions(text: &str, declared: &str, locale: &str) -> Vec<DesktopAction> {
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let mut groups = BTreeMap::new();
+    let mut current = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            current = line
+                .strip_prefix("[Desktop Action ")
+                .and_then(|id| id.strip_suffix(']'))
+                .map(|id| groups.entry(id).or_insert_with(BTreeMap::new));
+        } else if let Some(fields) = &mut current
+            && !line.starts_with('#')
+            && let Some((key, value)) = line.split_once('=')
+        {
+            fields.insert(key.trim(), value.trim());
+        }
+    }
+    declared
+        .split(';')
+        .filter_map(|id| {
+            if id.is_empty()
+                || id
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '[' | ']' | '/'))
+            {
+                return None;
+            }
+            let fields = groups.remove(id)?;
+            let name = localized(&fields, "Name", locale);
+            let exec = *fields.get("Exec")?;
+            if name.trim().is_empty()
+                || exec.is_empty()
+                || exec.contains(['\0', '\r'])
+                || fields.get("Hidden") == Some(&"true")
+                || fields.get("NoDisplay") == Some(&"true")
+            {
+                return None;
+            }
+            Some(DesktopAction {
+                id: id.to_owned(),
+                name,
+                icon_name: localized(&fields, "Icon", locale),
+                exec: exec.to_owned(),
+            })
+        })
+        .collect()
+}
+
 /// Whether a `.desktop` file's `[Desktop Entry]` group takes links: its
 /// `Exec=` has a `%u` or `%U` field code, or it is `DBusActivatable=true`.
 fn accepts_links(text: &str) -> bool {
@@ -280,14 +408,7 @@ pub fn parse_desktop_entry_with(
     if get("Exec").is_empty() && !dbus_activatable {
         return None;
     }
-    let localized = |key: &str| {
-        let lang = locale.split('_').next().unwrap_or(locale);
-        [format!("{key}[{locale}]"), format!("{key}[{lang}]"), key.to_string()]
-            .iter()
-            .find_map(|k| fields.get(k.as_str()).map(|s| unescape(s)))
-            .unwrap_or_default()
-    };
-    let name = localized("Name");
+    let name = localized(&fields, "Name", locale);
     if name.is_empty() {
         return None;
     }
@@ -302,11 +423,12 @@ pub fn parse_desktop_entry_with(
         id,
         path,
         name,
-        description: localized("Comment"),
+        description: localized(&fields, "Comment", locale),
         wm_class: unescape(get("StartupWMClass")),
-        keywords: localized("Keywords"),
+        keywords: localized(&fields, "Keywords", locale),
         icon_name: get("Icon").to_string(),
         mime_types,
+        actions: desktop_actions(text, get("Actions"), locale),
     })
 }
 
@@ -433,6 +555,69 @@ mod tests {
             assert_eq!(main_group_pairs(text).collect::<Vec<_>>(), *pairs, "{class}: {text:?}");
             assert_eq!(accepts_links(text), *takes_links, "{class}: {text:?}");
         }
+    }
+
+    #[test]
+    fn action_locations_are_bounded_and_only_expand_unescaped_field_codes() {
+        let path = Path::new("/apps/100% new.desktop");
+        assert_eq!(
+            action_exec("app %%k %%%%k %%%k %i %c", path).unwrap(),
+            "app %%k %%%%k %%file:///apps/100%%25%%20new.desktop %i %c"
+        );
+        assert!(action_exec(&"%k".repeat(8192), path).is_none());
+    }
+
+    #[test]
+    fn a_generated_action_keeps_the_window_class_and_fits_the_entry_limit() {
+        let path = Path::new("/apps/long location.desktop");
+        let entry = |name: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nStartupWMClass=org.example.App\nExec=app\nActions=open;\n[Desktop Action open]\nName=Open\nExec=app {}\n",
+                "%k ".repeat(200)
+            )
+        };
+        let expanded = action_entry(path, &entry("Viewer"), "open", "en_US", |_| true).unwrap();
+        assert!(expanded.lines().any(|line| line == "StartupWMClass=org.example.App"));
+        let large = entry(&"v".repeat(MAX_DESKTOP_ENTRY_BYTES as usize - 1024));
+        assert!((large.len() as u64) < MAX_DESKTOP_ENTRY_BYTES);
+        assert!(action_entry(path, &large, "open", "en_US", |_| true).is_none());
+    }
+
+    #[test]
+    fn desktop_actions_follow_declared_order_and_localized_names() {
+        let text = "[Desktop Entry]\nType=Application\nName=Browser\nExec=browser\nActions=incognito;new-window;missing;\n[Desktop Action new-window]\nName=New Window\nExec=browser --new-window\nIcon=window\n[Desktop Action incognito]\nName=Window\nName[fr]=Fenêtre privée\nExec=browser --incognito\n[Desktop Action missing]\nName=No command\n";
+        let actions = parse_desktop_entry("a.desktop".into(), "/a.desktop".into(), text, "fr_CA")
+            .unwrap()
+            .actions;
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].id, "incognito");
+        assert_eq!(actions[0].name, "Fenêtre privée");
+        assert_eq!(actions[1].id, "new-window");
+        assert_eq!(actions[1].icon_name, "window");
+    }
+
+    #[test]
+    fn a_localized_action_visible_in_the_catalog_remains_available_to_base() {
+        let text = "[Desktop Entry]\nType=Application\nName=Browser\nExec=browser\nActions=preview;\n[Desktop Action preview]\nName[fr_CA]=Aperçu\nExec=browser --preview\n";
+        for locale in ["fr_CA", "fr_CA.UTF-8", "fr_CA@variant", "fr_CA.UTF-8@variant"] {
+            assert!(
+                action_entry(Path::new("/a.desktop"), text, "preview", locale, |_| true).is_some(),
+                "{locale}"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_actions_ignore_unlisted_hidden_and_malformed_sections() {
+        let text = "[Desktop Entry]\nType=Application\nName=Browser\nExec=browser\nActions=shown;hidden;shown;bad;\n[Desktop Action shown]\nName=Shown\nExec=browser --shown\n[Desktop Action hidden]\nName=Hidden\nExec=browser --hidden\nHidden=true\n[Desktop Action unlisted]\nName=Unlisted\nExec=browser --unlisted\n[Desktop Action bad]\nName=Bad\n";
+        let actions = parse_desktop_entry("a.desktop".into(), "/a.desktop".into(), text, "en_US")
+            .unwrap()
+            .actions;
+        assert_eq!(
+            actions.iter().map(|action| action.id.as_str()).collect::<Vec<_>>(),
+            ["shown"]
+        );
+        assert_eq!(actions[0].exec, "browser --shown");
     }
 
     #[test]

@@ -302,6 +302,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 wm_class: "chromium-browser".into(),
                 keywords: String::new(),
                 icon_name: "chromium".into(),
+                actions: Vec::new(),
             }];
             m.drawer_place = DrawerPlace {
                 fraction: options

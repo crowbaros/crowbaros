@@ -18,6 +18,16 @@ pub struct DesktopEntry {
     pub keywords: String,
     pub icon_name: String,
     pub mime_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<DesktopAction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopAction {
+    pub id: String,
+    pub name: String,
+    pub icon_name: String,
+    pub exec: String,
 }
 
 /// Public summary of one startable application returned by `apps list`.

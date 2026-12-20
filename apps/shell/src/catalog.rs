@@ -29,6 +29,7 @@ pub(crate) struct AppEntry {
     pub(crate) keywords: String,
     /// What the entry's `Icon=` names, or nothing.
     pub(crate) icon_name: String,
+    pub(crate) actions: Vec<actions_apps::DesktopAction>,
 }
 
 impl From<actions_apps::DesktopEntry> for AppEntry {
@@ -41,6 +42,7 @@ impl From<actions_apps::DesktopEntry> for AppEntry {
             wm_class: entry.wm_class,
             keywords: entry.keywords,
             icon_name: entry.icon_name,
+            actions: entry.actions,
         }
     }
 }
@@ -116,6 +118,7 @@ pub(crate) fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str)
             keywords: a.keywords,
             icon_name: a.icon_name,
             mime_types: Vec::new(),
+            actions: a.actions,
         })
         .collect();
     actions_apps::merge_entries(person, system_entries, locale)
@@ -484,7 +487,7 @@ mod tests {
 
         std::fs::write(
             personal.join("editor.desktop"),
-            "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\n",
+            "[Desktop Entry]\nType=Application\nName=Personal Editor\nExec=my-editor %F\nActions=new;\n[Desktop Action new]\nName=New\nName[en]=New window\nExec=my-editor --new\n",
         )
         .unwrap();
         std::fs::write(
@@ -535,13 +538,14 @@ mod tests {
 
         let shell_proj: Vec<_> = shell_apps
             .iter()
-            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path()))
+            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path(), &a.actions))
             .collect();
         let cli_proj: Vec<_> = cli_apps
             .iter()
-            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path()))
+            .map(|a| (a.id.as_str(), a.name.as_str(), a.path.as_path(), &a.actions))
             .collect();
         assert_eq!(shell_proj, cli_proj);
+        assert_eq!(shell_apps[1].actions[0].name, "New window");
         assert_eq!(
             shell_apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
             [

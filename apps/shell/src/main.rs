@@ -145,13 +145,14 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let lock_changes = lock::lock_screen_changes(&s, model.read(cx).lock.is_some());
                 let effects = model.update(cx, |m, _| {
                     m.window_icons.update(&s.clients, &m.apps, &m.icons);
-                    m.snapshot = s.clone();
+                    m.update_snapshot(s.clone());
                     model::reconcile_dock(m);
                     let displays = m.displays.clone();
                     m.agent
                         .handle_intent(AgentIntent::DesktopSnapshot { snapshot: s, displays })
                 });
                 let _ = drawer::apply_effects_from_app(model, effects, cx);
+                launcher::refresh_entries(model, cx);
                 if lock_changes {
                     lock::set_lock_screen(model, locked, cx);
                 }
@@ -214,6 +215,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         | agent::AgentEvent::Activity { .. }
                         | agent::AgentEvent::Threads { .. }
                         | agent::AgentEvent::ThreadChanges { .. }
+                        | agent::AgentEvent::ThreadUpdated { .. }
                         | agent::AgentEvent::Disconnected
                 );
                 if drawer::handle_agent_event(model, *agent_event, cx) {

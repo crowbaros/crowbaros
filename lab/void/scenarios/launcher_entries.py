@@ -14,6 +14,10 @@ ENTRY_TEXT = (
     f'Exec=foot --app-id={APP_ID}\n'
     f'StartupWMClass={APP_ID}\n'
     f'Icon={APP_ID}\n'
+    'Actions=extra;\n'
+    '[Desktop Action extra]\n'
+    'Name=Extra terminal\n'
+    f'Exec=foot --app-id={APP_ID}.Extra\n'
 )
 # Magenta, which no theme's accent is, so the icon is told from the generic one.
 MAGENTA = (224, 33, 138)
@@ -112,7 +116,8 @@ def _in_theme(session, theme):
 
 def _close_entry(session):
     session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
-    session.wait('the entry\'s window closes', lambda: _client(session) is None)
+    session.wait("the entry's windows close", lambda: not any(
+        c['class'] in (APP_ID, APP_ID + '.Extra') for c in session.snapshot()['clients']))
 
 
 def _calculation(session, client):
@@ -187,6 +192,46 @@ def _lever_pages(session):
     _close_entry(session)
 
 
+def _windows(session):
+    def samples():
+        return [c['address'] for c in session.snapshot()['clients'] if c['class'] == APP_ID]
+
+    def choose(query, *keys):
+        _open_launcher(session)
+        session.type(query)
+        session.key(*keys)
+
+    choose('sample vendor app', 'ret')
+    first = session.wait('the sample app opens', lambda: _client(session))['address']
+    session.wait('the sample app takes focus', lambda: session.snapshot()['active']['address'] == first)
+    choose('#workspace 2', 'ret')
+    session.wait('the launcher switches to Workspace 2', lambda: session.snapshot()['workspace'] == 2)
+    _open_launcher(session)
+    session.type('#sample')
+    session.capture('launcher-entries-window-search')
+    session.key('tab')
+    session.capture('launcher-entries-window-actions')
+    session.key('esc')
+    session.key('ret')
+    session.wait('Enter focuses the selected window', lambda: session.snapshot()['active']['address'] == first)
+    session.check('Enter returns to the window on Workspace 1', session.snapshot()['workspace'] == 1)
+    choose('sample vendor app', 'shift', 'ret')
+    session.wait('Shift+Enter opens a second window', lambda: len(samples()) == 2)
+    session.wait('the new window takes focus', lambda: session.snapshot()['active']['address'] in set(samples()) - {first})
+    session.check('Shift+Enter keeps the original window', first in samples())
+    session.capture('launcher-entries-window-new')
+    _open_launcher(session)
+    session.type('sample vendor app')
+    session.key('tab')
+    session.capture('launcher-entries-app-actions')
+    session.type('extra')
+    session.key('ret')
+    session.wait('the desktop action starts an extra terminal',
+                 lambda: session.snapshot()['active']['class'] == APP_ID + '.Extra')
+    session.check('the desktop action leaves both other windows open', len(samples()) == 2)
+    _close_entry(session)
+
+
 def _compact(session):
     display = compact_notifications.output(session)
     original = {key: display[key] for key in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
@@ -201,9 +246,11 @@ def _compact(session):
         session.type('smpl')
         icon = session.region('launcher-entries-compact-filtered', 40, 138, 112, 154)
         session.record('the chosen app is visible at 300%', _magenta(icon) > 180)
-        session.key('shift', 'f10')
+        session.key('tab')
         time.sleep(0.3)
         session.capture('launcher-entries-compact-menu')
+        session.key('down')
+        session.capture('launcher-entries-compact-menu-next')
         session.key('esc')
         session.key('esc')
     finally:
@@ -229,6 +276,7 @@ def launcher_entries(session):
             _in_theme(session, 'light')
             _settings_pages(session)
             _lever_pages(session)
+            _windows(session)
             _compact(session)
         finally:
             _remove_entry(session)

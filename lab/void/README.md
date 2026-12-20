@@ -991,8 +991,12 @@ chosen app should lead Home and Enter should open it without typing.
 Check that `:resolution` opens Displays. With the sample app in focus,
 `:sound` should return to the same Studio Settings window on Sound.
 Check `:harnesses` and `:capabilities` the same way in Lever Settings.
-At 640 × 400 and 300%, check the search field, the selected row and its
-menu. Captures are in the run's directory as `launcher-entries-*.png`.
+From Workspace 2, check the sample window's title and workspace, its
+Tab actions, and the return to Workspace 1 on Enter. Shift+Enter should
+open a second window. The app's actions include **Extra terminal**.
+At 640 × 400 and 300%, check the search field, the selected row and the
+first two Tab actions. Captures are in the run's directory as
+`launcher-entries-*.png`.
 
 `desktop_check.py --only lever-settings-install` unlocks the same way and
 installs Claude Code from Lever Settings (#632). It opens the window from the

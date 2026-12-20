@@ -136,13 +136,13 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
         .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Files"))
         .unwrap();
     assert_eq!(files.1.description(), Some("Browse and organize documents · In Dock"));
-    let more = control_center(&mut view, Role::Button, "Dock actions for Files");
+    let more = control_center(&mut view, Role::Button, "Actions for Files");
     view.simulate_click(more, Default::default());
     view.run_until_parked();
     second_click(&mut view, more);
     assert!(model.read_with(&cx, |m, _| m.dock.is_pinned(id)));
-    assert!(handle.read_with(&cx, |v, _| v.menu.is_none() && !v.busy).unwrap());
-    view.simulate_keystrokes("shift-f10");
+    assert!(handle.read_with(&cx, |v, _| v.menu.is_some() && !v.busy).unwrap());
+    view.simulate_keystrokes("up");
     for (w, h) in [(213., 133.), (320., 200.), (640., 400.), (213., 133.)] {
         fits(&mut view, w, h);
         let tree = crowbar_ui::assert_window_tree(&mut view);
@@ -154,15 +154,10 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
             .unwrap();
         let back = tree.find(Role::Button, "Back to search").unwrap().bounds.unwrap();
         assert!(
-            action.x1 <= back.x0 && (action.x1 - action.x0) / scale >= 112.,
+            back.y1 <= action.y0 && (action.x1 - action.x0) / scale >= 112.,
             "{action:?} {back:?}"
         );
-        let name = if w <= 320. {
-            "Dock action target"
-        } else {
-            "Application name"
-        };
-        assert!(view.debug_bounds(name).unwrap().size.width >= needed);
+        assert!(view.debug_bounds("Action target").unwrap().size.width >= needed);
     }
     view.simulate_keystrokes("enter");
     assert!(!model.read_with(&cx, |m, _| m.dock.is_pinned(id)));
@@ -240,26 +235,21 @@ fn a_recurring_fraction_fits_beside_its_copy_icon() {
 }
 
 #[gpui::test]
-fn a_narrow_dock_menu_keeps_the_name_directly_above_the_action_on_later_rows(cx: &mut TestAppContext) {
+fn actions_keep_the_name_above_the_list_on_later_rows(cx: &mut TestAppContext) {
     let (model, handle, mut view) = opened(cx);
     view.simulate_input("App");
     resize(&mut view, 320., 200.);
     view.simulate_keystrokes("down");
     for (w, h) in [(320., 200.), (213., 133.), (320., 400.), (360., 350.)] {
         resize(&mut view, w, h);
-        let more = control_center(&mut view, Role::Button, "Dock actions for App 01");
-        view.simulate_keystrokes("shift-f10");
+        let more = control_center(&mut view, Role::Button, "Actions for App 01");
+        view.simulate_click(more, Default::default());
         fits(&mut view, w, h);
         let report = crowbar_ui::assert_window_tree(&mut view);
         let back = control_center(&mut view, Role::Button, "Back to search");
-        assert_eq!(more, back);
         let scale = f64::from(view.update(|w, _| w.scale_factor()));
-        let action = report
-            .find(Role::MenuItem, "Keep App 01 in Dock")
-            .unwrap()
-            .bounds
-            .unwrap();
-        let target = view.debug_bounds("Dock action target").unwrap();
+        let action = report.find(Role::MenuItem, "Open").unwrap().bounds.unwrap();
+        let target = view.debug_bounds("Action target").unwrap();
         let gap = action.y0 / scale - f64::from(f32::from(target.bottom()));
         assert!((0.0..=24.0).contains(&gap), "Name to action gap {gap} at {w}×{h}");
         assert!(!report.controls.iter().any(|c| c.role == Role::ListBoxOption));
@@ -275,21 +265,45 @@ fn a_narrow_dock_menu_keeps_the_name_directly_above_the_action_on_later_rows(cx:
                 .unwrap()
         );
     }
-    view.simulate_keystrokes("shift-f10 enter");
+    view.simulate_keystrokes("shift-f10 up enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("1.desktop")));
     assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
 }
 
 #[gpui::test]
-fn opening_a_dock_action_beside_a_result_keeps_its_name_in_place(cx: &mut TestAppContext) {
+fn the_selected_action_stays_visible_when_only_one_row_fits(cx: &mut TestAppContext) {
     let (_, _, mut view) = opened(cx);
     view.simulate_input("App 00");
-    resize(&mut view, 480., 210.);
-    let initial = view.debug_bounds("Application name").unwrap();
-    view.simulate_keystrokes("shift-f10");
-    view.run_until_parked();
-    let menu = view.debug_bounds("Application name").unwrap();
-    assert_eq!(initial.origin, menu.origin);
+    resize(&mut view, 213., 133.);
+    for (keys, label) in [
+        ("tab", "Open"),
+        ("ctrl-n", "Open new window"),
+        ("down", "Keep App 00 in Dock"),
+        ("up", "Open new window"),
+    ] {
+        view.simulate_keystrokes(keys);
+        fits(&mut view, 213., 133.);
+        let tree = crowbar_ui::capture_window_tree(&mut view).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert_eq!(tree.focus, report.find(Role::MenuItem, label).unwrap().id);
+    }
+}
+
+#[gpui::test]
+fn pointer_navigation_reaches_every_action_on_one_row(cx: &mut TestAppContext) {
+    let (model, _, mut view) = opened(cx);
+    resize(&mut view, 213., 133.);
+    view.simulate_keystrokes("tab");
+    for (role, label) in [
+        (Role::Button, "Next action"),
+        (Role::Button, "Next action"),
+        (Role::MenuItem, "Keep App 00 in Dock"),
+    ] {
+        let at = control_center(&mut view, role, label);
+        view.simulate_click(at, Default::default());
+        view.run_until_parked();
+    }
+    assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
 }
 
 #[gpui::test]
@@ -314,14 +328,9 @@ fn home_headings_leave_the_first_recent_app_and_its_menu_reachable(cx: &mut Test
         view.simulate_keystrokes("shift-f10");
         fits(&mut view, width, height);
         let tree = crowbar_ui::assert_window_tree(&mut view);
-        let action = tree
-            .find(Role::MenuItem, "Keep App 00 in Dock")
-            .unwrap()
-            .bounds
-            .unwrap();
-        if width >= 400. {
-            assert!(action.y0 >= recent.y0 && action.y1 <= recent.y1);
-        }
+        let target = tree.find(Role::Heading, "App 00").unwrap().bounds.unwrap();
+        let action = tree.find(Role::MenuItem, "Open").unwrap().bounds.unwrap();
+        assert!(target.y1 <= action.y0);
         view.simulate_keystrokes("escape");
     }
 }

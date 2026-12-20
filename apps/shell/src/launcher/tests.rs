@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod compact;
+mod windows;
 
 use std::sync::{Arc, Mutex};
 
@@ -53,6 +54,7 @@ pub(super) fn app_entry(id: &str, name: &str) -> AppEntry {
         path: Default::default(),
         wm_class: String::new(),
         icon_name: String::new(),
+        actions: Vec::new(),
     }
 }
 
@@ -326,14 +328,14 @@ fn enter_on_the_dock_menu_pins_without_launching(cx: &mut gpui::TestAppContext) 
     let (model, handle, mut win) = opened(cx);
     context_menu(&mut win);
     assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
-    win.simulate_keystrokes("down enter");
+    win.simulate_keystrokes("up enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
     assert!(
         handle
             .read_with(cx, |v, _| v.menu.is_none() && !v.busy && v.selected == 0)
             .unwrap()
     );
-    win.simulate_keystrokes("shift-f10");
+    win.simulate_keystrokes("shift-f10 ctrl-p");
     let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     assert_eq!(
@@ -347,6 +349,24 @@ fn enter_on_the_dock_menu_pins_without_launching(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+fn space_extends_an_action_filter_and_enter_applies_the_choice(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    for (keys, pinned) in [("tab k e e p space", true), ("tab r e m o v e space", false)] {
+        win.simulate_keystrokes(keys);
+        handle
+            .read_with(cx, |v, _| {
+                let menu = v.menu.as_ref().unwrap();
+                assert!(menu.filter.ends_with(' '));
+                assert_eq!(menu.matches.len(), 1);
+            })
+            .unwrap();
+        assert_ne!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")), pinned);
+        win.simulate_keystrokes("enter");
+        assert_eq!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")), pinned);
+    }
+}
+
+#[gpui::test]
 fn a_menu_takes_input_and_an_outside_click_only_dismisses_it(cx: &mut gpui::TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     context_menu(&mut win);
@@ -356,7 +376,7 @@ fn a_menu_takes_input_and_an_outside_click_only_dismisses_it(cx: &mut gpui::Test
             .read_with(cx, |v, _| v.query.is_empty() && v.selected == 0 && v.menu.is_some())
             .unwrap()
     );
-    win.simulate_click(gpui::point(gpui::px(196.), gpui::px(180.)), Default::default());
+    win.simulate_click(gpui::point(gpui::px(60.), gpui::px(180.)), Default::default());
     win.run_until_parked();
     assert!(
         handle
@@ -381,7 +401,7 @@ fn selection_follows_the_app_when_the_catalog_refreshes(cx: &mut gpui::TestAppCo
         .read_with(cx, |v, _| v.selected_app().unwrap().id.clone())
         .unwrap();
     assert_eq!(selected, "2.desktop");
-    win.simulate_keystrokes("shift-f10");
+    win.simulate_keystrokes("shift-f10 up");
     handle
         .update(cx, |v, _, cx| {
             v.set_apps(vec![app_entry("alt.desktop", "Different")], cx);
@@ -445,7 +465,7 @@ fn second_click(win: &mut gpui::VisualTestContext, position: gpui::Point<gpui::P
 #[gpui::test]
 fn repeating_the_dock_menu_click_neither_pins_nor_opens_an_app(cx: &mut gpui::TestAppContext) {
     let (model, handle, mut win) = opened(cx);
-    let more = control_center(&mut win, gpui::Role::Button, "Dock actions for App 00");
+    let more = control_center(&mut win, gpui::Role::Button, "Actions for App 00");
     win.simulate_click(more, Default::default());
     win.run_until_parked();
     assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
@@ -469,7 +489,7 @@ fn repeating_a_pin_click_does_not_launch_the_result_under_it(cx: &mut gpui::Test
 #[gpui::test]
 fn pin_state_changes_do_not_reverse_an_open_action(cx: &mut gpui::TestAppContext) {
     let (model, handle, mut win) = opened(cx);
-    win.simulate_keystrokes("shift-f10");
+    win.simulate_keystrokes("shift-f10 up");
     model.update(cx, |m, _| assert!(m.dock.pin("0.desktop")));
     win.simulate_keystrokes("enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
@@ -698,7 +718,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
     win.simulate_keystrokes("shift-f10");
     handle
         .read_with(cx, |view, _| {
-            assert!(view.menu.is_none());
+            assert!(view.menu.is_some());
             assert_eq!(view.matches.len(), 1);
             assert_eq!(view.selected_item().unwrap().title, "work/Books");
             assert_eq!(view.selected_item().unwrap().kind.icon(), crowbar_ui::Icon::Pencil);
@@ -935,4 +955,40 @@ fn settings_deep_link_launches_canonical_uri_even_when_settings_window_is_alread
     );
 
     server.join().unwrap();
+}
+
+#[gpui::test]
+fn actions_filter_separately_and_return_to_the_same_search_result(cx: &mut gpui::TestAppContext) {
+    let (_, handle, mut win) = opened(cx);
+    win.simulate_input("App");
+    win.simulate_keystrokes("ctrl-n shift-tab");
+    for trigger in ["tab", "shift-f10", "menu"] {
+        win.simulate_keystrokes(trigger);
+        win.simulate_keystrokes("z");
+        assert!(
+            handle
+                .read_with(cx, |v, _| v.menu.as_ref().unwrap().matches.is_empty())
+                .unwrap()
+        );
+        win.simulate_keystrokes("backspace k e e p");
+        handle
+            .read_with(cx, |v, _| {
+                let sheet = v.menu.as_ref().unwrap();
+                assert_eq!(sheet.filter, "keep");
+                assert_eq!(sheet.matches.len(), 1);
+                assert_eq!(sheet.action(0).unwrap().label(), "Keep in Dock");
+            })
+            .unwrap();
+        win.simulate_keystrokes("escape");
+        win.simulate_keystrokes("tab backspace");
+        handle
+            .read_with(cx, |v, _| {
+                assert_eq!(v.query, "App");
+                assert_eq!(v.selected_item().unwrap().title, "App 01");
+                assert!(v.menu.is_none());
+            })
+            .unwrap();
+    }
+    win.simulate_input(" 03");
+    assert_eq!(handle.read_with(cx, |v, _| v.query.clone()).unwrap(), "App 03");
 }

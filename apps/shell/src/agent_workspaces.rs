@@ -198,20 +198,22 @@ pub(crate) fn visibility_requests_for(entry: &MenuEntry) -> Vec<Request> {
 /// workspace, shows their own workspace so they see it arrive.
 pub(crate) fn requests_for(entry: &MenuEntry, snapshot: &Snapshot) -> Vec<Request> {
     match entry.action {
-        WindowAction::BringHere => {
-            let mut requests = vec![Request::Move {
-                window: entry.window.clone(),
-                workspace: snapshot.workspace,
-            }];
-            if snapshot.visiting.is_some() {
-                requests.push(Request::FocusWorkspace(snapshot.workspace));
-            }
-            requests
-        }
+        WindowAction::BringHere => bring_here(entry.window.clone(), snapshot),
         WindowAction::SendBack => vec![Request::Return {
             window: entry.window.clone(),
         }],
     }
+}
+
+pub(crate) fn bring_here(window: String, snapshot: &Snapshot) -> Vec<Request> {
+    let mut requests = vec![Request::Move {
+        window,
+        workspace: snapshot.workspace,
+    }];
+    if snapshot.visiting.is_some() {
+        requests.push(Request::FocusWorkspace(snapshot.workspace));
+    }
+    requests
 }
 
 /// The thread's title, shown while the pointer rests on its chip.

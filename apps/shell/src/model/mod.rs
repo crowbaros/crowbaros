@@ -124,6 +124,7 @@ pub(crate) fn agent_surface_moved(model: &Entity<Model>, cx: &mut App) {
 
 pub(crate) struct Model {
     pub(crate) snapshot: compositor::Snapshot,
+    focus_order: Vec<String>,
     pub(crate) displays: Vec<String>,
     pub(crate) preferences: theme::Preferences,
     pub(crate) themes: Option<theme::ThemeCatalog>,
@@ -219,6 +220,7 @@ impl Model {
         let now = ClockDisplay::now();
         Self {
             snapshot: Default::default(),
+            focus_order: Vec::new(),
             displays: Vec::new(),
             wallpaper: None,
             wallpaper_info: None,
@@ -276,6 +278,29 @@ impl Model {
             lock_date: now.lock_date,
             person: init.person,
         }
+    }
+
+    pub(crate) fn update_snapshot(&mut self, snapshot: compositor::Snapshot) {
+        let active = &snapshot.active.address;
+        let live: std::collections::HashSet<_> = snapshot.clients.iter().map(|c| &c.address).collect();
+        self.focus_order.retain(|id| id != active && live.contains(id));
+        if !active.is_empty() && live.contains(active) {
+            self.focus_order.push(active.clone());
+        }
+        self.snapshot = snapshot;
+    }
+
+    pub(crate) fn recent_window(&self, app: &catalog::AppEntry) -> Option<&compositor::Client> {
+        self.snapshot
+            .clients
+            .iter()
+            .filter(|c| dock::app_for(&self.dock.pins, &self.apps, c).is_some_and(|owner| owner.id == app.id))
+            .max_by_key(|c| {
+                (
+                    c.address == self.snapshot.active.address,
+                    self.focus_order.iter().position(|id| *id == c.address),
+                )
+            })
     }
 
     pub(crate) fn retired_preview(&self, cx: &App) -> bool {
