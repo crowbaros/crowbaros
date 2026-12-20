@@ -177,6 +177,7 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
     let new = json!({"op":"launch_action","desktop":path,"action":"new-window"});
     let folder = json!({"op":"open_folder","folder":{"app":"files","path":"/work/Books","identity":"1:42"}});
     for (query, keys, expected) in [
+        ("Editor", "enter", launch.clone()),
         ("Editor", "shift-enter", launch.clone()),
         ("Editor", "tab shift-enter", launch.clone()),
         ("Editor", "tab down enter", launch),
@@ -195,6 +196,14 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
         model.update(cx, |m, _| {
             m.tx = tx;
             m.launcher_client = LauncherClient::with_socket(socket);
+            if query == "Editor" && keys == "enter" {
+                let mut snapshot = desktop();
+                snapshot.clients.retain(|client| client.thread.is_some());
+                snapshot.active = snapshot.clients[0].clone();
+                snapshot.visiting = snapshot.active.thread.clone();
+                m.update_snapshot(snapshot);
+                assert!(m.recent_window(&m.apps[0]).is_none());
+            }
             let app = &mut m.apps[0];
             app.path = path.into();
             app.actions.push(DesktopAction {

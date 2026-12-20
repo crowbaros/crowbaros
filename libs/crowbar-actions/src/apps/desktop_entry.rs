@@ -253,14 +253,18 @@ pub fn action_entry(
     let exec = action_exec(&action.exec, path)?;
     let mut entry = format!("[Desktop Entry]\nType=Application\nExec={exec}\n");
     for (key, value) in main_group_pairs(text) {
-        if matches!(key, "Name" | "Icon" | "Terminal" | "Path" | "StartupNotify") || key.starts_with("Name[") {
+        if matches!(
+            key,
+            "Name" | "Icon" | "Terminal" | "Path" | "StartupNotify" | "StartupWMClass"
+        ) || key.starts_with("Name[")
+        {
             entry.push_str(key);
             entry.push('=');
             entry.push_str(value);
             entry.push('\n');
         }
     }
-    Some(entry)
+    (entry.len() as u64 <= MAX_DESKTOP_ENTRY_BYTES).then_some(entry)
 }
 
 /// Icon names of visible, declared actions, for the launcher's bounded icon lookup.
@@ -561,6 +565,22 @@ mod tests {
             "app %%k %%%%k %%file:///apps/100%%25%%20new.desktop %i %c"
         );
         assert!(action_exec(&"%k".repeat(8192), path).is_none());
+    }
+
+    #[test]
+    fn a_generated_action_keeps_the_window_class_and_fits_the_entry_limit() {
+        let path = Path::new("/apps/long location.desktop");
+        let entry = |name: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nStartupWMClass=org.example.App\nExec=app\nActions=open;\n[Desktop Action open]\nName=Open\nExec=app {}\n",
+                "%k ".repeat(200)
+            )
+        };
+        let expanded = action_entry(path, &entry("Viewer"), "open", "en_US", |_| true).unwrap();
+        assert!(expanded.lines().any(|line| line == "StartupWMClass=org.example.App"));
+        let large = entry(&"v".repeat(MAX_DESKTOP_ENTRY_BYTES as usize - 1024));
+        assert!((large.len() as u64) < MAX_DESKTOP_ENTRY_BYTES);
+        assert!(action_entry(path, &large, "open", "en_US", |_| true).is_none());
     }
 
     #[test]
