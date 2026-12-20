@@ -804,7 +804,7 @@ descriptor through procfs, so renaming or replacing the path cannot redirect
 a frame capture. Viewer owns `ffprobe` for stream and chapter information and
 `ffmpeg` for preview strips and full-resolution PNGs. The readers accept
 local file input and a bounded list of containers. They share the Poppler
-child runner in `apps/viewer/src/worker.rs`, whose only unsafe operation sets
+child runner in `apps/viewer/src/child.rs`, whose only unsafe operation sets
 address space, CPU and file size limits before exec. On timeout or cancellation
 the runner kills and waits for the child.
 
