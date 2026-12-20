@@ -34,6 +34,10 @@ fn private(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Cannot secure the signature library. {e}"))
 }
 
+fn private_png(meta: &fs::Metadata) -> bool {
+    meta.is_file() && meta.mode() & 0o077 == 0 && meta.nlink() == 1 && meta.len() <= MAX_BYTES
+}
+
 pub(super) fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
     if !dir.try_exists().map_err(|e| e.to_string())? {
         return Ok(Vec::new());
@@ -46,7 +50,7 @@ pub(super) fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
         }
         let entry = entry.map_err(|e| e.to_string())?;
         if entry.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
-            && entry.file_type().is_ok_and(|t| t.is_file())
+            && entry.metadata().is_ok_and(|meta| private_png(&meta))
         {
             list.push(entry.path());
         }
@@ -79,7 +83,7 @@ pub(super) fn load(path: &Path) -> Result<Arc<Signature>, String> {
     let (file, meta) =
         crowbar_fs::open_regular_beneath_nofollow(dir, Path::new(path.file_name().ok_or(INVALID)?), Some(MAX_BYTES))
             .map_err(|e| e.to_string())?;
-    if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+    if !private_png(&meta) {
         return Err("Choose a private signature PNG.".into());
     }
     let mut bytes = Vec::new();

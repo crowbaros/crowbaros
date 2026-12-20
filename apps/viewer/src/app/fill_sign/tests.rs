@@ -247,7 +247,15 @@ fn paper_threshold_removes_white_and_preserves_transparent_color_imports() {
     let alias = library.join("link.png");
     symlink(&path, &alias).unwrap();
     assert!(ink::load(&alias).is_err());
-    assert_eq!(ink::entries(&library).unwrap(), vec![path]);
+    assert_eq!(ink::entries(&library).unwrap(), vec![path.clone()]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(ink::load(&path).is_err());
+    assert!(ink::entries(&library).unwrap().is_empty());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let hard_link = library.join("linked.png");
+    fs::hard_link(&path, &hard_link).unwrap();
+    assert!(ink::load(&hard_link).is_err());
+    assert!(ink::entries(&library).unwrap().is_empty());
 }
 
 proptest! {
@@ -589,6 +597,38 @@ fn closing_or_opening_another_file_requires_a_choice_until_the_copy_is_saved(cx:
     win.run_until_parked();
     click(win, "Keep editing");
     assert_eq!(win.update(|_, cx| viewer.read(cx).fill.items.len()), 1);
+}
+
+#[gpui::test]
+fn navigation_prompts_can_replace_each_other_but_keep_unfinished_form_text(cx: &mut gpui::TestAppContext) {
+    use crate::app::Prompt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-f");
+    win.simulate_input("Search");
+    win.simulate_keystrokes("ctrl-g");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert!(matches!(s.prompt, Some(Prompt::Page)));
+        assert!(s.field.read(cx).value().is_empty());
+    });
+    win.simulate_keystrokes("ctrl-f");
+    win.run_until_parked();
+    assert!(win.update(|_, cx| matches!(viewer.read(cx).prompt, Some(Prompt::Find))));
+    win.simulate_keystrokes("escape ctrl-shift-s t");
+    win.simulate_input("Signed");
+    win.simulate_keystrokes("ctrl-g ctrl-f");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let s = viewer.read(cx);
+        assert!(matches!(s.prompt, Some(Prompt::FillText(..))));
+        assert_eq!(s.field.read(cx).value().as_str(), "Signed");
+    });
 }
 
 #[gpui::test]

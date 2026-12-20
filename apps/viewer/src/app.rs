@@ -790,7 +790,10 @@ impl Viewer {
     }
 
     pub(crate) fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.prompt.is_some() || !matches!(self.document, Some(Document::Pdf(_))) {
+        if self.busy
+            || matches!(self.prompt, Some(Prompt::FillText(..)))
+            || !matches!(self.document, Some(Document::Pdf(_)))
+        {
             return;
         }
         self.page_selection = None;
