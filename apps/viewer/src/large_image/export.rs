@@ -170,10 +170,29 @@ impl Plan {
         encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
         let mut png = writer.stream_writer().map_err(|e| e.to_string())?;
+        self.render(original, cancelled, until, |_, band| {
+            png.write_all(band.as_raw()).map_err(|e| e.to_string())
+        })?;
+        png.finish().map_err(|e| e.to_string())?;
+        writer.finish().map_err(|e| e.to_string())
+    }
+
+    fn render(
+        &self,
+        original: &Original,
+        cancelled: &Arc<AtomicBool>,
+        until: Instant,
+        mut accept: impl FnMut(u32, RgbaImage) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let width = self.columns.length;
         let lines = (BAND_PIXELS / width).min(16_384);
         for row in &self.rows.runs {
             let mut y = row.start;
             while y < row.end {
+                original.source.check(cancelled)?;
+                if Instant::now() >= until {
+                    return Err(LIMIT.into());
+                }
                 let count = lines.min(row.end - y);
                 let mut band = RgbaImage::new(width, count);
                 for column in &self.columns.runs {
@@ -198,12 +217,11 @@ impl Plan {
                     }
                 }
                 self.overlay(&mut band, row, y);
-                png.write_all(band.as_raw()).map_err(|e| e.to_string())?;
+                accept(y, band)?;
                 y += count;
             }
         }
-        png.finish().map_err(|e| e.to_string())?;
-        writer.finish().map_err(|e| e.to_string())
+        original.source.check(cancelled)
     }
 
     fn overlay(&self, pixels: &mut RgbaImage, row: &Run, top: u32) {
@@ -248,19 +266,21 @@ impl Original {
     }
 
     pub(crate) fn attachment(&self, picture: &Picture, cancelled: &Arc<AtomicBool>) -> Result<Arc<RgbaImage>, String> {
-        if picture.source_grid().is_some() {
+        if picture.layers.is_empty() && picture.source_grid().is_none() {
+            let selection = project(picture.crop, picture.source.dimensions(), self.dimensions()).ok_or(LIMIT)?;
+            let target = crowbar_ui::quote::dimensions(selection.width, selection.height);
+            return self.region(selection, target, cancelled).map(Arc::new);
+        }
+        self.source.check(cancelled)?;
+        let plan = Plan::new(self, picture)?;
+        let (width, height) = (plan.columns.length, plan.rows.length);
+        if u64::from(width) * u64::from(height) > vips::REGION_PIXELS {
             return picture.render().map_err(|e| e.to_string());
         }
-        let selection = project(picture.crop, picture.source.dimensions(), self.dimensions()).ok_or(LIMIT)?;
-        let target = crowbar_ui::quote::dimensions(selection.width, selection.height);
-        if !picture.layers.is_empty() && target != (selection.width, selection.height) {
-            return picture.render().map_err(|e| e.to_string());
-        }
-        let mut pixels = self.region(selection, target, cancelled)?;
-        if !picture.layers.is_empty() {
-            let plan = Plan::new(self, picture)?;
-            plan.overlay(&mut pixels, &plan.rows.runs[0], 0);
-        }
+        let mut pixels = RgbaImage::new(width, height);
+        plan.render(self, cancelled, Instant::now() + Duration::from_secs(20), |y, band| {
+            image::GenericImage::copy_from(&mut pixels, &band, 0, y).map_err(|e| e.to_string())
+        })?;
         Ok(Arc::new(pixels))
     }
 }

@@ -654,6 +654,34 @@ fn a_deferred_markup_offer_keeps_the_redaction_and_the_native_crop(cx: &mut Test
 }
 
 #[test]
+fn quote_flattens_a_marked_native_crop_before_resizing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_document::load_image(&panorama(dir.path())).unwrap();
+    let mut output = Raster::photo(&image, 0, 0).unwrap().output().unwrap();
+    output.picture.crop = PixelRect {
+        x: 1870,
+        y: 0,
+        width: 150,
+        height: 4,
+    };
+    output.picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(1965., 1.),
+        end: Pt::from_xy(1970., 3.),
+        color: 0,
+        width: 1.,
+    });
+    let saved = dir.path().join("marked.png");
+    output.save(&saved, &Arc::default()).unwrap();
+    let native = image::open(&saved).unwrap().into_rgba8();
+    assert_eq!(native.dimensions(), (3000, 80));
+    assert_eq!(native[(1900, 30)].0, [0, 0, 0, 255]);
+    assert_eq!(native[(2601, 30)].0, [0, 0, 255, 255]);
+    let attachment = output.attachment("Crop", &Arc::default()).unwrap();
+    assert!(attachment == quote::png(&native, "Crop").unwrap());
+}
+
+#[test]
 fn every_native_pixel_touched_by_a_redaction_is_opaque_at_fractional_scales() {
     let dir = tempfile::tempdir().unwrap();
     let path = panorama(dir.path());
@@ -713,6 +741,7 @@ fn a_full_size_export_does_not_restore_a_cut_band_or_fill_inserted_space() {
     output.save(&saved, &Arc::default()).unwrap();
     let copy = image::open(&saved).unwrap().into_rgba8();
     assert_eq!(copy.dimensions(), (80, 80));
+    assert!(output.attachment("Crop", &Arc::default()).unwrap() == quote::png(&copy, "Crop").unwrap());
     for (x, _y, p) in copy.enumerate_pixels() {
         assert_eq!(
             p.0,
