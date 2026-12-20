@@ -762,11 +762,9 @@ impl Backend for Tty {
             state.frame_cancelled(output);
         }
         let monitor = &mut self.monitors[index];
-        let old = std::mem::replace(&mut monitor.buffers, buffers);
-        if let Some(older) = monitor.retired.replace(old) {
-            release(&self.device, older);
+        if let Some(unused) = stage_mode_buffers(&mut monitor.buffers, &mut monitor.retired, buffers) {
+            release(&self.device, unused);
         }
-        let monitor = &mut self.monitors[index];
         if let Some(index) = monitor
             .initial_fallbacks
             .iter()
@@ -868,6 +866,16 @@ impl Backend for Tty {
     }
 }
 
+fn stage_mode_buffers<T>(buffers: &mut T, retired: &mut Option<T>, next: T) -> Option<T> {
+    let old = std::mem::replace(buffers, next);
+    if retired.is_some() {
+        Some(old)
+    } else {
+        *retired = Some(old);
+        None
+    }
+}
+
 fn invalidate_gpu_damage(monitor: &mut Monitor) {
     monitor.damage = DamageTracker::default();
     if let Buffers::Gpu(buffers) = &mut monitor.buffers {
@@ -897,6 +905,21 @@ mod tests {
             surface::Content,
         },
     };
+
+    #[test]
+    fn a_revert_before_the_first_frame_keeps_the_displayed_buffers_until_commit() {
+        let mut buffers = 0;
+        let mut retired = None;
+        for next in 1..=4 {
+            let unused = stage_mode_buffers(&mut buffers, &mut retired, next);
+            assert_eq!(unused, (next > 1).then_some(next - 1));
+            assert_eq!(buffers, next);
+            assert_eq!(retired, Some(0));
+        }
+        assert_eq!(retired.take(), Some(0));
+        assert_eq!(stage_mode_buffers(&mut buffers, &mut retired, 5), None);
+        assert_eq!(retired, Some(4));
+    }
 
     #[test]
     fn is_in_fence_refusal_classifies_driver_errors() {
