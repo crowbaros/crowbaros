@@ -737,7 +737,8 @@ def viewer_playback(session, directory):
     session.wait('Viewer publishes the clip on MPRIS', lambda: 'Chapters.mkv' in
                  default_apps.player_property(session, 'Metadata'))
     session.qmp.pointer(549 / 1280, 707 / 960)
-    sample('04-timeline', (460, 520, 180, 164), 2, 10000)
+    hover = sample('04-timeline', (460, 440, 180, 244), 2, 10000)
+    session.check('The blue preview clears the subtitle line', frame_color(hover[-180 * 60 * 3:], 2) == 0)
     session.qmp.pointer(50 / 1280, 50 / 960)
     session.tap('pgdn')
     session.wait('Page Down reaches the second chapter', lambda: 2900 <= position() <= 3200, timeout=8)

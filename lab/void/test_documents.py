@@ -120,7 +120,8 @@ class DocumentChecks(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'reopened buffer'):
             self.editor(stale=True)
 
-    def viewer(self, *, page=12, size=(200, 320), missing_thumbnails=(), second_page=1):
+    def viewer(self, *, page=12, size=(200, 320), missing_thumbnails=(), second_page=1,
+               media_owners=(False, False)):
         def window(filename):
             return {'active': {'class': 'com.crowbaros.Viewer', 'address': 'one', 'title': filename + ' — Viewer'}}
 
@@ -134,7 +135,15 @@ class DocumentChecks(unittest.TestCase):
 
         self.session.tap.side_effect = tap
         log.extend(f'VIEWER thumbnail page={i}' for i in range(1, 13) if i not in missing_thumbnails)
-        self.session.run.side_effect = lambda cmd: '\n'.join(log)
+        owners = iter(media_owners)
+
+        def read(cmd):
+            if 'org.freedesktop.DBus.NameHasOwner' in cmd:
+                self.assertIn(documents.default_apps.MPRIS, cmd)
+                return 'boolean ' + str(next(owners)).lower()
+            return '\n'.join(log)
+
+        self.session.run.side_effect = read
         png = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('!2I', *size)
         text = f'CrowbarOS Viewer - page {page}\nCrowbarOS makes room to read.'.encode()
         self.session.clipboard.side_effect = [png, text]
@@ -297,6 +306,11 @@ class DocumentChecks(unittest.TestCase):
         value = DesktopSession.clipboard(self.session, 'text/plain;charset=utf-8', refocus=focus)
         self.assertEqual(value, b'A quiet place')
         self.session.click.assert_called_once_with(*focus)
+
+    def test_viewer_refuses_an_active_player_for_a_picture_or_pdf(self):
+        for name, owners in [('Images', (True, False)), ('PDFs', (False, True))]:
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, name + ' leave media controls free'):
+                self.viewer(media_owners=owners)
 
     def test_viewer_requires_the_rotated_dimensions_on_the_clipboard(self):
         with self.assertRaisesRegex(AssertionError, 'rotated PNG'):
