@@ -164,6 +164,118 @@ mod tests {
     use std::fs;
 
     #[gpui::test]
+    fn a_broken_first_clip_keeps_the_rest_of_the_playlist_reachable(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.mp4");
+        let picture = dir.path().join("poster.png");
+        fs::write(&broken, b"corrupt").unwrap();
+        image::RgbaImage::new(4, 4).save(&picture).unwrap();
+        cx.update(init);
+        let paths = [broken, picture.clone()];
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(paths.clone(), w, cx));
+        let start = std::time::Instant::now();
+        loop {
+            win.run_until_parked();
+            if win.update(|_, cx| !viewer.read(cx).busy) {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(15));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.grid.visible, "{}", s.status);
+            assert_eq!(s.collection.paths.as_slice(), paths);
+            assert!(s.collection.current.is_none() && s.target.is_none());
+        });
+        win.simulate_keystrokes("right enter");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&picture)));
+    }
+
+    #[gpui::test]
+    fn a_failed_media_open_leaves_the_displayed_file_selected_and_a_playable_clip_can_be_trashed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("poster.png");
+        image::RgbaImage::new(8, 4).save(&image).unwrap();
+        let broken = dir.path().join("invalid.mp4");
+        fs::write(&broken, b"unreadable").unwrap();
+        let clip = media::tests::fixture(dir.path(), "mp4");
+        let paths = vec![image.clone(), broken.clone(), clip.clone(), image.clone()];
+        let trash = dir.path().join("Trash");
+        cx.update(init);
+        let (viewer, cx) = cx.add_window_view(|w, cx| Viewer::new(paths, w, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(trash.clone())));
+        for index in [1, 2] {
+            cx.update(|_, cx| viewer.update(cx, |s, cx| s.open_tile(index, cx)));
+            let start = std::time::Instant::now();
+            loop {
+                cx.run_until_parked();
+                if cx.update(|_, cx| !viewer.read(cx).busy) {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(15));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cx.update(|_, cx| {
+                let s = viewer.read(cx);
+                let expected = if index == 1 { &image } else { &clip };
+                assert_eq!(s.path.as_ref(), Some(expected), "{}", s.status);
+                assert_eq!(&s.collection.paths[s.collection.current.unwrap()], expected);
+                assert_eq!(s.target.as_ref().unwrap().path(), expected);
+            });
+        }
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert!(!clip.exists());
+        assert!(trash.join("files/a clip.mp4").exists());
+        assert!(image.exists() && broken.exists());
+    }
+
+    #[gpui::test]
+    fn a_playback_failure_keeps_a_frozen_edit_but_leaves_no_delete_target(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = media::tests::fixture(dir.path(), "mp4");
+        let copy = dir.path().join("frame.png");
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(clip.clone()), w, cx));
+        let start = std::time::Instant::now();
+        loop {
+            win.run_until_parked();
+            if win.update(|_, cx| !viewer.read(cx).busy) {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(15));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        win.update(|_, cx| viewer.update(cx, |s, _| s.trash.root = Ok(dir.path().join("Trash"))));
+        win.simulate_keystrokes("ctrl-e");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            viewer.update(cx, |s, cx| {
+                assert!(s.markup.is_some(), "{}", s.status);
+                s.playback_failed("Playback stopped.".into(), cx);
+                assert!(s.target.is_none() && s.collection.current.is_none() && s.path.is_none());
+            });
+        });
+        win.simulate_keystrokes("ctrl-s");
+        win.run_until_parked();
+        assert!(win.did_prompt_for_new_path());
+        win.simulate_new_path_selection(|_| Some(copy.clone()));
+        win.run_until_parked();
+        assert_eq!(image::image_dimensions(&copy).unwrap(), (96, 64));
+        win.simulate_keystrokes("escape delete");
+        win.run_until_parked();
+        assert!(clip.exists());
+    }
+
+    #[gpui::test]
     fn ordered_playlist_trash_advance_and_restore_do_not_overwrite(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let paths = ["z.png", "a.png", "m.png"].map(|name| dir.path().join(name));

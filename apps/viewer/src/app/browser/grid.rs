@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use crate::app::*;
+use crate::{app::*, media_worker};
 use crowbar_fs::FileTarget;
 use gpui::{Role, UniformListDecoration, WeakEntity};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const SIZES: [usize; 5] = [112, 144, 184, 240, 304];
 const MAX_TILES: usize = 192;
@@ -15,6 +16,7 @@ pub(crate) struct Grid {
     scroll: UniformListScrollHandle,
     cache: view_model::PageCache<Tile>,
     visible_items: Range<usize>,
+    cancelled: Arc<AtomicBool>,
 }
 
 struct Tile {
@@ -23,9 +25,9 @@ struct Tile {
 }
 
 impl Tile {
-    fn load(path: &Path) -> Option<Self> {
+    fn load(path: &Path, cancelled: &AtomicBool) -> Option<Self> {
         let target = FileTarget::inspect(path).ok().filter(FileTarget::exists)?;
-        let raster = preview(path);
+        let raster = preview(path, cancelled);
         target.verify().ok()?;
         Some(Self { target, raster })
     }
@@ -41,6 +43,8 @@ impl Grid {
     }
 
     pub(in crate::app) fn reset(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + use<> {
+        self.cancelled.store(true, Ordering::Release);
+        self.cancelled = Arc::default();
         self.visible_items = 0..0;
         self.cache.reset().into_iter().filter_map(|t| t.raster.map(|r| r.image))
     }
@@ -56,6 +60,12 @@ impl Grid {
     }
 }
 
+impl Drop for Grid {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
 impl Default for Grid {
     fn default() -> Self {
         Self {
@@ -64,6 +74,7 @@ impl Default for Grid {
             scroll: UniformListScrollHandle::new(),
             cache: view_model::PageCache::new(),
             visible_items: 0..0,
+            cancelled: Arc::default(),
         }
     }
 }
@@ -119,9 +130,15 @@ impl UniformListDecoration for TileWindow {
     }
 }
 
-fn preview(path: &Path) -> Option<Raster> {
-    if matches!(browser::kind(path), browser::Kind::Audio | browser::Kind::Video) {
-        return None;
+fn preview(path: &Path, cancelled: &AtomicBool) -> Option<Raster> {
+    match browser::kind(path) {
+        browser::Kind::Video => {
+            let source = media_worker::Source::open(path, cancelled).ok()?;
+            let image = source.thumbnail(PREVIEW, cancelled).ok()?;
+            return Raster::new(image.width(), image.height(), image.into_raw());
+        }
+        browser::Kind::Audio => return None,
+        _ => {}
     }
     let (width, height, rgba) = if is_pdf(path) {
         let page = PdfDocument::open(path).ok()?.render_page(0, PREVIEW).ok()?;
@@ -146,11 +163,13 @@ impl Viewer {
             return;
         };
         let paths = self.collection.paths.clone();
+        let cancelled = self.grid.cancelled.clone();
         let task = cx.background_executor().spawn(async move {
             let results = batch
                 .pages
                 .iter()
-                .map(|&i| (i, Tile::load(&paths[i])))
+                .take_while(|_| !cancelled.load(Ordering::Acquire))
+                .map(|&i| (i, Tile::load(&paths[i], &cancelled)))
                 .collect::<Vec<_>>();
             (batch, results)
         });
@@ -173,10 +192,6 @@ impl Viewer {
             });
         })
         .detach();
-    }
-
-    pub(crate) fn has_collection(&self) -> bool {
-        self.collection.folder.is_some() || !self.collection.paths.is_empty() || self.trash.can_undo()
     }
 
     pub(crate) fn toggle_grid(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -446,6 +461,19 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_or_replacing_the_grid_cancels_just_its_readers() {
+        let mut grid = Grid::default();
+        let first = grid.cancelled.clone();
+        assert!(!first.load(Ordering::Acquire));
+        drop(grid.reset());
+        let second = grid.cancelled.clone();
+        assert!(first.load(Ordering::Acquire));
+        assert!(!second.load(Ordering::Acquire));
+        drop(grid);
+        assert!(second.load(Ordering::Acquire));
+    }
 
     #[test]
     fn tile_requests_never_leave_the_viewport_or_exceed_the_cache() {

@@ -2,10 +2,15 @@
 mod animation;
 mod app;
 mod child;
+mod file_kind;
 mod handoff;
 mod image_document;
 mod markup;
+mod media;
+mod media_view;
+mod media_worker;
 mod modern;
+mod mpv_ffi;
 mod pdf_document;
 mod pdf_layout;
 mod pdf_outline;

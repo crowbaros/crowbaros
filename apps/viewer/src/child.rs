@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const SEARCH_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -38,16 +40,39 @@ pub(crate) fn run_bounded(program: &str, args: &[OsString], limits: Limits) -> R
     run_bounded_in(scratch.path(), program, args, limits, Output::Stdout)
 }
 
-#[expect(
-    unsafe_code,
-    reason = "the limits on a child that reads an untrusted file are set in a pre_exec hook, which is unsafe by signature"
-)]
 pub(crate) fn run_bounded_in(
     scratch: &Path,
     program: &str,
     args: &[OsString],
     limits: Limits,
     output: Output<'_>,
+) -> Result<Vec<u8>, Failure> {
+    run_bounded_io(scratch, program, args, limits, output, None, &AtomicBool::new(false))
+}
+
+pub(crate) fn run_bounded_with_input(
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    input: Option<&File>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, Failure> {
+    let scratch = tempfile::tempdir().map_err(Failure::Io)?;
+    run_bounded_io(scratch.path(), program, args, limits, Output::Stdout, input, cancelled)
+}
+
+#[expect(
+    unsafe_code,
+    reason = "the limits on a child that reads an untrusted file are set in a pre_exec hook, which is unsafe by signature"
+)]
+fn run_bounded_io(
+    scratch: &Path,
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    output: Output<'_>,
+    input: Option<&File>,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, Failure> {
     let mut stdout_file = tempfile::NamedTempFile::new_in(scratch).map_err(Failure::Io)?;
     let stdout = stdout_file.reopen().map_err(Failure::Io)?;
@@ -60,7 +85,10 @@ pub(crate) fn run_bounded_in(
         .env("HOME", scratch)
         .env("TMPDIR", scratch)
         .current_dir(scratch)
-        .stdin(Stdio::null())
+        .stdin(match input {
+            Some(file) => Stdio::from(file.try_clone().map_err(Failure::Io)?),
+            None => Stdio::null(),
+        })
         .stdout(stdout)
         .stderr(Stdio::null());
     let Limits {
@@ -97,7 +125,9 @@ pub(crate) fn run_bounded_in(
             Ok(Some(status)) if status.success() => break,
             Ok(Some(status)) if status.signal() == Some(libc::SIGXFSZ) => return Err(Failure::TooLarge),
             Ok(Some(_)) => return Err(Failure::Exit),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if !cancelled.load(Ordering::Acquire) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             outcome => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -173,6 +203,31 @@ mod tests {
             Err(Failure::Timeout)
         ));
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn cancellation_reaps_the_reader_before_its_deadline() {
+        let children = std::fs::canonicalize("/proc/thread-self").unwrap().join("children");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let cancel = scope.spawn(|| {
+                let start = Instant::now();
+                loop {
+                    let pids = std::fs::read_to_string(&children).unwrap();
+                    if let Some(pid) = pids.split_whitespace().next() {
+                        stop.store(true, Ordering::Release);
+                        return (pid.to_owned(), Instant::now());
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(3));
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+            let result = run_bounded_with_input("sleep", &["30".into()], limits(64), None, &stop);
+            let (pid, cancelled) = cancel.join().unwrap();
+            assert!(matches!(result, Err(Failure::Timeout)));
+            assert!(cancelled.elapsed() < Duration::from_secs(2));
+            assert!(!Path::new("/proc").join(pid).exists());
+        });
     }
 
     #[test]

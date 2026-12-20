@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+use crate::{
+    media_worker::Source,
+    mpv_ffi::{Player, State},
+};
+use async_channel::{Receiver, Sender, bounded};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+pub(crate) enum Control {
+    Pause(bool),
+    Seek(u64),
+}
+
+pub(crate) struct Update {
+    pub(crate) source: Arc<Source>,
+    pub(crate) state: State,
+    pub(crate) image: Option<Arc<gpui::RenderImage>>,
+}
+
+impl Update {
+    fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>) -> Self {
+        if state.ended
+            && let Some(end) = source.info.duration()
+        {
+            state.position = Some(end as f64 / 1000.);
+        }
+        Self { source, state, image }
+    }
+}
+
+pub(crate) type Updates = Receiver<Result<Update, String>>;
+type ResultChannel<T> = Sender<Result<T, String>>;
+type Strip = Vec<(u64, image::RgbaImage)>;
+type Captured = Result<Vec<u8>, String>;
+
+struct Capture {
+    at: f64,
+    deadline: Option<Instant>,
+    reply: std::sync::mpsc::SyncSender<Captured>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Frames {
+    captures: Sender<Capture>,
+    previews: Sender<ResultChannel<Strip>>,
+}
+
+struct Readers {
+    captures: Receiver<Capture>,
+    previews: Receiver<ResultChannel<Strip>>,
+}
+
+impl Frames {
+    fn new() -> (Self, Readers) {
+        let (captures, images) = bounded(1);
+        let (previews, strips) = bounded(1);
+        (
+            Self { captures, previews },
+            Readers {
+                captures: images,
+                previews: strips,
+            },
+        )
+    }
+
+    pub(crate) fn capture(
+        &self,
+        at: f64,
+        deadline: Option<Instant>,
+    ) -> Result<std::sync::mpsc::Receiver<Captured>, String> {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        self.captures
+            .try_send(Capture { at, deadline, reply })
+            .map_err(|error| match error {
+                async_channel::TrySendError::Closed(_) => "The video closed.",
+                async_channel::TrySendError::Full(_) => "Frame reader unavailable. Try again.",
+            })?;
+        Ok(rx)
+    }
+
+    pub(crate) fn preview(&self) -> Result<Receiver<Result<Strip, String>>, String> {
+        let (tx, rx) = bounded(1);
+        self.previews
+            .try_send(tx)
+            .map_err(|_| "Preview reader unavailable. Try again.")?;
+        Ok(rx)
+    }
+}
+
+impl Readers {
+    fn capture(&self, source: &Source, stopped: &AtomicBool) {
+        while let Ok(request) = self.captures.recv_blocking() {
+            if stopped.load(Ordering::Acquire) {
+                continue;
+            }
+            let result = match request.deadline {
+                Some(end) => source.quote_frame(request.at, end, stopped),
+                None => source.frame(request.at, stopped),
+            };
+            let _ = request.reply.try_send(result);
+        }
+    }
+
+    fn preview(&self, source: &Source, stopped: &AtomicBool) {
+        while let Ok(reply) = self.previews.recv_blocking() {
+            if stopped.load(Ordering::Acquire) {
+                continue;
+            }
+            let _ = reply.try_send(source.strip(stopped));
+        }
+    }
+}
+
+pub(crate) struct Playback {
+    control: Sender<Control>,
+    pub(crate) frames: Frames,
+    cancel: Arc<AtomicBool>,
+    owner: Option<JoinHandle<()>>,
+}
+
+impl Playback {
+    pub(crate) fn start(path: PathBuf) -> Result<(Self, Updates), String> {
+        let (control, commands) = bounded(16);
+        let (frames, requests) = Frames::new();
+        let (tx, rx) = bounded(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = cancel.clone();
+        let owner = thread::Builder::new()
+            .name("viewer-playback".into())
+            .spawn(move || {
+                let result = run(&path, commands, requests, &tx, &stopped);
+                if let Err(error) = result {
+                    let _ = tx.force_send(Err(error));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok((
+            Self {
+                control,
+                frames,
+                cancel,
+                owner: Some(owner),
+            },
+            rx,
+        ))
+    }
+
+    pub(crate) fn send(&self, command: Control) -> Result<(), String> {
+        self.control
+            .try_send(command)
+            .map_err(|_| "Playback is busy. Try again.")?;
+        if let Some(owner) = &self.owner {
+            owner.thread().unpark();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.frames.captures.close();
+        self.frames.previews.close();
+        if let Some(owner) = self.owner.take() {
+            owner.thread().unpark();
+            let _ = owner.join();
+        }
+    }
+}
+
+fn run(
+    path: &Path,
+    commands: Receiver<Control>,
+    requests: Readers,
+    tx: &ResultChannel<Update>,
+    stopped: &AtomicBool,
+) -> Result<(), String> {
+    let source = Arc::new(Source::open(path, stopped)?);
+    if stopped.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let player = Player::open(&source)?;
+    thread::scope(|scope| {
+        thread::Builder::new()
+            .name("viewer-frames".into())
+            .spawn_scoped(scope, || requests.capture(&source, stopped))
+            .map_err(|e| e.to_string())?;
+        let result = thread::Builder::new()
+            .name("viewer-previews".into())
+            .spawn_scoped(scope, || requests.preview(&source, stopped))
+            .map_err(|e| e.to_string())
+            .and_then(|_| play(player, &source, commands, tx, stopped));
+        stopped.store(true, Ordering::Release);
+        requests.captures.close();
+        requests.previews.close();
+        result
+    })
+}
+
+fn play(
+    player: Player,
+    source: &Arc<Source>,
+    commands: Receiver<Control>,
+    tx: &ResultChannel<Update>,
+    stopped: &AtomicBool,
+) -> Result<(), String> {
+    let mut state = State {
+        paused: true,
+        ..Default::default()
+    };
+    let mut image = None;
+    let mut deadline = Some(Instant::now() + Duration::from_secs(12));
+    while !stopped.load(Ordering::Acquire) {
+        while let Ok(cmd) = commands.try_recv() {
+            match cmd {
+                Control::Pause(paused) => player.pause(paused)?,
+                Control::Seek(ms) => player.seek(ms)?,
+            }
+        }
+        let previous = state;
+        player.events(&mut state)?;
+        let frame = player.render()?;
+        let changed = frame.is_some() || previous != state;
+        if let Some(frame) = frame {
+            image = crowbar_ui::render_image_from_rgba(frame.width(), frame.height(), frame.into_raw());
+            player.events(&mut state)?;
+        }
+        if state.ready && state.position.is_some() && (source.info.video().is_none() || image.is_some()) {
+            deadline = None;
+            if changed
+                && tx
+                    .force_send(Ok(Update::new(source.clone(), state, image.clone())))
+                    .is_err()
+            {
+                break;
+            }
+            thread::park();
+        } else {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                return Err("Could not start playback.".into());
+            }
+            thread::park_timeout(Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_media(path: &Path) -> bool {
+    use crate::file_kind::{Kind, kind};
+    matches!(kind(path), Kind::Video | Kind::Audio)
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

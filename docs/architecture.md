@@ -796,6 +796,34 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   every file that holds any, with the reason each must
   ([`unsafe` code](#unsafe-code)).
 
+### Viewer media
+
+Only opening local media starts a playback thread. It holds a regular file
+descriptor checked by `crowbar-fs`. The player and the readers reopen that
+descriptor through procfs, so renaming or replacing the path cannot redirect
+a frame capture. Viewer owns `ffprobe` for stream and chapter information and
+`ffmpeg` for grid thumbnails, preview strips and full-resolution PNGs.
+Closing or replacing the grid cancels its thumbnail readers. The readers accept
+local file input and a bounded list of containers. They share the Poppler
+child runner in `apps/viewer/src/child.rs`, whose only unsafe operation sets
+address space, CPU and file size limits before exec. On timeout or cancellation
+the runner kills and waits for the child.
+
+[mpv_ffi.rs](../apps/viewer/src/mpv_ffi.rs) is the sole libmpv exception in
+`UNSAFE_FILES`. It resolves the C ABI of `libmpv.so.2` on first use. Only the
+owner thread uses the client and render context. Both callbacks wake that
+thread through a stable pointer held until context release and synchronous
+player destruction. Events are read before the next poll invalidates their
+data. The software renderer writes into aligned four-byte pixels with a
+matching stride. Viewer keeps only the latest GPUI image. Captures use
+the source at the playback position, independent of display scaling.
+Explicit captures and background previews each have a bounded queue and
+a dedicated reader. Attaching a frame to Quote gives the queue, timestamp
+lookup and extraction four seconds together. This leaves two seconds for
+encoding and delivery. The reader scales large attachments to Quote's
+1920-pixel edge limit. Save and copy keep source resolution. Closing the
+session cancels both readers and joins them and the playback thread.
+
 ## Inside Fulcrum and inside Lever
 
 Fulcrum and Lever are the two long-running programs with the most state, and
@@ -1992,7 +2020,7 @@ the programs a crate starts is
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
   `curl` (`crowbar-actions`),
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
-  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftotext`, `qpdf`, `ffmpeg`,
+  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftotext`, `qpdf`, `ffmpeg`, `ffprobe`,
   `heif-dec`, `heif-convert`, and `djxl` (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,

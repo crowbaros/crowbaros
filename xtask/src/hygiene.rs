@@ -22,7 +22,11 @@ use crate::{
 const UNSAFE_FILES: &[(&str, &str)] = &[
     (
         "apps/viewer/src/child.rs",
-        "the limits on a program that reads an untrusted PDF or picture are set in that child before it runs, which only `pre_exec` can do",
+        "the limits on a program that reads an untrusted PDF, picture or media file are set in that child before it runs, which only `pre_exec` can do",
+    ),
+    (
+        "apps/viewer/src/mpv_ffi.rs",
+        "Viewer loads libmpv on demand and calls its C client and software renderer on one owning thread",
     ),
     (
         "base/helpers/src/crypt.rs",
@@ -316,6 +320,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     },
     OutsideInterface {
         name: "ffmpeg",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "ffprobe",
         spelled_by: &[],
         started_by: &["apps/viewer"],
     },

@@ -358,3 +358,61 @@ fn external_saves_wait_until_the_crop_and_discard_prompt_are_closed(cx: &mut Tes
         assert!(Arc::ptr_eq(&original, &s.previous.as_ref().unwrap().image));
     });
 }
+
+#[gpui::test]
+fn a_frame_offer_keeps_the_pixels_and_timestamp_frozen_at_markup_entry(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let path = media::tests::fixture(dir.path(), "mp4");
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let wait = |win: &mut gpui::VisualTestContext, expected| loop {
+        win.run_until_parked();
+        if win.update(|_, cx| {
+            let s = viewer.read(cx);
+            let Some(Document::Media(media)) = &s.document else {
+                return false;
+            };
+            let QuoteRequest::Submit { metadata, .. } = media.request(s.path.as_deref()).unwrap();
+            !s.busy && metadata.timestamp_ms == Some(expected)
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "waiting for {expected}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    wait(win, 0);
+    for (keys, shown) in [("i", true), ("tab", false), ("tab", true)] {
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        for label in ["Copy frame", "Back 5 s"] {
+            assert_eq!(tree.find(Role::Button, label).is_some(), shown, "{keys} {label}");
+        }
+    }
+    win.simulate_keystrokes("i tab ctrl-c");
+    wait(win, 0);
+    win.update(|_, cx| assert_eq!(viewer.read(cx).hud.text(), Some("Frame copied.")));
+    win.simulate_keystrokes("tab ctrl-e");
+    win.run_until_parked();
+    let frozen = win.update(|_, cx| {
+        viewer.update(cx, |s, cx| {
+            let source = &s.markup.as_ref().unwrap().editor.document.picture.source;
+            assert!(source.get_pixel(0, 0)[0] > 200);
+            let expected = quote::png(source, "Video frame").unwrap();
+            media_view::control(s, media::Control::Seek(1500), cx);
+            expected
+        })
+    });
+    wait(win, 1500);
+    let (kind, offer) = win.update(|_, cx| {
+        let s = viewer.read(cx);
+        let QuoteRequest::Submit { metadata, .. } = s.quote(cx).unwrap();
+        assert_eq!(metadata.timestamp_ms, Some(0));
+        s.quote_offer(cx).unwrap()
+    });
+    assert_eq!(kind, QuoteOffer::Frame);
+    assert_eq!(offer().unwrap().data_base64, frozen.data_base64);
+}

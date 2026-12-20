@@ -23,6 +23,7 @@ impl Raster {
 pub(crate) enum Document {
     Image(Arc<LoadedImage>, Option<handoff::Fingerprint>),
     Pdf(Arc<PdfDocument>),
+    Media(Box<media_view::Media>),
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Prompt {
@@ -105,7 +106,8 @@ pub(crate) struct Viewer {
     pinch: quiet::Pinch,
     pub(crate) playback: Option<animation::Playback>,
     pub(crate) motion: fn() -> bool,
-    generation: u64,
+    pub(crate) generation: u64,
+    pub(crate) opening_media: Option<media::Playback>,
     pdf_busy: bool,
     viewport: Size<Pixels>,
     pub(crate) window_scale_factor: f32,
@@ -190,6 +192,7 @@ impl Viewer {
             playback: None,
             motion: animation::saved_motion,
             generation: 0,
+            opening_media: None,
             pdf_busy: false,
             viewport: w.viewport_size(),
             window_scale_factor: w.scale_factor(),
@@ -237,6 +240,10 @@ impl Viewer {
             s.open_paths(paths, cx);
         }
         s
+    }
+
+    pub(crate) fn has_collection(&self) -> bool {
+        self.collection.folder.is_some() || !self.collection.paths.is_empty() || self.trash.can_undo()
     }
 
     fn reset_tiles(&mut self) {
@@ -354,36 +361,36 @@ impl Viewer {
                 cx.notify();
                 match result {
                     Err(e) => s.report(format!("Could not open this location. {e}"), cx),
-                    Ok(Outcome(collection, None, _)) => {
+                    Ok(Outcome::Folder(collection)) => {
                         s.clear_document();
                         s.collection = collection;
                         s.trash.clear();
                         s.status.clear();
                         s.show_grid();
                     }
-                    Ok(Outcome(collection, Some(Err(e)), status)) => {
-                        let message = if reload {
-                            format!("Could not reload. {e}")
-                        } else {
-                            format!("{status} Could not open this file. {e}").trim().into()
-                        };
-                        s.report(message, cx);
-                        if s.document.is_none() && !s.grid.visible {
-                            if !fresh || !s.has_collection() {
-                                s.collection = collection;
-                                s.collection.current = None;
+                    Ok(Outcome::Media(collection, path, status)) => {
+                        media_view::open(s, path, cx, move |view, result, cx| {
+                            if let Err(error) = result {
+                                view.open_failed(collection, error, &status, reload, fresh, cx);
+                                return;
                             }
-                            s.show_grid();
-                        } else if !reload && !fresh && !s.grid.visible {
-                            s.show_grid();
-                            s.collection.selected = collection.selected;
-                            s.reveal_tile();
-                        }
+                            if fresh {
+                                view.trash.clear();
+                            }
+                            view.hide_grid();
+                            view.collection = collection;
+                            view.report(status, cx);
+                        });
                     }
-                    Ok(Outcome(_, Some(Ok(_)), _)) if reload && (requested_page != s.page || !s.can_change_file()) => {
+                    Ok(Outcome::Document(collection, Err(error), status)) => {
+                        s.open_failed(collection, error, &status, reload, fresh, cx);
+                    }
+                    Ok(Outcome::Document(_, Ok(_), _))
+                        if reload && (requested_page != s.page || !s.can_change_file()) =>
+                    {
                         s.reload_current(cx);
                     }
-                    Ok(Outcome(collection, Some(Ok(loaded)), status)) => {
+                    Ok(Outcome::Document(collection, Ok(loaded), status)) => {
                         if fresh {
                             s.trash.clear();
                         }
@@ -391,7 +398,7 @@ impl Viewer {
                             s.hide_grid();
                             s.collection = collection;
                         }
-                        s.install(loaded, reload, cx);
+                        s.install(*loaded, reload, cx);
                         let message = if s.watch.is_none() {
                             format!("{status} Automatic reload unavailable.").trim().into()
                         } else {
@@ -404,6 +411,38 @@ impl Viewer {
         })
         .detach();
         cx.notify();
+    }
+
+    fn open_failed(
+        &mut self,
+        collection: Collection,
+        error: String,
+        status: &str,
+        reload: bool,
+        fresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let message = if reload {
+            format!("Could not reload. {error}")
+        } else {
+            format!("{status} Could not open this file. {error}").trim().into()
+        };
+        if !reload && !fresh && matches!(self.document, Some(Document::Media(_))) {
+            self.clear_document();
+            self.collection.current = None;
+        }
+        self.report(message, cx);
+        if self.document.is_none() && !self.grid.visible {
+            if !fresh || !self.has_collection() {
+                self.collection = collection;
+                self.collection.current = None;
+            }
+            self.show_grid();
+        } else if !reload && !fresh && !self.grid.visible {
+            self.show_grid();
+            self.collection.selected = collection.selected;
+            self.reveal_tile();
+        }
     }
 
     fn install(&mut self, loaded: Loaded, reload: bool, cx: &mut Context<Self>) {
@@ -482,6 +521,18 @@ impl Viewer {
         self.schedule_frame(cx);
     }
 
+    pub(crate) fn replace_document(&mut self, path: PathBuf, target: FileTarget) {
+        self.clear_document();
+        self.path = Some(path);
+        self.target = Some(target);
+    }
+
+    pub(crate) fn playback_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.clear_document();
+        self.collection.current = None;
+        self.report(error, cx);
+    }
+
     fn clear_document(&mut self) {
         self.generation += 1;
         self.pending_reload = false;
@@ -513,7 +564,10 @@ impl Viewer {
         for raster in self.tile_cache.reset() {
             self.retired.push(raster.image);
         }
-        self.document = None;
+        self.opening_media = None;
+        if let Some(Document::Media(media)) = self.document.take() {
+            media.retire(&mut self.retired);
+        }
         self.page_sizes.clear();
         self.page_render_widths.clear();
         self.page_layouts.clear();
@@ -1153,7 +1207,7 @@ impl Viewer {
         match &self.document {
             Some(Document::Pdf(doc)) => Some((self.page, doc.page_count())),
             Some(Document::Image(..)) => self.collection.position(),
-            None => None,
+            Some(Document::Media(_)) | None => None,
         }
     }
 
@@ -1168,7 +1222,7 @@ impl Viewer {
                 cx,
             );
         } else {
-            self.step(forward, cx);
+            self.step_file(forward, cx);
         }
     }
 
@@ -1184,6 +1238,7 @@ impl Viewer {
                 }
             }
             Some(Document::Image(..)) => self.step_file(forward, cx),
+            Some(Document::Media(media)) => media_view::control(self, media.step(forward), cx),
             None => {}
         }
     }
@@ -1498,6 +1553,7 @@ impl Viewer {
         let page = match self.document {
             Some(Document::Pdf(_)) => Some(u32::try_from(self.page + 1).map_err(|_| "Invalid page number.")?),
             Some(Document::Image(..)) => None,
+            Some(Document::Media(ref media)) => return media.request(self.path.as_deref()),
             None => return Err("Open a document to quote it.".into()),
         };
         let rope;
@@ -1521,6 +1577,10 @@ impl Viewer {
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.document, Some(Document::Media(_))) {
+            media_view::capture(self, None, cx);
+            return;
+        }
         if matches!(self.document, Some(Document::Pdf(_))) {
             if let Some(selected) = self.selected_page_text() {
                 cx.write_to_clipboard(ClipboardItem::new_string(selected));
@@ -1902,13 +1962,23 @@ impl Viewer {
         self.image_scroll.set_offset(Point::default());
     }
     pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
-        let (Some(shown), Some((image, frame, turns))) = (self.wallpaper_source, self.displayed_photo()) else {
+        if matches!(self.document, Some(Document::Media(_))) && !restore {
+            if let Some(shown) = self.wallpaper_source {
+                media_view::capture(self, Some(shown), cx);
+            }
+            return;
+        }
+        let Some(shown) = self.wallpaper_source else {
             return;
         };
         if self.busy || self.prompt.is_some() || (restore && !shown.pinned()) {
             return;
         }
-        let image = (!restore).then_some(image);
+        let photo = match &self.document {
+            Some(Document::Image(..)) if !restore => self.displayed_photo(),
+            Some(Document::Image(..) | Document::Media(_)) if restore => None,
+            _ => return,
+        };
         self.busy = true;
         self.status = if restore {
             "Following theme wallpaper…"
@@ -1916,9 +1986,12 @@ impl Viewer {
             "Saving wallpaper…"
         }
         .into();
-        let task = cx
-            .background_executor()
-            .spawn(async move { crate::wallpaper::change(shown, image.as_deref().map(|image| (image, frame, turns))) });
+        let task = cx.background_executor().spawn(async move {
+            let pixels = photo
+                .as_ref()
+                .map(|(image, frame, turns)| (image.as_ref(), *frame, *turns));
+            crate::wallpaper::change(shown, pixels)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -2031,7 +2104,7 @@ impl Viewer {
     fn update_panel(&mut self, panel: quiet::Panel, reveal: bool, w: &mut Window, cx: &mut Context<Self>) {
         use quiet::Panel;
         let available = match panel {
-            Panel::Inspector => matches!(self.document, Some(Document::Image(..))),
+            Panel::Inspector => matches!(self.document, Some(Document::Image(..) | Document::Media(_))),
             _ => matches!(self.document, Some(Document::Pdf(_))) && (panel != Panel::Text || !self.fill.active),
         };
         if !available || self.prompt.is_some() {
@@ -2050,6 +2123,7 @@ impl Viewer {
         match panel {
             Panel::Inspector => {
                 self.inspector = reveal || !self.inspector;
+                media_view::previews(self, cx);
                 self.fit_image();
             }
             Panel::Thumbnails => self.thumbnails = reveal || !self.thumbnails,
@@ -2109,6 +2183,11 @@ impl Viewer {
                     let mut collection = self.collection.clone();
                     collection.advance(index);
                     self.load(Request::Select(collection, String::new()), cx);
+                }
+            }
+            Some(Document::Media(media)) => {
+                if let Some(command) = media.boundary(last) {
+                    media_view::control(self, command, cx);
                 }
             }
             None => {}

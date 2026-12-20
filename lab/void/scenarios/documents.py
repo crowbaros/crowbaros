@@ -115,6 +115,7 @@ def viewer(session):
         viewer_signing(session, directory)
         viewer_quiet(session, directory)
         viewer_folder(session, directory)
+        viewer_media(session, directory)
 
 
 def viewer_quotes(session, directory):
@@ -187,6 +188,7 @@ def color_size(body, color):
 def viewer_images(session, directory):
     log = '/tmp/viewer-image.log'
     window = open_document(session, 'Viewer', directory + '/sample.png', log)
+    media_library(session, False)
     gold = (221, 163, 74)
     blue = (74, 163, 221)
 
@@ -216,6 +218,7 @@ def viewer_images(session, directory):
 def viewer_pdf(session, directory):
     log = '/tmp/viewer-pdf.log'
     window = open_document(session, 'Viewer', directory + '/sample.pdf', log)
+    media_library(session, False)
 
     def logged(*events):
         lines = session.run('cat ' + log).splitlines()
@@ -654,5 +657,136 @@ path.write_bytes(pdf)
     session.check('Saving in place keeps page twelve and updates its text', b'Freshly saved - 12' in copied)
     session.key('ctrl', 'shift', 'd')
     capture('03.pdf', '12-document-compare', lambda body: preview_pair(body, before, after), saved)
+    close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'dark')
+
+
+def media_library(session, loaded):
+    state = session.python("""
+from pathlib import Path
+active = []
+for proc in Path('/proc').glob('[0-9]*'):
+    try:
+        if (proc / 'exe').readlink().name == 'crowbaros-viewer':
+            active.append('libmpv.so.' in (proc / 'maps').read_text())
+    except FileNotFoundError:
+        continue
+print(active)
+""").strip()
+    session.check('Only media loads the playback library in Viewer', state == str([loaded]), state)
+
+
+def frame_color(data, channel):
+    count = 0
+    for i in range(0, len(data) - 2, 48):
+        pixel = data[i:i+3]
+        if pixel[channel] > 195 and sum(pixel) - pixel[channel] < 65:
+            count += 1
+    return count * 48
+
+
+def viewer_media(session, directory):
+    apps.write_media_fixtures(session, directory)
+
+    def show(name):
+        session.as_app('crowbaros-viewer ' + shlex.quote(directory + '/' + name), '/tmp/viewer-media.log')
+        filename = name.rsplit('/', 1)[-1]
+        window = session.wait('Viewer opens ' + filename, lambda: focused(session, 'Viewer', filename))
+        media_library(session, True)
+        return window
+
+    def picker():
+        return session.snapshot()['active'].get('class') == 'com.crowbaros.Files'
+
+    def blue_card(card):
+        return frame_color(card[:400 * 225 * 3], 2) > 7000
+
+    def frame_image(source):
+        path = session.work / source
+        width, height, rows = guest.png_pixels(path)
+        return (width, height) == (320, 180) and frame_color(b''.join(rows), 2) > 150000
+
+    window = show('Clips/Colors.mp4')
+    red = frame(session, 'Viewer', 'Colors.mp4', window, 'media-01-start',
+                lambda body: frame_color(b''.join(body), 0) > 160000)
+    session.tap('right')
+    blue = frame(session, 'Viewer', 'Colors.mp4', window, 'media-02-seek',
+                 lambda body: frame_color(b''.join(body), 2) > 160000, red)
+    session.key('ctrl', 'i')
+    frame(session, 'Viewer', 'Colors.mp4', window, 'media-03-tracks',
+          lambda body: frame_color(b''.join(body), 0) > 7000 and frame_color(b''.join(body), 2) > 80000, blue)
+    session.key('ctrl', 'i')
+    session.key('ctrl', 'c')
+    data = session.wait('Viewer copies a frame', lambda: session.clipboard('image/png', refocus=(380, 96)))
+    (session.work / 'copied-frame.png').write_bytes(data)
+    session.check('The copied frame has the original size and the color after the seek', frame_image('copied-frame.png'))
+    session.key('ctrl', 's')
+    session.wait('Files offers a frame name', picker)
+    session.capture('viewer-media-04-save')
+    session.tap('ret')
+    saved = shlex.quote(directory + '/Clips/Colors-frame.png')
+    session.wait('Viewer saves a separate frame', lambda: session.run('test -s ' + saved + ' && echo saved'))
+    (session.work / 'saved-frame.png').write_bytes(base64.b64decode(session.run('base64 ' + saved)))
+    session.check('The saved frame and the clipboard have identical pixels',
+                  frame_image('saved-frame.png') and guest.png_pixels(session.work / 'copied-frame.png')
+                  == guest.png_pixels(session.work / 'saved-frame.png'))
+    session.key('ctrl', 'shift', 'w')
+    session.wait('Viewer pins the captured frame', lambda: (session.preferences() or {}).get('custom_wallpaper'))
+    session.key('ctrl', 'alt', 'w')
+    session.wait('Viewer follows the theme again', lambda: not (session.preferences() or {}).get('custom_wallpaper'))
+    name = 'viewer-media-05-path'
+    bare = visual_quote.opening(session, name, lambda: session.key('ctrl', 'shift', 'a'))
+    session.check('Quote first offers the playback position alone', not blue_card(bare))
+    session.key('ctrl', 'i')
+
+    def preview():
+        card = session.region('viewer-media-06-frame', 440, 244, 400, 330)
+        return card if blue_card(card) else None
+
+    attached = session.wait('Quote previews the paused blue frame', preview)
+    visual_quote.dismiss(session, name, attached)
+    tools = session.region('viewer-media-06-return', 70, 82, 811, 34)
+    session.key('ctrl', 'shift', 'l')
+    session.wait('The frame opens in Markup', lambda: frames_differ(
+        [tools], [session.region('viewer-media-07-markup', 70, 82, 811, 34)], channels=2800))
+    session.tap('right')
+    name = 'viewer-media-08-area'
+    crop = visual_quote.opening(session, name, lambda: session.tap('ret'))
+    session.check('Quote previews the selected part of the paused frame', blue_card(crop))
+    visual_quote.dismiss(session, name, crop)
+    session.tap('esc')
+    session.tap('esc')
+    close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'light')
+    window = show('Clips/Chapters.mkv')
+    frame(session, 'Viewer', 'Chapters.mkv', window, 'media-09-light',
+          lambda body: frame_color(b''.join(body), 0) > 160000)
+    session.key('ctrl', 'shift', 'p')
+    session.wait('Files offers a PNG for Theme Studio', picker)
+    session.tap('ret')
+    session.wait('Theme Studio receives the red frame',
+                 lambda: session.snapshot()['active'].get('title') == 'Untitled — Theme Studio')
+    session.capture('viewer-media-10-design')
+    session.key('ctrl', 'q')
+    session.tap('tab')
+    session.tap('ret')
+    session.wait('The clip keeps its own window', lambda: focused(session, 'Viewer', 'Chapters.mkv') == window)
+    close_document(session, 'Viewer', 'q')
+    window = show('Album/Tone.wav')
+    play = session.region('viewer-media-11-audio', 450, 723, 54, 30)
+    session.tap('spc')
+
+    def playing():
+        button = session.region('viewer-media-12-playing', 450, 723, 54, 30)
+        return button if frames_differ([play], [button], channels=150) else None
+
+    pause = session.wait('Space starts audio playback', playing, timeout=8)
+    clock = session.region('viewer-media-12-playing', 600, 723, 145, 30)
+    session.wait('The playback clock advances', lambda: frames_differ(
+        [clock], [session.region('viewer-media-13-progress', 600, 723, 145, 30)], channels=40), timeout=6)
+    session.tap('spc')
+    session.wait('Space pauses the track', lambda: frames_differ(
+        [pause], [session.region('viewer-media-14-paused', 450, 723, 54, 30)], channels=150), timeout=6)
+    session.check('Audio playback keeps keyboard focus', focused(session, 'Viewer', 'Tone.wav') == window)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
