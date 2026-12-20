@@ -433,9 +433,13 @@ impl DisplaysState {
     }
 
     fn arm_confirm(&mut self, mut confirm: PendingModeConfirm, now: Instant) -> u64 {
+        confirm.until_next_tick(now);
+        self.track_confirmation(confirm)
+    }
+
+    fn track_confirmation(&mut self, mut confirm: PendingModeConfirm) -> u64 {
         self.next_confirm_id = self.next_confirm_id.wrapping_add(1);
         confirm.id = self.next_confirm_id;
-        confirm.until_next_tick(now);
         self.mode_confirm = Some(confirm);
         self.next_confirm_id
     }
@@ -468,10 +472,10 @@ impl DisplaysState {
     }
 
     fn tick_mode_confirm(&mut self, id: u64, now: Instant) -> Option<Duration> {
-        let confirm = self
-            .mode_confirm
-            .as_mut()
-            .filter(|c| c.id == id && c.seconds_left > 0)?;
+        let confirm = self.mode_confirm.as_mut().filter(|c| c.id == id)?;
+        if confirm.seconds_left == 0 {
+            return Some(confirm.deadline.saturating_duration_since(now));
+        }
         Some(confirm.until_next_tick(now))
     }
 
@@ -509,9 +513,10 @@ impl DisplaysState {
         if decision == OutputDecision::Keep {
             return Some(self.arm_confirm(confirm, now));
         }
+        let retry_at_deadline = now < confirm.deadline;
         confirm.seconds_left = 0;
-        self.mode_confirm = Some(confirm);
-        None
+        let id = self.track_confirmation(confirm);
+        retry_at_deadline.then_some(id)
     }
 
     pub(crate) fn compact_notice(&self) -> Option<&'static str> {
@@ -797,16 +802,16 @@ impl DisplaysPage {
                     this.navigation.reveal = true;
                 }
                 if let Some(id) = retry {
-                    if this.page == PageId::Displays
+                    let can_keep = this.page == PageId::Displays
                         && page
                             .state
                             .mode_confirm
                             .as_ref()
-                            .is_some_and(|confirm| confirm.seconds_left > 0)
-                    {
-                        page.start_mode_countdown(id, cx);
-                    } else {
+                            .is_some_and(|confirm| confirm.seconds_left > 0);
+                    if decision == OutputDecision::Keep && !can_keep {
                         page.revert_mode(cx);
+                    } else {
+                        page.start_mode_countdown(id, cx);
                     }
                 }
                 cx.notify();
@@ -1755,18 +1760,24 @@ mod tests {
         assert_eq!(state.async_state.value().unwrap().outputs[0].width, 1280);
         assert!(state.async_state.value().unwrap().needs_refresh);
         let confirm = state.begin_mode_decision(OutputDecision::Revert).unwrap();
-        state.finish_mode_decision(
-            confirm,
-            OutputDecision::Revert,
-            ModeOutcome {
-                result: Err(DisplayError::Failed("revert refused".into())),
-                outputs: Err(DisplayError::Failed("reread timed out".into())),
-            },
-            now,
-        );
+        let refused = || ModeOutcome {
+            result: Err(DisplayError::Failed("revert refused".into())),
+            outputs: Err(DisplayError::Failed("reread timed out".into())),
+        };
+        let retry = state
+            .finish_mode_decision(confirm, OutputDecision::Revert, refused(), now)
+            .unwrap();
         assert_eq!(state.compact_notice(), Some("Revert failed"));
         assert_eq!(state.tick_mode_confirm(id, now), None);
+        let deadline = now + Duration::from_secs(15);
+        assert_eq!(state.tick_mode_confirm(retry, now), Some(Duration::from_secs(15)));
+        assert_eq!(state.tick_mode_confirm(retry, deadline), Some(Duration::ZERO));
         assert!(state.begin_mode_decision(OutputDecision::Keep).is_none());
+        let confirm = state.begin_mode_decision(OutputDecision::Revert).unwrap();
+        assert_eq!(
+            state.finish_mode_decision(confirm, OutputDecision::Revert, refused(), deadline),
+            None
+        );
         assert_eq!(
             state.begin_mode_decision(OutputDecision::Revert).unwrap().trial,
             trial()

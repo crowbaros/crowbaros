@@ -927,6 +927,18 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
     assert!(assert_window_tree(cx).find(Role::Button, "Keep").is_none());
 
     click_control(cx, Role::Button, initial);
+    click_control(cx, Role::RadioButton, slower);
+    flaky.reject_revert.store(true, Ordering::SeqCst);
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Revert");
+    assert!(assert_window_tree(cx).find(Role::Button, "Keep").unwrap().disabled);
+    flaky.reject_revert.store(false, Ordering::SeqCst);
+    cx.executor().advance_clock(Duration::from_secs(16));
+    cx.run_until_parked();
+    assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 60_000);
+    assert!(assert_window_tree(cx).find(Role::Button, "Revert").is_none());
+
+    click_control(cx, Role::Button, initial);
     flaky.reject_revert.store(true, Ordering::SeqCst);
     click_control(cx, Role::RadioButton, slower);
     assert_eq!(flaky.monitors.0.lock().unwrap()[0].refresh, 59_940);
