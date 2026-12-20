@@ -137,6 +137,7 @@ SCRIPT_TEST_SOURCES = {
     b"base/helpers/src/shell_connect.rs",
     b"base/helpers/src/unlock.rs",
     b"base/launcher/src/accessibility_bus.rs",
+    b"base/launcher/src/idle/mod.rs",
     b"base/notify/src/main.rs",
     b"base/person/src/account.rs",
     b"base/person/src/app_environment.rs",
