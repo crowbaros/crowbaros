@@ -3,13 +3,15 @@ use super::*;
 use crate::windows::{self, SocketWindows};
 use crowbar_ipc::{
     cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_for_peer_under, caller_from_proc_cgroup_bytes_under},
-    current_euid, line, peer_cred,
+    current_euid,
+    frames::{FrameError, FramedStream},
+    line, peer_cred,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     env, fs, io,
     os::unix::{
-        fs::{MetadataExt, PermissionsExt},
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
@@ -99,11 +101,36 @@ struct SocketPath {
     metadata: fs::Metadata,
 }
 
+fn still_bound(path: &Path, original: &fs::Metadata) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| {
+        m.file_type().is_socket() && m.uid() == current_euid() && m.dev() == original.dev() && m.ino() == original.ino()
+    })
+}
+
+fn bind(path: &Path) -> io::Result<UnixListener> {
+    let busy = match UnixListener::bind(path) {
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => e,
+        result => return result,
+    };
+    let original = fs::symlink_metadata(path)?;
+    if !original.file_type().is_socket() || original.uid() != current_euid() {
+        return Err(busy);
+    }
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let refused = matches!(
+        FramedStream::connect_before(path, line::MAX_REQUEST, deadline),
+        Err(FrameError::Io(e)) if e.kind() == io::ErrorKind::ConnectionRefused
+    );
+    if !refused || !still_bound(path, &original) {
+        return Err(busy);
+    }
+    fs::remove_file(path)?;
+    UnixListener::bind(path)
+}
+
 impl Drop for SocketPath {
     fn drop(&mut self) {
-        if fs::symlink_metadata(&self.path)
-            .is_ok_and(|m| m.dev() == self.metadata.dev() && m.ino() == self.metadata.ino())
-        {
+        if still_bound(&self.path, &self.metadata) {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -237,7 +264,7 @@ impl JumpServer {
         let mut listeners = Vec::new();
         for scope in std::iter::once(None).chain(thread.map(Some)) {
             let path = jump_socket(runtime, scope, &window)?;
-            let listener = UnixListener::bind(&path).map_err(unavailable)?;
+            let listener = bind(&path).map_err(unavailable)?;
             let metadata = fs::symlink_metadata(&path).map_err(unavailable)?;
             paths.push(SocketPath {
                 path: path.clone(),
@@ -380,6 +407,31 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn a_reused_window_reclaims_only_a_dead_listener_for_its_own_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let path = jump_socket(root.path(), None, "0x1").unwrap();
+        let listen = || JumpServer::listen(root.path(), None, || Ok(Some(("0x1".into(), 1))), |_| panic!());
+        drop(UnixListener::bind(&path).unwrap());
+        let server = listen().unwrap().unwrap();
+        let registered = fs::symlink_metadata(&path).unwrap();
+        assert!(listen().is_err());
+        assert_eq!(registered.ino(), fs::symlink_metadata(&path).unwrap().ino());
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(server);
+        assert!(!path.exists());
+        fs::write(&path, b"unrelated").unwrap();
+        assert!(listen().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"unrelated");
+        fs::remove_file(&path).unwrap();
+        let other = root.path().join("other.sock");
+        drop(UnixListener::bind(&other).unwrap());
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(listen().is_err());
+        assert_eq!(fs::read_link(&path).unwrap(), other);
+        assert!(other.exists());
     }
 
     #[test]
