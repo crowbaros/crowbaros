@@ -268,18 +268,19 @@ impl Sheet {
         self.selected = 0;
     }
 
-    pub(super) fn enabled(&self, action: &Action, launcher: &Launcher, cx: &App) -> bool {
+    pub(super) fn target<'a>(&self, launcher: &'a Launcher) -> Option<&'a LauncherItem> {
         let target = if matches!(self.kind, ItemKind::Window { .. }) {
             self.window(&launcher.items)
         } else {
             launcher.selected_item()
         };
-        let Some(item) = target else {
+        target.filter(|item| item.id == self.id && item.title == self.name && item.kind == self.kind)
+    }
+
+    pub(super) fn enabled(&self, action: &Action, launcher: &Launcher, cx: &App) -> bool {
+        let Some(item) = self.target(launcher) else {
             return false;
         };
-        if item.id != self.id || item.title != self.name || item.kind != self.kind {
-            return false;
-        }
         let m = launcher.model.read(cx);
         match action {
             Action::Theme(command) => launcher.themes.enabled(item, *command, cx),

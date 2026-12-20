@@ -593,4 +593,17 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
         );
         assert!(!m.agent.state().sending());
     });
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.simulate_input("@book build");
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    model.update(cx, |m, _| assert!(m.scripts.refresh(false)));
+    cx.update(|cx| {
+        let removed = crate::events::Event::Agent(Box::new(AgentEvent::Projects(Vec::new(), None)));
+        crate::handle_events(&model, vec![removed], cx);
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Action unavailable").is_some());
+    assert!(model.read_with(cx, |m, _| m.scripts.loading && m.agent.project().saved.is_empty()));
 }
