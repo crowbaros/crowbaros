@@ -189,6 +189,19 @@ fn a_desktop_change_does_not_stop_tab_from_previewing_an_unpreviewed_row(cx: &mu
 }
 
 #[gpui::test]
+fn page_keys_preview_inside_themes(cx: &mut TestAppContext) {
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "themes");
+    ui.keys("enter");
+    assert!(ui.trials().is_empty());
+    ui.keys("pagedown");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["action"], "browse");
+    ui.keys("escape escape");
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
 fn launcher_tab_scopes_search_and_empty_backspace_releases_the_trial(cx: &mut TestAppContext) {
     let mut ui = open(Reply::Ready, cx);
     search(&mut ui, "palette");

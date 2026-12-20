@@ -240,8 +240,8 @@ Sharing its contents requires an explicit choice.
 
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on
-**Themes →** filters the list to installed themes. There, preview the
-design that the arrow keys, Page keys, wheel or pointer select on the
+**Themes →** filters the list to installed themes. There, the design
+that the arrow keys, Page keys, wheel or pointer select previews on the
 desktop. Typing never starts a preview. In the main search, only Enter
 or the actions preview a design. Offer **Keep** only when that design is
 visible. Escape or Backspace with an empty filter returns to the parent
