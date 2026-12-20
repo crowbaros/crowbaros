@@ -78,10 +78,12 @@ limit can affect how later lines are understood.
 
 ## Text size and weight
 
-In Studio Settings, open [Appearance → Customize → Typography](../studio-settings/README.md#typography).
-The interface font controls tabs and tools. Use the monospace font to
-change the document text. Save the choices to see them in the open
-editor. The file stays the same.
+One text size scales the tabs, the tools and the document text together.
+Set it in Quick Settings, or in Studio Settings under
+[Appearance → Customize → Typography](../studio-settings/README.md#typography).
+Family and weight are still chosen for each font there: the interface font
+draws tabs and tools, and the monospace font draws the document. The open
+editor follows each change. The file stays the same.
 
 | Small, Regular | Large, Bold |
 | --- | --- |
