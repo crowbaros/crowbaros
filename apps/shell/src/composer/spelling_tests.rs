@@ -38,8 +38,7 @@ fn vocabulary() -> Result<Checker, Unavailable> {
 fn field(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContext) {
     cx.update(bind);
     let entity = cx.new(|cx| {
-        let mut field = Composer::new("Prompt", 16384, cx);
-        field.is_thread_input = true;
+        let mut field = Composer::for_thread("Prompt", 16384, cx);
         field.check_spelling(IgnoredWords::default(), cx);
         field
     });

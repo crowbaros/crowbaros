@@ -474,9 +474,8 @@ impl AgentSurface {
         let palette = model.read(cx).palette();
         let ui_palette = palette.to_ui_palette();
         let input = cx.new(|cx| {
-            let mut composer = Composer::new(initial_placeholder, 16384, cx);
+            let mut composer = Composer::for_thread(initial_placeholder, 16384, cx);
             composer.palette = palette;
-            composer.is_thread_input = true;
             let agent = &model.read(cx).agent;
             if agent.drawer_up() {
                 composer.set_text(agent.current_draft().to_owned(), cx);
@@ -2000,15 +1999,31 @@ impl AgentSurface {
     pub(crate) fn remove_staged_quotes(&mut self, removal: AgentIntent, window: &mut Window, cx: &mut Context<Self>) {
         self.dispatch_intent(removal, window, cx);
         self.quotes.removals += 1;
-        self.quotes.undo_lapse = Some(cx.spawn(async move |this, cx| {
+        self.focus_composer(window, cx);
+        self.quotes.undo_blur = None;
+        self.quotes.undo_lapse = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(render::UNDO_OFFER).await;
-            let _ = this.update(cx, |this, cx| {
-                let effects = this
-                    .model
-                    .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ForgetRemovedQuotes));
-                this.apply_effects(effects, None, cx);
+            let _ = this.update_in(cx, |this, window, cx| {
+                let focus = &this.quotes.undo_focus;
+                if focus.is_focused(window) {
+                    this.quotes.undo_blur = Some(cx.on_blur(focus, window, |this, w, cx| {
+                        if !this.quotes.undo_focus.is_focused(w) {
+                            this.expire_quote_undo(cx);
+                        }
+                    }));
+                } else {
+                    this.expire_quote_undo(cx);
+                }
             });
         }));
+    }
+
+    fn expire_quote_undo(&mut self, cx: &mut Context<Self>) {
+        self.quotes.undo_blur = None;
+        let effects = self
+            .model
+            .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ForgetRemovedQuotes));
+        self.apply_effects(effects, None, cx);
     }
 
     fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<(selection::QuotePopoverState, String)> {
@@ -2167,6 +2182,31 @@ impl AgentSurface {
         );
     }
 
+    fn receive_pasted_files(
+        &mut self,
+        target_key: String,
+        task: Task<crate::composer_attachments::IntakeOutcome>,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.model.update(cx, |m, _| m.agent.track_files(&target_key, false));
+        cx.notify();
+        let task = task.with_timeout(Duration::from_secs(30), cx.background_executor());
+        cx.spawn(async move |this, cx| {
+            let outcome = task
+                .await
+                .unwrap_or_else(|_| crate::composer_attachments::IntakeOutcome {
+                    notice: Some("The paste timed out. Try attaching the files again.".into()),
+                    ..Default::default()
+                });
+            drop(pending);
+            let _ = this.update(cx, |this, cx| {
+                this.apply_intake_outcome(target_key, outcome, None, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn handle_composer_paste(&mut self, cx: &mut Context<Self>) {
         use crate::composer_attachments::{
             ClipboardOfferKind, MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_BYTES, intake_clipboard_image,
@@ -2205,13 +2245,7 @@ impl AgentSurface {
                             },
                         }
                     });
-                    cx.spawn(async move |this, cx| {
-                        let outcome = task.await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.apply_intake_outcome(target_key, outcome, None, cx);
-                        });
-                    })
-                    .detach();
+                    self.receive_pasted_files(target_key, task, cx);
                 }
                 ClipboardOfferKind::Image(fmt) => {
                     let Some((_, reader)) = cx.open_clipboard_mime(mime) else {
@@ -2226,13 +2260,7 @@ impl AgentSurface {
                             },
                         }
                     });
-                    cx.spawn(async move |this, cx| {
-                        let outcome = task.await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.apply_intake_outcome(target_key, outcome, None, cx);
-                        });
-                    })
-                    .detach();
+                    self.receive_pasted_files(target_key, task, cx);
                 }
                 ClipboardOfferKind::Text => {
                     let Some((owned, reader)) = cx.open_clipboard_mime(mime) else {
@@ -2312,13 +2340,7 @@ impl AgentSurface {
                 let task = cx
                     .background_executor()
                     .spawn(async move { intake_clipboard_image(&bytes, fmt, &intake_ctx) });
-                cx.spawn(async move |this, cx| {
-                    let outcome = task.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.apply_intake_outcome(target_key, outcome, None, cx);
-                    });
-                })
-                .detach();
+                self.receive_pasted_files(target_key, task, cx);
                 return;
             }
             if let Some(text) = item.text() {
@@ -2340,6 +2362,9 @@ impl AgentSurface {
 
         let (target_key, intake_ctx) = self.model.update(cx, |m, _| m.agent.attachment_intake_context());
         let launcher = self.model.read(cx).launcher_client.clone();
+        let pending = self
+            .model
+            .update(cx, |m, _| m.agent.track_files(&target_key, reference));
         let direct = launcher.is_configured() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none();
         let picker = (!direct).then(|| {
             cx.prompt_for_paths(PathPromptOptions {
@@ -2395,6 +2420,7 @@ impl AgentSurface {
                     }
                 })
                 .await;
+            drop(pending);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.quotes.file_picker_open = false;
                 if let Some(outcome) = outcome {

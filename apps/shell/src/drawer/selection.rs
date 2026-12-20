@@ -222,6 +222,8 @@ pub(crate) struct QuoteSelection {
     pub(crate) details_shown: std::collections::HashSet<String>,
     /// Ends the offer to put removed quotes back.
     pub(crate) undo_lapse: Option<Task<()>>,
+    pub(crate) undo_focus: FocusHandle,
+    pub(crate) undo_blur: Option<Subscription>,
     /// Counts removals, so each one's offer runs its own time.
     pub(crate) removals: u64,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
@@ -254,6 +256,8 @@ impl QuoteSelection {
             comment_blur: None,
             details_shown: std::collections::HashSet::new(),
             undo_lapse: None,
+            undo_focus: cx.focus_handle().tab_stop(true),
+            undo_blur: None,
             removals: 0,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,

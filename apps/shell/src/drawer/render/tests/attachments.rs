@@ -459,3 +459,441 @@ fn a_new_save_warning_reaches_a_scrolled_tray_once(cx: &mut TestAppContext) {
         assert_eq!(at_top(win), first);
     }
 }
+
+fn passages(view: &Entity<AgentSurface>, win: &mut VisualTestContext, count: usize) -> Vec<u64> {
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            for n in 1..=count {
+                let text = format!("Passage {n} {}", "with a long excerpt. ".repeat(14));
+                m.agent.handle_intent(AgentIntent::AddQuote {
+                    preview: text.clone(),
+                    markdown: text,
+                    is_code: false,
+                    code_language: None,
+                    comment: String::new(),
+                });
+            }
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        v.model
+            .read(cx)
+            .agent
+            .render_snapshot()
+            .staged_quotes
+            .iter()
+            .map(|q| q.id)
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn editing_a_staged_passage_keeps_the_comment_in_sight(cx: &mut TestAppContext) {
+    for height in [320., 385., 480., 720.] {
+        let (view, win) = composer(cx, 1);
+        click_drawer_control(&view, win, "dismiss-attachment-notice");
+        let ids = passages(&view, win, 1);
+        win.simulate_resize(size(px(360.), px(height)));
+        win.run_until_parked();
+        click_drawer_control(&view, win, &format!("staged-quote:{}", ids[0]));
+        win.simulate_input("Check the source");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let area = win.debug_bounds("staged-material").unwrap();
+        let field = win.debug_bounds("staged-quote-comment").unwrap();
+        assert!(
+            area.top() <= field.top() && area.bottom() >= field.bottom(),
+            "{height} {field:?} {area:?}"
+        );
+        let more = "\nTake a second look at this section.".repeat(11);
+        win.simulate_input(&more);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let field = win.debug_bounds("staged-quote-comment").unwrap();
+        let area = win.debug_bounds("staged-material").unwrap();
+        assert!(
+            area.top() <= field.top() && area.bottom() >= field.bottom(),
+            "long {height} {field:?} {area:?}"
+        );
+        win.simulate_keystrokes("enter");
+        win.simulate_input("the appendix");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes[0].comment, format!("Check the source{more}"));
+            assert_eq!(snap.draft, "Review the appendix");
+            assert!(!snap.state.sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_quote_removed_among_files_offers_undo_beside_the_message(cx: &mut TestAppContext) {
+    for (height, commands) in [(320., true), (320., false), (384., false), (480., false), (720., false)] {
+        let (view, win) = composer(cx, MAX_SEND_DOCUMENTS);
+        let ids = passages(&view, win, 6);
+        if commands {
+            win.simulate_keystrokes("ctrl-a");
+            win.simulate_input("/");
+        }
+        win.simulate_resize(size(px(360.), px(height)));
+        win.run_until_parked();
+        let viewport = win.debug_bounds("staged-material").unwrap();
+        if !commands {
+            super::visible_turns::wheel_at(win, viewport.center(), -1000.);
+        }
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.remove_staged_quotes(AgentIntent::RemoveQuote(ids[5]), w, cx);
+            });
+        });
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let undo = win.debug_bounds("staged-quote-undo").unwrap();
+        let composer = win.debug_bounds("composer-surround").unwrap();
+        assert!(
+            composer.top() <= undo.top() && undo.bottom() <= composer.bottom() && undo.size.height >= px(24.),
+            "{height} {composer:?} {undo:?}"
+        );
+        if commands {
+            click_drawer_control(&view, win, "staged-quotes-undo");
+            win.simulate_keystrokes("escape ctrl-a");
+            win.simulate_input("Review ");
+        } else {
+            assert_eq!(focus_button(win, "Undo removing a quote"), 1);
+            press_and_hold(win, "space");
+        }
+        win.simulate_input("the plan");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes.iter().map(|q| q.id).collect::<Vec<_>>(), ids);
+            assert_eq!(snap.removed_quotes, 0);
+            assert_eq!(snap.staged_documents.len(), MAX_SEND_DOCUMENTS);
+            assert_eq!(snap.draft, "Review the plan");
+            assert!(!snap.state.sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn focusing_pinned_undo_leaves_the_visible_files_in_place(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, MAX_SEND_DOCUMENTS);
+    let ids = passages(&view, win, 4);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.remove_staged_quotes(AgentIntent::RemoveQuote(ids[1]), w, cx);
+        });
+    });
+    win.run_until_parked();
+    let area = win.debug_bounds("staged-material").unwrap();
+    super::visible_turns::wheel_at(win, area.center(), -130.);
+    let scroll = view.read_with(win, |v, _| v.quote_tray_scroll());
+    let before = scroll.offset();
+    assert!(before.y < px(0.) && -before.y < scroll.max_offset().y);
+    assert_eq!(focus_button(win, "Undo removing a quote"), 1);
+    assert_eq!(scroll.offset(), before);
+}
+
+#[gpui::test]
+fn the_message_can_be_reached_from_either_side_with_tab(cx: &mut TestAppContext) {
+    for (first, back) in [("shift-tab", "tab"), ("tab", "shift-tab")] {
+        for count in [0, 1, MAX_SEND_DOCUMENTS] {
+            let (view, win) = composer(cx, count);
+            click_drawer_control(&view, win, "dismiss-attachment-notice");
+            if count == 1 {
+                passages(&view, win, 1);
+            }
+            let on_message =
+                |win: &mut VisualTestContext| win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w));
+            assert!(on_message(win));
+            win.simulate_keystrokes(first);
+            win.run_until_parked();
+            assert!(!on_message(win));
+            win.simulate_keystrokes(back);
+            win.run_until_parked();
+            assert!(on_message(win), "{first} {back} with {count} documents");
+            win.simulate_input("this");
+            win.run_until_parked();
+            view.read_with(win, |v, cx| {
+                let snap = v.model.read(cx).agent.render_snapshot();
+                assert_eq!(snap.draft, "Review this");
+                assert_eq!(snap.staged_documents.len(), count);
+                assert!(!snap.state.sending());
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn undo_waits_for_the_keyboard_and_never_redirects_enter_to_send(cx: &mut TestAppContext) {
+    let other = cx.add_window(|_, _| gpui::EmptyView);
+    for (focused, activate) in [(true, true), (true, false), (false, false)] {
+        let (view, win) = composer(cx, 1);
+        win.update(|w, _| w.activate_window());
+        win.run_until_parked();
+        let ids = passages(&view, win, 2);
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.remove_staged_quotes(AgentIntent::RemoveQuote(ids[1]), w, cx);
+            });
+        });
+        win.run_until_parked();
+        assert_eq!(focus_button(win, "Undo removing a quote"), 1);
+        if !focused {
+            win.simulate_keystrokes("shift-tab");
+            win.run_until_parked();
+        }
+        let prior = crowbar_ui::capture_window_tree(win).unwrap().focus;
+        win.executor().advance_clock(std::time::Duration::from_secs(7));
+        win.run_until_parked();
+        assert_eq!(win.debug_bounds("staged-quote-undo").is_some(), focused);
+        if activate {
+            other.update(win, |_, w, _| w.activate_window()).unwrap();
+            win.run_until_parked();
+            win.update(|w, _| w.activate_window());
+            win.run_until_parked();
+            assert!(win.debug_bounds("staged-quote-undo").is_some());
+            press_and_hold(win, "enter");
+            win.simulate_input("this");
+            win.run_until_parked();
+            view.read_with(win, |v, cx| {
+                let snap = v.model.read(cx).agent.render_snapshot();
+                assert_eq!(snap.draft, "Review this");
+                assert_eq!(snap.removed_quotes, 0);
+                assert_eq!(snap.staged_quotes.len(), 2);
+                assert!(!snap.state.sending());
+            });
+        } else if focused {
+            win.simulate_keystrokes("tab");
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            assert_ne!(crowbar_ui::capture_window_tree(win).unwrap().focus, prior);
+            assert_eq!(
+                view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot().removed_quotes),
+                0
+            );
+            assert!(win.debug_bounds("staged-quote-undo").is_none());
+            win.simulate_input("this");
+            win.run_until_parked();
+            view.read_with(win, |v, cx| {
+                let snap = v.model.read(cx).agent.render_snapshot();
+                assert_eq!(snap.draft, "Review this");
+                assert_eq!(snap.staged_quotes.len(), 1);
+                assert!(!snap.state.sending());
+            });
+        } else {
+            assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, prior);
+        }
+    }
+}
+
+#[gpui::test]
+fn an_open_picture_leaves_room_for_its_comment_and_actions_at_narrow_widths(cx: &mut TestAppContext) {
+    use crate::agent::controller::GlobalQuoteInput;
+    for (width, height) in [(320., 320.), (360., 440.), (427., 600.), (760., 480.)] {
+        let (view, win) = composer(cx, 0);
+        click_drawer_control(&view, win, "dismiss-attachment-notice");
+        win.simulate_resize(size(px(width), px(height)));
+        let id = win.update(|w, cx| {
+            let id = view.read(cx).model.clone().update(cx, |m, _| {
+                let target = m.agent.default_global_quote_target().0;
+                m.agent
+                    .handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+                        target,
+                        preview: String::new(),
+                        markdown: String::new(),
+                        is_code: false,
+                        code_language: None,
+                        comment: String::new(),
+                        source: None,
+                        images: vec![StagedImage {
+                            id: 1,
+                            mime_type: "image/png".into(),
+                            width: 1900,
+                            height: 400,
+                            label: Some("Panorama".into()),
+                            data_base64: "iVBORw0KGgo=".into(),
+                            source_path: None,
+                        }],
+                    })));
+                m.agent.render_snapshot().staged_quotes[0].id
+            });
+            w.refresh();
+            id
+        });
+        win.run_until_parked();
+        click_drawer_control(&view, win, &format!("staged-quote:{id}"));
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let field = win.debug_bounds("staged-quote-comment").unwrap();
+        let area = win.debug_bounds("staged-material").unwrap();
+        assert!(
+            field.size.width >= px(128.) && field.right() <= area.right(),
+            "{width} {field:?} {area:?}"
+        );
+        let save = win.debug_bounds("staged-quote-open-save").unwrap();
+        assert!(save.right() <= area.right(), "{width} {save:?} {area:?}");
+    }
+}
+
+#[gpui::test]
+fn tab_reaches_folded_quote_actions_without_sending_or_losing_the_draft(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 1);
+    let mut ids = passages(&view, win, 6);
+    win.simulate_resize(size(px(360.), px(320.)));
+    win.run_until_parked();
+    for (label, key, id) in [
+        ("Show 2 earlier quotes", "enter", "staged-quotes-fold".to_string()),
+        ("Edit quote 1", "enter", format!("staged-quote:{}", ids[0])),
+        ("Remove quote 2", "space", format!("staged-quote-remove-{}", ids[1])),
+        ("Undo removing a quote", "enter", "staged-quotes-undo".into()),
+        ("Clear quotes", "space", "staged-quotes-clear".into()),
+        ("Undo removing 6 quotes", "space", "staged-quotes-undo".into()),
+    ] {
+        if label == "Edit quote 1" {
+            win.simulate_keystrokes("tab tab");
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let focused = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label());
+            assert_eq!(focused, Some(label));
+        } else {
+            focus_button(win, label);
+        }
+        let bounds = projects::control_bounds(&view, win, &id).unwrap_or_else(|| panic!("missing {label}"));
+        let composer = win.debug_bounds("composer-surround").unwrap();
+        assert!(
+            bounds.top() >= composer.top() && bounds.bottom() <= composer.bottom() && bounds.size.height >= px(24.)
+        );
+        press_and_hold(win, key);
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            let removed = match label {
+                "Remove quote 2" => 1,
+                "Clear quotes" => 6,
+                _ => 0,
+            };
+            assert_eq!(snap.removed_quotes, removed, "{label}");
+            assert_eq!(snap.staged_quotes.len(), 6 - removed, "{label}");
+        });
+        if label == "Edit quote 1" {
+            win.simulate_input("Look here");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            ids[0] = view.read_with(win, |v, cx| {
+                let snap = v.model.read(cx).agent.render_snapshot();
+                assert!(snap.staged_quotes[0].preview.starts_with("Passage 1 "));
+                assert_eq!(snap.staged_quotes[0].comment, "Look here");
+                snap.staged_quotes[0].id
+            });
+        }
+    }
+    win.simulate_input("the plan");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.staged_quotes[0].comment, "Look here");
+        assert_eq!(snap.staged_quotes.iter().map(|q| q.id).collect::<Vec<_>>(), ids);
+        assert_eq!(snap.removed_quotes, 0);
+        assert_eq!(snap.staged_documents.len(), 1);
+        assert_eq!(snap.draft, "Review the plan");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn send_waits_for_the_picker_and_cancel_restores_the_original_message(cx: &mut TestAppContext) {
+    for pick in ["attach-files", "reference-files"] {
+        for keyboard in [true, false] {
+            let (view, win) = composer(cx, 1);
+            let can_send = |win: &mut VisualTestContext| {
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                let send = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+                    .unwrap();
+                !send.1.is_disabled()
+            };
+            assert!(can_send(win));
+            click_drawer_control(&view, win, pick);
+            assert!(win.did_prompt_for_paths());
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            if keyboard {
+                win.simulate_keystrokes("enter");
+            } else {
+                click_drawer_control(&view, win, "send");
+            }
+            win.run_until_parked();
+            let check = |win: &mut VisualTestContext| {
+                view.read_with(win, |v, cx| {
+                    let snap = v.model.read(cx).agent.render_snapshot();
+                    assert_eq!(snap.draft, "Review ", "{pick} {keyboard}");
+                    assert!(!snap.checking_start && !snap.state.sending() && snap.state.turns().is_empty());
+                    assert_eq!((snap.staged_images.len(), snap.staged_documents.len()), (1, 1));
+                });
+            };
+            check(win);
+            assert!(!can_send(win));
+            win.simulate_path_prompt_response(|_| None);
+            win.run_until_parked();
+            assert!(can_send(win));
+            check(win);
+            win.simulate_input("this");
+            win.run_until_parked();
+            assert_eq!(
+                view.read_with(win, |v, cx| v.model.read(cx).agent.current_draft().to_owned()),
+                "Review this"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_stalled_file_paste_releases_send_with_a_visible_notice(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 1);
+    click_drawer_control(&view, win, "dismiss-attachment-notice");
+    win.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            let (key, _) = this.model.update(cx, |m, _| m.agent.attachment_intake_context());
+            let stalled = cx.background_executor().spawn(std::future::pending());
+            this.receive_pasted_files(key, stalled, cx);
+        });
+    });
+    win.run_until_parked();
+    let snapshot = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot());
+    for width in [320., 360., 427., 580., 760.] {
+        win.simulate_resize(size(px(width), px(320.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Status && node.label() == Some("Preparing files…"))
+        );
+        let send = projects::control_bounds(&view, win, "send").unwrap();
+        assert!(send.right() <= px(width) && send.bottom() <= px(320.));
+        assert_eq!(snapshot(win).send_blocker(), Some("Preparing files…"));
+    }
+    win.simulate_keystrokes("enter");
+    win.simulate_input("this");
+    win.run_until_parked();
+    win.executor().advance_clock(std::time::Duration::from_secs(31));
+    win.run_until_parked();
+    let snap = snapshot(win);
+    assert_eq!(snap.file_progress, None);
+    assert_eq!(snap.send_blocker(), None);
+    assert!(
+        snap.attachment_notice
+            .is_some_and(|notice| notice.contains("timed out"))
+    );
+    assert_eq!(snap.draft, "Review this");
+    assert!(!snap.state.sending() && snap.state.turns().is_empty());
+}

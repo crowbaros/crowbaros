@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    super::focus::reveal_on_focus,
     quotes::{TRAY_INSET, tray_height, tray_stack},
+    tray::Tray,
     turn::field_fill,
     *,
 };
@@ -35,40 +35,7 @@ pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window)
     }
 }
 
-struct Tray<'a, 'view> {
-    surface: &'a AgentSurface,
-    scroll: ScrollHandle,
-    palette: Palette,
-    window: &'a mut Window,
-    cx: &'a mut Context<'view, AgentSurface>,
-}
-
 impl Tray<'_, '_> {
-    fn action(
-        &mut self,
-        id: String,
-        label: String,
-        activate: impl Fn(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) + Clone + 'static,
-    ) -> Stateful<Div> {
-        let p = self.palette;
-        let button = div()
-            .id(SharedString::from(id.clone()))
-            .role(Role::Button)
-            .aria_label(label)
-            .tab_index(0)
-            .relative()
-            .rounded(px(style::RADIUS_S))
-            .border_1()
-            .border_color(transparent_black())
-            .focus(style::button_focus(p))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .child(self.surface.visible_control(id));
-        let button = reveal_on_focus(button, &[&self.scroll], self.window, self.cx);
-        activate_once(button, activate, self.cx)
-    }
-
     fn remove(&mut self, id: String, label: String, intent: AgentIntent) -> Stateful<Div> {
         let p = self.palette;
         let clear = intent == AgentIntent::ClearAttachments;
@@ -393,8 +360,6 @@ impl AgentSurface {
         if let Some(delegate) = &controller.staged_delegate {
             rows.push(tray.delegate(delegate).into_any_element());
         }
-        self.staged_quote_rows(&mut rows, controller, width, p, tray.cx);
-        tray.append_files(&mut rows, controller);
         let limit = if controller.staged_quotes.is_empty() {
             188.
         } else {
@@ -404,6 +369,18 @@ impl AgentSurface {
             compact_limit(height)
         } else {
             (height - 232.).clamp(34., limit)
+        };
+        let pinned = controller.removed_quotes > 0 && tallest >= style::CONTROL + 38.;
+        let limit = if pinned { tallest - style::CONTROL - 4. } else { tallest };
+        tray.staged_quote_rows(&mut rows, controller, width, limit);
+        tray.append_files(&mut rows, controller);
+        let footer = match tray.quote_undo(controller.removed_quotes, pinned) {
+            Some(bar) if pinned => Some(bar),
+            Some(bar) => {
+                rows.push(bar.into_any_element());
+                None
+            }
+            None => None,
         };
         Some(
             div()
@@ -418,9 +395,10 @@ impl AgentSurface {
                     div()
                         .relative()
                         .w_full()
-                        .child(tray_stack(tallest, &tray.scroll).pr(px(TRAY_INSET + 4.)).children(rows))
+                        .child(tray_stack(limit, &tray.scroll).pr(px(TRAY_INSET + 4.)).children(rows))
                         .child(controls::overflow(tray.scroll, field_fill(p), p, false)),
-                ),
+                )
+                .children(footer.map(|bar| bar.mr(px(TRAY_INSET)))),
         )
     }
 }

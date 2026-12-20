@@ -197,7 +197,7 @@ pub(crate) struct Composer {
     /// When true, Tab does not move focus out of this composer (used in modal popovers).
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
-    pub(crate) is_thread_input: bool,
+    is_thread_input: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -233,6 +233,13 @@ impl Composer {
             auto_closed_backtick_at: None,
             writing: Writing::default(),
         }
+    }
+
+    pub(crate) fn for_thread(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(placeholder, max_len, cx);
+        input.focus_handle = input.focus_handle.tab_stop(true);
+        input.is_thread_input = true;
+        input
     }
 
     pub(crate) fn check_spelling(&mut self, ignored: IgnoredWords, cx: &mut Context<Self>) {
@@ -289,6 +296,10 @@ impl Composer {
 
     pub(crate) fn text(&self) -> String {
         self.state.text().to_string()
+    }
+
+    pub(crate) fn cursor_offset(&self) -> usize {
+        self.state.cursor_offset()
     }
 
     /// Puts `text` in the box, with the caret after it.
@@ -1367,8 +1378,7 @@ mod tests {
         let window = cx.add_empty_window();
         window.simulate_resize(size(px(360.), px(480.)));
         let input = window.new(|cx| {
-            let mut input = super::Composer::new("", 4096, cx);
-            input.is_thread_input = true;
+            let mut input = super::Composer::for_thread("", 4096, cx);
             input.set_text("One\nTwo\nThree\nFour\nFive\nSix", cx);
             input
         });
@@ -1417,8 +1427,7 @@ mod tests {
         let window = cx.add_empty_window();
         window.simulate_resize(size(px(420.), px(480.)));
         let input = window.new(|cx| {
-            let mut input = super::Composer::new("", 4096, cx);
-            input.is_thread_input = true;
+            let mut input = super::Composer::for_thread("", 4096, cx);
             input.set_text(
                 "Recheck turn 1 against the current files. What changed and what still holds?",
                 cx,

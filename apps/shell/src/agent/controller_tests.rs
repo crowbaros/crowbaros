@@ -7469,6 +7469,43 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 }
 
 #[test]
+fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
+    for reference_first in [true, false] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Keep this note".into()));
+        let elsewhere = ctrl.track_files("t-2", false);
+        assert_eq!(ctrl.render_snapshot().file_progress, None);
+        let first = ctrl.track_files("t-1", false);
+        let second = ctrl.track_files("t-1", true);
+        let (completed, pending, remaining) = if reference_first {
+            (second, first, "Preparing files…")
+        } else {
+            (first, second, "Inserting paths…")
+        };
+        assert_eq!(ctrl.render_snapshot().send_blocker(), Some("Preparing files…"));
+        drop(completed);
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::Send { .. })))
+        );
+        let snap = ctrl.render_snapshot();
+        assert_eq!(snap.send_blocker(), Some(remaining));
+        assert_eq!(snap.draft, "Keep this note");
+        assert!(!snap.state.sending());
+        drop(pending);
+        assert!(ctrl.render_snapshot().file_progress.is_none());
+        assert!(ctrl.render_snapshot().send_blocker().is_none());
+        assert!(
+            ctrl.handle_intent(AgentIntent::Enter)
+                .iter()
+                .any(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::Send { .. })))
+        );
+        drop(elsewhere);
+    }
+}
+#[test]
 fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
     use super::controller::{GlobalQuoteInput, QuoteTarget, StagedDocument, StagedImage};
 
@@ -7512,7 +7549,10 @@ fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.staged_images.len(), 2);
     assert_eq!(snap.staged_documents.len(), 6);
-    assert!(snap.attachment_notice.is_some());
+    let notice = snap.attachment_notice.unwrap();
+    assert!(notice.contains("c3.png"), "{notice}");
+    assert!(notice.contains("d6.txt") && notice.contains("1 more"), "{notice}");
+    assert!(!notice.contains("/tmp/") && !notice.contains("c1.png"));
 }
 
 #[test]

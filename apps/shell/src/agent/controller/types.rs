@@ -656,6 +656,33 @@ pub(crate) struct StagedDocument {
     pub(crate) size: Option<u64>,
 }
 
+#[derive(Default)]
+pub(crate) struct SkippedAtLimit {
+    first: Option<String>,
+    more: usize,
+}
+
+impl SkippedAtLimit {
+    pub(crate) fn record(&mut self, name: &str) {
+        if self.first.is_some() {
+            self.more += 1;
+        } else {
+            let label = sanitize_single_line(name);
+            self.first = Some(truncate_chars(if label.is_empty() { "file" } else { &label }, 80));
+        }
+    }
+
+    pub(crate) fn notice(self, kind: &str, limit: usize) -> Option<String> {
+        let first = self.first?;
+        let others = if self.more == 0 {
+            String::new()
+        } else {
+            format!(" and {} more", self.more)
+        };
+        Some(format!("{kind} limit reached ({limit}). Skipped “{first}”{others}."))
+    }
+}
+
 /// Snapshot of already-staged attachment counts, source paths, and labels for worker intake.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct IntakeContext {

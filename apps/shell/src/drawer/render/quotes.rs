@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
-use super::turn::field_fill;
 use super::*;
+use super::{
+    super::focus::{reveal_picker_row, track_picker_focus_with},
+    tray::Tray,
+    turn::field_fill,
+};
 
 const PILL_HEIGHT: f32 = 34.;
 const PILL_MARGIN: f32 = 8.;
@@ -585,104 +589,120 @@ impl AgentSurface {
             .with_priority(2),
         )
     }
+}
 
-    /// The staged quotes, at the top of the message box: one row each, the
-    /// newest few when there are many, and the one being edited opened where
-    /// it sits.
+impl Tray<'_, '_> {
     pub(super) fn staged_quote_rows(
-        &self,
+        &mut self,
         rows: &mut Vec<AnyElement>,
         controller: &AgentRenderSnapshot,
         width: f32,
-        p: Palette,
-        cx: &mut Context<Self>,
+        height: f32,
     ) {
         let staged = &controller.staged_quotes;
-        let removed = controller.removed_quotes;
-        if staged.is_empty() && removed == 0 {
-            return;
-        }
         let count = staged.len();
-        let editing = self.quote_editing_id();
+        let editing = self.surface.quote_editing_id();
         let editing_place = editing.and_then(|id| staged.iter().position(|quote| quote.id == id));
-        let shown = tray_window(count, self.quote_tray_unfolded(), editing_place);
-        let earlier = shown.start;
-        let folds = count > TRAY_ROWS && editing_place.is_none_or(|place| place >= count - TRAY_ROWS);
-        let header = (count > 1).then(|| {
-            div()
-                .flex_none()
-                .w_full()
-                .h(px(20.))
-                .pl(px(4.))
-                .pr(px(6.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(style::META))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.muted))
-                                .child(format!("{count} quotes")),
-                        )
-                        .when(folds, |row| {
-                            row.child(
-                                div()
-                                    .id("staged-quotes-fold")
-                                    .h(px(20.))
-                                    .px(px(8.))
-                                    .rounded_full()
-                                    .bg(rgb(tray_fill(p, 0.09)))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(style::META))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text))
-                                    .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
-                                    .child(if earlier > 0 {
-                                        format!("Show {earlier} earlier")
-                                    } else {
-                                        "Show fewer".to_string()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_quote_tray(cx);
-                                    })),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .id("staged-quotes-clear")
-                        .h(px(20.))
-                        .px(px(6.))
-                        .rounded(px(4.))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.muted))
-                        .hover(move |s| s.text_color(rgb(p.danger)).bg(rgb(tray_fill(p, 0.09))))
-                        .child("Clear all")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.remove_staged_quotes(AgentIntent::ClearQuotes, w, cx);
-                        })),
-                )
-        });
+        let shown = tray_window(count, self.surface.quote_tray_unfolded(), editing_place);
+        if count > 1 {
+            let folds = count > TRAY_ROWS && editing_place.is_none_or(|place| place >= count - TRAY_ROWS);
+            rows.push(
+                self.quote_header(count, folds.then_some(shown.start))
+                    .into_any_element(),
+            );
+        }
+        for index in shown {
+            let quote = &staged[index];
+            rows.push(if editing == Some(quote.id) {
+                self.surface
+                    .open_quote_card(
+                        quote,
+                        width - 2. * (TRAY_INSET + OPEN_MARGIN) - 4.,
+                        height,
+                        self.palette,
+                        self.window,
+                        self.cx,
+                    )
+                    .into_any_element()
+            } else {
+                self.staged_quote_row(quote, index + 1).into_any_element()
+            });
+        }
+    }
 
-        let removals = self.quote_removals();
-        let undo = (removed > 0).then(|| {
+    fn quote_header(&mut self, count: usize, fold: Option<usize>) -> Div {
+        let p = self.palette;
+        let fold = fold.map(|earlier| {
+            let (label, name) = if earlier > 0 {
+                let label = format!("Show {earlier} earlier");
+                let noun = if earlier == 1 { "quote" } else { "quotes" };
+                (format!("{label} {noun}"), label)
+            } else {
+                ("Show fewer quotes".to_string(), "Show fewer".to_string())
+            };
+            self.action("staged-quotes-fold".into(), label, |this, _, cx| {
+                this.toggle_quote_tray(cx);
+            })
+            .h(px(26.))
+            .px(px(6.))
+            .text_color(rgb(p.text))
+            .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
+            .child(name)
+        });
+        let clear = self.action("staged-quotes-clear".into(), "Clear quotes".into(), |this, w, cx| {
+            this.remove_staged_quotes(AgentIntent::ClearQuotes, w, cx);
+        });
+        div()
+            .flex_none()
+            .w_full()
+            .h(px(26.))
+            .pl(px(5.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(p.interface.px(style::META))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.muted))
+            .child(format!("{count} quotes"))
+            .children(fold)
+            .child(
+                clear
+                    .h(px(26.))
+                    .px(px(6.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .text_color(rgb(p.text))
+                    .hover(move |s| s.text_color(rgb(p.danger)).bg(rgb(tray_fill(p, 0.09))))
+                    .child("Clear quotes"),
+            )
+    }
+
+    pub(super) fn quote_undo(&mut self, removed: usize, pinned: bool) -> Option<Div> {
+        if removed == 0 {
+            return None;
+        }
+        let p = self.palette;
+        let removals = self.surface.quote_removals();
+        let state = self.window.use_state(self.cx, |_, _| std::cell::Cell::new(None));
+        let location = (removals, pinned);
+        let reveal = state.read(self.cx).replace(Some(location)) != Some(location) && !pinned;
+        let label = if removed == 1 {
+            "Undo removing a quote".to_string()
+        } else {
+            format!("Undo removing {removed} quotes")
+        };
+        let undo = self.button("staged-quotes-undo".into(), label, |this, w, cx| {
+            this.dispatch_intent(AgentIntent::RestoreQuotes, w, cx);
+            this.focus_composer(w, cx);
+        });
+        let (undo, focus) = track_picker_focus_with(undo, Some(&self.surface.quotes.undo_focus), self.window, self.cx);
+        Some(
             div()
                 .flex_none()
                 .relative()
-                .w_full()
                 .h(px(style::CONTROL))
+                .when(reveal || (!pinned && focus.reveal), |bar| {
+                    bar.child(reveal_picker_row(&[&self.scroll]))
+                })
                 .pl(px(8.))
                 .pr(px(4.))
                 .rounded(px(style::RADIUS_S))
@@ -691,7 +711,7 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(px(style::SMALL))
+                .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.muted))
                 .child(if removed == 1 {
                     "Quote removed".to_string()
@@ -699,21 +719,13 @@ impl AgentSurface {
                     format!("{removed} quotes removed")
                 })
                 .child(
-                    div()
-                        .id("staged-quotes-undo")
-                        .h(px(22.))
+                    undo.debug_selector(|| "staged-quote-undo".into())
+                        .h(px(26.))
                         .px(px(8.))
-                        .rounded(px(4.))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .hover(move |s| s.bg(rgb(tray_fill(p, 0.16))))
-                        .child("Undo")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.dispatch_intent(AgentIntent::RestoreQuotes, w, cx);
-                        })),
+                        .child("Undo"),
                 )
                 .child(
                     div()
@@ -727,21 +739,106 @@ impl AgentSurface {
                             Animation::new(UNDO_OFFER),
                             |line, spent| line.w(relative(1. - spent)),
                         ),
-                )
-        });
-
-        rows.extend(header.map(IntoElement::into_any_element));
-        for quote in &staged[shown] {
-            rows.push(if editing == Some(quote.id) {
-                self.open_quote_card(quote, width - 2. * (TRAY_INSET + OPEN_MARGIN), p, cx)
-                    .into_any_element()
-            } else {
-                self.staged_quote_row(quote, rows.len(), p, cx).into_any_element()
-            });
-        }
-        rows.extend(undo.map(IntoElement::into_any_element));
+                ),
+        )
     }
 
+    fn staged_quote_row(&mut self, quote: &agent::StagedQuote, number: usize) -> Div {
+        let p = self.palette;
+        let q_id = quote.id;
+        let q_edit = quote.clone();
+        let (quoted, comment) = quote_lines(quote);
+        let wraps = !matches!(quoted, QuoteLine::Source(_));
+        let (words, mono) = match quoted {
+            QuoteLine::Excerpt(words) | QuoteLine::Source(words) => (words, false),
+            QuoteLine::Code(words) => (words, true),
+        };
+        let description = comment
+            .as_deref()
+            .map_or_else(|| words.clone(), |c| format!("{words} · {c}"));
+        let edit = self
+            .action(
+                format!("staged-quote:{q_id}"),
+                format!("Edit quote {number}"),
+                move |this, w, cx| {
+                    this.close_thread_menu(cx);
+                    this.edit_staged_quote(&q_edit, w, cx);
+                },
+            )
+            .aria_description(description.clone())
+            .flex_1()
+            .min_w_0()
+            .min_h(px(ROW_HEIGHT))
+            .p(px(3.))
+            .gap(px(8.))
+            .hover(move |s| s.bg(rgb(tray_fill(p, 0.06))))
+            .child(self.surface.staged_quote_tile(quote, p, self.cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .text_ellipsis()
+                            .when(wraps, |d| d.line_clamp(2))
+                            .text_size(p.interface.px(style::SMALL))
+                            .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.muted))
+                            .child(words),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::UI))
+                            .line_height(px(18.))
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .when(comment.is_some(), |d| {
+                                d.font_weight(FontWeight::MEDIUM).text_color(rgb(p.text))
+                            })
+                            .when(comment.is_none(), |d| {
+                                d.text_color(rgb(crowbar_theme::ensure_contrast(
+                                    style::mix(p.muted, field_fill(p), 0.2),
+                                    field_fill(p),
+                                    4.5,
+                                )))
+                            })
+                            .child(comment.unwrap_or_else(|| "Add a comment".to_string())),
+                    ),
+            )
+            .child(icon("pencil", p.muted, 14.).flex_none());
+        let remove = self
+            .action(
+                format!("staged-quote-remove-{q_id}"),
+                format!("Remove quote {number}"),
+                move |this, w, cx| {
+                    this.remove_staged_quotes(AgentIntent::RemoveQuote(q_id), w, cx);
+                },
+            )
+            .aria_description(description)
+            .flex_none()
+            .size(px(26.))
+            .justify_center()
+            .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Remove quote", p)).into())
+            .child(icon("close", p.muted, 12.));
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .pr(px(3.))
+            .child(edit)
+            .child(remove)
+    }
+}
+
+impl AgentSurface {
     /// The square at the head of a staged quote's row: its first picture, or
     /// a mark for quoted words or code.
     fn staged_quote_tile(&self, quote: &agent::StagedQuote, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -794,122 +891,15 @@ impl AgentSurface {
             })
     }
 
-    fn staged_quote_row(
-        &self,
-        quote: &agent::StagedQuote,
-        place: usize,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let q_id = quote.id;
-        let q_edit = quote.clone();
-        let (quoted, comment) = quote_lines(quote);
-        let wraps = !matches!(quoted, QuoteLine::Source(_));
-        let (words, mono) = match quoted {
-            QuoteLine::Excerpt(words) | QuoteLine::Source(words) => (words, false),
-            QuoteLine::Code(words) => (words, true),
-        };
-        let row_icon = move |id: String, glyph: &'static str, tip: &'static str, lit: u32| {
-            let id = SharedString::from(id);
-            div()
-                .id(id.clone())
-                .group(id.clone())
-                .flex_none()
-                .size(px(24.))
-                .rounded(px(style::RADIUS_S))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-                .child(icon(glyph, p.muted, 14.).group_hover(id, move |s| s.text_color(rgb(lit))))
-        };
-        div()
-            .id(SharedString::from(format!("staged-quote-{q_id}")))
-            .child(self.visible_control(format!("staged-quote:{q_id}")))
-            .map(tray_row_frame)
-            .p(px(4.))
-            .rounded(px(style::RADIUS_M))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(tray_fill(p, 0.06))))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                this.close_thread_menu(cx);
-                this.edit_staged_quote(&q_edit, w, cx);
-                this.quote_tray_scroll().scroll_to_item(place);
-            }))
-            .child(self.staged_quote_tile(quote, p, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .w_full()
-                            .text_ellipsis()
-                            .when(wraps, |d| d.line_clamp(2))
-                            .text_size(p.interface.px(style::SMALL))
-                            .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
-                            .line_height(px(16.))
-                            .text_color(rgb(p.muted))
-                            .child(words),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_size(px(style::UI))
-                            .line_height(px(18.))
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .when(comment.is_some(), |d| {
-                                d.font_weight(FontWeight::MEDIUM).text_color(rgb(p.text))
-                            })
-                            .when(comment.is_none(), |d| {
-                                d.text_color(rgb(crowbar_theme::ensure_contrast(
-                                    style::mix(p.muted, field_fill(p), 0.2),
-                                    field_fill(p),
-                                    4.5,
-                                )))
-                            })
-                            .child(comment.unwrap_or_else(|| "Add a comment".to_string())),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .mr(px(2.))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(row_icon(
-                        format!("staged-quote-edit-{q_id}"),
-                        "pencil",
-                        "Edit comment",
-                        p.text,
-                    ))
-                    .child(
-                        row_icon(format!("staged-quote-remove-{q_id}"), "close", "Remove quote", p.danger).on_click(
-                            cx.listener(move |this, _, w, cx| {
-                                cx.stop_propagation();
-                                this.remove_staged_quotes(AgentIntent::RemoveQuote(q_id), w, cx);
-                            }),
-                        ),
-                    ),
-            )
-    }
-
     /// A staged quote opened where it sits: where it came from, what it
     /// quotes in full, and its comment to change.
     fn open_quote_card(
         &self,
         quote: &agent::StagedQuote,
         width: f32,
+        height: f32,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let q_id = quote.id;
@@ -918,7 +908,9 @@ impl AgentSurface {
             .as_ref()
             .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label);
         let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
-        let beside = quote.images.len() == 1 && words.is_empty();
+        let beside = words.is_empty()
+            && matches!(quote.images.as_slice(), [image]
+                if picture_size(image.width, image.height, 96.).0 + 8. + 144. <= width - 2. * OPEN_INSET);
         let removable = picture_removable(quote);
         let frame = |image: &agent::StagedImage| {
             if beside {
@@ -1011,10 +1003,20 @@ impl AgentSurface {
             );
         }
 
+        let area = window.viewport_size();
+        let marker = window.use_state(cx, |_, _| std::cell::Cell::new(None));
+        let key = (q_id, area, height, self.quote_comment_entity().read(cx).cursor_offset());
+        let reveal = marker.read(cx).replace(Some(key)) != Some(key);
         let field = div()
+            .debug_selector(|| "staged-quote-comment".into())
+            .flex()
+            .flex_col()
+            .max_h(px(height - 4.))
+            .relative()
+            .when(reveal, |d| d.child(reveal_picker_row(&[&self.quote_tray_scroll()])))
             .px(px(10.))
-            .py(px(7.))
-            .min_h(px(36.))
+            .py(px(if height < 48. { 1. } else { 7. }))
+            .min_h(px(36_f32.min(height - 4.)))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(field_fill(p)))
             .border_1()
@@ -1042,7 +1044,7 @@ impl AgentSurface {
                 .items_start()
                 .gap(px(8.))
                 .child(pictures)
-                .child(field.flex_1().min_w_0().min_h(px(96.)));
+                .child(field.flex_1().min_w_0().min_h(px(96_f32.min(height - 4.))));
             (Some(row), None)
         } else {
             ((!quote.images.is_empty()).then_some(pictures), Some(field.w_full()))
@@ -1143,6 +1145,7 @@ impl AgentSurface {
                             )
                             .child(
                                 button("staged-quote-open-save", "Save")
+                                    .debug_selector(|| "staged-quote-open-save".into())
                                     .px(px(14.))
                                     .bg(rgb(p.text))
                                     .font_weight(FontWeight::SEMIBOLD)

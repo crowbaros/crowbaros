@@ -2333,8 +2333,15 @@ impl AgentSurface {
                         .child(icon("arrow-up", p.on_accent, if show_quote_pill { 14. } else { 16. }))
                 })
                 .when(!can_send, |btn| {
-                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28)))
-                        .child(icon("arrow-up", p.muted, 16.))
+                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28))).child(icon(
+                        if controller.file_progress.is_some() {
+                            "clock"
+                        } else {
+                            "arrow-up"
+                        },
+                        p.muted,
+                        16.,
+                    ))
                 })
                 .child(tracked(&self.frame, "send".into(), false));
             if let Some(stop_btn) = stop_control {
@@ -2366,6 +2373,20 @@ impl AgentSurface {
         );
         let mut buttons = self.composer_action_buttons(controller, p, cx);
         let beside_input = if inline_actions { buttons.take() } else { None };
+        let progress = controller
+            .file_progress
+            .filter(|_| controller.pending_question.is_none() && !inline_settings)
+            .map(|label| {
+                div()
+                    .id("file-progress")
+                    .role(Role::Status)
+                    .aria_label(label)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(p.interface.px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(label)
+            });
         let mut toolbar = div()
             .w_full()
             .pl(px(12.))
@@ -2404,6 +2425,7 @@ impl AgentSurface {
                 .items_center()
                 .justify_between()
                 .child(buttons.unwrap_or_else(div))
+                .children(progress)
                 .child(send)
         } else if stacked && !inline_settings {
             toolbar
@@ -2431,6 +2453,7 @@ impl AgentSurface {
                             row.flex_wrap().gap_y(px(4.))
                         })
                         .child(buttons.unwrap_or_else(div))
+                        .children(progress)
                         .child(send),
                 )
         } else {
@@ -2439,6 +2462,7 @@ impl AgentSurface {
                 .gap(px(4.))
                 .child(settings)
                 .when_some(buttons, |row, btns| row.child(btns.mr(px(8.))))
+                .children(progress)
                 .child(send)
         };
         let question = ask.and_then(|ask| match &ask.kind {

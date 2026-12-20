@@ -58,6 +58,7 @@ mod side;
 mod subagent_pane;
 #[cfg(test)]
 mod tests;
+mod tray;
 mod turn;
 mod viewer;
 

@@ -365,6 +365,9 @@ impl AgentController {
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.composer.file_progress(&self.state).is_some() {
+            return;
+        }
         if self.state.stopping(self.stopping_threads()) || self.asks.question_prompt(&self.state).is_some() {
             return;
         }

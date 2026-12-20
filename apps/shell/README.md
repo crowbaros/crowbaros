@@ -776,17 +776,27 @@ historical behavior evidence, not a current Fedora workflow.
   is.
 - When the harness offers skills, type `$` at the start of a word to
   search for one. Pick a skill to insert its name into the message. The
-  `@` button inserts quoted file paths. The paperclip attaches file
-  contents. Tab to either button and press Enter or Space to choose
-  files. The docked drawer steps aside while the picker is active.
-  Canceling returns to the draft. A path alone leaves it to the harness
-  to request or read the file under the thread's access rules.
+  `@` button opens **Insert path** to put quoted file paths in the
+  message. The paperclip opens **Attach** to include file contents.
+  Tab to either button and press Enter or Space to choose files.
+  The docked drawer steps aside while the picker is active. Canceling
+  returns to the draft. A path alone leaves it to the harness to request
+  or read the file under the thread's access rules.
+- Send waits for that draft's file choices and pastes to finish.
+  Pressing Enter early leaves the draft unsent. If a file paste takes
+  longer than 30 seconds, the drawer asks you to try attaching it again.
+  When a selection exceeds a limit, the notice names the first file
+  left out and counts any others over that limit.
 - Quotes, attached files and the selected delegate scroll together above
   the message. Tab or Shift+Tab to a file to open it or to its remove
   button to leave it out. Enter and Space activate the focused button.
-  **Clear files** removes the images and documents. The text, quotes and
-  delegate stay in the draft. Removing a file returns the keyboard to
-  the message. If a file was skipped, you can dismiss that notice.
+  Focus a quote to edit its comment with Enter. Press Enter again to
+  save or Escape to cancel. **Clear quotes** removes all the quotes.
+  After removing one or more quotes, Shift+Tab from the message reaches
+  **Undo** for six seconds. It stays available while focused.
+  **Clear files** removes the images and documents. The text, quotes
+  and delegate stay in the draft. Removing a file or quote returns the
+  keyboard to the message. You can dismiss a skipped file notice.
   A separate warning about saving drafts stays until storage recovers.
 - For Codex, type `/` to see available controls and usage. `/context` shows
   the thread's last reported token use, and `/limits` shows account limits
