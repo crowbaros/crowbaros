@@ -77,6 +77,22 @@ impl LauncherUsage {
         &self.entries
     }
 
+    /// Merge a snapshot taken before this session, keeping session choices first.
+    pub fn include_older(&mut self, older: Self) {
+        for prior in older.entries {
+            if let Some(recent) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.id == prior.id && e.query == prior.query)
+            {
+                let contribution = (prior.weight(recent.last_used) * f64::from(ONE_USE)).round() as u32;
+                recent.millionths = recent.millionths.saturating_add(contribution);
+            } else if self.entries.len() < MAX_ENTRIES {
+                self.entries.push(prior);
+            }
+        }
+    }
+
     /// Record a choice at a Unix timestamp, once overall and once for its optional search term.
     pub fn record(&mut self, id: &str, query: Option<&str>, now: u64) -> Result<(), &'static str> {
         check_key(id, query)?;
@@ -124,6 +140,28 @@ mod tests {
                 prop_assert!(token.len() <= MAX_TOKEN_BYTES);
                 prop_assert_eq!(usage_token(&token), Some(token));
             }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_contributes_decay_even_when_the_session_is_full() {
+        let mut earlier = LauncherUsage::default();
+        earlier.record("old", None, 0).unwrap();
+        earlier.record("shared", Some("prefix"), 0).unwrap();
+        let mut recent = LauncherUsage::default();
+        for i in 2..MAX_ENTRIES {
+            recent.record(&format!("new-{i}"), None, HALF_LIFE_SECONDS).unwrap();
+        }
+        recent.record("shared", Some("prefix"), HALF_LIFE_SECONDS).unwrap();
+        let order = recent.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        recent.include_older(earlier);
+        assert_eq!(
+            recent.entries.iter().map(|e| &e.id).collect::<Vec<_>>(),
+            order.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(recent.entries.len(), MAX_ENTRIES);
+        for entry in &recent.entries[..2] {
+            assert_eq!(entry.weight(HALF_LIFE_SECONDS).to_bits(), 1.5_f64.to_bits());
         }
     }
 

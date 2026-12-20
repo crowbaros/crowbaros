@@ -42,7 +42,7 @@ impl Choice {
 pub(crate) struct History {
     pub(crate) usage: LauncherUsage,
     writer: Option<SyncSender<Choice>>,
-    pending: Option<Vec<Choice>>,
+    loading: bool,
 }
 
 impl History {
@@ -65,7 +65,7 @@ impl History {
         });
         Self {
             writer: Some(writer),
-            pending: Some(Vec::new()),
+            loading: true,
             ..Self::default()
         }
     }
@@ -74,24 +74,14 @@ impl History {
         if !choice.apply(&mut self.usage) {
             return;
         }
-        if let Some(pending) = &mut self.pending {
-            if pending.len() < QUEUE {
-                pending.push(choice.clone());
-            } else {
-                self.pending = None;
-            }
-        }
         if let Some(writer) = &self.writer {
             let _ = writer.try_send(choice);
         }
     }
 
-    pub(crate) fn restore(&mut self, mut saved: LauncherUsage) {
-        if let Some(pending) = self.pending.take() {
-            for choice in pending {
-                choice.apply(&mut saved);
-            }
-            self.usage = saved;
+    pub(crate) fn restore(&mut self, saved: LauncherUsage) {
+        if std::mem::take(&mut self.loading) {
+            self.usage.include_older(saved);
         }
     }
 }
@@ -101,11 +91,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_full_write_queue_preserves_the_session_and_older_choices_on_restore() {
+        let mut saved = LauncherUsage::default();
+        saved.record("earlier", None, 100).unwrap();
+        saved.record("repeat", Some("term"), 100).unwrap();
+        let (writer, _choices) = sync_channel(QUEUE);
+        let mut history = History {
+            writer: Some(writer),
+            loading: true,
+            ..Default::default()
+        };
+        for _ in 0..=QUEUE {
+            history.record(Choice {
+                id: "repeat".into(),
+                token: Some("term".into()),
+                time: 100,
+            });
+        }
+        history.restore(saved);
+        let entries = history.usage.entries();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].id, "repeat");
+        assert_eq!(entries[1].query.as_deref(), Some("term"));
+        assert_eq!(entries[2].id, "earlier");
+        for entry in &entries[..2] {
+            assert_eq!(entry.weight(100).to_bits(), ((QUEUE + 2) as f64).to_bits());
+        }
+    }
+
+    #[test]
     fn a_late_read_does_not_erase_a_choice_or_duplicate_it_when_replayed() {
         let mut saved = LauncherUsage::default();
         saved.record("one", None, 100).unwrap();
         let mut history = History {
-            pending: Some(Vec::new()),
+            loading: true,
             ..Default::default()
         };
         history.record(Choice {
