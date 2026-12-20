@@ -536,6 +536,25 @@ fn removing_the_only_view_repaints_both_its_output_and_the_blanked_output() {
 }
 
 #[test]
+fn unplugging_the_only_display_with_a_picture_retires_the_visit_and_retries_on_the_other() {
+    let compositor = small_display();
+    let (_app, _) = desktop(&compositor);
+    let second = compositor.with(|state| state.add_output("TWO", (320, 240), 120_000));
+    let listener = listen(&compositor);
+    let (permission, stream) = invitation(&listener);
+    let mut player = Client::new(stream).unwrap();
+    display(&mut player, 1, SKY);
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(LOCKED_BACKGROUND));
+    let (draws, _) = compositor.wait_until_still();
+
+    compositor.with(move |state| state.remove_output(second));
+    ended(permission);
+    assert!(compositor.wait_until_still().0 > draws);
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(BACKGROUND));
+    let (_new_permission, _new_player) = shown(&compositor, &listener);
+}
+
+#[test]
 fn active_views_keep_getting_frame_callbacks_on_both_refresh_rates_and_after_unplug() {
     let compositor = small_display();
     compositor.with(|state| state.add_output("TWO", (320, 240), 120_000));
