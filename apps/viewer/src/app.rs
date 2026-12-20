@@ -213,12 +213,13 @@ impl Viewer {
         self.busy = true;
         self.status = "Opening…".into();
         let opening = path.clone();
+        let chrome = self.layers().chrome_shown();
         let (display_width, _) = view_model::pdf_layout(
             f32::from(self.viewport.width),
             1.0,
-            self.thumbnails,
-            self.outline_open,
-            self.text,
+            self.thumbnails && chrome,
+            self.outline_open && chrome,
+            self.text && chrome,
         );
         let scale_factor = self.window_scale_factor;
         let initial_width = pdf_document::base_render_width(display_width, scale_factor);
@@ -1384,15 +1385,22 @@ impl Viewer {
     }
 
     fn pdf_pane_width(&self) -> f32 {
+        let chrome = self.layers().chrome_shown();
         view_model::pdf_pane_width(
             f32::from(self.viewport.width),
-            self.thumbnails,
-            self.outline_open,
-            self.text,
+            self.thumbnails && chrome,
+            self.outline_open && chrome,
+            self.text && chrome,
         )
     }
 
     pub(crate) fn pdf_pane_size(&self) -> (f32, f32) {
+        let chrome = self.layers().chrome_shown();
+        let bars = if chrome {
+            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT
+        } else {
+            0.
+        };
         let scrollbar = if self.pdf_max_scroll_x() > 0. {
             PDF_SCROLLBAR_HEIGHT
         } else {
@@ -1400,15 +1408,13 @@ impl Viewer {
         };
         let pane_h = view_model::pdf_pane_height(
             f32::from(self.viewport.height),
-            crowbar_ui::TITLEBAR_HEIGHT
-                + FOOTER_HEIGHT
-                + scrollbar
+            bars + scrollbar
                 + if self.fill.active {
                     fill_sign::TOOLBAR_HEIGHT
                 } else {
                     0.
                 },
-            !self.matches.is_empty(),
+            chrome && !self.matches.is_empty(),
             self.prompt.is_some(),
         );
         (self.pdf_pane_width(), pane_h)
@@ -1626,13 +1632,7 @@ impl Viewer {
             .base_handle
             .set_offset(Point::new(px(0.), px(scroll_y)));
         let page = view_model::page_from_scroll(scroll_y, row_height, count);
-        if page != self.page {
-            self.fill.leave_page();
-            self.page = page;
-            self.text_page = None;
-            self.page_text.clear();
-            self.page_selection = None;
-        }
+        self.set_current_page(page);
         self.fetch_pages(cx);
         self.fetch_tiles(cx);
         self.fetch_thumbnails(cx);
@@ -1805,6 +1805,7 @@ impl Viewer {
 
     fn relayout(&mut self, cx: &mut Context<Self>) {
         self.fit_image();
+        self.fit_pdf_panels(false);
         self.refresh_pdf_layout(cx);
     }
 

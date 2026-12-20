@@ -1641,6 +1641,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn hiding_pdf_controls_gives_the_full_pane_to_the_page_and_tiles(cx: &mut gpui::TestAppContext) {
+        let file = fixture_with_outlines();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-shift-o enter");
+        win.run_until_parked();
+        for (keys, shown) in [("tab", false), ("ctrl-=", false), ("escape", true)] {
+            win.simulate_keystrokes(keys);
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.thumbnails && viewer.outline_open);
+                assert_eq!(viewer.layers().chrome_shown(), shown);
+                let bounds = viewer.scroll.0.borrow().base_handle.bounds();
+                let (width, height) = viewer.pdf_pane_size();
+                assert!(
+                    (width - f32::from(bounds.size.width)).abs() < 1.,
+                    "{width} vs {bounds:?}"
+                );
+                assert!(
+                    (height - f32::from(bounds.size.height)).abs() < 1.,
+                    "{height} vs {bounds:?}"
+                );
+            });
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert_eq!(
+                tree.find(gpui::Role::ListBoxOption, "Chapter 2 · Page 3").is_some(),
+                shown
+            );
+        }
+    }
+
+    #[gpui::test]
     fn outline_rail_loads_bookmarks_toggles_and_jumps_to_target_page(cx: &mut gpui::TestAppContext) {
         let file = fixture_with_outlines();
         cx.update(crate::init);
