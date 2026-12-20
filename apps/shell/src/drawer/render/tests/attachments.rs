@@ -949,6 +949,82 @@ fn send_waits_for_the_picker_and_cancel_restores_the_original_message(cx: &mut T
 }
 
 #[gpui::test]
+fn pastes_and_typing_keep_input_order_for_both_read_orders(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    for delays in [[1, 3], [3, 1]] {
+        for between in ["", " / "] {
+            let (view, win) = composer(cx, 0);
+            let snapshot =
+                |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot());
+            for (words, delay, typing) in [("Gallery", delays[0], between), ("Map", delays[1], " here")] {
+                win.update(|_, cx| {
+                    view.update(cx, |this, cx| {
+                        let (key, _) = this.model.update(cx, |m, _| m.agent.attachment_intake_context());
+                        let delay = cx.background_executor().timer(Duration::from_secs(delay));
+                        let read = cx.background_executor().spawn(async move {
+                            delay.await;
+                            Ok(words.as_bytes().to_vec())
+                        });
+                        this.receive_pasted_text(key, read, cx);
+                    });
+                });
+                win.run_until_parked();
+                if !typing.is_empty() {
+                    win.simulate_input(typing);
+                    win.run_until_parked();
+                }
+            }
+            win.executor().advance_clock(Duration::from_secs(2));
+            win.run_until_parked();
+            assert_eq!(snapshot(win).send_blocker(), Some("Pasting text…"));
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            win.executor().advance_clock(Duration::from_secs(2));
+            win.run_until_parked();
+            win.simulate_input(".");
+            win.run_until_parked();
+            let result = snapshot(win);
+            assert_eq!(result.draft, format!("Review Gallery{between}Map here."), "{delays:?}");
+            assert_eq!(result.send_blocker(), None);
+            assert!(!result.state.sending() && !result.checking_start && result.state.turns().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn a_second_paste_landing_does_not_hide_the_first_failure(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (view, win) = composer(cx, 0);
+    let snapshot = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot());
+    let warning = "The paste timed out. Try again.";
+    win.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            for (seconds, result) in [(1, Err(warning.to_owned())), (2, Ok(b"Map".to_vec()))] {
+                let (key, _) = this.model.update(cx, |m, _| m.agent.attachment_intake_context());
+                let delay = cx.background_executor().timer(Duration::from_secs(seconds));
+                let read = cx.background_executor().spawn(async move {
+                    delay.await;
+                    result
+                });
+                this.receive_pasted_text(key, read, cx);
+            }
+        });
+    });
+    win.run_until_parked();
+    win.executor().advance_clock(Duration::from_secs(3));
+    win.run_until_parked();
+    let snap = snapshot(win);
+    assert_eq!(snap.draft, "Review Map");
+    assert_eq!(snap.send_blocker(), None);
+    assert_eq!(snap.attachment_notice.as_deref(), Some(warning));
+    win.simulate_input(".");
+    win.run_until_parked();
+    assert_eq!(snapshot(win).attachment_notice.as_deref(), Some("Skipped one folder"));
+}
+
+#[gpui::test]
 fn typing_after_a_declined_paste_uncovers_the_existing_file_notice(cx: &mut TestAppContext) {
     use std::time::Duration;
     let (view, win) = composer(cx, 1);

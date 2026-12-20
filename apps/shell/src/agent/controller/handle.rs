@@ -1060,8 +1060,11 @@ impl AgentController {
             }
             AgentIntent::DraftChanged(text) => {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+                let text_changed = text != self.composer.current_draft;
+                if text_changed && !self.inserting_text() {
+                    self.clear_input_notice();
+                }
                 if let Some(pq) = &mut self.asks.pending_question {
-                    pq.input_notice = None;
                     let active_qid = self
                         .state
                         .turns()
@@ -1081,10 +1084,6 @@ impl AgentController {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
                     return effects;
-                }
-                let text_changed = text != self.composer.current_draft;
-                if text_changed {
-                    self.composer.notices.text = None;
                 }
                 self.composer.current_draft.clone_from(&text);
                 self.slash_menu.forget_dismissal_unless_for(&text);

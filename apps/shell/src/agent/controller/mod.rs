@@ -360,9 +360,23 @@ impl AgentController {
     }
 
     pub(crate) fn track_intake(&mut self, target_key: &str, source: DraftIntake) -> PendingIntake {
+        if matches!(source, DraftIntake::PasteText | DraftIntake::Reference)
+            && self.matches_draft_target(target_key)
+            && !self.inserting_text()
+        {
+            self.clear_input_notice();
+        }
         PendingIntake {
             target: self.composer.track_intake(target_key, source),
             question: self.input_question(),
+        }
+    }
+
+    fn clear_input_notice(&mut self) {
+        if let Some(question) = &mut self.asks.pending_question {
+            question.input_notice = None;
+        } else {
+            self.composer.notices.text = None;
         }
     }
 

@@ -558,19 +558,7 @@ impl AgentSurface {
         });
         let focus = cx.focus_handle();
 
-        let input_sub = cx.observe(&input, |this, input, cx| {
-            let text = input.read(cx).text();
-            if text == this.model.read(cx).agent.current_draft() {
-                cx.notify();
-                return;
-            }
-            this.question_advance_task = None;
-            this.scroll.keyboard = false;
-            let effects = this
-                .model
-                .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
-            this.apply_effects(effects, None, cx);
-        });
+        let input_sub = cx.observe(&input, |this, _, cx| this.sync_input(cx));
         let input_events_sub = cx.subscribe(
             &input,
             |this, _, event: &crate::composer::ComposerEvent, cx| match event {
@@ -2184,6 +2172,20 @@ impl AgentSurface {
         self.apply_effects(effects, window, cx);
     }
 
+    fn sync_input(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text();
+        if text == self.model.read(cx).agent.current_draft() {
+            cx.notify();
+            return;
+        }
+        self.question_advance_task = None;
+        self.scroll.keyboard = false;
+        let effects = self
+            .model
+            .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
+        self.apply_effects(effects, None, cx);
+    }
+
     fn input_failed(&mut self, notice: String, cx: &mut Context<Self>) {
         let effects = self
             .model
@@ -2235,6 +2237,7 @@ impl AgentSurface {
                     .input
                     .update(cx, |composer, cx| composer.paste_at(point, &text, cx))
                 {
+                    self.sync_input(cx);
                     return;
                 }
                 "Couldn’t paste here. Try again.".into()
@@ -2247,7 +2250,7 @@ impl AgentSurface {
 
     fn receive_pasted_text(&mut self, target_key: String, task: Task<Result<Vec<u8>, String>>, cx: &mut Context<Self>) {
         self.cancel_question_auto_advance();
-        let point = self.input.read(cx).paste_point();
+        let point = self.input.update(cx, |input, _| input.paste_point());
         let pending = self.model.update(cx, |m, _| {
             m.agent.track_intake(&target_key, agent::DraftIntake::PasteText)
         });
@@ -2259,10 +2262,10 @@ impl AgentSurface {
                 .unwrap_or_else(|_| Err("The paste timed out. Try again.".into()));
             let _ = this.update(cx, |this, cx| {
                 let accepts = this.model.read(cx).agent.accepts_input(&pending);
-                drop(pending);
                 if accepts {
                     this.apply_pasted_text(point, result, cx);
                 }
+                drop(pending);
                 cx.notify();
             });
         })
@@ -2329,7 +2332,7 @@ impl AgentSurface {
                         return;
                     };
                     if owned {
-                        let point = self.input.read(cx).paste_point();
+                        let point = self.input.update(cx, |input, _| input.paste_point());
                         self.apply_pasted_text(point, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
                     } else {
                         let task = cx
@@ -2412,7 +2415,7 @@ impl AgentSurface {
         }
         self.cancel_question_auto_advance();
         let pointer = window.mouse_position();
-        let point = reference.then(|| self.input.read(cx).paste_point());
+        let point = reference.then(|| self.input.update(cx, |input, _| input.paste_point()));
         let source = if reference {
             agent::DraftIntake::Reference
         } else {
@@ -2500,7 +2503,6 @@ impl AgentSurface {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let accepts = this.model.read(cx).agent.accepts_input(&pending);
-                drop(pending);
                 if let Some(point) = point {
                     if accepts {
                         if let Some(text) = paths {
@@ -2512,6 +2514,7 @@ impl AgentSurface {
                 } else if let Some(outcome) = outcome {
                     this.apply_intake_outcome(target_key, outcome, Some(window), cx);
                 }
+                drop(pending);
                 cx.notify();
             });
         })

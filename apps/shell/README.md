@@ -786,11 +786,14 @@ historical behavior evidence, not a current Fedora workflow.
 - Send waits for that draft's file choices and pastes to finish.
   The drawer returns as soon as Files closes. You can keep typing while
   the files are prepared. Pressing Enter early leaves the draft unsent.
-  A paste that stalls for 30 seconds ends with a warning.
+  A stalled paste ends with a warning after at most 30 seconds.
+  The clipboard can time out sooner.
   When a selection exceeds a limit, the notice names the first file
   left out and counts any others over that limit.
-- In a message, answer or quote comment, text that you type while a
-  paste arrives goes after the pasted words. If you change the selection,
+- In a message, answer or quote comment, you can keep typing or paste
+  again while the clipboard is busy. The words stay in the order you
+  entered them. If one transfer fails, the other can finish and the
+  warning stays visible until you edit again. If you change the selection,
   the drawer keeps it and asks you to paste again. A new question cannot
   take the paste. Answers accept text, including paths. Wait for a paste
   to finish before adding a quote, saving a comment or submitting an answer.

@@ -19,7 +19,6 @@
 //! the list has a rail (`rail_open`).
 
 use std::cell::RefCell;
-use std::io::Read as _;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -71,7 +70,6 @@ pub(crate) const ONE_LINE_HEIGHT: f32 = LINE_HEIGHT + 6.;
 pub(crate) const TWO_LINE_HEIGHT: f32 = 2. * LINE_HEIGHT + 6.;
 /// The most lines the box grows to before it scrolls.
 pub(crate) const MAX_LINES: usize = 8;
-const MAX_PASTE_TEXT_BYTES: usize = 256 * 1024;
 
 pub(crate) fn whole_line_height(available: f32) -> f32 {
     let more = ((available - ONE_LINE_HEIGHT) / LINE_HEIGHT).floor();
@@ -108,14 +106,11 @@ fn clipboard_has_pasteable_content(accepts_attachments: bool, cx: &App) -> bool 
     })
 }
 
-fn read_text_stream_bounded(mut reader: Box<dyn std::io::Read + Send>) -> Option<String> {
-    let mut buf = Vec::new();
-    let _ = reader.by_ref().take(MAX_PASTE_TEXT_BYTES as u64).read_to_end(&mut buf);
-    if buf.is_empty() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    (!text.is_empty()).then_some(text)
+fn read_text_stream_bounded(reader: Box<dyn std::io::Read + Send>) -> Option<String> {
+    use crate::composer_attachments::{MAX_CLIPBOARD_TEXT_BYTES, read_bounded};
+
+    let bytes = read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES).ok()?;
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Where the box's text was last laid out: each line the person typed, as
@@ -205,6 +200,7 @@ pub(crate) struct Composer {
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
     is_thread_input: bool,
+    pastes: paste::Pastes,
     comment_session: Rc<()>,
     comment_paste_failed: bool,
     focus_handle: FocusHandle,
@@ -231,6 +227,7 @@ impl Composer {
             rail_open: false,
             trap_tab: false,
             is_thread_input: false,
+            pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
             comment_paste_failed: false,
             focus_handle: cx.focus_handle(),
@@ -299,12 +296,12 @@ impl Composer {
         }
     }
 
-    pub(crate) fn paste_point(&self) -> PastePoint {
-        PastePoint::new(&self.state)
+    pub(crate) fn paste_point(&mut self) -> PastePoint {
+        self.pastes.begin(&self.state)
     }
 
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
-        if !point.insert(&mut self.state, text) {
+        if !self.pastes.insert(point, &mut self.state, text) {
             return false;
         }
         self.edited(Input::Finished, cx);
@@ -642,6 +639,9 @@ impl Composer {
     }
 
     pub(crate) fn receive_comment_paste(&mut self, read: Task<Option<String>>, cx: &mut Context<Self>) {
+        if !self.pasting_comment() {
+            self.comment_paste_failed = false;
+        }
         let session = self.comment_session.clone();
         let point = self.paste_point();
         let read = read.with_timeout(std::time::Duration::from_secs(30), cx.background_executor());
@@ -651,7 +651,9 @@ impl Composer {
             let _ = this.update(cx, |composer, cx| {
                 if Rc::ptr_eq(&session, &composer.comment_session) {
                     drop(session);
-                    composer.comment_paste_failed = !text.is_some_and(|text| composer.paste_at(point, &text, cx));
+                    let failed = composer.comment_paste_failed;
+                    composer.comment_paste_failed =
+                        !text.is_some_and(|text| composer.paste_at(point, &text, cx)) || failed;
                     cx.notify();
                 }
             });
@@ -1407,6 +1409,21 @@ mod tests {
         assert_eq!(whole_line_height(last * 2.), last);
     }
 
+    #[test]
+    fn a_partial_clipboard_read_never_inserts_an_incomplete_comment() {
+        use std::io::Read as _;
+
+        struct Stalled;
+        impl std::io::Read for Stalled {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            }
+        }
+
+        let part = (&b"Keep"[..]).chain(Stalled);
+        assert!(super::read_text_stream_bounded(Box::new(part)).is_none());
+    }
+
     #[gpui::test]
     fn a_pending_paste_cannot_follow_the_editor_to_another_quote(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
@@ -1444,6 +1461,65 @@ mod tests {
             window.run_until_parked();
             assert_eq!(input.read_with(window, |input, _| input.text()), expected, "{action}");
         }
+    }
+
+    #[gpui::test]
+    fn a_comment_reports_a_failed_paste_even_if_another_finishes(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        let window = cx.add_empty_window();
+        let input = window.new(|cx| super::Composer::new("Comment", 4096, cx));
+        input.update(window, |input, cx| {
+            input.begin_comment("On ".into(), cx);
+            for (seconds, text) in [(1, None), (2, Some("Friday".to_owned()))] {
+                let delay = cx.background_executor().timer(Duration::from_secs(seconds));
+                let read = cx.background_executor().spawn(async move {
+                    delay.await;
+                    text
+                });
+                input.receive_comment_paste(read, cx);
+            }
+        });
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_secs(3));
+        window.run_until_parked();
+        input.update(window, |input, cx| {
+            assert_eq!(input.text(), "On Friday");
+            assert_eq!(input.comment_paste_status(), Some("Couldn’t paste here."));
+            input.paste_text(".", cx);
+            assert_eq!(input.comment_paste_status(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn both_pastes_keep_their_place_in_an_open_comment(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        let window = cx.add_empty_window();
+        let input = window.new(|cx| super::Composer::new("Comment", 4096, cx));
+        input.update(window, |input, cx| {
+            input.begin_comment("On  at the pier".into(), cx);
+            input.state.move_to(3);
+            for (delay, words, typing) in [(1, "金曜日", " / "), (2, "café\r\n", "today")] {
+                let delay = cx.background_executor().timer(Duration::from_secs(delay));
+                let read = cx.background_executor().spawn(async move {
+                    delay.await;
+                    Some(words.into())
+                });
+                input.receive_comment_paste(read, cx);
+                input.paste_text(typing, cx);
+            }
+        });
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_secs(3));
+        window.run_until_parked();
+        input.read_with(window, |input, _| {
+            assert_eq!(input.text(), "On 金曜日 / café\ntoday at the pier");
+            assert_eq!(input.cursor_offset(), "On 金曜日 / café\ntoday".len());
+            assert_eq!(input.comment_paste_status(), None);
+        });
     }
 
     #[gpui::test]
