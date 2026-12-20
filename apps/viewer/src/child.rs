@@ -37,7 +37,14 @@ pub(crate) enum Output<'a> {
 
 pub(crate) fn run_bounded(program: &str, args: &[OsString], limits: Limits) -> Result<Vec<u8>, Failure> {
     let scratch = tempfile::tempdir().map_err(Failure::Io)?;
-    run_bounded_in(scratch.path(), program, args, limits, Output::Stdout)
+    run_bounded_in(
+        scratch.path(),
+        program,
+        args,
+        limits,
+        Output::Stdout,
+        &AtomicBool::new(false),
+    )
 }
 
 pub(crate) fn run_bounded_in(
@@ -46,8 +53,9 @@ pub(crate) fn run_bounded_in(
     args: &[OsString],
     limits: Limits,
     output: Output<'_>,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, Failure> {
-    collect_bounded(scratch, program, args, limits, output, None, &AtomicBool::new(false))
+    collect_bounded(scratch, program, args, limits, output, None, cancelled)
 }
 
 pub(crate) fn run_bounded_with_input(
@@ -406,15 +414,31 @@ mod tests {
                 format!("count={count}").into(),
             ]
         };
-        let bytes = run_bounded_in(scratch.path(), "dd", &write("10"), limits(64), Output::File(&out)).unwrap();
+        let stop = AtomicBool::new(false);
+        let bytes = run_bounded_in(
+            scratch.path(),
+            "dd",
+            &write("10"),
+            limits(64),
+            Output::File(&out),
+            &stop,
+        )
+        .unwrap();
         assert_eq!(bytes, vec![0; 10]);
         assert!(matches!(
-            run_bounded_in(scratch.path(), "dd", &write("100"), limits(64), Output::File(&out)),
+            run_bounded_in(
+                scratch.path(),
+                "dd",
+                &write("100"),
+                limits(64),
+                Output::File(&out),
+                &stop
+            ),
             Err(Failure::TooLarge)
         ));
         let missing = scratch.path().join("never-written.png");
         assert!(matches!(
-            run_bounded_in(scratch.path(), "true", &[], limits(64), Output::File(&missing)),
+            run_bounded_in(scratch.path(), "true", &[], limits(64), Output::File(&missing), &stop),
             Err(Failure::Exit)
         ));
     }

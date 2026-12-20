@@ -152,8 +152,10 @@ pub(crate) fn load_image_until(path: &Path, cancelled: Arc<AtomicBool>) -> Resul
             return Err("The picture changed while opening.".into());
         }
         if let Some(format) = modern {
-            if let Ok(image) = load_modern(&bytes, format) {
-                return Ok(image);
+            match load_modern(&bytes, format, &cancelled) {
+                Ok(image) => return Ok(image),
+                Err(error) if cancelled.load(std::sync::atomic::Ordering::Acquire) => return Err(error),
+                Err(_) => {}
             }
         } else if let Some(dimensions) = dimensions {
             return decode_raster(&bytes, dimensions);
@@ -203,8 +205,8 @@ fn overview(
     })
 }
 
-fn load_modern(bytes: &[u8], format: crate::modern::Format) -> Result<LoadedImage, String> {
-    let png = crate::modern::decode_to_png(bytes, format)?;
+fn load_modern(bytes: &[u8], format: crate::modern::Format, cancelled: &AtomicBool) -> Result<LoadedImage, String> {
+    let png = crate::modern::decode_to_png(bytes, format, cancelled)?;
     let dimensions = header_dimensions(&png)?;
     let mut loaded = decode_raster(&png, dimensions)?;
     loaded.native_format = None;
@@ -646,6 +648,30 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_an_inline_modern_picture_stops_before_fallback() {
+        let input = tempfile::NamedTempFile::new().unwrap();
+        fs::write(input.path(), include_bytes!("testdata/tiny.avif")).unwrap();
+        let error = load_image_until(input.path(), Arc::new(true.into())).unwrap_err();
+        assert!(error.contains("cancelled"), "{error}");
+    }
+
+    fn padded_modern(path: &Path, bytes: &[u8]) {
+        let mut file = File::create(path).unwrap();
+        if bytes.starts_with(&[0xff, 0x0a]) {
+            file.write_all(b"\0\0\0\x0cJXL \r\n\x87\n\0\0\0\x14ftypjxl \0\0\0\0jxl ")
+                .unwrap();
+            file.write_all(&(bytes.len() as u32 + 8).to_be_bytes()).unwrap();
+            file.write_all(b"jxlc").unwrap();
+        }
+        file.write_all(bytes).unwrap();
+        let padding = 65u32 << 20;
+        file.write_all(&padding.to_be_bytes()).unwrap();
+        file.write_all(b"free").unwrap();
+        let end = file.stream_position().unwrap() + u64::from(padding) - 8;
+        file.set_len(end).unwrap();
+    }
+
+    #[test]
     fn modern_pictures_open_with_a_bounded_raster_independent_of_file_size() {
         let dir = tempfile::tempdir().unwrap();
         for (name, bytes, format) in [
@@ -667,6 +693,17 @@ mod tests {
                     .iter()
                     .any(|(k, v)| k == "File size" && *v == format!("{} bytes", bytes.len()))
             );
+            padded_modern(&path, bytes);
+            let large = load_image(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(large.dimensions(), (16, 12), "{name}");
+            assert!(large.metadata.contains(&("Format".to_owned(), format.to_owned())));
+            assert!(
+                large.rgba[..4]
+                    .iter()
+                    .zip(&loaded.rgba)
+                    .all(|(a, b)| a.abs_diff(*b) <= 12),
+                "{name}"
+            );
         }
         let wide = dir.path().join("wide.jxl");
         fs::write(&wide, include_bytes!("testdata/wide.jxl")).unwrap();
@@ -674,11 +711,18 @@ mod tests {
         assert_eq!(image.dimensions(), (16_385, 2));
         assert_eq!((image.width, image.height), (2048, 1));
 
-        let oversized = dir.path().join("huge.heic");
-        let mut file = fs::File::create(&oversized).unwrap();
-        file.write_all(include_bytes!("testdata/tiny.heic")).unwrap();
-        file.set_len((64 << 20) + 1).unwrap();
-        assert_eq!(load_image(&oversized).unwrap().dimensions(), (16, 12));
+        let padded_width = dir.path().join("padded.jxl");
+        padded_modern(&padded_width, include_bytes!("testdata/wide.jxl"));
+        let padded = load_image(&padded_width).unwrap();
+        assert_eq!(padded.dimensions(), image.dimensions());
+        let last = crowbar_markup::PixelRect {
+            x: 16_384,
+            y: 1,
+            width: 1,
+            height: 1,
+        };
+        let detail = |image: LoadedImage| image.original.unwrap().region(last, (1, 1), &Arc::default()).unwrap();
+        assert_eq!(detail(padded), detail(image));
 
         let fifo = dir.path().join("pipe.avif");
         assert_eq!(
