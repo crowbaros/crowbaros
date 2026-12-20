@@ -247,7 +247,7 @@ impl Source {
             "-i",
             INPUT,
         ]);
-        let timestamps = worker::run(probe, 256 << 10, cancelled)?;
+        let timestamps = run_command(probe, &self.file, 256 << 10, cancelled)?;
         let missing = "No video frame at this position.";
         std::str::from_utf8(&timestamps)
             .map_err(|_| missing)?

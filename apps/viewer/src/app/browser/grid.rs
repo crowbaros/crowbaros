@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use crate::app::*;
+use crate::{app::*, media_worker};
 use crowbar_fs::FileTarget;
 use gpui::{Role, UniformListDecoration, WeakEntity};
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
 
 const SIZES: [usize; 5] = [112, 144, 184, 240, 304];
 const MAX_TILES: usize = 192;
@@ -120,10 +121,14 @@ impl UniformListDecoration for TileWindow {
 }
 
 fn preview(path: &Path) -> Option<Raster> {
-    if matches!(browser::kind(path), browser::Kind::Audio | browser::Kind::Video) {
+    let (width, height, rgba) = if matches!(browser::kind(path), browser::Kind::Video) {
+        let stopped = AtomicBool::new(false);
+        let source = media_worker::Source::open(path, &stopped).ok()?;
+        let image = media_worker::decode(&source.frame(0., &stopped).ok()?).ok()?;
+        (image.width(), image.height(), image.into_raw())
+    } else if matches!(browser::kind(path), browser::Kind::Audio) {
         return None;
-    }
-    let (width, height, rgba) = if is_pdf(path) {
+    } else if is_pdf(path) {
         let page = PdfDocument::open(path).ok()?.render_page(0, PREVIEW).ok()?;
         (page.width, page.height, page.rgba)
     } else {
