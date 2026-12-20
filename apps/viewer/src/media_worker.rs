@@ -14,7 +14,6 @@ use std::{
 const FORMATS: &str = "mov,matroska,avi,mpeg,mpegts,asf,ogg,flac,wav,aac,mp3,opus,aiff";
 const INPUT: &str = "/proc/self/fd/0";
 const MAX_FRAME: u64 = 161 << 20;
-const QUOTE_EDGE: u32 = 1920;
 
 enum FrameOutput {
     Original,
@@ -120,6 +119,20 @@ pub(crate) fn milliseconds(value: f64) -> Option<u64> {
     (value.is_finite() && (0.0..=9_000_000_000.0).contains(&value)).then(|| (value * 1000.).round() as u64)
 }
 
+impl Stream {
+    fn oriented_size(&self) -> Option<(u32, u32)> {
+        let (mut w, mut h) = (self.width?, self.height?);
+        if self
+            .side_data_list
+            .iter()
+            .any(|side| side.rotation.is_some_and(|r| r.rem_euclid(180) == 90))
+        {
+            std::mem::swap(&mut w, &mut h);
+        }
+        Some((w, h))
+    }
+}
+
 impl Info {
     pub(crate) fn duration(&self) -> Option<u64> {
         milliseconds(self.format.duration.as_ref()?.parse().ok()?).filter(|&ms| ms > 0)
@@ -184,15 +197,7 @@ impl Info {
     }
 
     pub(crate) fn render_size(&self) -> Option<(u32, u32)> {
-        let video = self.video()?;
-        let (mut w, mut h) = (video.width?, video.height?);
-        if video
-            .side_data_list
-            .iter()
-            .any(|side| side.rotation.is_some_and(|r| r.rem_euclid(180) == 90))
-        {
-            std::mem::swap(&mut w, &mut h);
-        }
+        let (w, h) = self.video()?.oriented_size()?;
         let edge = w.max(h);
         let scale = |n: u32| (n * 1920 / edge.max(1920)).max(1);
         Some((scale(w), scale(h)))
@@ -396,13 +401,18 @@ impl Source {
             FrameOutput::Preview(width, height) => (Some((width, height)), 512 << 10),
             FrameOutput::Quote => {
                 args.extend(["-pix_fmt", "rgba"]);
-                let edge = video.width.max(video.height).unwrap_or_default();
-                ((edge > QUOTE_EDGE).then_some((QUOTE_EDGE, QUOTE_EDGE)), 16 << 20)
+                let (w, h) = video.oriented_size().ok_or("Missing video dimensions.")?;
+                let target = crowbar_ui::quote::dimensions(w, h);
+                ((target != (w, h)).then_some(target), 16 << 20)
             }
         };
         let scale;
         if let Some((width, height)) = bounds {
-            scale = format!("scale={width}:{height}:force_original_aspect_ratio=decrease");
+            scale = if matches!(output, FrameOutput::Quote) {
+                format!("scale={width}:{height}")
+            } else {
+                format!("scale={width}:{height}:force_original_aspect_ratio=decrease")
+            };
             args.extend(["-vf", &scale]);
         }
         args.extend(["-map_metadata", "-1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
