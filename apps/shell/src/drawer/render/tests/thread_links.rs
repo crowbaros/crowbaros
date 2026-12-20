@@ -687,6 +687,139 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
     );
 }
 
+fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    let (view, win) = drawer(cx, "See [Schedule](crowbar-thread://t-abc).");
+    win.simulate_resize(size(px(width), px(height)));
+    win.run_until_parked();
+    let bounds = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "thread-link:t-abc")
+            .unwrap()
+            .1
+    });
+    let start = gpui::point(bounds.left() + px(1.), bounds.center().y);
+    let end = gpui::point(bounds.right() - px(1.), bounds.center().y);
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.has_non_empty_selection()));
+    (view, win)
+}
+
+#[gpui::test]
+fn selection_actions_leave_the_highlight_visible_on_a_short_display(cx: &mut TestAppContext) {
+    for (width, height) in [(342., 320.), (320., 320.), (360., 304.), (427., 480.), (820., 800.)] {
+        let (view, win) = selected_link(cx, width, height);
+        let line = view.read_with(win, |v, _| v.selection_pill_snapshot().unwrap().anchor);
+        let menu = win.debug_bounds("selection-pill").unwrap();
+        assert!(
+            menu.bottom() <= line.top() || menu.top() >= line.bottom(),
+            "{width} × {height} {line:?} {menu:?}"
+        );
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for label in ["Copy", "Copy Markdown", "Quote", "Ask in Side"] {
+            let button = tree
+                .nodes
+                .iter()
+                .rev()
+                .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .1
+                .bounds()
+                .unwrap();
+            assert!(
+                button.y1 <= f64::from(f32::from(line.top())) * scale
+                    || button.y0 >= f64::from(f32::from(line.bottom())) * scale,
+                "{width} × {height} {line:?} {label} {button:?}"
+            );
+            assert!(button.x0 >= 0. && button.x1 <= f64::from(width) * scale);
+            assert!(button.y0 >= 0. && button.y1 <= f64::from(height) * scale);
+        }
+    }
+}
+
+#[gpui::test]
+fn selection_actions_acknowledge_the_chosen_format_without_shifting_the_buttons(cx: &mut TestAppContext) {
+    let (_view, win) = selected_link(cx, 342., 320.);
+    let buttons = |win: &mut VisualTestContext, labels: [&str; 3]| {
+        let tree = crowbar_ui::assert_window_tree(win);
+        labels.map(|label| {
+            tree.find(Role::Button, label)
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .bounds
+                .unwrap()
+        })
+    };
+    let initial = buttons(win, ["Copy", "Copy Markdown", "Quote"]);
+    for (key, labels) in [
+        ("ctrl-shift-c", ["Copy", "Copied Markdown", "Quote"]),
+        ("ctrl-c", ["Copied", "Copy Markdown", "Quote"]),
+    ] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        win.executor().advance_clock(std::time::Duration::from_millis(750));
+        win.run_until_parked();
+        assert_eq!(buttons(win, labels), initial);
+    }
+    win.executor().advance_clock(std::time::Duration::from_millis(750));
+    win.run_until_parked();
+    assert_eq!(buttons(win, ["Copy", "Copy Markdown", "Quote"]), initial);
+}
+
+#[gpui::test]
+fn escaping_the_selection_actions_returns_typing_to_the_message(cx: &mut TestAppContext) {
+    for keys in ["escape", "tab escape", "tab tab tab enter escape escape"] {
+        let (view, win) = selected_link(cx, 342., 320.);
+        for key in keys.split_whitespace() {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+        }
+        win.simulate_input(" here");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(!v.has_selection());
+            let snapshot = v.model.read(cx).agent.render_snapshot();
+            assert!(snapshot.staged_quotes.is_empty());
+            assert_eq!(snapshot.draft, "Keep this draft here", "{keys}");
+            assert!(!snapshot.state.sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn selection_actions_copy_both_formats_and_quote_from_the_keyboard(cx: &mut TestAppContext) {
+    let (view, win) = selected_link(cx, 342., 320.);
+    let clipboard = |win: &mut VisualTestContext| win.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    let source = "[Schedule](crowbar-thread://t-abc)";
+    let step = |win: &mut VisualTestContext, expected: &str| {
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(node.label(), Some(expected));
+        assert_eq!(node.role(), Role::Button);
+    };
+    step(win, "Copy");
+    super::press_and_hold(win, "enter");
+    assert_eq!(clipboard(win), "Check the tables");
+    step(win, "Copy Markdown");
+    super::press_and_hold(win, "space");
+    assert_eq!(clipboard(win), source);
+    step(win, "Quote");
+    super::press_and_hold(win, "enter");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.quote_popover_snapshot().unwrap().markdown, source);
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.current_draft(), "Keep this draft");
+        assert!(!agent.state().sending());
+    });
+}
+
 fn quote_exhibition_link(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
     use crate::drawer::selection::{SelectionPoint, ThreadSelection};
     let source = format!("[{}](https://example.org)", "Notes for the exhibition. ".repeat(12));

@@ -928,6 +928,20 @@ fn quote_overlay_placement_and_preview_clamp_cleanly() {
     let below_viewport = Bounds::new(point(px(300.), px(710.)), size(px(80.), px(20.)));
     assert!(!anchor_visible_in_area(below_viewport, split_thread));
     assert!(anchor_visible_in_area(left_edge, split_thread));
+
+    let short = Bounds::from_corners(point(px(0.), px(68.)), point(px(342.), px(192.)));
+    for y in 47..192 {
+        for height in [34., 62., 90.] {
+            let link = Bounds::new(point(px(45.), px(y as f32)), size(px(160.), px(22.)));
+            let (left, top) = super::quotes::place_selection_actions(link, (326., height), short, px(320.));
+            assert_eq!(left, 8.);
+            assert!(top >= 8. && top + height <= 312.);
+            assert!(
+                px(top + height) <= link.top() || px(top) >= link.bottom(),
+                "{y} {height} {top}"
+            );
+        }
+    }
 }
 
 #[test]

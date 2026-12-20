@@ -57,6 +57,20 @@ pub(crate) fn place_in_rect(anchor: Bounds<Pixels>, overlay: (f32, f32), area: B
     (left, top)
 }
 
+pub(super) fn place_selection_actions(
+    anchor: Bounds<Pixels>,
+    menu: (f32, f32),
+    area: Bounds<Pixels>,
+    height: Pixels,
+) -> (f32, f32) {
+    let (left, top) = place_in_rect(anchor, menu, area);
+    if px(top + menu.1) <= anchor.top() || px(top) >= anchor.bottom() {
+        return (left, top);
+    }
+    let column = Bounds::from_corners(point(area.left(), px(0.)), point(area.right(), height));
+    place_in_rect(anchor, menu, column)
+}
+
 /// The most staged quotes the tray shows before it folds the earlier ones away.
 pub(crate) const TRAY_ROWS: usize = 4;
 const ROW_HEIGHT: f32 = 48.;
@@ -340,62 +354,82 @@ impl AgentSurface {
                     None
                 }
             });
-        let available = f32::from(area.size.width) - 2. * PILL_MARGIN;
-        let base = if has_md { 310. } else { 202. };
-        let width = base
-            + side_action.as_ref().map_or(0., |(_, action)| {
-                if matches!(action, ThreadAction::AddToConversation { .. }) {
-                    150.
-                } else {
-                    94.
-                }
-            });
-        let wrap = width > available;
-        let height = if wrap { PILL_HEIGHT + 29. } else { PILL_HEIGHT };
-        let (left, top) = place_in_rect(anchor, (width.min(available), height), area);
-
-        let pill_btn =
-            |id: &'static str, icon_name: Option<&'static str>, label: &'static str, badge: Option<&'static str>| {
-                div()
-                    .id(id)
-                    .flex_none()
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded(px(style::RADIUS_S))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .text_size(px(style::SMALL))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(p.text))
-                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                    .when_some(icon_name, |d, glyph| d.child(icon(glyph, p.muted, 13.)))
-                    .child(label)
-                    .when_some(badge, |d, key| {
-                        d.child(
-                            div()
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(rgb(style::block_fill(p)))
-                                .border_1()
-                                .border_color(rgb(style::hairline(p)))
-                                .font(literal_font(p.mono))
-                                .text_size(p.mono.px(style::META))
-                                .text_color(rgb(p.muted))
-                                .child(key),
-                        )
-                    })
+        use super::super::selection::Copied;
+        let measure = |text: &'static str, font: Font, size: Pixels| {
+            let run = TextRun {
+                len: text.len(),
+                font,
+                ..Default::default()
             };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(text.into(), size, &[run], None)
+                    .width()
+                    .ceil(),
+            )
+        };
+        let face = Font {
+            weight: FontWeight::MEDIUM,
+            ..p.interface.font()
+        };
+        let text_size = p.interface.px(style::SMALL);
+        let button_width = |label| measure(label, face.clone(), text_size) + 16.;
+        let copy_width = button_width("Copied") + 18.;
+        let markdown_width = has_md.then(|| button_width("Copied Markdown"));
+        let quote_width =
+            button_width("Quote") + 17. + measure("Super+Q", literal_font(p.mono), p.mono.px(style::META));
+        let side_width = side_action.as_ref().map(|(label, _)| button_width(*label));
+        let available = f32::from(area.size.width) - 2. * PILL_MARGIN;
+        let mut line = 0.;
+        let mut width = 0_f32;
+        let mut height = PILL_HEIGHT;
+        for button in [Some(copy_width), markdown_width, Some(quote_width), side_width]
+            .into_iter()
+            .flatten()
+        {
+            if line > 0. && line + 2. + button + 10. > available {
+                height += 28.;
+                line = 0.;
+            }
+            line += if line > 0. { 2. + button } else { button };
+            width = width.max(line + 10.);
+        }
+        let (left, top) = place_selection_actions(anchor, (width, height), area, viewport.height);
 
+        let button = |id: &str, label: &'static str, size: f32| {
+            div()
+                .id(SharedString::from(id.to_owned()))
+                .relative()
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .child(self.visible_control(id.into()))
+                .flex_none()
+                .h(px(26.))
+                .w(px(size))
+                .border_1()
+                .border_color(transparent_black())
+                .focus(style::button_focus(p))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .font(face.clone())
+                .text_size(text_size)
+                .text_color(rgb(p.text))
+                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+        };
         let mut pill = div()
             .id("selection-pill")
+            .debug_selector(|| "selection-pill".into())
             .absolute()
             .left(px(left))
             .top(px(top))
             .h(px(height))
-            .when(wrap, |d| d.w(px(available)).flex_wrap().justify_center())
+            .w(px(width))
             .px(px(4.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(p.elevated()))
@@ -403,67 +437,72 @@ impl AgentSurface {
             .border_color(rgb(p.line))
             .shadow_md()
             .flex()
+            .flex_wrap()
+            .justify_center()
             .items_center()
             .gap(px(2.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
-                pill_btn(
-                    "selection-copy",
-                    Some(if copied { "check" } else { "copy" }),
-                    if copied { "Copied" } else { "Copy" },
-                    None,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.copy_text_selection(false, cx);
-                })),
-            );
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
 
-        if has_md {
-            pill = pill.child(
-                pill_btn("selection-copy-md", None, "Copy Markdown", None).on_click(cx.listener(|this, _, _, cx| {
+        let (glyph, label) = if copied == Some(Copied::Text) {
+            ("check", "Copied")
+        } else {
+            ("copy", "Copy")
+        };
+        pill = pill.child(activate_once(
+            button("selection-copy", label, copy_width)
+                .track_focus(&self.quote_selection().controls.copy)
+                .child(icon(glyph, p.muted, 13.))
+                .child(label),
+            |this, _, cx| {
+                this.copy_text_selection(false, cx);
+            },
+            cx,
+        ));
+        if let Some(width) = markdown_width {
+            let label = if copied == Some(Copied::Markdown) {
+                "Copied Markdown"
+            } else {
+                "Copy Markdown"
+            };
+            pill = pill.child(activate_once(
+                button("selection-copy-md", label, width).child(label),
+                |this, _, cx| {
                     this.copy_text_selection(true, cx);
-                })),
-            );
+                },
+                cx,
+            ));
         }
-
-        pill = pill.child(
-            pill_btn("selection-quote", None, "Quote", Some("Super+Q")).on_click(cx.listener(|this, _, w, cx| {
+        let shortcut = div()
+            .px(px(5.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(rgb(style::block_fill(p)))
+            .border_1()
+            .border_color(rgb(style::hairline(p)))
+            .font(literal_font(p.mono))
+            .text_size(p.mono.px(style::META))
+            .text_color(rgb(p.muted))
+            .child("Super+Q");
+        pill = pill.child(activate_once(
+            button("selection-quote", "Quote", quote_width)
+                .child("Quote")
+                .child(shortcut),
+            |this, w, cx| {
                 this.close_thread_menu(cx);
                 this.open_quote_popover_from_selection(w, cx);
-            })),
-        );
-
-        if let Some((label, action)) = side_action {
-            let id = controls::control_id(&action);
-            let enter = action.clone();
-            pill = pill.child(
-                pill_btn(
-                    if state.in_side() {
-                        "add-to-conversation"
-                    } else {
-                        "ask-in-side"
-                    },
-                    None,
-                    label,
-                    None,
-                )
-                .relative()
-                .tab_index(0)
-                .role(Role::Button)
-                .aria_label(label)
-                .text_color(rgb(evidence::link_ink(p)))
-                .focus(move |s| s.bg(rgb(style::hover_fill(p))))
-                .child(self.control(id, false))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    this.action(action.clone(), w, cx);
-                }))
-                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    this.action(enter.clone(), w, cx);
-                })),
-            );
+            },
+            cx,
+        ));
+        if let Some(((label, action), width)) = side_action.zip(side_width) {
+            pill = pill.child(activate_once(
+                button(&controls::control_id(&action), label, width)
+                    .text_color(rgb(evidence::link_ink(p)))
+                    .child(label),
+                move |this, w, cx| this.action(action.clone(), w, cx),
+                cx,
+            ));
         }
         Some(deferred(pill).with_priority(1))
     }

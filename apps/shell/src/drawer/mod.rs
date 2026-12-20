@@ -1600,7 +1600,7 @@ impl AgentSurface {
             extracted,
             anchor,
             thread_area: frame.area_for(Some(anchor)),
-            copied: self.quotes.copied,
+            copied: self.quotes.copied.as_ref().map(|(format, _)| *format),
         })
     }
 
@@ -1612,7 +1612,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) {
         self.take_comment(cx);
-        self.quotes.copied = false;
+        self.quotes.copied = None;
         self.quotes.drag_origin = Some(start.position);
         self.quotes.selecting = true;
         let seg_text = self
@@ -1836,12 +1836,12 @@ impl AgentSurface {
     pub(crate) fn clear_text_selection(&mut self, cx: &mut Context<Self>) {
         let changed = self.quotes.selection.take().is_some()
             || self.quotes.selecting
-            || self.quotes.copied
+            || self.quotes.copied.is_some()
             || self.quotes.popover.as_ref().is_some_and(|p| p.editing_id.is_none());
         self.quotes.selecting = false;
         self.quotes.pending_link = None;
         self.quotes.drag_origin = None;
-        self.quotes.copied = false;
+        self.quotes.copied = None;
         if self.quotes.popover.as_ref().is_some_and(|p| p.editing_id.is_none()) {
             self.take_comment(cx);
         }
@@ -1858,24 +1858,26 @@ impl AgentSurface {
         let Some(extracted) = self.quotes.last_frame.borrow().extract(sel) else {
             return false;
         };
+        let format = if as_markdown && extracted.has_markdown {
+            selection::Copied::Markdown
+        } else {
+            selection::Copied::Text
+        };
         let text = if as_markdown {
             extracted.markdown
         } else {
             extracted.plain
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.quotes.copied = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
+        let clear = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1200)).await;
             let _ = this.update(cx, |this, cx| {
-                if this.quotes.copied {
-                    this.quotes.copied = false;
-                    cx.notify();
-                }
+                this.quotes.copied = None;
+                cx.notify();
             });
-        })
-        .detach();
+        });
+        self.quotes.copied = Some((format, clear));
+        cx.notify();
         true
     }
 
@@ -2058,7 +2060,7 @@ impl AgentSurface {
         };
         self.quotes.selection = None;
         self.quotes.selecting = false;
-        self.quotes.copied = false;
+        self.quotes.copied = None;
         self.dispatch_intent(intent, window, cx);
         if refocus {
             self.focus_composer(window, cx);

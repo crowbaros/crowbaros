@@ -33,6 +33,12 @@ pub(crate) enum Link {
     },
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(super) enum Copied {
+    Text,
+    Markdown,
+}
+
 /// Snapshot needed to render the floating selection pill.
 #[derive(Clone, Debug)]
 pub(crate) struct SelectionPillSnapshot {
@@ -40,7 +46,7 @@ pub(crate) struct SelectionPillSnapshot {
     pub(crate) extracted: ExtractedSelection,
     pub(crate) anchor: Bounds<Pixels>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
-    pub(crate) copied: bool,
+    pub(super) copied: Option<Copied>,
 }
 
 /// Open state of the floating Quote comment popover.
@@ -202,6 +208,7 @@ pub(crate) fn decode_png_thumbnail_shaped(data_base64: &str, shape: f32) -> Opti
 }
 
 pub(super) struct QuoteControls {
+    pub(super) copy: FocusHandle,
     pub(super) card: FocusHandle,
     pub(super) remove: FocusHandle,
     pub(super) cancel: FocusHandle,
@@ -211,6 +218,7 @@ pub(super) struct QuoteControls {
 impl QuoteControls {
     fn new(cx: &App) -> Self {
         Self {
+            copy: cx.focus_handle().tab_stop(true),
             card: cx.focus_handle(),
             remove: cx.focus_handle(),
             cancel: cx.focus_handle(),
@@ -229,7 +237,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) selecting: bool,
     pub(crate) drag_origin: Option<Point<Pixels>>,
     pub(crate) pending_link: Option<(Link, Point<Pixels>)>,
-    pub(crate) copied: bool,
+    pub(super) copied: Option<(Copied, Task<()>)>,
     pub(crate) popover: Option<QuotePopoverState>,
     pub(crate) comment_input: Entity<Composer>,
     pub(super) controls: QuoteControls,
@@ -267,7 +275,7 @@ impl QuoteSelection {
             selecting: false,
             drag_origin: None,
             pending_link: None,
-            copied: false,
+            copied: None,
             popover: None,
             comment_input,
             controls: QuoteControls::new(cx),
@@ -291,7 +299,7 @@ impl QuoteSelection {
         self.selecting = false;
         self.drag_origin = None;
         self.pending_link = None;
-        self.copied = false;
+        self.copied = None;
         self.popover = None;
         self.tray_unfolded = false;
         self.details_shown.clear();

@@ -973,6 +973,13 @@ historical behavior evidence, not a current Fedora workflow.
   tables as rows of cells. The drawer keeps line breaks in paragraphs,
   list items and quotes while wrapping long lines to fit. It reads the
   answer again as each piece arrives.
+  Select words in a reply and press Tab to reach **Copy**. Tab moves
+  through **Copy Markdown** when the selection has formatting, **Quote**
+  and any available Side action. Enter or Space uses the focused action.
+  **Ctrl+C** copies the text, **Ctrl+Shift+C** copies the Markdown and
+  **Super+Q** opens the quote. A long comment scrolls inside its field.
+  Escape cancels the comment. Escape on a selection clears it and puts
+  the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies
   the whole URL to the clipboard.
   A block of fenced code says the language its fence named and is coloured

@@ -144,6 +144,10 @@ impl AgentSurface {
             self.step_quote_focus(forward, window, cx);
             return;
         }
+        if forward && self.focus.is_focused(window) && self.control_anchor("selection-copy").is_some() {
+            window.focus(&self.quote_selection().controls.copy, cx);
+            return;
+        }
         if let Some(keys) = self.header_keys()
             && self.step_header_menu(&keys, forward, window, cx)
         {
@@ -1110,6 +1114,7 @@ impl Render for AgentSurface {
                     this.cancel_quote_popover(w, cx);
                 } else if this.has_selection() {
                     this.clear_text_selection(cx);
+                    this.focus_composer(w, cx);
                 } else {
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
@@ -1475,6 +1480,7 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.has_selection() {
                     cx.stop_propagation();
                     this.clear_text_selection(cx);
+                    this.focus_composer(w, cx);
                 } else if !event.is_held
                     && !list_view
                     && !confirm_delete
