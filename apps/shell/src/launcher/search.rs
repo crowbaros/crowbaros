@@ -111,10 +111,14 @@ fn score(item: &LauncherItem, text: &str, terms: &[&str], spans: &mut Vec<Range<
 
 fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) -> Option<usize> {
     let name = &item.folded;
-    if let Some(start) = name.find(term) {
+    let mut occurrences = name.match_indices(term).map(|(i, _)| i);
+    if let Some(first) = occurrences.next() {
+        let boundary = std::iter::once(first)
+            .chain(occurrences)
+            .find(|&i| name[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric()));
+        let start = boundary.unwrap_or(first);
         spans.push(start..start + term.len());
-        let boundary = name[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        return Some(if boundary { WORD } else { SUBSTRING });
+        return Some(if boundary.is_some() { WORD } else { SUBSTRING });
     }
     let before = spans.len();
     let mut at = 0;
@@ -234,6 +238,18 @@ mod tests {
             assert!(order("studio missing").is_empty());
             items.rotate_left(1);
         }
+    }
+
+    #[test]
+    fn a_later_word_start_outranks_an_earlier_substring() {
+        let items = [
+            command("embedded", "AudioStudio", "", ""),
+            command("word", "MyStudio · Studio", "", ""),
+        ];
+        let hits = ranked(&items, &Query::parse("studio"), &LauncherUsage::default(), 0);
+        assert_eq!(hits[0].index, 1);
+        assert_eq!(&items[1].title[hits[0].spans[0].clone()], "Studio");
+        assert_eq!(hits[0].spans[0].end, items[1].title.len());
     }
 
     #[test]

@@ -434,7 +434,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
 /// the kept surface instead of creating a new window and GPU swapchain.
 pub(crate) fn preload(model: Entity<Model>, cx: &mut App) {
     model.update(cx, |m, _| {
-        m.launcher_history = History::start(m.launcher_client.clone(), m.tx.carrying())
+        m.launcher_history = History::start(m.launcher_client.clone(), m.tx.carrying());
     });
     if let Err(e) = open_kept_window(model, false, cx) {
         log::error!("Preloading launcher: {e}");

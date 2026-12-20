@@ -133,7 +133,7 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
         .iter()
         .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Files"))
         .unwrap();
-    assert_eq!(files.1.description(), Some("In Dock"));
+    assert_eq!(files.1.description(), Some("Browse and organize documents · In Dock"));
     let more = control_center(&mut view, Role::Button, "Dock actions for Files");
     view.simulate_click(more, Default::default());
     view.run_until_parked();

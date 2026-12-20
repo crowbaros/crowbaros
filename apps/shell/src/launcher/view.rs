@@ -271,12 +271,12 @@ impl Launcher {
             .role(Role::ListBoxOption)
             .aria_label(name.clone())
             .aria_selected(selected)
-            .aria_description(if item.subtitle.is_empty() {
-                item.kind.label().to_owned()
-            } else {
-                item.subtitle.clone()
+            .aria_description(match (pinned, item.subtitle.is_empty()) {
+                (true, false) => format!("{} · In Dock", item.subtitle),
+                (true, true) => "In Dock".to_owned(),
+                (false, true) => item.kind.label().to_owned(),
+                (false, false) => item.subtitle.clone(),
             })
-            .when(pinned, |d| d.aria_description("In Dock"))
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
             .flex_none()
