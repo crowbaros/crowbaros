@@ -56,9 +56,12 @@ pub(crate) enum Decoder {
 }
 
 pub(crate) fn sniff(head: &[u8]) -> Option<Format> {
-    if head.starts_with(&[0xff, 0x0a]) || head.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n") {
-        return Some(Format::JpegXl);
-    }
+    file_type_brand(head).or_else(|| {
+        (head.starts_with(&[0xff, 0x0a]) || head.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n")).then_some(Format::JpegXl)
+    })
+}
+
+fn file_type_brand(head: &[u8]) -> Option<Format> {
     let size = u32::from_be_bytes(head.get(..4)?.try_into().ok()?) as usize;
     if head.get(4..8)? != b"ftyp" || size < 16 {
         return None;
@@ -198,6 +201,15 @@ mod tests {
         }
         box_.extend_from_slice(b"\0\0\0\x08meta");
         box_
+    }
+
+    #[test]
+    fn a_recognized_file_type_outweighs_a_box_size_that_looks_like_jpeg_xl() {
+        let mut head = ftyp(b"mif1", &[]);
+        head[..4].copy_from_slice(&0xff0a_0000u32.to_be_bytes());
+        assert_eq!(sniff(&head), Some(Format::Heic));
+        head[8..12].copy_from_slice(b"avif");
+        assert_eq!(sniff(&head), Some(Format::Avif));
     }
 
     #[test]
