@@ -3078,3 +3078,41 @@ fn a_delayed_provider_reply_cannot_replace_a_live_update_or_reconnect_the_form()
     assert_eq!(state.status, current);
     assert!(!state.saving);
 }
+
+#[test]
+fn page_ids_have_one_to_one_parity_with_shared_settings_registry() {
+    use crowbar_protocol::settings::{
+        LEVER_SETTINGS_PAGES, LeverSettingsPage, LeverSettingsTarget, lever_project_uri, parse_lever_settings_arg,
+        parse_lever_settings_uri,
+    };
+
+    assert_eq!(PageId::ALL.len(), LEVER_SETTINGS_PAGES.len());
+    assert_eq!(PageId::ALL.len(), LeverSettingsPage::ALL.len());
+    for ((page, proto), entry) in PageId::ALL
+        .iter()
+        .zip(&LeverSettingsPage::ALL)
+        .zip(&LEVER_SETTINGS_PAGES)
+    {
+        assert_eq!(page.to_protocol(), *proto);
+        assert_eq!(PageId::from_protocol(*proto), *page);
+        assert_eq!(page.label(), entry.title);
+        assert_eq!(PageId::from_arg(entry.uri), Some(*page));
+        assert_eq!(PageId::from_arg(entry.slug), Some(*page));
+        let expected = LeverSettingsTarget {
+            page: *proto,
+            project_id: None,
+        };
+        assert_eq!(parse_lever_settings_uri(entry.uri), Some(expected.clone()));
+        assert_eq!(parse_lever_settings_arg(entry.slug), Some(expected));
+    }
+
+    let uri = lever_project_uri("p-42").unwrap();
+    assert_eq!(uri, "crowbar-lever-settings://projects/p-42");
+    assert_eq!(
+        parse_lever_settings_uri(&uri),
+        Some(LeverSettingsTarget {
+            page: LeverSettingsPage::Projects,
+            project_id: Some("p-42".into()),
+        })
+    );
+}

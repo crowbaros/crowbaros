@@ -39,6 +39,7 @@ pub const TRIAL_INVITATION_ENV: &str = "CROWBAR_THEME_INVITATION";
 pub const VIEWER_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Viewer.desktop";
 pub const FILES_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Files.desktop";
 pub const STUDIO_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.StudioSettings.desktop";
+pub const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 
 use crowbar_ipc::root_helper::PowerAct;
 use serde::de::DeserializeOwned;

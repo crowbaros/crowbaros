@@ -41,6 +41,11 @@ pub(super) fn validate_launch_args(args: &[String]) -> Result<(), String> {
         if arg.contains('\0') {
             return Err("A file or link argument must not contain a NUL byte".into());
         }
+        if crowbar_protocol::settings::is_settings_uri_scheme(arg)
+            && crowbar_protocol::settings::parse_settings_uri(arg).is_none()
+        {
+            return Err("Unsupported Settings deep-link URI".into());
+        }
     }
     Ok(())
 }
@@ -265,5 +270,58 @@ mod tests {
             run_launch_with_log(&mut cmd, &dir.path().join("output"), &dir.path().join("current")),
             Ok(())
         );
+    }
+
+    #[test]
+    fn settings_deep_link_uris_are_validated_safely_for_studio_and_lever_settings() {
+        let dir = TempDir::new().unwrap();
+        let studio = dir.path().join("com.crowbaros.StudioSettings.desktop");
+        std::fs::write(
+            &studio,
+            "[Desktop Entry]\nType=Application\nName=Studio Settings\nExec=crowbaros-studio-settings %u\n",
+        )
+        .unwrap();
+        let lever = dir.path().join("com.crowbaros.LeverSettings.desktop");
+        std::fs::write(
+            &lever,
+            "[Desktop Entry]\nType=Application\nName=Lever Settings\nExec=crowbaros-lever-settings %u\n",
+        )
+        .unwrap();
+
+        for page in crowbar_protocol::settings::STUDIO_SETTINGS_PAGES {
+            let args = vec![page.uri.to_owned()];
+            assert_eq!(validate_launch_args(&args), Ok(()), "{}", page.uri);
+            assert_eq!(
+                crowbar_actions::apps::validate_args_for_desktop_file(&studio, &args),
+                Ok(()),
+                "{}",
+                page.uri
+            );
+        }
+
+        for page in crowbar_protocol::settings::LEVER_SETTINGS_PAGES {
+            let args = vec![page.uri.to_owned()];
+            assert_eq!(validate_launch_args(&args), Ok(()), "{}", page.uri);
+            assert_eq!(
+                crowbar_actions::apps::validate_args_for_desktop_file(&lever, &args),
+                Ok(()),
+                "{}",
+                page.uri
+            );
+        }
+
+        assert_eq!(
+            validate_launch_args(&["crowbar-lever-settings://projects/p-123".into()]),
+            Ok(())
+        );
+        for bad in [
+            "crowbar-studio-settings://bogus",
+            "crowbar-studio-settings://displays/../about",
+            "crowbar-studio-settings://",
+            "crowbar-lever-settings://projects/../General",
+            "crowbar-lever-settings://unknown",
+        ] {
+            assert!(validate_launch_args(&[bad.into()]).is_err(), "{bad}");
+        }
     }
 }

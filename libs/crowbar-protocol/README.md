@@ -165,6 +165,17 @@ links none of what is here (`xtask` checks it,
   `finish`). Its tests hold `PATH` and `MAX_BYTES` to the publisher's script.
   Past the state word each reader reads a line by its own rules.
 
+- **`settings`**: Shared typed Settings page registry (`SettingsApp`,
+  `StudioSettingsPage`, `LeverSettingsPage`, `SettingsPageEntry`,
+  `STUDIO_SETTINGS_PAGES`, `LEVER_SETTINGS_PAGES`, `ALL_SETTINGS_PAGES`),
+  deep-link URI and CLI parsers (`parse_studio_settings_uri`,
+  `parse_studio_settings_arg`, `parse_lever_settings_uri`,
+  `parse_lever_settings_arg`, `lever_project_uri`, `parse_settings_uri`), and
+  the per-user single-instance navigation control socket contract
+  (`ControlRequest`, `ControlReply`, `NavigateOutcome`, and
+  `single_instance::acquire_or_forward`, verified with `SO_PEERCRED` and framed
+  with `crowbar_ipc::line`).
+
 - **`settings_bridge`**: The shell accepts display, input and power requests
   (`outputs`, `configure_output`, `trial_output`, `confirm_output`,
   `revert_output`, `input_config`, `configure_input`, `power_config`,

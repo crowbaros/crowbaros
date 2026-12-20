@@ -155,6 +155,44 @@ fn each_action_sends_one_request_and_echoes_what_it_did() {
 }
 
 #[test]
+fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
+    let mut port = FakeWindows::answering(Answer::Done(()));
+    port.list = Ok(Answer::Done(WindowList {
+        workspace: 1,
+        windows: vec![
+            WindowInfo {
+                id: "0x10".into(),
+                app_id: "com.crowbaros.StudioSettings".into(),
+                title: "Studio Settings".into(),
+                workspace: AGENT_WORKSPACE,
+                display: None,
+                focused: false,
+                minimized: false,
+            },
+            WindowInfo {
+                id: "0x20".into(),
+                app_id: "com.crowbaros.StudioSettings".into(),
+                title: "Studio Settings".into(),
+                workspace: 2,
+                display: None,
+                focused: false,
+                minimized: true,
+            },
+        ],
+    }));
+
+    let focused = focus_app_window(&port, "com.crowbaros.StudioSettings").unwrap();
+    assert_eq!(
+        focused,
+        Some(WindowFocused {
+            window: "0x20".into(),
+            focused: true,
+        })
+    );
+    assert_eq!(focus_app_window(&port, "com.crowbaros.LeverSettings").unwrap(), None);
+}
+
+#[test]
 fn a_close_says_whether_the_window_is_still_open_and_names_its_dialog() {
     let args = WindowsCloseArgs { window: "0x2a".into() };
     let mut port = FakeWindows::answering(Answer::Done(()));

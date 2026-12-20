@@ -21,6 +21,9 @@ use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher, WatchHandle};
+use crowbar_actions::windows::{SocketWindows, focus_app_window};
+use crowbar_protocol::settings::single_instance::{AcquireOutcome, acquire_or_forward};
+use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, SettingsApp};
 use crowbar_ui::{
     DraftGuard, FontBook, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
     status_footer, titlebar, window_controls,
@@ -82,7 +85,18 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    #[cfg(test)]
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_at_page(paths, backends, PageId::Appearance, window, cx)
+    }
+
+    fn new_at_page(
+        paths: AppearancePaths,
+        backends: Backends,
+        initial_page: PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         window.set_window_title("Studio Settings");
         cx.observe_window_bounds(window, Self::fit_display).detach();
         cx.observe_window_display(window, Self::fit_display).detach();
@@ -146,9 +160,8 @@ impl Settings {
             (None, None)
         };
         let pages = Pages::new(paths, backends, window, cx);
-        window.focus(pages.appearance.initial_focus(), cx);
 
-        Self {
+        let mut settings = Self {
             root: cx.focus_handle(),
             navigation: Navigation::new(cx),
             display_size: display_size(window, cx),
@@ -163,9 +176,95 @@ impl Settings {
             appearance_watch: None,
             _input_watch: input_watch_handle,
             _power_watch: power_watch_handle,
-            page: PageId::Appearance,
+            page: initial_page,
             pages,
             close_guard: DraftGuard::default(),
+        };
+        if initial_page == PageId::Appearance {
+            window.focus(settings.pages.appearance.initial_focus(), cx);
+        } else {
+            window.focus(settings.page_focus(window), cx);
+            settings.pages.active_mut(initial_page).on_enter(cx);
+        }
+        settings
+    }
+
+    pub(crate) fn handle_external_navigation(
+        &mut self,
+        request: ControlRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ControlReply {
+        let ControlRequest::Navigate {
+            target,
+            trial_invitation,
+        } = request;
+        let requested_page = match target.as_deref() {
+            Some(raw) => match PageId::from_arg(raw) {
+                Some(page) => Some(page),
+                None => {
+                    return ControlReply::Error {
+                        message: format!("Unknown Studio Settings page '{raw}'"),
+                    };
+                }
+            },
+            None => trial_invitation.as_ref().map(|_| PageId::Appearance),
+        };
+
+        window.activate_window();
+        cx.activate(true);
+
+        if self.pages.any_save_busy() || self.close_guard.confirming_close {
+            cx.notify();
+            return ControlReply::Ok {
+                outcome: NavigateOutcome::BlockedByDraft,
+            };
+        }
+
+        if let Some(invitation) = trial_invitation {
+            if self.pages.has_unsaved_edits() || self.pages.displays.has_pending_mode_confirm() {
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
+            }
+            if self.page != PageId::Appearance {
+                self.select_page(PageId::Appearance, window, cx);
+            } else if self.navigation.panel.is_some() {
+                self.navigation.panel = None;
+                window.focus(self.page_focus(window), cx);
+            }
+            self.pages.appearance.accept_trial_invitation(invitation, cx);
+            cx.notify();
+            return ControlReply::Ok {
+                outcome: NavigateOutcome::Navigated,
+            };
+        }
+
+        if let Some(next) = requested_page
+            && next != self.page
+        {
+            if self.pages.active(self.page).has_unsaved_edits()
+                || (self.page == PageId::Displays && self.pages.displays.has_pending_mode_confirm())
+            {
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
+            }
+            self.select_page(next, window, cx);
+            return ControlReply::Ok {
+                outcome: NavigateOutcome::Navigated,
+            };
+        }
+
+        if self.navigation.panel == Some(Panel::Pages) {
+            self.navigation.panel = None;
+            window.focus(self.page_focus(window), cx);
+        }
+        cx.notify();
+        ControlReply::Ok {
+            outcome: NavigateOutcome::Navigated,
         }
     }
 
@@ -919,28 +1018,49 @@ impl Render for Settings {
     }
 }
 
-fn cli() -> Result<bool, String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.is_empty() {
-        return Ok(false);
-    }
-    match args.as_slice() {
-        [arg] if arg == "--version" => println!(
-            "crowbaros-studio-settings {} (GPUI 0.3.15; Wayland)",
-            env!("CARGO_PKG_VERSION")
-        ),
-        [arg] if arg == "--print-settings" => {
-            let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
-            let prefs = appearance::load_preferences(&paths)
-                .map_err(|e| e.message)?
-                .unwrap_or_default();
-            println!("{}", serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?);
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Run { page: Option<PageId> },
+    PrintVersion,
+    PrintHelp,
+    PrintSettings,
+}
+
+fn parse_cli(args: &[String]) -> Result<CliAction, String> {
+    let mut page = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--version" | "-V" => return Ok(CliAction::PrintVersion),
+            "--help" | "-h" => return Ok(CliAction::PrintHelp),
+            "--print-settings" => return Ok(CliAction::PrintSettings),
+            "--page" => {
+                let val = iter.next().ok_or(
+                    "--page requires appearance, displays, network, sound, bluetooth, input, power, default-apps, about, or storage",
+                )?;
+                page = Some(PageId::from_arg(val).ok_or_else(|| {
+                    format!(
+                        "unknown page '{val}' (expected appearance, displays, network, sound, bluetooth, input, power, default-apps, about, or storage)"
+                    )
+                })?);
+            }
+            other => {
+                if let Some(parsed) = PageId::from_arg(other) {
+                    page = Some(parsed);
+                } else {
+                    return Err(format!(
+                        "Usage: crowbaros-studio-settings [--version|--print-settings|--page PAGE|crowbar-studio-settings://PAGE] (unexpected '{other}')"
+                    ));
+                }
+            }
         }
-        _ => {
-            return Err("Usage: crowbaros-studio-settings [--version|--print-settings]".into());
-        }
     }
-    Ok(true)
+    Ok(CliAction::Run { page })
+}
+
+struct ExternalNavigation {
+    request: ControlRequest,
+    reply: std::sync::mpsc::SyncSender<ControlReply>,
 }
 
 fn bind_settings_keys(cx: &mut App) {
@@ -1020,14 +1140,100 @@ fn opening_bounds(
 
 fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    match cli() {
-        Ok(true) => return std::process::ExitCode::SUCCESS,
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let requested_page = match parse_cli(&args) {
+        Ok(CliAction::PrintVersion) => {
+            println!(
+                "crowbaros-studio-settings {} (GPUI 0.3.15; Wayland)",
+                env!("CARGO_PKG_VERSION")
+            );
+            return std::process::ExitCode::SUCCESS;
+        }
+        Ok(CliAction::PrintHelp) => {
+            println!(
+                "crowbaros-studio-settings [--version|--print-settings|--page appearance|displays|network|sound|bluetooth|input|power|default-apps|about|storage] [crowbar-studio-settings://PAGE]"
+            );
+            return std::process::ExitCode::SUCCESS;
+        }
+        Ok(CliAction::PrintSettings) => {
+            let paths = match AppearancePaths::for_user() {
+                Ok(paths) => paths,
+                Err(e) => {
+                    eprintln!("Studio Settings: {}", e.message);
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            let prefs = match appearance::load_preferences(&paths) {
+                Ok(prefs) => prefs.unwrap_or_default(),
+                Err(e) => {
+                    eprintln!("Studio Settings: {}", e.message);
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            match serde_json::to_string_pretty(&prefs) {
+                Ok(text) => println!("{text}"),
+                Err(e) => {
+                    eprintln!("Studio Settings: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+            return std::process::ExitCode::SUCCESS;
+        }
+        Ok(CliAction::Run { page }) => page,
         Err(e) => {
             eprintln!("Studio Settings: {e}");
             return std::process::ExitCode::FAILURE;
         }
-        _ => (),
-    }
+    };
+
+    let trial_invitation = std::env::var(crowbar_actions::appearance::TRIAL_INVITATION_ENV).ok();
+    let nav_request = ControlRequest::Navigate {
+        target: requested_page.map(|page| page.to_protocol().uri().to_owned()),
+        trial_invitation,
+    };
+    let (instance_guard, nav_rx) = match acquire_or_forward(
+        &SettingsApp::StudioSettings.control_socket_for_current_user(),
+        &nav_request,
+    ) {
+        Ok(AcquireOutcome::Forwarded(reply)) => {
+            let _ = focus_app_window(&SocketWindows::from_env(), SettingsApp::StudioSettings.app_id());
+            return match reply {
+                ControlReply::Ok { .. } => std::process::ExitCode::SUCCESS,
+                ControlReply::Error { message } => {
+                    eprintln!("Studio Settings: {message}");
+                    std::process::ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(AcquireOutcome::Primary(listener)) => {
+            let (tx, rx) = async_channel::bounded::<ExternalNavigation>(16);
+            let guard = listener.spawn(move |request| {
+                let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+                if tx
+                    .send_blocking(ExternalNavigation {
+                        request,
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    return ControlReply::Error {
+                        message: "Studio Settings is closing".into(),
+                    };
+                }
+                reply_rx
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .unwrap_or_else(|_| ControlReply::Error {
+                        message: "Studio Settings did not respond in time".into(),
+                    })
+            });
+            (Some(guard), Some(rx))
+        }
+        Err(err) => {
+            log::warn!("STUDIO event=single-instance-unavailable {err}");
+            (None, None)
+        }
+    };
+
     let paths = match AppearancePaths::for_user() {
         Ok(paths) => paths,
         Err(e) => {
@@ -1035,6 +1241,8 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    let initial_page = requested_page.unwrap_or(PageId::Appearance);
+    let _instance_guard = instance_guard;
     gpui_platform::application().run(move |cx: &mut App| {
         bootstrap_app(cx);
         bind_text_input_keys(cx);
@@ -1056,16 +1264,35 @@ fn main() -> std::process::ExitCode {
                     title: Some("Studio Settings".into()),
                     ..Default::default()
                 }),
-                app_id: Some("com.crowbaros.StudioSettings".into()),
+                app_id: Some(SettingsApp::StudioSettings.app_id().into()),
                 ..Default::default()
             },
-            |w, cx| {
-                let entity = cx.new(|cx| Settings::new(paths, Backends::system(), w, cx));
+            move |w, cx| {
+                let entity = cx.new(|cx| Settings::new_at_page(paths, Backends::system(), initial_page, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |this, cx| this.request_window_close(window, cx))
                         .unwrap_or(true)
                 });
+                if let Some(nav_rx) = nav_rx {
+                    let weak = entity.downgrade();
+                    w.spawn(cx, async move |cx| {
+                        while let Ok(nav) = nav_rx.recv().await {
+                            let reply = cx
+                                .update(|window, cx| {
+                                    weak.update(cx, |this, cx| this.handle_external_navigation(nav.request, window, cx))
+                                        .unwrap_or_else(|_| ControlReply::Error {
+                                            message: "Studio Settings window closed".into(),
+                                        })
+                                })
+                                .unwrap_or_else(|_| ControlReply::Error {
+                                    message: "Studio Settings window closed".into(),
+                                });
+                            let _ = nav.reply.send(reply);
+                        }
+                    })
+                    .detach();
+                }
                 entity
             },
         )
@@ -1073,4 +1300,46 @@ fn main() -> std::process::ExitCode {
         cx.activate(true);
     });
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_page_flag_uri_and_existing_flags() {
+        assert_eq!(parse_cli(&[]).unwrap(), CliAction::Run { page: None });
+        assert_eq!(parse_cli(&["--version".into()]).unwrap(), CliAction::PrintVersion);
+        assert_eq!(
+            parse_cli(&["--print-settings".into()]).unwrap(),
+            CliAction::PrintSettings
+        );
+        assert_eq!(
+            parse_cli(&["--page".into(), "displays".into()]).unwrap(),
+            CliAction::Run {
+                page: Some(PageId::Displays)
+            }
+        );
+        assert_eq!(
+            parse_cli(&["crowbar-studio-settings://default-apps".into()]).unwrap(),
+            CliAction::Run {
+                page: Some(PageId::DefaultApps)
+            }
+        );
+        assert!(parse_cli(&["--page".into(), "bogus".into()]).is_err());
+        assert!(parse_cli(&["crowbar-studio-settings://displays/../about".into()]).is_err());
+        assert!(parse_cli(&["crowbar-lever-settings://harnesses".into()]).is_err());
+    }
+
+    #[test]
+    fn desktop_entry_accepts_uri_arguments_and_matches_app_id() {
+        let entry =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/com.crowbaros.StudioSettings.desktop");
+        let text = std::fs::read_to_string(&entry).unwrap();
+        assert!(text.lines().any(|line| line == "Exec=crowbaros-studio-settings %u"));
+        assert!(
+            text.lines()
+                .any(|line| line == format!("StartupWMClass={}", SettingsApp::StudioSettings.app_id()))
+        );
+    }
 }

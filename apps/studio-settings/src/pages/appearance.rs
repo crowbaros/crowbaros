@@ -1085,6 +1085,7 @@ pub(crate) struct AppearancePage {
     wallpaper: wallpaper::Controls,
     pub(crate) scroll: gpui::ScrollHandle,
     switches: switches::Controls,
+    pending_trial_invitation: Option<String>,
 }
 
 impl AppearancePage {
@@ -1131,6 +1132,7 @@ impl AppearancePage {
             wallpaper: wallpaper::Controls::new(cx),
             scroll: gpui::ScrollHandle::new(),
             switches: switches::Controls::new(cx),
+            pending_trial_invitation: None,
         }
     }
 
@@ -1265,6 +1267,15 @@ impl AppearancePage {
             state.draft.wallpaper
         );
         self.state = state;
+        self.watch_preview_end(preview_end, cx);
+        if let Some(invitation) = self.pending_trial_invitation.take()
+            && !self.state.has_unsaved_edits()
+        {
+            self.accept_trial_invitation(invitation, cx);
+        }
+    }
+
+    fn watch_preview_end(&self, preview_end: Option<async_channel::Receiver<()>>, cx: &mut Context<Settings>) {
         if let Some(end) = preview_end {
             cx.spawn(async move |this, cx| {
                 if end.recv().await.is_ok() {
@@ -1279,6 +1290,37 @@ impl AppearancePage {
             })
             .detach();
         }
+    }
+
+    pub(crate) fn accept_trial_invitation(&mut self, invitation: String, cx: &mut Context<Settings>) {
+        if self.state.read != ReadState::Ready {
+            self.pending_trial_invitation = Some(invitation);
+            return;
+        }
+        let Some(revision) = self.state.latest_revision().map(|rev| rev.choice().revision()) else {
+            return;
+        };
+        let paths = self.state.paths.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { appearance::accept_trial(&paths, &invitation, revision) });
+        cx.spawn(async move |this, cx| {
+            let received = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.page != crate::pages::PageId::Appearance
+                    || this.pages.any_save_busy()
+                    || this.close_guard.confirming_close
+                    || this.pages.has_unsaved_edits()
+                    || this.pages.displays.has_pending_mode_confirm()
+                {
+                    return;
+                }
+                let preview_end = this.pages.appearance.state.apply_accepted_preview(received);
+                this.pages.appearance.watch_preview_end(preview_end, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {

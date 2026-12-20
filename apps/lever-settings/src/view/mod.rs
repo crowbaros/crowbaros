@@ -605,6 +605,94 @@ impl LeverSettingsView {
         self.state.request_close() && self.guard_provider_close()
     }
 
+    pub(crate) fn handle_external_navigation(
+        &mut self,
+        request: crowbar_protocol::settings::ControlRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crowbar_protocol::settings::ControlReply {
+        use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, parse_lever_settings_arg};
+
+        let ControlRequest::Navigate { target, .. } = request;
+        let parsed = match target.as_deref() {
+            Some(raw) => match parse_lever_settings_arg(raw) {
+                Some(destination) => Some(destination),
+                None => {
+                    return ControlReply::Error {
+                        message: format!("Unknown Lever Settings page '{raw}'"),
+                    };
+                }
+            },
+            None => None,
+        };
+
+        window.activate_window();
+        cx.activate(true);
+
+        let Some(destination) = parsed else {
+            cx.notify();
+            return ControlReply::Ok {
+                outcome: NavigateOutcome::Navigated,
+            };
+        };
+        let next = PageId::from_protocol(destination.page);
+
+        if next != self.state.page {
+            if self.providers.saving || self.projects.saving || self.state.install.busy() {
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
+            }
+            if self.providers.draft_is_dirty() {
+                self.state.confirm = Some(PendingConfirm::DiscardUnsavedProvider {
+                    target: ProviderDestination::Page(next),
+                });
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
+            }
+            if (self.state.connected && self.state.draft_is_dirty())
+                || self.state.add_wizard.is_some()
+                || self.project_images.is_some()
+            {
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
+            }
+            self.state.set_page_local(next, self.backend.as_ref());
+            if next == PageId::Projects
+                && let Some(project_id) = destination.project_id
+            {
+                self.projects.select(project_id);
+            }
+            self.finish_page_change(cx);
+            self.restore_focus(window, cx);
+            return ControlReply::Ok {
+                outcome: NavigateOutcome::Navigated,
+            };
+        }
+
+        if next == PageId::Projects
+            && let Some(project_id) = destination.project_id
+        {
+            if self.projects.saving || self.project_images.is_some() {
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
+            }
+            self.projects.select(project_id);
+            self.open_dropdown = None;
+        }
+        cx.notify();
+        ControlReply::Ok {
+            outcome: NavigateOutcome::Navigated,
+        }
+    }
+
     fn guard_provider_close(&mut self) -> bool {
         if self.providers.saving {
             return false;

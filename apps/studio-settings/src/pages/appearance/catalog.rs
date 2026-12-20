@@ -171,6 +171,13 @@ impl AppearanceState {
     pub(crate) fn accept_preview(&mut self, invitation: &str) -> Option<async_channel::Receiver<()>> {
         let revision = self.latest_revision()?;
         let received = appearance::accept_trial(&self.paths, invitation, revision.choice().revision());
+        self.apply_accepted_preview(received)
+    }
+
+    pub(crate) fn apply_accepted_preview(
+        &mut self,
+        received: Result<appearance::EditorTrial, crowbar_actions::ActionError>,
+    ) -> Option<async_channel::Receiver<()>> {
         let draft = match received {
             Ok(draft)
                 if self.catalog.contains(&draft.design) && draft.owner.info().keeps_photo == self.photo_lock() =>

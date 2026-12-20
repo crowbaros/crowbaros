@@ -3217,3 +3217,144 @@ fn project_capability_keyboard_edits_and_resets_a_limit_without_widening_its_par
         );
     });
 }
+
+#[gpui::test]
+fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts(cx: &mut TestAppContext) {
+    use crate::state::PageId;
+    use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
+
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("harnesses", cx);
+    view.read_with(window, |v, _| assert_eq!(v.state.page, PageId::Harnesses));
+
+    let reply = window.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.handle_external_navigation(
+                ControlRequest::Navigate {
+                    target: Some("crowbar-lever-settings://projects/proj-99".into()),
+                    trial_invitation: None,
+                },
+                window,
+                cx,
+            )
+        })
+    });
+    assert_eq!(
+        reply,
+        ControlReply::Ok {
+            outcome: NavigateOutcome::Navigated,
+        }
+    );
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.page, PageId::Projects);
+        assert_eq!(v.projects.selected.as_deref(), Some("proj-99"));
+    });
+
+    let same_page_project = window.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.handle_external_navigation(
+                ControlRequest::Navigate {
+                    target: Some("crowbar-lever-settings://projects/proj-100".into()),
+                    trial_invitation: None,
+                },
+                window,
+                cx,
+            )
+        })
+    });
+    assert_eq!(
+        same_page_project,
+        ControlReply::Ok {
+            outcome: NavigateOutcome::Navigated,
+        }
+    );
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.page, PageId::Projects);
+        assert_eq!(v.projects.selected.as_deref(), Some("proj-100"));
+    });
+
+    let to_harnesses = window.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.handle_external_navigation(
+                ControlRequest::Navigate {
+                    target: Some("crowbar-lever-settings://harnesses".into()),
+                    trial_invitation: None,
+                },
+                window,
+                cx,
+            )
+        })
+    });
+    assert_eq!(
+        to_harnesses,
+        ControlReply::Ok {
+            outcome: NavigateOutcome::Navigated,
+        }
+    );
+
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.draft.as_mut().unwrap().name = "Unsaved Edit".into();
+            cx.notify();
+        });
+    });
+    let blocked_harness = window.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.handle_external_navigation(
+                ControlRequest::Navigate {
+                    target: Some("crowbar-lever-settings://general".into()),
+                    trial_invitation: None,
+                },
+                window,
+                cx,
+            )
+        })
+    });
+    assert_eq!(
+        blocked_harness,
+        ControlReply::Ok {
+            outcome: NavigateOutcome::BlockedByDraft,
+        }
+    );
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.page, PageId::Harnesses);
+        assert_eq!(v.state.draft.as_ref().unwrap().name, "Unsaved Edit");
+    });
+
+    window.update(|w, _| w.remove_window());
+
+    let (view, window) = open("providers-configured", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.providers.draft.as_mut().unwrap().name = "Unsaved Provider".into();
+            cx.notify();
+        });
+    });
+    let blocked_provider = window.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.handle_external_navigation(
+                ControlRequest::Navigate {
+                    target: Some("crowbar-lever-settings://capabilities".into()),
+                    trial_invitation: None,
+                },
+                window,
+                cx,
+            )
+        })
+    });
+    assert_eq!(
+        blocked_provider,
+        ControlReply::Ok {
+            outcome: NavigateOutcome::BlockedByDraft,
+        }
+    );
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.page, PageId::Providers);
+        assert_eq!(
+            v.state.confirm,
+            Some(crate::state::PendingConfirm::DiscardUnsavedProvider {
+                target: crate::state::ProviderDestination::Page(PageId::Capabilities),
+            })
+        );
+    });
+}
