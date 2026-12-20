@@ -45,8 +45,8 @@ pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 
 impl State {
-    /// Offers a private display connection to the launcher at most once
-    /// per idle period. The lock and power deadlines continue independently.
+    /// Offers a private display connection after eligible idle time.
+    /// The lock and power deadlines continue independently.
     pub fn offer_idle_art(&mut self, socket: PathBuf, after: Duration) {
         self.end_idle_art();
         self.lock.configure_art(socket, after);
@@ -57,6 +57,9 @@ impl State {
         !self.locked()
             && !self.outputs.is_empty()
             && !self.ask_or_cover_active()
+            && !self
+                .screenshot_output
+                .is_some_and(crate::model::layer::ScreenshotOutput::preparing)
             && !self.capturing_desktop()
             && self
                 .lock
@@ -72,7 +75,15 @@ impl State {
 
     pub(crate) fn reconcile_idle_art(&mut self) {
         if self.lock.idle_client().is_some() && !self.may_show_idle_art() {
+            self.defer_idle_art();
+        }
+    }
+
+    pub(crate) fn defer_idle_art(&mut self) {
+        if self.lock.idle_client().is_some() {
             self.end_idle_art();
+            self.lock.defer_idle_offer();
+            self.arm_idle_timer();
         }
     }
 
@@ -205,7 +216,7 @@ impl State {
     pub(crate) fn idle_timer(&mut self) -> Option<PathBuf> {
         if self.lock.idle_ran_out() == Some(true) {
             if self.idle_inhibited() {
-                self.lock.input_seen();
+                self.input_seen();
             } else {
                 self.lock("idle");
             }
@@ -213,10 +224,8 @@ impl State {
             return None;
         }
         self.reconcile_idle_art();
-        let offer = self
-            .lock
-            .take_idle_offer()
-            .filter(|_| self.may_show_idle_art() && !self.has_input_held());
+        let eligible = self.may_show_idle_art() && !self.has_input_held();
+        let offer = self.lock.take_idle_offer(eligible);
         self.arm_idle_timer();
         offer
     }

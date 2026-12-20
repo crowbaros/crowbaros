@@ -16,9 +16,16 @@ pub(crate) struct IdleVisit {
 }
 
 #[derive(Debug)]
+enum Offer {
+    Waiting,
+    Deferred(Instant),
+    Attempted,
+}
+
+#[derive(Debug)]
 pub(crate) struct Lock {
     art_offer: Option<(PathBuf, Duration)>,
-    art_attempted: bool,
+    offer: Offer,
     art_visit: Option<IdleVisit>,
     locked: bool,
     /// For each output there was when the session locked, the first draw
@@ -37,7 +44,7 @@ impl Default for Lock {
         Lock {
             locked: false,
             art_offer: None,
-            art_attempted: false,
+            offer: Offer::Waiting,
             art_visit: None,
             locked_from: Vec::new(),
             idle_after: None,
@@ -113,7 +120,11 @@ impl Lock {
 
     pub(crate) fn configure_art(&mut self, socket: PathBuf, after: Duration) {
         self.art_offer = Some((socket, after));
-        self.art_attempted = false;
+        self.offer = Offer::Waiting;
+    }
+
+    pub(crate) fn defer_idle_offer(&mut self) {
+        self.offer = Offer::Deferred(Instant::now());
     }
 
     pub(crate) fn idle_art_deadline(&self) -> Option<Instant> {
@@ -123,22 +134,33 @@ impl Lock {
         if self.art_visit.is_some() {
             return self.suspend_deadline();
         }
-        if self.art_attempted {
-            return None;
-        }
-        self.last_input.checked_add(self.art_offer.as_ref()?.1)
+        let since = match self.offer {
+            Offer::Waiting => self.last_input,
+            Offer::Deferred(since) => since,
+            Offer::Attempted => return None,
+        };
+        let deadline = since.checked_add(self.art_offer.as_ref()?.1)?;
+        self.suspend_deadline()
+            .is_none_or(|suspend| deadline < suspend)
+            .then_some(deadline)
     }
 
-    pub(crate) fn take_idle_offer(&mut self) -> Option<PathBuf> {
+    pub(crate) fn take_idle_offer(&mut self, eligible: bool) -> Option<PathBuf> {
         if self.art_visit.is_some() || Instant::now() < self.idle_art_deadline()? {
             return None;
         }
-        self.art_attempted = true;
+        if !eligible {
+            self.defer_idle_offer();
+            return None;
+        }
+        self.offer = Offer::Attempted;
         self.art_offer.as_ref().map(|(path, _)| path.clone())
     }
 
     pub(crate) fn rearm_idle_offer(&mut self) -> bool {
-        std::mem::take(&mut self.art_attempted)
+        let changed = !matches!(self.offer, Offer::Waiting);
+        self.offer = Offer::Waiting;
+        changed
     }
 
     pub(crate) fn idle_client(&self) -> Option<ClientId> {

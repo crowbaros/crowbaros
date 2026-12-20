@@ -100,13 +100,7 @@ pub(crate) fn run_json(
 ) -> Result<(ActionId, Value), ActionError> {
     let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
     let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
-    let idle_art_paths = IdleArtPaths::in_dir(
-        paths
-            .config_dir()
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("murmuration"),
-    );
+    let idle_art_paths = IdleArtPaths::in_dir(paths.xdg_config_dir().join("murmuration"));
     let fulcrum = SocketFulcrumBridge::disabled();
     let windows = SocketWindows::disabled();
     let socket = root_helper::default_socket_path();

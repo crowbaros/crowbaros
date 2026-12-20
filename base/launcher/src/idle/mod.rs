@@ -1,26 +1,21 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{app, disconnected, sys};
-use crowbar_actions::idle_art::IdleArtSettings;
-use crowbar_fs::{open_regular_beneath_nofollow, read_regular_bounded};
+use crowbar_actions::idle_art::{self, EDITION, IdleArtPaths, IdleArtSettings, PACK};
+use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use rustix::{
     event::{PollFd, PollFlags, poll},
     io::Errno,
     net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SocketType, recvmsg, sockopt},
 };
-use sha2::{Digest, Sha256};
 use std::{
-    fmt::Write as _,
     fs,
     io::{self, IoSliceMut, Read, Write},
     mem::MaybeUninit,
     net::Shutdown,
     os::{
         fd::OwnedFd,
-        unix::{
-            fs::MetadataExt,
-            net::{UnixListener, UnixStream},
-        },
+        unix::net::{UnixListener, UnixStream},
     },
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
@@ -28,9 +23,6 @@ use std::{
 };
 
 const SOCKET: &str = "/run/crowbar-idle/socket";
-const EDITION: &str = "/usr/local/lib/murmuration";
-const PLAYER: &str = "/usr/local/lib/murmuration/fjord";
-const PACK: &str = "/usr/local/lib/murmuration/Fjord.pack";
 const READY: &[u8] = b"murmuration/1 ready\n";
 const GREETING_TIMEOUT: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_secs(1);
@@ -54,28 +46,61 @@ impl Host {
     }
 
     pub(super) fn serve(self, person: sys::Account) {
-        let _ = std::thread::Builder::new().name("idle-art".into()).spawn(move || {
+        let worker = std::thread::Builder::new().name("idle-art".into()).spawn(move || {
+            let paths = IdleArtPaths::in_home(&person.dir);
             for stream in self.listener.incoming() {
                 let permission = match stream {
                     Ok(stream) => stream,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+                    Err(error) => {
+                        eprintln!("crowbar-launcher: idle invitation failed: {error}");
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
                 };
                 let Some(display) = invitation(&permission, self.compositor) else {
                     continue;
                 };
-                let Some(settings) = preferences(&person.dir) else {
-                    continue;
-                };
-                if disconnected(&permission) || !verified(Path::new(EDITION), 0) {
-                    continue;
+                let edition = Path::new(EDITION);
+                if let Err(error) = play(&permission, display, &paths, edition, 0, || player(&person)) {
+                    eprintln!("crowbar-launcher: idle playback failed: {error}");
                 }
-                let start = start(&settings, Path::new("/sys/class/power_supply"));
-                let command = player(&person);
-                let _ = visit(&permission, display, command, start.as_bytes(), GREETING_TIMEOUT);
             }
         });
+        if let Err(error) = worker {
+            eprintln!("crowbar-launcher: could not start idle-art thread: {error}");
+        }
     }
+}
+
+fn play(
+    permission: &UnixStream,
+    display: OwnedFd,
+    paths: &IdleArtPaths,
+    edition: &Path,
+    owner: u32,
+    command: impl FnOnce() -> Command,
+) -> io::Result<()> {
+    if preferences(paths).is_none() || disconnected(permission) {
+        return Ok(());
+    }
+    if !idle_art::verify_pair(edition, owner) {
+        return Err(io::Error::other("the Fjord player and pack did not verify"));
+    }
+    visit(
+        permission,
+        display,
+        command(),
+        || {
+            let settings = preferences(paths)?;
+            if !idle_art::verify_pair(edition, owner) {
+                eprintln!("crowbar-launcher: Fjord verification failed during startup");
+                return None;
+            }
+            Some(start(&settings, Path::new("/sys/class/power_supply")))
+        },
+        GREETING_TIMEOUT,
+    )
 }
 
 fn invitation(permission: &UnixStream, compositor: u32) -> Option<OwnedFd> {
@@ -113,17 +138,24 @@ fn invitation(permission: &UnixStream, compositor: u32) -> Option<OwnedFd> {
     Some(display)
 }
 
-fn preferences(home: &Path) -> Option<IdleArtSettings> {
-    let (input, _) =
-        open_regular_beneath_nofollow(home, Path::new(".config/murmuration/idle.json"), Some(1024)).ok()?;
-    let mut bytes = Vec::new();
-    input.take(1025).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 1024 {
-        return None;
+fn preferences(paths: &IdleArtPaths) -> Option<IdleArtSettings> {
+    let path = paths.idle_path();
+    let relative = path.strip_prefix("/").ok()?;
+    let settings = match open_regular_beneath_nofollow(Path::new("/"), relative, Some(1024)) {
+        Err(ReadError::NotFound(_)) => return None,
+        Ok((input, _)) => {
+            let mut bytes = Vec::new();
+            input.take(1025).read_to_end(&mut bytes).ok()?;
+            serde_json::from_slice::<IdleArtSettings>(&bytes)
+                .ok()
+                .filter(|settings| bytes.len() <= 1024 && settings.validate().is_ok())
+        }
+        Err(_) => None,
+    };
+    if settings.is_none() {
+        eprintln!("crowbar-launcher: invalid or unreadable idle art preferences");
     }
-    let settings: IdleArtSettings = serde_json::from_slice(&bytes).ok()?;
-    settings.validate().ok()?;
-    Some(settings)
+    settings
 }
 
 fn on_battery(supplies: &Path) -> bool {
@@ -148,55 +180,22 @@ fn start(settings: &IdleArtSettings, supplies: &Path) -> String {
     )
 }
 
-#[cfg(test)]
-trait StartRecord {
-    fn start(&self, supplies: &Path) -> String;
-}
-
-#[cfg(test)]
-impl StartRecord for IdleArtSettings {
-    fn start(&self, supplies: &Path) -> String {
-        start(self, supplies)
-    }
-}
-
-fn verified(edition: &Path, owner: u32) -> bool {
-    let trusted = |meta: &fs::Metadata| meta.uid() == owner && meta.mode() & 0o022 == 0;
-    if !edition
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_dir() && trusted(&meta))
-    {
-        return false;
-    }
-    let pins = edition.join("pair.sha256");
-    if !pins
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file() && trusted(&meta))
-    {
-        return false;
-    }
-    let Ok(expected) = read_regular_bounded(&pins, 256) else {
-        return false;
-    };
-    let mut actual = String::new();
-    for name in ["fjord", "Fjord.pack"] {
-        let Ok((mut file, meta)) = open_regular_beneath_nofollow(edition, Path::new(name), Some(512 * 1024 * 1024))
-        else {
-            return false;
-        };
-        let mut digest = Sha256::new();
-        if !trusted(&meta) || meta.len() == 0 || io::copy(&mut file, &mut digest).is_err() {
-            return false;
-        }
-        let _ = writeln!(actual, "{:x}  {name}", digest.finalize());
-    }
-    actual.as_bytes() == expected
-}
-
 fn player(person: &sys::Account) -> Command {
-    let mut command = app::app_command(PLAYER, person, &app::system_locale(Path::new(app::LOCALE)));
+    desktop_player(Command::new(idle_art::PLAYER_PATH), person, Path::new(EDITION))
+}
+
+fn desktop_player(mut command: Command, person: &sys::Account, edition: &Path) -> Command {
     command
-        .args(["watch", "--desktop-v1", "--pack", PACK, "--state"])
+        .env_clear()
+        .current_dir(&person.dir)
+        .env("HOME", &person.dir)
+        .env("LANG", app::system_locale(Path::new(app::LOCALE)))
+        .envs(crowbar_person::graphics_drivers::driver_environment())
+        .env("PIPEWIRE_REMOTE", "/dev/null")
+        .env("PULSE_SERVER", "unix:/dev/null")
+        .args(["watch", "--desktop-v1", "--pack"])
+        .arg(edition.join(PACK))
+        .arg("--state")
         .arg(person.dir.join(".local/state/murmuration/idle"))
         .stderr(Stdio::null());
     command
@@ -221,7 +220,10 @@ fn reply_ready(permission: &UnixStream, reply: &ChildStdout, deadline: Option<In
     }
 }
 
-fn converse(permission: &UnixStream, child: &mut Child, start: &[u8], deadline: Instant) -> io::Result<()> {
+fn converse<F>(permission: &UnixStream, child: &mut Child, start: F, deadline: Instant) -> io::Result<()>
+where
+    F: FnOnce() -> Option<String>,
+{
     let (Some(reply), Some(pipe)) = (&mut child.stdout, &mut child.stdin) else {
         return Err(io::Error::other("missing idle player pipes"));
     };
@@ -229,6 +231,9 @@ fn converse(permission: &UnixStream, child: &mut Child, start: &[u8], deadline: 
     let mut used = 0;
     while used < READY.len() {
         if !reply_ready(permission, reply, Some(deadline))? || Instant::now() >= deadline {
+            if !disconnected(permission) {
+                eprintln!("crowbar-launcher: idle player closed or missed its greeting deadline");
+            }
             return Ok(());
         }
         let n = match reply.read(&mut greeting[used..]) {
@@ -237,24 +242,44 @@ fn converse(permission: &UnixStream, child: &mut Child, start: &[u8], deadline: 
         };
         used += n;
         if n == 0 || !READY.starts_with(&greeting[..used]) {
+            eprintln!("crowbar-launcher: invalid idle player greeting");
             return Ok(());
         }
     }
     if disconnected(permission) || disconnected(reply) || Instant::now() >= deadline {
         return Ok(());
     }
-    pipe.write_all(start)?;
-    reply_ready(permission, reply, None)?;
-    Ok(())
+    let Some(start) = start() else {
+        return Ok(());
+    };
+    if disconnected(permission) || disconnected(reply) || Instant::now() >= deadline {
+        return Ok(());
+    }
+    pipe.write_all(start.as_bytes())?;
+    loop {
+        if !reply_ready(permission, reply, None)? {
+            return Ok(());
+        }
+        let mut output = [0; 4096];
+        match reply.read(&mut output) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
-fn visit(
+fn visit<F>(
     permission: &UnixStream,
     display: OwnedFd,
     mut command: Command,
-    start: &[u8],
+    start: F,
     timeout: Duration,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    F: FnOnce() -> Option<String>,
+{
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     sys::new_session(&mut command);
     sys::end_with_parent(&mut command);

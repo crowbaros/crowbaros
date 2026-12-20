@@ -26,7 +26,7 @@ impl State {
             return;
         }
         if let fulcrum_sys::libinput::Gesture::Begin { kind, fingers } = gesture {
-            if woke_idle_art {
+            if woke_idle_art || self.seat.any_key_withheld(&MODIFIERS) {
                 self.cancel_pointer_gesture();
                 return;
             }
@@ -83,7 +83,9 @@ impl State {
 
     pub fn pointer_moved_at(&mut self, x: f64, y: f64, time: u32) {
         crate::timing::note_input();
-        self.input_seen();
+        if self.input_seen() {
+            return;
+        }
         let (x, y) = self.clamp_to_outputs(x, y);
         self.pointer = (x, y);
         if self.ask_is_threads() {

@@ -1676,3 +1676,97 @@ fn appearance_sync_repairs_only_the_latest_choice_and_never_creates_a_revision()
     assert!(!rejected.status.success());
     assert_eq!(store.active_fingerprint(), before);
 }
+
+#[test]
+fn idle_art_preserves_choices_and_reports_installation() {
+    let home = TempHome::new("idle-art");
+    let file = home.root.join(".config/murmuration/idle.json");
+    let json = |args: &[&str]| -> Value {
+        let out = home.run(args, None);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let off = json(&["idle-art", "get", "--json"]);
+    assert_eq!(off["enabled"], false);
+    assert!(off["installed"].is_boolean());
+    assert!(!file.exists());
+    let on = json(&["idle-art", "set", "--profile=eco", "--fixed", "true", "--json"]);
+    assert_eq!(on["enabled"], true);
+    assert_eq!(on["installed"], off["installed"]);
+    assert!(file.is_file());
+    assert!(!home.xdg_config.join("murmuration/idle.json").exists());
+    let next = json(&[
+        "idle-art",
+        "set",
+        "--natural=true",
+        "--gentle",
+        "false",
+        "--dim",
+        "true",
+        "--json",
+    ]);
+    assert_eq!(next["profile"], "eco");
+    assert_eq!(next["fixed"], true);
+    assert_eq!(next["natural"], true);
+    assert_eq!(next["gentle"], false);
+    assert_eq!(next["dim"], true);
+    let human = home.run(&["idle-art", "get"], None);
+    assert!(String::from_utf8_lossy(&human.stdout).contains("installed: "));
+    for (args, diagnostic) in [
+        (&["--unknown"][..], "Unknown option"),
+        (&["--profile"][..], "Missing value"),
+        (&["--profile", "fast"][..], "Invalid value"),
+        (&["--gentle", "sometimes"][..], "--gentle"),
+        (&[][..], "at least one"),
+    ] {
+        let out = home.run(&[&["idle-art", "set"][..], args].concat(), None);
+        assert_eq!(out.status.code(), Some(i32::from(ErrorKind::InvalidInput.exit_code())));
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains(diagnostic), "{message}");
+        assert_eq!(json(&["idle-art", "get", "--json"]), next);
+    }
+    assert_eq!(json(&["idle-art", "disable", "--json"]), off);
+    assert!(!file.exists());
+}
+
+#[test]
+fn idle_art_uses_the_launchers_account_file_across_shells() {
+    use crowbar_actions::idle_art::{self, IdleArtPaths, IdleArtSettings, Profile};
+    let home = TempHome::new("idle-art-shells");
+    let paths = IdleArtPaths::in_home(&home.root);
+    let stray = home.xdg_config.join("murmuration/idle.json");
+    fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    let unrelated = serde_json::to_vec(&IdleArtSettings::default()).unwrap();
+    fs::write(&stray, &unrelated).unwrap();
+    let run = |args: &[&str], config: &str| -> Value {
+        let out = home.run_with_env(args, None, &[("XDG_CONFIG_HOME", config)]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let first = home.xdg_config.to_str().unwrap();
+    let second = home.root.join("another config");
+    let get = &["idle-art", "get", "--json"];
+    assert_eq!(run(get, first)["enabled"], false);
+    let original = IdleArtSettings {
+        profile: Profile::Balanced,
+        ..IdleArtSettings::default()
+    };
+    idle_art::set(&paths, &original).unwrap();
+    for config in [first, second.to_str().unwrap(), "relative", ""] {
+        assert_eq!(run(get, config)["profile"], "balanced");
+        let update = run(&["idle-art", "set", "--dim=true", "--json"], config);
+        assert_eq!(update["profile"], "balanced");
+        assert!(idle_art::load_saved(&paths).unwrap().unwrap().dim);
+        assert_eq!(run(get, first), update);
+        run(&["idle-art", "set", "--dim=false", "--json"], first);
+        assert_eq!(idle_art::load_saved(&paths).unwrap(), Some(original.clone()));
+    }
+    assert_eq!(run(&["idle-art", "disable", "--json"], first)["enabled"], false);
+    assert_eq!(idle_art::load_saved(&paths).unwrap(), None);
+    assert_eq!(fs::read(stray).unwrap(), unrelated);
+    assert!(!second.exists());
+    for invalid in ["", "relative"] {
+        let out = home.run_with_env(&["idle-art", "set", "--fixed=true"], None, &[("HOME", invalid)]);
+        assert_eq!(out.status.code(), Some(i32::from(ErrorKind::Unavailable.exit_code())));
+    }
+}

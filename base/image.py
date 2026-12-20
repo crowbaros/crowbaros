@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 
+import murmuration
 import rootfs
 
 BUILD_ROOT = rootfs.WORK / "buildroot"
@@ -274,13 +275,13 @@ def names_in_root(root):
     return names
 
 
-def build(force=False, lab_account=False, murmuration_pair=None):
+def build(force=False, lab_account=False, murmuration_pair=None, murmuration_record=None):
     preflight(build=True)
     account = person_account(lab_account)
-    if murmuration_pair is not None:
-        murmuration_pair = Path(murmuration_pair).expanduser()
-        if not murmuration_pair.is_absolute() or not murmuration_pair.is_dir() or murmuration_pair.is_symlink():
-            raise SystemExit("--murmuration-pair needs an absolute release directory")
+    try:
+        pair, pair_digest = murmuration.prepare(murmuration_pair, murmuration_record)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Murmuration pair refused: {error}") from error
     rootfs.rootfs(force)
     # Reserve groups created later by image.sh alongside existing rootfs names.
     if account["name"] in names_in_root(rootfs.ROOTFS) | {"netdev", "bluetooth"}:
@@ -323,7 +324,7 @@ def build(force=False, lab_account=False, murmuration_pair=None):
                PERSON=account["name"], PERSON_FULL_NAME=account["full_name"],
                PERSON_PASSWORD_HASH=account["password_hash"], PERSON_PASSWORD=account["password"],
                PERSON_SSH_KEYS="".join(key + "\n" for key in account["ssh_keys"]),
-               MURMURATION_PAIR=str(murmuration_pair) if murmuration_pair else "",
+               MURMURATION_PAIR=pair, MURMURATION_DIGEST=pair_digest,
                LAB_PACKAGES="\n".join(lab_packages), XBPS=str(xbps / "usr/bin") if xbps else "",
                REPOS=rootfs.CFG["void_repository"], PKGCACHE=str(rootfs.CACHE / "packages"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/image.sh",

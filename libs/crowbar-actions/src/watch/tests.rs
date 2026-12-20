@@ -451,3 +451,26 @@ fn a_late_revision_never_moves_an_open_draft_backwards() {
     assert_eq!(change.revision.unwrap().choice().revision(), 3);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn idle_art_watcher_follows_first_save_external_changes_corruption_and_disable() {
+    use crate::idle_art::{self, IdleArtPaths, IdleArtSettings};
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = IdleArtPaths::in_home(root.path());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _watch = IdleArtWatcher::spawn_with(paths.clone(), move |snapshot| tx.send(snapshot).is_ok()).unwrap();
+    let read = || rx.recv_timeout(Duration::from_secs(3)).unwrap().settings;
+    for fixed in [false, true] {
+        let settings = IdleArtSettings {
+            fixed,
+            ..Default::default()
+        };
+        idle_art::set(&paths, &settings).unwrap();
+        assert_eq!(read().unwrap(), Some(settings));
+    }
+    fs::write(paths.idle_path(), b"{").unwrap();
+    assert!(read().is_err());
+    idle_art::disable(&paths).unwrap();
+    assert_eq!(read().unwrap(), None);
+}

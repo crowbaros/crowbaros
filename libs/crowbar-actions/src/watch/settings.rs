@@ -8,6 +8,7 @@ use crowbar_theme::{ActiveTheme, ThemeWatcher};
 use super::inotify::DirFileWatcher;
 use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
 use crate::error::ActionError;
+use crate::idle_art::{self, IDLE_ART_FILE_NAME, IdleArtPaths, IdleArtSettings};
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
 use crate::spelling::{self, SpellingPaths};
@@ -342,5 +343,58 @@ impl PowerWatcher {
 
     pub fn wait_change(&mut self, timeout: Duration) -> Option<PowerSnapshot> {
         self.wait_for_change(timeout).ok().flatten()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdleArtSnapshot {
+    pub settings: Result<Option<IdleArtSettings>, ActionError>,
+}
+
+impl IdleArtSnapshot {
+    fn capture(paths: &IdleArtPaths) -> Self {
+        Self {
+            settings: idle_art::load_saved(paths),
+        }
+    }
+}
+
+pub struct IdleArtWatcher {
+    paths: IdleArtPaths,
+    watcher: DirFileWatcher,
+    last: IdleArtSnapshot,
+}
+
+impl SnapshotWatcher for IdleArtWatcher {
+    type Snapshot = IdleArtSnapshot;
+
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
+        &mut self.watcher
+    }
+
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+        let next = IdleArtSnapshot::capture(&self.paths);
+        if next != self.last {
+            self.last = next.clone();
+            Some(next)
+        } else {
+            None
+        }
+    }
+}
+
+impl IdleArtWatcher {
+    pub fn new(paths: IdleArtPaths) -> Result<Self, ActionError> {
+        let watcher = DirFileWatcher::new(paths.config_dir().to_path_buf(), vec![IDLE_ART_FILE_NAME.to_string()])
+            .map_err(|e| ActionError::io(format!("Could not start idle-art watcher: {e}")))?;
+        let last = IdleArtSnapshot::capture(&paths);
+        Ok(Self { paths, watcher, last })
+    }
+
+    pub fn spawn_with<F>(paths: IdleArtPaths, on_change: F) -> Result<WatchHandle, ActionError>
+    where
+        F: FnMut(IdleArtSnapshot) -> bool + Send + 'static,
+    {
+        spawn_watcher("crowbar-idle-art-watch", Self::new(paths)?, on_change)
     }
 }

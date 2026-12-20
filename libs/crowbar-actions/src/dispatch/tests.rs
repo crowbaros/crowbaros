@@ -128,7 +128,7 @@ fn fixture(label: &str) -> (PathBuf, AppearancePaths) {
         "cb-actions-dispatch-{label}-{}-{stamp}-{id}",
         std::process::id()
     ));
-    let cfg = root.join("xdg/crowbaros");
+    let cfg = root.join(".config/crowbaros");
     let sys = root.join("system-themes");
     fs::create_dir_all(&sys).unwrap();
     (root, AppearancePaths::in_dir(cfg, sys))
@@ -234,9 +234,14 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
     assert_eq!(out["enabled"], true);
     assert_eq!(out["profile"], "eco");
     assert_eq!(out["fixed"], true);
+    let account = IdleArtPaths::in_home(&root);
+    let saved = idle_art::load_saved(&account).unwrap().unwrap();
+    assert_eq!(saved.profile, idle_art::Profile::Eco);
+    assert!(saved.fixed);
     assert!(run_json("idle-art", "set", json!({}), &paths).is_err());
     let (_, out) = run_json("idle-art", "disable", json!({}), &paths).unwrap();
     assert_eq!(out["enabled"], false);
+    assert_eq!(idle_art::load_saved(&account).unwrap(), None);
     assert!(format_human(ActionId::IdleArtGet, &out).contains("enabled: false"));
 
     let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();

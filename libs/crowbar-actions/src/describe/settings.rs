@@ -289,15 +289,16 @@ fn idle_art_output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "enabled": { "type": "boolean", "description": "Whether idle art will start after the desktop is idle." },
+            "enabled": { "type": "boolean", "description": "Whether the person has opted in to idle art." },
+            "installed": { "type": "boolean", "description": "Whether this image has a verified Fjord player and pack." },
             "schema_version": { "type": "integer", "const": crate::idle_art::IDLE_ART_SCHEMA_VERSION },
             "profile": { "type": "string", "enum": ["automatic", "eco", "balanced"] },
-            "fixed": { "type": "boolean", "description": "Keep the flock layout fixed." },
+            "fixed": { "type": "boolean", "description": "Hold the camera still." },
             "gentle": { "type": "boolean", "description": "Use the gentler movement mode." },
             "dim": { "type": "boolean", "description": "Dim the idle-art picture." },
-            "natural": { "type": "boolean", "description": "Use natural timing." }
+            "natural": { "type": "boolean", "description": "Show ordinary flight without spectacles." }
         },
-        "required": ["enabled", "schema_version", "profile", "fixed", "gentle", "dim", "natural"],
+        "required": ["enabled", "installed", "schema_version", "profile", "fixed", "gentle", "dim", "natural"],
         "additionalProperties": false
     })
 }
@@ -307,10 +308,10 @@ fn idle_art_set_input_schema() -> Value {
         "type": "object",
         "properties": {
             "profile": { "type": "string", "enum": ["automatic", "eco", "balanced"] },
-            "fixed": { "type": "boolean" },
+            "fixed": { "type": "boolean", "description": "Hold the camera still." },
             "gentle": { "type": "boolean" },
             "dim": { "type": "boolean" },
-            "natural": { "type": "boolean" }
+            "natural": { "type": "boolean", "description": "Show ordinary flight without spectacles." }
         },
         "minProperties": 1,
         "additionalProperties": false
