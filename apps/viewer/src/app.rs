@@ -84,6 +84,7 @@ pub(crate) struct Viewer {
     pub(crate) sheet: bool,
     pub(crate) fullscreen: bool,
     pub(crate) hud: quiet::Hud,
+    pinch: quiet::Pinch,
     pub(crate) playback: Option<animation::Playback>,
     pub(crate) motion: bool,
     generation: u64,
@@ -155,6 +156,7 @@ impl Viewer {
             sheet: false,
             fullscreen: w.is_fullscreen(),
             hud: quiet::Hud::default(),
+            pinch: quiet::Pinch::default(),
             playback: None,
             motion: animation::saved_motion(),
             generation: 0,
@@ -312,6 +314,7 @@ impl Viewer {
         self.prompt = None;
         self.path = Some(path);
         self.drag = None;
+        self.pinch = quiet::Pinch::default();
         self.match_index = 0;
         self.search_skipped_pages = 0;
         self.reveal_match = false;
@@ -1586,6 +1589,13 @@ impl Viewer {
                 }
         };
         self.zoom_to(target, None, cx);
+    }
+
+    pub(crate) fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.pinch.target(self.view.zoom, event.phase, event.delta) {
+            self.zoom_to(target, Some(event.position), cx);
+        }
+        cx.stop_propagation();
     }
 
     pub(crate) fn zoom_at(&mut self, factor: f32, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {

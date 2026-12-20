@@ -37,8 +37,8 @@ or **High contrast** is on in Studio Settings. Then they open paused on the
 first frame. Reduced motion starts on. `Space` plays or pauses,
 and `.` and `,` step one frame forward or back, which also pauses. The
 footer shows the frame, and the frame stays as you rotate, copy or pin it.
-A mouse wheel zooms a picture around the pointer, as does a pinch. A
-trackpad scroll pans it. On a PDF, Ctrl+wheel and a pinch zoom around the
+Scroll vertically or pinch to zoom a picture around the pointer.
+Drag to pan. On a PDF, Ctrl+wheel and a pinch zoom around the
 pointer and keep the spot under it in place where the page can scroll that
 far; a plain wheel scrolls the pages. `?` lists every shortcut.
 

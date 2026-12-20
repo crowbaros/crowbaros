@@ -598,10 +598,7 @@ impl Render for Viewer {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .on_pinch(cx.listener(|s, e: &PinchEvent, _, cx| {
-                        s.zoom_at(quiet::pinch_factor(e.delta), Some(e.position), cx);
-                        cx.stop_propagation();
-                    }))
+                    .on_pinch(cx.listener(Self::pinch))
                     .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                         if s.wheel(e, false, cx) {
                             return;
@@ -766,10 +763,7 @@ impl Render for Viewer {
                 .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                     s.wheel(e, true, cx);
                 }))
-                .on_pinch(cx.listener(|s, e: &PinchEvent, _, cx| {
-                    s.zoom_at(quiet::pinch_factor(e.delta), Some(e.position), cx);
-                    cx.stop_propagation();
-                }))
+                .on_pinch(cx.listener(Self::pinch))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|s, e: &MouseDownEvent, w, cx| {
@@ -1390,12 +1384,11 @@ impl Viewer {
     }
 
     fn wheel(&mut self, e: &ScrollEvent, image: bool, cx: &mut Context<Self>) -> bool {
-        let precise = e.delta.precise();
-        if !quiet::wheel_zooms(precise, e.modifiers.control, image) {
+        let delta = e.delta.pixel_delta(px(1.));
+        if !quiet::wheel_zooms(f32::from(delta.x), f32::from(delta.y), e.modifiers.control, image) {
             return false;
         }
-        let delta = e.delta.pixel_delta(px(1.)).y;
-        let factor = quiet::wheel_factor(f32::from(delta), precise);
+        let factor = quiet::wheel_factor(f32::from(delta.y), e.delta.precise());
         if (factor - 1.).abs() > f32::EPSILON {
             self.zoom_at(factor, Some(e.position), cx);
         }

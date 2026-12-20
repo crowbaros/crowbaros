@@ -344,24 +344,35 @@ mod tests {
         });
         cx.simulate_event(ScrollEvent {
             position: center,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-45.))),
             ..Default::default()
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert!(
-                (view.read(cx).view.zoom - zoom * quiet::ZOOM_STEP).abs() < 1e-4,
-                "a trackpad pans instead of zooming"
+                (view.read(cx).view.zoom - zoom).abs() < 1e-4,
+                "a Fulcrum wheel notch in pixels reverses the line-based zoom"
             );
         });
         cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
-        cx.simulate_event(gpui::PinchEvent {
-            position: center,
-            delta: 0.5,
-            ..Default::default()
-        });
-        cx.run_until_parked();
-        cx.update(|_, cx| assert!((view.read(cx).view.zoom - zoom * quiet::ZOOM_STEP * 1.5).abs() < 1e-3));
+        for (phase, delta, scale) in [
+            (gpui::TouchPhase::Started, 0., 1.),
+            (gpui::TouchPhase::Moved, 0.25, 1.25),
+            (gpui::TouchPhase::Moved, 0.25, 1.5),
+            (gpui::TouchPhase::Ended, 0., 1.5),
+            (gpui::TouchPhase::Started, 0., 1.5),
+            (gpui::TouchPhase::Moved, -0.5, 0.75),
+            (gpui::TouchPhase::Cancelled, 0., 1.5),
+        ] {
+            cx.simulate_event(gpui::PinchEvent {
+                position: center,
+                delta,
+                phase,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!((view.read(cx).view.zoom - zoom * scale).abs() < 1e-3));
+        }
     }
 
     #[gpui::test]

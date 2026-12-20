@@ -81,8 +81,8 @@ impl Hud {
     }
 }
 
-pub(crate) fn wheel_zooms(precise: bool, ctrl: bool, image: bool) -> bool {
-    ctrl || (image && !precise)
+pub(crate) fn wheel_zooms(x: f32, y: f32, ctrl: bool, image: bool) -> bool {
+    y != 0. && y.is_finite() && (ctrl || (image && y.abs() >= x.abs()))
 }
 
 pub(crate) fn wheel_factor(delta_y: f32, precise: bool) -> f32 {
@@ -90,18 +90,47 @@ pub(crate) fn wheel_factor(delta_y: f32, precise: bool) -> f32 {
         return 1.0;
     }
     let steps = if precise {
-        (delta_y / 50.0).clamp(-4.0, 4.0)
+        (delta_y / 45.0).clamp(-4.0, 4.0)
     } else {
         delta_y.clamp(-1.0, 1.0)
     };
     ZOOM_STEP.powf(steps)
 }
 
-pub(crate) fn pinch_factor(delta: f32) -> f32 {
-    if delta.is_finite() {
-        (1.0 + delta).clamp(0.5, 2.0)
-    } else {
-        1.0
+#[derive(Default)]
+pub(crate) struct Pinch {
+    start: Option<f32>,
+    scale: f32,
+}
+
+impl Pinch {
+    pub(crate) fn target(&mut self, zoom: f32, phase: gpui::TouchPhase, delta: f32) -> Option<f32> {
+        use gpui::TouchPhase;
+        match phase {
+            TouchPhase::Started => {
+                self.start = Some(zoom);
+                self.scale = 1.;
+                None
+            }
+            TouchPhase::Moved => {
+                if self.start.is_none() {
+                    self.start = Some(zoom);
+                    self.scale = 1.;
+                }
+                let scale = self.scale + delta;
+                let target = self.start? * scale;
+                if !target.is_finite() || target <= 0. {
+                    return None;
+                }
+                self.scale = scale;
+                Some(target)
+            }
+            TouchPhase::Ended => {
+                self.start = None;
+                None
+            }
+            TouchPhase::Cancelled => self.start.take(),
+        }
     }
 }
 
@@ -255,13 +284,29 @@ mod tests {
         }
 
         #[test]
-        fn wheel_and_pinch_factors_are_bounded_and_directional(delta in -1.0e6f32..1.0e6, precise in any::<bool>()) {
+        fn wheel_factors_are_bounded_and_directional(delta in -1.0e6f32..1.0e6, precise in any::<bool>()) {
             let factor = wheel_factor(delta, precise);
             prop_assert!(factor.is_finite() && factor > 0.0);
             prop_assert!((ZOOM_STEP.powf(-4.0)..=ZOOM_STEP.powf(4.0)).contains(&factor));
             prop_assert_eq!(factor > 1.0, delta > 0.0);
-            let pinch = pinch_factor(delta);
-            prop_assert!((0.5..=2.0).contains(&pinch));
+        }
+
+        #[test]
+        fn a_pinch_follows_scale_independently_of_update_count(
+            zoom in 0.01f32..=16., scales in proptest::collection::vec(0.05f32..=8., 1..=80)
+        ) {
+            use gpui::TouchPhase;
+            let mut gesture = Pinch::default();
+            let mut previous = 1.;
+            let mut current = zoom;
+            prop_assert_eq!(gesture.target(zoom, TouchPhase::Started, 0.), None);
+            for scale in scales {
+                let target = gesture.target(current, TouchPhase::Moved, scale - previous).unwrap();
+                prop_assert!((target - zoom * scale).abs() < 0.0001);
+                current = target.clamp(0.01, 16.);
+                previous = scale;
+            }
+            prop_assert_eq!(gesture.target(current, TouchPhase::Cancelled, 0.), Some(zoom));
         }
     }
 
@@ -277,15 +322,21 @@ mod tests {
             assert!(result.is_finite() && result <= 0.0);
         }
         assert!((wheel_factor(f32::NAN, true) - 1.0).abs() <= f32::EPSILON);
-        assert!((pinch_factor(f32::INFINITY) - 1.0).abs() <= f32::EPSILON);
+        assert!(
+            Pinch::default()
+                .target(1., gpui::TouchPhase::Moved, f32::INFINITY)
+                .is_none()
+        );
     }
 
     #[test]
     fn the_wheel_zooms_pictures_and_scrolls_pages() {
-        assert!(wheel_zooms(false, false, true), "a mouse wheel zooms a picture");
-        assert!(!wheel_zooms(true, false, true), "a trackpad pans a picture");
-        assert!(!wheel_zooms(false, false, false), "the wheel scrolls PDF pages");
-        assert!(wheel_zooms(true, true, false) && wheel_zooms(false, true, true));
+        for dy in [1., -1., 45., -45.] {
+            assert!(wheel_zooms(0., dy, false, true));
+            assert!(!wheel_zooms(0., dy, false, false));
+            assert!(wheel_zooms(0., dy, true, false));
+            assert!(!wheel_zooms(dy, 0., false, true));
+        }
     }
 
     #[test]
