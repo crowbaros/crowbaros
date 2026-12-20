@@ -701,6 +701,12 @@ historical behavior evidence, not a current Fedora workflow.
   the list updates. New choices appear at the end. A withdrawn choice
   stays disabled. Edit the command, switch providers or reopen the list
   to see the current order.
+- Type `@` to reference files or name a delegate. **Reference files**
+  stays beside the message box while the delegates load. Down moves
+  from it to the first delegate. Type `$` to look for a skill. Both lists
+  keep the highlighted choice as results arrive. If it disappears or
+  the list is empty, Enter leaves the draft alone. Press Escape to close
+  the list, then Enter to send what you typed.
 - The message box (and the quote comment fields that share it) keeps plain
   Markdown in its buffer while assisting with multi-line prompts:
   - `Shift+Enter` continues ordered (`1. `, `1) `), bullet (`- `, `* `, `+ `),

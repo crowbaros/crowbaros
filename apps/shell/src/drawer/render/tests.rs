@@ -10758,3 +10758,60 @@ fn inline_commands_stand_out_from_the_line_and_remain_readable_in_each_theme() {
         }
     }
 }
+
+#[gpui::test]
+fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::TestAppContext) {
+    use crate::agent::AgentEvent;
+    use crowbar_protocol::lever::{ReviewModel, ReviewStatus, ReviewTarget};
+    use gpui::{Focusable, px, size};
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (width, height, count) in [(427., 960., 2), (360., 480., 18), (360., 320., 4)] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Review @");
+        win.run_until_parked();
+        let before = projects::control_bounds(&view, win, "target:files").unwrap();
+        model.update(win, |m, _| {
+            m.agent.handle_event(AgentEvent::ReviewTargets {
+                key: m.agent.state().review_targets_key(),
+                targets: vec![ReviewTarget {
+                    instance: "other".into(),
+                    name: "Other".into(),
+                    status: ReviewStatus::Available,
+                    models: (0..count)
+                        .map(|i| ReviewModel {
+                            id: format!("lamp-{i}"),
+                            efforts: Some(vec!["high".into()]),
+                        })
+                        .collect(),
+                }],
+            });
+        });
+        win.update(|w, _| w.refresh());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(
+            projects::control_bounds(&view, win, "target:files"),
+            Some(before),
+            "{height}"
+        );
+        win.simulate_keystrokes("down");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(
+            projects::control_bounds(&view, win, "target:other:lamp-0:high").is_some(),
+            "{height}"
+        );
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.render_snapshot().staged_delegate.unwrap().model, "lamp-0");
+            assert_eq!(m.agent.current_draft(), "Review ");
+        });
+    }
+}

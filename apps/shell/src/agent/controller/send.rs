@@ -338,7 +338,7 @@ impl AgentController {
             return;
         }
         if let Some(menu) = self.menu()
-            && !menu.items.is_empty()
+            && (!menu.items.is_empty() || menu.empty_completion(&self.composer.current_draft))
         {
             let resolve_exact_model = menu.kind == slash::MenuKind::Models
                 && !self.slash_menu.navigated

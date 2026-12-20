@@ -377,3 +377,49 @@ fn losing_a_provider_keeps_its_model_disabled_until_another_is_chosen() {
         |cmd| matches!(cmd, AgentCommand::SetModel { model, .. } if model == "beta/pro")
     ));
 }
+
+#[test]
+fn arriving_choices_cannot_replace_a_skill_or_send_the_unfinished_draft() {
+    let skills = |names: &[&str]| AgentEvent::Commands {
+        thread: Some("t-1".into()),
+        instance: None,
+        commands: names
+            .iter()
+            .map(|name| CommandInfo {
+                kind: crowbar_protocol::lever::CommandKind::Skill,
+                name: (*name).into(),
+                ..Default::default()
+            })
+            .collect(),
+        known: true,
+    };
+    for after in [vec!["lint"], vec!["chart"], vec!["check", "chart"]] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(skills(&["chart", "check"]));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Use $ch".into()));
+        let pick = ctrl
+            .menu()
+            .unwrap()
+            .items
+            .iter()
+            .position(|i| i.id == "skill:check")
+            .unwrap();
+        ctrl.handle_intent(AgentIntent::HoverMenuRow(pick));
+        ctrl.handle_event(skills(&after));
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            !has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+            "{effects:?}"
+        );
+        if after.contains(&"check") {
+            assert_eq!(ctrl.current_draft(), "Use $check ");
+        } else {
+            assert_eq!(ctrl.current_draft(), "Use $ch");
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.items[pick].id, "skill:check");
+            assert!(menu.items[pick].refusal.is_some());
+            ctrl.handle_intent(AgentIntent::DraftChanged("Use $li".into()));
+            assert_eq!(ctrl.menu().is_some(), after.contains(&"lint"));
+        }
+    }
+}

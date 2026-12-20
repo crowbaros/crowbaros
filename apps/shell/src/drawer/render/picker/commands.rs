@@ -264,6 +264,12 @@ impl AgentSurface {
             .map(|item| (item.id.clone(), requested.clone()));
         let providers = providers.clone();
         let scroll = items.0.borrow().base_handle.clone();
+        let files = menu
+            .items
+            .first()
+            .is_some_and(|item| matches!(&item.take, agent::slash::Take::Run(Run::ReferenceFiles { .. })));
+        let first_scrollable = usize::from(files);
+        let file_row = files.then(|| choices.row(0, self, cx));
         let rows = if modes {
             let rows = div()
                 .id("command-modes")
@@ -279,14 +285,16 @@ impl AgentSurface {
                 }));
             scroll_column(rows, scroll, p)
         } else {
-            if reveal {
-                items.scroll_to_item(highlight, ScrollStrategy::Nearest);
+            if reveal && highlight >= first_scrollable {
+                items.scroll_to_item(highlight - first_scrollable, ScrollStrategy::Nearest);
             }
             let rows = uniform_list(
                 "command-choices",
-                menu.items.len(),
+                menu.items.len() - first_scrollable,
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|at| choices.row(at, this, cx)).collect::<Vec<_>>()
+                    range
+                        .map(|at| choices.row(at + first_scrollable, this, cx))
+                        .collect::<Vec<_>>()
                 }),
             )
             .with_sizing_behavior(ListSizingBehavior::Infer)
@@ -351,7 +359,9 @@ impl AgentSurface {
         }
 
         body = body.child(rows.flex_1());
-        let keys = if menu.rail.is_empty() {
+        let keys = if menu.empty_completion(&controller.draft) {
+            "Esc close and keep text"
+        } else if menu.rail.is_empty() {
             "↑↓ move  Enter pick  Esc close"
         } else {
             "↑↓ move  ←→ provider  Enter pick  Esc close"
@@ -393,6 +403,7 @@ impl AgentSurface {
                         .child(note),
                 )
             })
+            .children(file_row)
             .when(summarize, |d| {
                 d.when_some(menu.items.get(highlight), |d, item| {
                     d.child(mode_explanation(

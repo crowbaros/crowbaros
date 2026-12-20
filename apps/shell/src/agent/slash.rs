@@ -289,6 +289,11 @@ pub(crate) enum Wants {
 }
 
 impl Menu {
+    pub(crate) fn empty_completion(&self, draft: &str) -> bool {
+        self.items.is_empty()
+            && (self.kind == MenuKind::Targets || (self.kind == MenuKind::Commands && skill_query(draft).is_some()))
+    }
+
     /// The row a new list starts on: the choice the thread is at, else the
     /// first.
     pub(crate) fn start(&self) -> usize {
@@ -385,21 +390,33 @@ pub(crate) fn mention(text: &str) -> Option<(&str, &str)> {
     Some((prefix, query))
 }
 
+pub(super) fn skill_query(text: &str) -> Option<(&str, &str)> {
+    let (prefix, query) = text.rsplit_once('$')?;
+    ((prefix.is_empty() || prefix.ends_with(char::is_whitespace)) && !query.contains(char::is_whitespace))
+        .then_some((prefix, query))
+}
+
 /// The list the message box calls for, if it calls for one: the commands
 /// while a name is typed, and the choices of a command that takes one.
 /// `provider` is the provider picked in the rail of a list of Models.
 pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Option<Menu> {
+    menu_for_draft(text, state, provider, false)
+}
+
+pub(super) fn menu_for_draft(
+    text: &str,
+    state: &AgentState,
+    provider: Option<&str>,
+    keep_listed: bool,
+) -> Option<Menu> {
     if let Some((prefix, query)) = mention(text)
         && !state.in_side()
         && state.task_parent().is_none()
     {
         return Some(targets(prefix, query, state));
     }
-    if let Some((prefix, query)) = text.rsplit_once('$')
-        && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
-        && !query.contains(char::is_whitespace)
-    {
-        return skills(prefix, query, state);
+    if let Some((prefix, query)) = skill_query(text) {
+        return skills(prefix, query, state, keep_listed);
     }
     match typed(text) {
         Typed::Words => None,
@@ -520,8 +537,8 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         }
     }
 
-    let mut items = narrowed(available, query, false);
-    items.extend(file_items);
+    let mut items = file_items;
+    items.extend(narrowed(available, query, false));
     items.extend(narrowed(unavailable, query, false));
     if items.is_empty() {
         menu.note = Some(if query.is_empty() {
@@ -534,7 +551,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     menu
 }
 
-fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {
+fn skills(prefix: &str, query: &str, state: &AgentState, keep_listed: bool) -> Option<Menu> {
     let entries = state
         .harness_commands()
         .iter()
@@ -556,7 +573,7 @@ fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {
         })
         .collect();
     let items = narrowed(entries, query, false);
-    if items.is_empty() && (!query.is_empty() || !state.harness_commands().is_empty()) {
+    if !keep_listed && items.is_empty() && (!query.is_empty() || !state.harness_commands().is_empty()) {
         return None;
     }
     Some(Menu {

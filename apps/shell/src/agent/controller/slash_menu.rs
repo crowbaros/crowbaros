@@ -48,7 +48,14 @@ impl ListedChoices {
                 additions.push(item);
             }
         }
-        let reason = menu.note.take().filter(|_| menu.kind != MenuKind::Commands);
+        let reason = match menu.kind {
+            MenuKind::Targets => None,
+            MenuKind::Commands => {
+                menu.note = None;
+                None
+            }
+            _ => menu.note.take(),
+        };
         for row in &self.rows {
             let current = slots.remove(row.id.as_str()).flatten();
             menu.items.push(current.unwrap_or_else(|| slash::Item {
@@ -123,6 +130,7 @@ impl SlashMenu {
         if self.dismissed.as_deref() == Some(draft) {
             return None;
         }
+        let choices = self.listed_choices(draft, state);
         let mut menu = if let Some(stop) = self.stop.as_ref().filter(|stop| stop.applies(draft, state))
             && let slash::Typed::Name(query) = slash::typed(draft)
         {
@@ -137,9 +145,9 @@ impl SlashMenu {
             };
             slash::commands(query, state, stale)
         } else {
-            slash::menu(draft, state, self.provider.as_deref())?
+            slash::menu_for_draft(draft, state, self.provider.as_deref(), choices.is_some())?
         };
-        if let Some(choices) = self.listed_choices(draft, state) {
+        if let Some(choices) = choices {
             choices.keep_order(&mut menu);
         }
         Some(menu)
@@ -193,15 +201,13 @@ impl SlashMenu {
             }
             self.list_for = list_for;
         }
-        self.choices = menu
-            .filter(|m| draft.starts_with('/') && m.kind != MenuKind::Targets && !m.items.is_empty())
-            .map(|m| ListedChoices {
-                draft: draft.into(),
-                thread: state.thread().map(str::to_owned),
-                instance: state.active_instance().map(str::to_owned),
-                provider: self.provider.clone(),
-                rows: m.items,
-            });
+        self.choices = menu.filter(|m| !m.items.is_empty()).map(|m| ListedChoices {
+            draft: draft.into(),
+            thread: state.thread().map(str::to_owned),
+            instance: state.active_instance().map(str::to_owned),
+            provider: self.provider.clone(),
+            rows: m.items,
+        });
     }
 }
 
@@ -210,7 +216,9 @@ pub(crate) fn list_for_key(menu: &Menu, draft: &str) -> String {
     let named = match slash::typed(draft) {
         slash::Typed::Name(query) => query.to_string(),
         slash::Typed::Command { arg, .. } => arg.to_string(),
-        slash::Typed::Words => slash::mention(draft).map_or_else(String::new, |(_, q)| q.to_string()),
+        slash::Typed::Words => slash::mention(draft)
+            .or_else(|| slash::skill_query(draft))
+            .map_or_else(String::new, |(_, q)| q.to_string()),
     };
     format!("{:?}|{named}|{:?}|{}", menu.kind, menu.provider, menu.items.is_empty())
 }
