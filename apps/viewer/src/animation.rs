@@ -415,9 +415,10 @@ mod tests {
         fn playback_stays_in_range_and_ignores_stale_ticks(
             count in 1usize..50,
             motion in any::<bool>(),
+            repeats in proptest::option::of(0u32..8),
             steps in proptest::collection::vec(0u8..4, 0..60),
         ) {
-            let mut playback = Playback::new(count, motion, None);
+            let mut playback = Playback::new(count, motion, repeats);
             prop_assert_eq!(playback.playing(), count > 1 && motion);
             for step in steps {
                 let before = playback;
@@ -430,9 +431,13 @@ mod tests {
                         prop_assert!(!playback.tick(stale), "a stale timer must not advance");
                         prop_assert_eq!(playback, before);
                         let advanced = playback.tick(before.serial());
-                        prop_assert_eq!(advanced, before.playing());
+                        let last = before.frame() == count - 1 && repeats == Some(before.completed_repeats);
+                        prop_assert_eq!(advanced, before.playing() && !last);
                         if advanced {
                             prop_assert_eq!(playback.frame(), (before.frame() + 1) % count);
+                        } else {
+                            prop_assert!(!playback.playing());
+                            prop_assert_eq!(playback.frame(), before.frame());
                         }
                     }
                 }

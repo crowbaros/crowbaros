@@ -871,6 +871,7 @@ mod tests {
         cx.update(crate::init);
         let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
         win.run_until_parked();
+        win.simulate_keystrokes("tab");
         for (query, expected) in [("Needle", SEARCH_BATCH_PAGES), ("Absent", 0)] {
             let results = SearchResults::from_batches(count, query, &mut load).unwrap();
             assert_eq!(results.skipped_pages, 4);
@@ -882,7 +883,16 @@ mod tests {
                 win.run_until_parked();
                 win.update(|_, cx| assert_eq!(view.read(cx).page, 1));
             }
-            win.update(|_, cx| assert!(view.read(cx).status.contains("skipped")));
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.status.contains("skipped"));
+                let hud = viewer.hud.text().unwrap();
+                assert!(hud.contains("skipped"), "{hud}");
+                if expected > 0 {
+                    assert!(hud.contains("Match 2 /"), "{hud}");
+                    assert!(hud.contains("Page 2"), "{hud}");
+                }
+            });
         }
         assert!(SearchResults::from_batches(count, "Needle", |_| Err("No reader".into())).is_err());
     }
@@ -1549,10 +1559,12 @@ mod tests {
         win.update(|_, cx| {
             assert!(view.read(cx).is_current_page_scanned());
         });
-        win.simulate_keystrokes("ctrl-a");
+        win.simulate_keystrokes("tab ctrl-a");
         win.run_until_parked();
         win.update(|_, cx| {
-            assert!(view.read(cx).status.contains("scanned"));
+            let viewer = view.read(cx);
+            assert!(viewer.status.contains("scanned"));
+            assert_eq!(viewer.hud.text(), Some(viewer.status.as_str()));
         });
     }
 

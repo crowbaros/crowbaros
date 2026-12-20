@@ -215,7 +215,7 @@ impl Viewer {
         {
             Ok(p) => p,
             Err(e) => {
-                self.status = e;
+                self.report(e, cx);
                 cx.notify();
                 return;
             }
@@ -400,7 +400,7 @@ impl Viewer {
                         s.open(path, cx);
                     }
                     Ok(None) => (),
-                    Err(error) => s.status = error.into(),
+                    Err(error) => s.report(error, cx),
                 }
                 cx.notify();
             });
@@ -775,7 +775,6 @@ impl Viewer {
             (false, true) => "Limit reached · F3 next",
             (false, false) => "F3 next · Shift+F3 previous",
         };
-        self.status = format!("Match {} / {total} · {hint}", index + 1);
         eprintln!(
             "VIEWER search match={} page={} offset={}",
             index + 1,
@@ -783,6 +782,10 @@ impl Viewer {
             hit.highlight.byte_start
         );
         self.navigate_to_page(page, true, cx);
+        self.report(
+            format!("Match {} / {total} · Page {} · {hint}", index + 1, page + 1),
+            cx,
+        );
     }
 
     fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
@@ -966,7 +969,9 @@ impl Viewer {
             self.scroll_pdf_to_page();
             self.reveal_match = reveal_match;
             self.reveal_search_hit(cx);
-            self.flash(format!("Page {} / {count}", self.page + 1), cx);
+            if !reveal_match {
+                self.flash(format!("Page {} / {count}", self.page + 1), cx);
+            }
             self.thumbnail_scroll
                 .scroll_to_item_strict(self.page, ScrollStrategy::Top);
             self.thumbnail_top = self.page;
@@ -1115,7 +1120,7 @@ impl Viewer {
         };
         if layout.is_empty() {
             self.page_selection = None;
-            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            self.report("No selectable text on this page — scanned or image-only page.", cx);
             cx.notify();
             return;
         }
@@ -1186,7 +1191,7 @@ impl Viewer {
         };
         if layout.is_empty() {
             self.page_selection = None;
-            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            self.report("No selectable text on this page — scanned or image-only page.", cx);
         } else {
             self.page_selection = Some(pdf_layout::PageSelection {
                 page: self.page,
@@ -1207,7 +1212,7 @@ impl Viewer {
             return;
         };
         if layout.is_empty() {
-            self.status = "No selectable text on this page — scanned or image-only page.".into();
+            self.report("No selectable text on this page — scanned or image-only page.", cx);
             cx.notify();
             return;
         }
