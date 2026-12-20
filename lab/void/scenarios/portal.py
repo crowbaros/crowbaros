@@ -53,6 +53,10 @@ while reply and not answered and time.monotonic() < end:
 WIDTH, HEIGHT = 1280, 960
 # Luminance thresholds between libadwaita's light (~0.9) and dark (~0.15) window backgrounds.
 LIGHT, DARK = 0.6, 0.35
+# The factor the portal gives GTK at the largest text size, 20 px: 17 of its 11 points.
+LARGEST_TEXT = 17 / 11
+# The least share of a window's pixels that moves when its text is laid out at another size.
+TEXT_CHANGE = 0.02
 
 
 def luminance(pixels):
@@ -136,6 +140,32 @@ def scheme(session):
                               'org.freedesktop.portal.Settings.ReadOne '
                               'string:org.freedesktop.appearance string:color-scheme'), timeout=40)
     return out.split()[-1] if out.split() else ''
+
+
+def scaling_factor(reply):
+    """The double `dbus-send` printed last, or None."""
+    words = reply.split()
+    try:
+        return float(words[-1])
+    except (IndexError, ValueError):
+        return None
+
+
+def text_scaling(session):
+    """GTK's text scaling factor, as the portal gives it to the person."""
+    out = session.run(_as_app('dbus-send --session --print-reply=literal '
+                              '--dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop '
+                              'org.freedesktop.portal.Settings.ReadOne '
+                              'string:org.gnome.desktop.interface string:text-scaling-factor'), timeout=40)
+    return scaling_factor(out)
+
+
+def changed_share(before, after):
+    """The share, 0 to 1, of the pixels of one area that differ between two
+    captures of it."""
+    count = min(len(before), len(after)) // 3
+    changed = sum(1 for i in range(0, count * 3, 3) if before[i:i + 3] != after[i:i + 3])
+    return changed / count if count else 0.0
 
 
 def _as_app(command):
@@ -285,6 +315,17 @@ def appearance(session):
     again = _window_luminance(session, app['class'], area, 'portal-06-dark-live')
     session.check('and dark again when Dark is saved, with no restart', again < DARK,
                   f'mean luminance {again:.2f} inside its window, against {light:.2f} light')
+    plain = crop(_display(session, 'portal-06a-text-13'), WIDTH, area)
+    try:
+        session.run(session.appearance_command('set', '--text-size', '20'))
+        session.wait('the portal reports larger text',
+                     lambda: abs((text_scaling(session) or 0) - LARGEST_TEXT) < 0.001)
+        larger = changed_share(plain, crop(_display(session, 'portal-06b-text-20-live'), WIDTH, area))
+        session.check('the running app lays out its text again when the text size becomes 20 px',
+                      larger > TEXT_CHANGE, f'{larger:.1%} of its window changed')
+    finally:
+        session.run(session.appearance_command('set', '--text-size', '13'))
+    session.wait('the portal reports the default text size again', lambda: text_scaling(session) == 1.0)
     after = _app_pid(session)
     session.check('the app ran as one process throughout', bool(pid) and after == pid,
                   f'{pid or "none"} then {after or "none"}')

@@ -36,7 +36,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, search, math, Settings, window actions, shell tools, power confirmation, display scale and text size |
-| App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
+| App color scheme, text size and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save, app text at 20 px and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
 | [Shell launcher opening](#measure-launch-performance) | `lab/void/launch_timing.py --only launcher` | Idle and stalled service timings in `launch-timing.json` |

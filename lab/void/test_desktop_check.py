@@ -1422,6 +1422,19 @@ class PortalScenario(unittest.TestCase):
         self.assertEqual(portal.response_uris(cancelled), ('1', []))
         self.assertIsNone(portal.response_uris("(objectpath '/r',)\n"))
 
+    def test_the_scaling_factor_is_the_double_the_bus_printed(self):
+        self.assertAlmostEqual(portal.scaling_factor('   variant       double 1.54545\n'), 17 / 11, places=4)
+        self.assertEqual(portal.scaling_factor('   variant       double 1\n'), 1.0)
+        self.assertIsNone(portal.scaling_factor(''))
+        self.assertIsNone(portal.scaling_factor('Error org.freedesktop.portal.Error.NotFound: No setting\n'))
+
+    def test_the_share_of_changed_pixels_counts_whole_pixels_of_the_shared_area(self):
+        dark, light = bytes([10, 14, 20]), bytes([200, 200, 200])
+        self.assertEqual(portal.changed_share(dark * 8, dark * 8), 0.0)
+        self.assertEqual(portal.changed_share(dark * 8, dark * 6 + light * 2), 0.25)
+        self.assertEqual(portal.changed_share(dark * 4, light * 4 + light * 4), 1.0)
+        self.assertEqual(portal.changed_share(b'', b''), 0.0)
+
     @staticmethod
     def screen(width, height, paint=()):
         """A dark screen, with each (x, y, w, h, rgb) in `paint` drawn on it."""
