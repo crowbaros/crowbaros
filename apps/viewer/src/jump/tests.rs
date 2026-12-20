@@ -56,6 +56,45 @@ pub(crate) fn exchange(
 }
 
 #[gpui::test]
+fn a_window_opened_while_locked_registers_when_its_id_becomes_available(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().to_owned();
+    let socket = jump_socket(dir.path(), None, "0x1").unwrap();
+    let unlocked = Arc::new(AtomicBool::new(false));
+    let mapped = unlocked.clone();
+    let file = pdf_document::tests::fixture_with_outlines();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| {
+        register(cx, move |sender| {
+            if !mapped.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            JumpServer::listen(
+                &runtime,
+                None,
+                || Ok(Some(("0x1".into(), 1))),
+                move |request| sender.try_send(request).unwrap(),
+            )
+        });
+        Viewer::new(Some(file.path().into()), w, cx)
+    });
+    win.run_until_parked();
+    for _ in 0..12 {
+        win.executor().advance_clock(Duration::from_secs(2));
+        win.run_until_parked();
+        assert!(!socket.exists());
+    }
+    unlocked.store(true, Ordering::Release);
+    win.executor().advance_clock(Duration::from_secs(2));
+    win.run_until_parked();
+    assert!(socket.exists());
+    exchange(win, dir.path(), "0x1", Some(2), None, None).unwrap();
+    viewer.read_with(win, |s, _| assert_eq!(s.page, 1));
+}
+
+#[gpui::test]
 fn jumps_use_the_selected_window_preserve_focus_and_reveal_accessible_pdf_highlights(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();

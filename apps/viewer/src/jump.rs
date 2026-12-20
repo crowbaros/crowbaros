@@ -20,18 +20,24 @@ pub(crate) struct Citation {
 }
 
 pub(crate) fn start(cx: &mut Context<Viewer>) {
+    register(cx, |sender| {
+        JumpServer::from_env(move |request| {
+            let _ = sender.try_send(request);
+        })
+    });
+}
+
+fn register(
+    cx: &mut Context<Viewer>,
+    open: impl Fn(async_channel::Sender<JumpRequest>) -> Result<Option<JumpServer>, ActionError> + Clone + Send + 'static,
+) {
     let task = cx.spawn(async move |this, cx| {
         let (tx, rx) = async_channel::bounded(1);
-        for attempt in 0..10 {
+        let mut delay = Duration::from_millis(25);
+        loop {
             let sender = tx.clone();
-            let opened = cx
-                .background_executor()
-                .spawn(async move {
-                    JumpServer::from_env(move |request| {
-                        let _ = sender.try_send(request);
-                    })
-                })
-                .await;
+            let open = open.clone();
+            let opened = cx.background_executor().spawn(async move { open(sender) }).await;
             match opened {
                 Ok(Some(server)) => {
                     let _ = this.update(cx, |_, cx| listen(server, rx, cx));
@@ -42,9 +48,8 @@ pub(crate) fn start(cx: &mut Context<Viewer>) {
                     return;
                 }
                 Ok(None) => {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(25 << attempt.min(5)))
-                        .await;
+                    cx.background_executor().timer(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(2));
                 }
             }
         }

@@ -21,6 +21,7 @@ const CLOSE_ANSWER_VERSION: u32 = 3;
 /// unminimized, and listed with their minimized state.
 const MINIMIZE_VERSION: u32 = 4;
 const INHIBIT_IDLE_VERSION: u32 = 5;
+const OWNED_VERSION: u32 = 6;
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -97,7 +98,16 @@ impl Drop for IdleInhibitor {
 
 impl SocketWindows {
     pub(crate) fn own_window(&self, app_id: &str) -> Result<Option<WindowInfo>, ActionError> {
-        let (answer, owned) = self.list_with_owners()?;
+        let (answer, owned) = self.list_with_owners(OWNED_VERSION)?;
+        if matches!(
+            answer,
+            Answer::Refused(Refusal {
+                reason: crowbar_windows_op_v1::reason::LOCKED,
+                ..
+            })
+        ) {
+            return Ok(None);
+        }
         let mut matches = super::settle(answer)?
             .windows
             .into_iter()
@@ -109,10 +119,15 @@ impl SocketWindows {
         Ok(window)
     }
 
-    fn list_with_owners(&self) -> Result<(Answer<WindowList>, HashSet<String>), ActionError> {
+    fn list_with_owners(&self, min_version: u32) -> Result<(Answer<WindowList>, HashSet<String>), ActionError> {
         let door = self.door()?;
         let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
         let windows = client.bind_windows()?;
+        if client.windows_version < min_version {
+            return Err(ActionError::unavailable(
+                "Fulcrum is too old to identify this process's windows.",
+            ));
+        }
         let list_id = client.session.alloc_id();
         client.send(windows, crowbar_windows_v1::Request::List { id: NewId(list_id) })?;
         let mut out = Vec::new();
@@ -150,7 +165,7 @@ impl SocketWindows {
                     });
                 }
                 crowbar_windows_list_v1::Event::WindowOwned { id } => {
-                    if client.windows_version >= 5 && owned.len() < MAX_LISTED_WINDOWS {
+                    if client.windows_version >= OWNED_VERSION && owned.len() < MAX_LISTED_WINDOWS {
                         owned.insert(id);
                     }
                 }
@@ -180,7 +195,7 @@ impl SocketWindows {
 
 impl WindowsPort for SocketWindows {
     fn list(&self) -> Result<Answer<WindowList>, ActionError> {
-        self.list_with_owners().map(|(answer, _)| answer)
+        self.list_with_owners(1).map(|(answer, _)| answer)
     }
 
     fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError> {

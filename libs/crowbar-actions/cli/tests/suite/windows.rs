@@ -34,7 +34,7 @@ type ScriptedWindow = (
 #[derive(Clone)]
 enum Script {
     Done(Vec<ScriptedWindow>),
-    Owned(Vec<ScriptedWindow>, Vec<&'static str>),
+    Owned(u32, Vec<ScriptedWindow>, Vec<&'static str>),
     /// Offers the global at v3 (legacy, no `window_minimized` or minimize ops)
     /// and answers list/close/etc. done.
     DoneV3(Vec<ScriptedWindow>),
@@ -104,6 +104,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
     let mut windows = 0;
     let offered_version = match script {
         Script::DoneV3(_) => 3,
+        Script::Owned(version, ..) => version,
         _ => crowbar_windows_v1::VERSION,
     };
     while Instant::now() < deadline {
@@ -187,7 +188,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
             };
             seen.push(line);
             match (&script, is_list) {
-                (Script::Done(list) | Script::DoneV3(list) | Script::Owned(list, _), true) => {
+                (Script::Done(list) | Script::DoneV3(list) | Script::Owned(_, list, _), true) => {
                     for (id, app_id, title, workspace, display, focused, minimized) in list {
                         send(
                             &mut conn,
@@ -201,7 +202,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                                 focused: u32::from(*focused),
                             },
                         );
-                        if let Script::Owned(_, owned) = &script
+                        if let Script::Owned(_, _, owned) = &script
                             && owned.contains(id)
                         {
                             send(
@@ -227,10 +228,10 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                         crowbar_windows_list_v1::Event::Done { workspace: 2 },
                     );
                 }
-                (Script::Done(_) | Script::DoneV3(_) | Script::Owned(_, _), false) if is_close => {
+                (Script::Done(_) | Script::DoneV3(_) | Script::Owned(..), false) if is_close => {
                     send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Closed);
                 }
-                (Script::Done(_) | Script::DoneV3(_) | Script::Owned(_, _), false) => {
+                (Script::Done(_) | Script::DoneV3(_) | Script::Owned(..), false) => {
                     send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Done);
                 }
                 (Script::Refuse(reason, message), true) => send(
@@ -1037,7 +1038,8 @@ fn viewer_binds_only_the_fulcrum_id_of_its_own_window() {
                 assert!(jump_socket(&root, None, "0x2").unwrap().exists());
                 assert!(!jump_socket(&root, None, "0x1").unwrap().exists());
             }
-            "missing" => assert!(server.unwrap().is_none()),
+            "missing" | "locked" => assert!(server.unwrap().is_none()),
+            "legacy" => assert_eq!(server.err().unwrap().kind, crowbar_actions::ErrorKind::Unavailable),
             "ambiguous" => assert_eq!(server.err().unwrap().kind, crowbar_actions::ErrorKind::Conflict),
             _ => panic!(),
         }
@@ -1045,21 +1047,21 @@ fn viewer_binds_only_the_fulcrum_id_of_its_own_window() {
     }
     let root = TempDir::new("jump");
     let socket = root.0.join("actions");
-    for (mode, owned) in [
-        ("own", vec!["0x2"]),
-        ("missing", vec![]),
-        ("ambiguous", vec!["0x1", "0x2"]),
+    let windows = vec![
+        ("0x1", "com.crowbaros.Viewer", "same", 1, None, true, false),
+        ("0x2", "com.crowbaros.Viewer", "same", 2, None, false, true),
+    ];
+    for (mode, script) in [
+        ("own", Script::Owned(6, windows.clone(), vec!["0x2"])),
+        ("missing", Script::Owned(6, windows.clone(), vec![])),
+        ("ambiguous", Script::Owned(6, windows.clone(), vec!["0x1", "0x2"])),
+        ("legacy", Script::Owned(5, windows, vec!["0x2"])),
+        (
+            "locked",
+            Script::Refuse(crowbar_windows_op_v1::reason::LOCKED, "Locked"),
+        ),
     ] {
-        let peer = Peer::start(
-            &socket,
-            Script::Owned(
-                vec![
-                    ("0x1", "com.crowbaros.Viewer", "same", 1, None, true, false),
-                    ("0x2", "com.crowbaros.Viewer", "same", 2, None, false, true),
-                ],
-                owned,
-            ),
-        );
+        let peer = Peer::start(&socket, script);
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "windows::viewer_binds_only_the_fulcrum_id_of_its_own_window"])
             .env_remove("CROWBAR_THREAD_ID")
@@ -1069,7 +1071,11 @@ fn viewer_binds_only_the_fulcrum_id_of_its_own_window() {
             .output()
             .unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
-        assert_eq!(peer.requests(), ["list", "destroy"]);
+        if mode == "legacy" {
+            assert!(peer.requests().is_empty());
+        } else {
+            assert_eq!(peer.requests(), ["list", "destroy"]);
+        }
         assert!(!jump_socket(&root.0, None, "0x2").unwrap().exists());
     }
 }
