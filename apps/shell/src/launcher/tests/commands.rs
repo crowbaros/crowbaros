@@ -521,7 +521,7 @@ fn a_failed_refresh_removes_stale_controls_and_explains_why(cx: &mut TestAppCont
             w.root::<Launcher>()
                 .unwrap()
                 .unwrap()
-                .update(cx, |this, cx| this.read_devices(cx));
+                .update(cx, Launcher::read_devices);
         });
         win.run_until_parked();
         let tree = crowbar_ui::assert_window_tree(win);
