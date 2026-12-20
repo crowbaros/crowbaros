@@ -457,14 +457,17 @@ fn the_display_summary_controls_and_mode_confirm_fit_at_compact_300_scale() {
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
-    for width in [209., 213., 284., 316., 356., 456., 640., 704., 980.] {
-        let height = if width == 316. {
-            94.
-        } else if width < 704. {
-            133.
-        } else {
-            480.
-        };
+    for (width, height) in [
+        (209., 133.),
+        (213., 133.),
+        (284., 133.),
+        (316., 94.),
+        (356., 133.),
+        (456., 133.),
+        (640., 133.),
+        (704., 480.),
+        (980., 480.),
+    ] {
         resize(cx, width, height);
         keypress(cx, "home");
         let viewport = scroll.bounds();
@@ -809,7 +812,7 @@ fn mode_rollback_survives_reread_failure_in_flight_page_leave_and_rejected_rever
         assert_eq!(
             view.read(cx).pages.displays.state.async_state.error(),
             Some("Reread unavailable")
-        )
+        );
     });
     cx.executor().advance_clock(std::time::Duration::from_secs(16));
     cx.run_until_parked();
