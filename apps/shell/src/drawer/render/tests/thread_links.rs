@@ -100,6 +100,64 @@ fn thread_links_follow_renames_and_status_and_open_by_keyboard_without_sending(c
 }
 
 #[gpui::test]
+fn a_sent_passage_keeps_its_link_and_leaves_personal_notes_and_outside_text_literal(cx: &mut TestAppContext) {
+    let source = "[the\n**dates**](crowbar-thread://t-abc)";
+    let quote = format!("> {}", source.replace('\n', "\n> "));
+    let message = format!(
+        "{quote}\n\nCheck [the note](crowbar-thread://t-abc)\n\nFrom clipboard:\n> [copied](crowbar-thread://t-abc)\n\n> `[code](crowbar-thread://t-abc)`"
+    );
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({
+            "turn":1,"state":"done","message":message,"answer":"Friday."
+        }),
+    );
+    check_links(win, &["Open thread Check the tables, Working"]);
+    let text = shown(&view, win);
+    for expected in ["Check the tables ● Working", "[the note]", "[copied]", "[code]"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    super::projects::deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Research"},
+            {"thread":"t-abc","title":"Opening dates","state":"done"}
+        ]}),
+    );
+    check_links(win, &["Open thread Opening dates, Done"]);
+    view.read_with(win, |v, cx| {
+        use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+        let frame = v.quotes.last_frame.borrow();
+        let part = frame.scope_segments("turn-user-1")[0];
+        let point = |offset| SelectionPoint {
+            segment: part.segment_ix,
+            offset,
+        };
+        let selected = frame
+            .extract(&ThreadSelection {
+                scope: part.scope.clone(),
+                anchor: point(0),
+                head: point(part.display_text.len()),
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            })
+            .unwrap();
+        assert_eq!(selected.plain, "Opening dates");
+        assert_eq!(selected.markdown, quote);
+        assert_eq!(v.model.read(cx).agent.state().turns()[0].message, message);
+    });
+    click_drawer_control(&view, win, "thread-link:t-abc");
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-abc"));
+        assert!(agent.render_snapshot().draft_threads.contains("parent"));
+    });
+}
+
+#[gpui::test]
 fn keyboard_focus_brings_an_earlier_thread_link_into_view(cx: &mut TestAppContext) {
     let answer = format!(
         "[Earlier](crowbar-thread://t-abc)\n\n{}",

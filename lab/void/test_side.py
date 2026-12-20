@@ -51,6 +51,19 @@ class Side(unittest.TestCase):
         selected['state']['sending'] = True
         self.assertFalse(side.open_draft(selected, '', 1))
 
+    def test_selects_the_answer_below_a_quote_with_the_same_link(self):
+        stub = Mock()
+        session = stub.session
+        session.wait.side_effect = lambda _, ready: ready()
+        view = drawer(controls=['thread-link:t-a', 'thread-link:t-a', 'thread-link:t-b'])
+        for button, y in zip(view['controls'], [80, 240, 320]):
+            button.update(x=900, y=y, w=120, h=20)
+        session.agent_view.return_value = view
+        with patch.object(side.time, 'sleep'):
+            side.select_link(stub, 't-a', 'add-to-conversation')
+        self.assertEqual(session.qmp.pointer.call_args_list,
+                         [call(901 / 1280, 250 / 960), call(1019 / 1280, 250 / 960)])
+
     def test_only_the_matching_attached_turn_can_satisfy_a_capture(self):
         origin = {'thread': 'p', 'turn': 2, 'context': 'handoff', 'independent': False}
         live = drawer('child', source=origin, turns=['working'])

@@ -855,53 +855,32 @@ pub(super) fn message_bubble_with(
             BubbleBlock::Quote(quoted) => {
                 let mut quote_palette = within;
                 quote_palette.text = p.muted;
-                let mut quote_box = div()
+                let line = if as_written {
+                    markdown::Line {
+                        text: quoted,
+                        spans: Vec::new(),
+                    }
+                } else {
+                    markdown::line(&quoted)
+                };
+                div()
                     .w_full()
-                    .flex()
-                    .flex_col()
                     .text_size(p.interface.px(style::SMALL))
                     .line_height(p.interface.px(18.))
-                    .text_color(rgb(p.muted));
-                let mut had_segment = false;
-                let mut pending_blanks = 0usize;
-                for line in quoted.split('\n') {
-                    if line.is_empty() {
-                        if had_segment {
-                            pending_blanks += 1;
-                        }
-                        quote_box = quote_box.child(div().h(px(10.)).into_any_element());
-                    } else {
-                        let join: Cow<'static, str> = if !had_segment {
-                            Cow::Borrowed(block_join)
-                        } else if pending_blanks == 0 {
-                            Cow::Borrowed("\n")
-                        } else {
-                            Cow::Owned("\n".repeat(pending_blanks + 1))
-                        };
-                        had_segment = true;
-                        pending_blanks = 0;
-                        quote_box = quote_box.child(styled_selectable(
-                            StyledLineSpec {
-                                scope,
-                                line: &if as_written {
-                                    markdown::Line {
-                                        text: line.to_string(),
-                                        spans: Vec::new(),
-                                    }
-                                } else {
-                                    code_spans(line)
-                                },
-                                palette: quote_palette,
-                                weight: FontWeight::NORMAL,
-                                block_kind: BlockKind::Quote,
-                                join_plain: join.clone(),
-                                join_markdown: join,
-                            },
-                            sel,
-                        ));
-                    }
-                }
-                quote_box.into_any_element()
+                    .text_color(rgb(p.muted))
+                    .child(styled_selectable(
+                        StyledLineSpec {
+                            scope,
+                            line: &line,
+                            palette: quote_palette,
+                            weight: FontWeight::NORMAL,
+                            block_kind: BlockKind::Quote,
+                            join_plain: Cow::Borrowed(block_join),
+                            join_markdown: Cow::Borrowed(block_join),
+                        },
+                        sel,
+                    ))
+                    .into_any_element()
             }
             BubbleBlock::Code {
                 language,

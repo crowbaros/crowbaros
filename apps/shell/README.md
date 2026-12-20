@@ -959,8 +959,10 @@ historical behavior evidence, not a current Fedora workflow.
   the thread its own row and lets it keep working when the parent stops.
   It stays read-only and follows the ordinary project history rules.
   See the [scripted drawer check](../../lab/void/README.md#review-side).
-- A thread link in an answer or a bare `crowbar-thread://` link in an answer
-  or person message shows the thread's current title and status. Deep message
+- A thread link in an answer or a quoted passage from a thread shows the
+  thread's current title and status. So does a bare `crowbar-thread://`
+  address in a message. Links inside code and excerpts from other apps
+  stay literal. Copy Markdown keeps the original link. Deep message
   links (`crowbar-thread://t-<id>#turn-<N>`, `#turn-<N>-steer-<K>`, or
   `#turn-<N>-reply`) also name the message and scroll straight to it, including
   inside the current thread. Click it or use Tab or Shift+Tab and press Enter
