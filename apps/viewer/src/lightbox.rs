@@ -228,7 +228,8 @@ impl Lightbox {
                     let pixels = item.raster.pixels()?;
                     if matches!(command, Command::Theme) {
                         let fingerprint = handoff::Fingerprint::read(&item.path);
-                        if item.revision == Some("Previous")
+                        if fingerprint.is_none()
+                            || item.revision == Some("Previous")
                             || !image_document::load_image(&item.path).is_ok_and(|original| {
                                 handoff::accepts_original(&item.path, &original)
                                     && (original.width, original.height) == pixels.dimensions()

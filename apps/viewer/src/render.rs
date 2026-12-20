@@ -1333,11 +1333,15 @@ impl Render for Viewer {
                                         "hold",
                                         if self.held.is_some() { "Release" } else { "Hold" },
                                         Hold,
-                                        ready,
+                                        ready || self.held.is_some() && self.can_change_file(),
                                         w,
                                     )
                                     .aria_keyshortcuts("Control+Shift+B")
-                                    .aria_description("Hold this image, page or frame for comparison"),
+                                    .aria_description(if self.held.is_some() {
+                                        "Release the held image, page or frame"
+                                    } else {
+                                        "Hold this image, page or frame for comparison"
+                                    }),
                                 )
                                 .child(
                                     self.button(

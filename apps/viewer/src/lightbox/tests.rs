@@ -182,6 +182,12 @@ fn accessible_comparison_sliders_adjust_the_actual_blend_and_divider(cx: &mut Te
         viewer.read_with(win, |v, _| {
             assert!((v.lightbox.as_ref().unwrap().fraction() - 0.4).abs() < 0.001);
         });
+        let caption = center(win, Role::Button, "2 · right.png");
+        win.simulate_click(caption, Default::default());
+        win.run_until_parked();
+        win.update(|w, cx| assert!(viewer.read(cx).focus.is_focused(w)));
+        win.simulate_keystrokes("f6");
+        win.run_until_parked();
         let at = center(win, Role::Image, "2 · right.png") + point(px(55.), px(0.));
         win.simulate_click(at, Default::default());
         win.run_until_parked();
@@ -699,4 +705,57 @@ fn the_largest_grid_keeps_every_variant_selectable_and_failed_loading_is_transac
             assert_eq!(session.selected().raster.pixels().unwrap()[(0, 0)][0], i as u8);
         });
     }
+}
+
+#[gpui::test]
+fn a_symlinked_winner_can_be_saved_for_theme_studio(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = photo(dir.path(), "original.png", 32);
+    let link = dir.path().join("link.png");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let second = photo(dir.path(), "second.png", 72);
+    let launch = Launch::parse([link.into_os_string(), second.into_os_string()].into_iter()).unwrap();
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| {
+        let mut v = Viewer::new(None, w, cx);
+        open(&mut v, launch, cx);
+        v
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("p ctrl-shift-p");
+    win.run_until_parked();
+    assert!(win.did_prompt_for_new_path());
+    win.simulate_new_path_selection(|_| None);
+    win.run_until_parked();
+    viewer.read_with(win, |s, _| assert_eq!(s.lightbox.as_ref().unwrap().winner, Some(0)));
+}
+
+#[gpui::test]
+fn release_works_while_listening_to_audio(cx: &mut TestAppContext) {
+    if !media_view::tests::in_player_session() {
+        return;
+    }
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let held = Input::File(photo(dir.path(), "hold.png", 35), None).load().unwrap();
+    let audio = media::tests::fixture(dir.path(), "wav");
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| {
+        let mut v = Viewer::new(Some(audio), w, cx);
+        v.held = Some(held);
+        v
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        win.run_until_parked();
+        if viewer.read_with(win, |s, _| !s.busy && matches!(s.document, Some(Document::Media(_)))) {
+            break;
+        }
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let release = center(win, Role::Button, "Release");
+    win.simulate_click(release, Default::default());
+    win.run_until_parked();
+    viewer.read_with(win, |v, _| assert!(v.held.is_none()));
 }
