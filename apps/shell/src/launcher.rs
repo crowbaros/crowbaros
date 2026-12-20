@@ -310,6 +310,7 @@ impl Launcher {
                 let launcher_client = m.launcher_client.clone();
                 let tx = m.tx.carrying();
                 let entry = *entry;
+                let choice = choice();
                 self.busy = true;
                 self.error = None;
                 launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
