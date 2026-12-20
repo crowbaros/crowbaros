@@ -474,7 +474,7 @@ fn only_an_open_comment_on_this_thread_holds_back_a_question() {
 
 #[test]
 fn adding_a_quote_returns_to_its_own_draft_and_keeps_the_unfinished_answer_separate() {
-    use crate::agent::controller::{GlobalQuoteInput, QuoteTarget};
+    use crate::agent::controller::QuoteTarget;
     for (desktop_target, closed) in [
         (Some("t-2"), false),
         (Some("t-2"), true),
@@ -491,8 +491,8 @@ fn adding_a_quote_returns_to_its_own_draft_and_keeps_the_unfinished_answer_separ
             ctrl.handle_intent(AgentIntent::DrawerClosed);
         }
         let add = if let Some(target) = desktop_target {
-            AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-                target: QuoteTarget::Thread(target.into()),
+            AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread(target.into())),
                 preview: "Harbor".into(),
                 markdown: "Harbor".into(),
                 comment: "Title".into(),
@@ -502,13 +502,14 @@ fn adding_a_quote_returns_to_its_own_draft_and_keeps_the_unfinished_answer_separ
                 images: Vec::new(),
             }))
         } else {
-            AgentIntent::AddQuote {
+            AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
                 preview: "Harbor".into(),
                 markdown: "Harbor".into(),
                 comment: "Title".into(),
                 is_code: false,
                 code_language: None,
-            }
+                ..Default::default()
+            }))
         };
         assert!(!has_command(&ctrl.handle_intent(add), |_| true));
         if closed {
@@ -552,13 +553,14 @@ fn opening_a_paused_request_restores_its_answer_without_selecting_another_reques
     act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
     ctrl.handle_event(source(&key));
     ctrl.handle_intent(AgentIntent::DraftChanged("Part two".into()));
-    ctrl.handle_intent(AgentIntent::AddQuote {
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "Changes".into(),
         markdown: "Changes".into(),
         comment: "Check this".into(),
         is_code: false,
         code_language: None,
-    });
+        ..Default::default()
+    })));
     let prompt = ctrl.pending_ask().unwrap();
     assert_eq!(prompt.pending_count, 3);
     assert_eq!(prompt.link, key);
@@ -598,13 +600,14 @@ fn a_quote_holds_the_current_question_and_both_answers_until_the_person_returns(
     ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "same".into() });
     ctrl.handle_intent(AgentIntent::DraftChanged("Night watch".into()));
     assert_eq!(ctrl.pending_question().unwrap().question_index, 1);
-    ctrl.handle_intent(AgentIntent::AddQuote {
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "Beacon".into(),
         markdown: "Beacon".into(),
         comment: String::new(),
         is_code: false,
         code_language: None,
-    });
+        ..Default::default()
+    })));
     assert!(matches!(ctrl.pending_ask().unwrap().kind,
         PendingAskKind::QuestionPrompt { prompt } if prompt == "Which title?"
     ));

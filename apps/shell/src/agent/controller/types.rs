@@ -727,10 +727,21 @@ pub(crate) struct QuoteChoice {
     pub(super) project: Option<String>,
 }
 
-/// Payload for staging a global quote (with optional external source and images).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GlobalQuoteInput {
-    pub(crate) target: QuoteTarget,
+/// Where a quote is staged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum QuoteAt {
+    /// The thread or draft in view, or a new draft when neither is.
+    #[default]
+    Current,
+    /// A destination the person chose, where later quotes go first.
+    Chosen(QuoteTarget),
+}
+
+/// A quote to stage: what it quotes, the person's comment, where it came
+/// from and its pictures.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct QuoteInput {
+    pub(crate) at: QuoteAt,
     pub(crate) preview: String,
     pub(crate) markdown: String,
     pub(crate) is_code: bool,
@@ -1074,16 +1085,8 @@ pub(crate) enum AgentIntent {
         draft_key: Option<String>,
         message: String,
     },
-    /// Stage a new quoted excerpt with an optional comment above the message box.
-    AddQuote {
-        preview: String,
-        markdown: String,
-        is_code: bool,
-        code_language: Option<String>,
-        comment: String,
-    },
-    /// Stage a global quote (with optional external source and images) into a chosen thread or draft.
-    AddGlobalQuote(Box<GlobalQuoteInput>),
+    /// Stage a quote, with its optional comment, above a message box.
+    AddQuote(Box<QuoteInput>),
     /// Update the comment on an already-staged quote card.
     UpdateQuote {
         id: u64,

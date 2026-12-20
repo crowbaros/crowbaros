@@ -495,17 +495,11 @@ impl Composer {
 }
 
 impl Composer {
-    pub(super) fn add_quote(
-        &mut self,
-        state: &AgentState,
-        preview: String,
-        markdown: String,
-        is_code: bool,
-        code_language: Option<String>,
-        comment: String,
-    ) -> u64 {
+    /// Where a quote of the conversation in view goes: its thread or draft,
+    /// or a new draft that comes into view when there is neither.
+    pub(super) fn current_quote_target(&mut self, state: &AgentState) -> QuoteTarget {
         let key = self.active_key(state);
-        let target = if key.is_empty() {
+        if key.is_empty() {
             let id = self.allocate_unsent();
             self.active_unsent = Some(id.clone());
             QuoteTarget::Draft(id)
@@ -513,22 +507,7 @@ impl Composer {
             QuoteTarget::Draft(key)
         } else {
             QuoteTarget::Thread(key)
-        };
-        let (id, _) = self.add_quote_to_target(
-            state,
-            NewStagedQuote {
-                target,
-                preview,
-                markdown,
-                is_code,
-                code_language,
-                comment,
-                source: None,
-                images: Vec::new(),
-                set_sticky: false,
-            },
-        );
-        id
+        }
     }
 
     pub(super) fn add_quote_to_target(&mut self, state: &AgentState, input: NewStagedQuote) -> (u64, String) {

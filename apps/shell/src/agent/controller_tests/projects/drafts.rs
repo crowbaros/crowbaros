@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::agent::controller::{
-    ClipboardShareMode, DraftArchive, GlobalQuoteInput, QuoteSource, QuoteTarget, StagedDocument, StagedImage,
+    ClipboardShareMode, DraftArchive, QuoteSource, QuoteTarget, StagedDocument, StagedImage,
 };
 use crate::agent::slash::Run;
 
@@ -315,8 +315,8 @@ fn attachment(target_key: String, name: &str) -> AgentIntent {
 }
 
 fn quote(owner: String, comment: &str) -> AgentIntent {
-    AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-        target: QuoteTarget::Draft(owner),
+    AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Draft(owner)),
         preview: "Excerpt".into(),
         markdown: "Excerpt".into(),
         is_code: false,
@@ -1832,4 +1832,88 @@ fn leaving_the_list_after_a_draft_receipt_resumes_the_saved_thread_without_repla
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());
     assert_eq!(ctrl.current_draft(), "Keep writing");
     assert!(!ctrl.render_snapshot().back_from_list);
+}
+
+#[test]
+fn a_draft_saved_with_a_thread_quote_and_an_app_quote_loads_both_and_takes_another() {
+    let saved: DraftArchive = serde_json::from_value(serde_json::json!({
+        "active": "draft:1",
+        "listed": false,
+        "drafts": [{
+            "project": { "id": "one", "name": "Books", "primary": "/work/Books" },
+            "id": "draft:1",
+            "text": "",
+            "fallback_title": "Why"
+        }],
+        "followups": {},
+        "quotes": { "draft:1": [
+            {
+                "id": 1,
+                "preview": "fn main() {}",
+                "markdown": "```rust\nfn main() {}\n```",
+                "is_code": true,
+                "code_language": "rust",
+                "comment": "Why",
+                "source": null,
+                "images": []
+            },
+            {
+                "id": 2,
+                "preview": "Excerpt",
+                "markdown": "Excerpt",
+                "is_code": false,
+                "code_language": null,
+                "comment": "From Notes",
+                "source": {
+                    "app_id": "editor",
+                    "title": "Report",
+                    "file_path": "/work/Notes.md",
+                    "line_start": 7,
+                    "from_clipboard": false
+                },
+                "images": [{
+                    "id": 1,
+                    "mime_type": "image/png",
+                    "width": 4,
+                    "height": 4,
+                    "label": "source.png",
+                    "data_base64": "iVBORw0KGgo=",
+                    "source_path": null
+                }]
+            }
+        ]},
+        "images": {},
+        "documents": {},
+        "pending": null,
+        "last_draft": 1,
+        "last_quote": 2,
+        "last_image": 1,
+        "last_document": 0
+    }))
+    .unwrap();
+    assert!(saved.valid());
+    let mut ctrl = AgentController::restore(saved, 12);
+    ctrl.handle_event(connected(true));
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    act(&mut ctrl, ThreadAction::OpenDraft("draft:1".into()));
+    let loaded = ctrl.render_snapshot().staged_quotes;
+    assert_eq!(loaded.iter().map(|quote| quote.id).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(loaded[0].code_language.as_deref(), Some("rust"));
+    assert_eq!(loaded[0].source, None);
+    assert_eq!(
+        loaded[1].source.as_ref().unwrap().file_path.as_deref(),
+        Some("/work/Notes.md")
+    );
+    assert_eq!(loaded[1].images[0].label.as_deref(), Some("source.png"));
+
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        preview: "Another line".into(),
+        markdown: "Another line".into(),
+        ..Default::default()
+    })));
+    let staged = ctrl.render_snapshot().staged_quotes;
+    assert_eq!(staged[..2], loaded[..]);
+    assert_eq!(staged.len(), 3);
+    assert_eq!(staged[2].id, 3);
+    assert_eq!(staged[2].preview, "Another line");
 }

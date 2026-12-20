@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::agent::{
     AgentEvent, AgentIntent, QuoteSource, QuoteTarget, StagedImage,
-    controller::GlobalQuoteInput,
+    controller::QuoteInput,
     types::{
         Act, ActState, CommandInfo, DirEntry, DirListing, EffortInfo, ModeInfo, ModelInfo, Note, Offer, Queued,
         Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer, Subagent, SubagentMessage,
@@ -1551,8 +1551,8 @@ pub(super) fn from_window(app_id: &str, title: &str) -> QuoteSource {
 
 /// A quote staged on a thread from outside the drawer, with its pictures.
 pub(super) fn quote(thread: &str, text: &str, comment: &str, source: QuoteSource, pictures: &[&str]) -> AgentIntent {
-    AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-        target: QuoteTarget::Thread(thread.into()),
+    AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread(thread.into())),
         preview: text.into(),
         markdown: text.into(),
         is_code: false,
@@ -1565,7 +1565,7 @@ pub(super) fn quote(thread: &str, text: &str, comment: &str, source: QuoteSource
 
 /// A quote of the thread's own words, as the drawer's selection stages it.
 pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&str>) -> AgentIntent {
-    AgentIntent::AddQuote {
+    AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: text.into(),
         markdown: match code_language {
             Some(language) => format!("```{language}\n{text}\n```"),
@@ -1574,7 +1574,8 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
         is_code: code_language.is_some(),
         code_language: code_language.map(str::to_string),
         comment: comment.into(),
-    }
+        ..Default::default()
+    }))
 }
 
 pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {

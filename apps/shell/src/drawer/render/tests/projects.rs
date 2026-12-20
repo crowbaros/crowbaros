@@ -815,7 +815,7 @@ fn project_folder_controls_expose_both_locations_to_keyboard_and_pointer(cx: &mu
 #[gpui::test]
 fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_source(cx: &mut TestAppContext) {
     use crate::{
-        agent::{QuoteSource, QuoteTarget, ThreadAction, controller::GlobalQuoteInput},
+        agent::{QuoteSource, QuoteTarget, ThreadAction},
         compositor::{
             Client, Compositor, CompositorClient, Snapshot,
             test_support::{exchange_versions, framed, read_frame},
@@ -876,8 +876,8 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
                 }))
                 .unwrap(),
             );
-            ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-                target: QuoteTarget::Thread("t-1".into()),
+            ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread("t-1".into())),
                 preview: "Selected".into(),
                 markdown: "Selected".into(),
                 is_code: false,

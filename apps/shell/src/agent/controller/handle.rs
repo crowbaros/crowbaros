@@ -1423,65 +1423,7 @@ impl AgentController {
                 self.state.mark_hands_stopped();
                 self.cancel_before_send(&message, &mut effects);
             }
-            AgentIntent::AddQuote {
-                preview,
-                markdown,
-                is_code,
-                code_language,
-                comment,
-            } => {
-                self.composer
-                    .add_quote(&self.state, preview, markdown, is_code, code_language, comment);
-                self.state.clear_error();
-                self.show_quoted_draft(&self.composer.active_key(&self.state), &mut effects);
-                effects.push(AgentEffect::SyncAgentView);
-                effects.push(AgentEffect::RefreshWindows);
-                effects.push(AgentEffect::NotifyDrawer);
-            }
-            AgentIntent::AddGlobalQuote(mut input) => {
-                if let QuoteTarget::NewInProject(project) = &mut input.target {
-                    let Some(current) = self.project.destination(project) else {
-                        return effects;
-                    };
-                    project.start.clone_from(&current.start);
-                    if project.as_ref() != current {
-                        return effects;
-                    }
-                }
-                if !input.images.is_empty() && !self.accepts_image_quote(&input.target) {
-                    return effects;
-                }
-                let super::types::GlobalQuoteInput {
-                    target,
-                    preview,
-                    markdown,
-                    is_code,
-                    code_language,
-                    comment,
-                    source,
-                    images,
-                } = *input;
-                let (_, key) = self.composer.add_quote_to_target(
-                    &self.state,
-                    super::types::NewStagedQuote {
-                        target,
-                        preview,
-                        markdown,
-                        is_code,
-                        code_language,
-                        comment,
-                        source,
-                        images,
-                        set_sticky: true,
-                    },
-                );
-                self.show_quoted_draft(&key, &mut effects);
-                effects.push(AgentEffect::SyncAgentView);
-                effects.push(AgentEffect::RefreshWindows);
-                if self.drawer_up {
-                    effects.push(AgentEffect::NotifyDrawer);
-                }
-            }
+            AgentIntent::AddQuote(input) => self.add_quote(*input, &mut effects),
             AgentIntent::UpdateQuote { id, comment } => {
                 if self.composer.update_quote(&self.state, id, comment) {
                     effects.push(AgentEffect::SyncAgentView);
@@ -1648,6 +1590,60 @@ impl AgentController {
         }
         self.mark_visible_thread_seen(&mut effects);
         effects
+    }
+
+    fn add_quote(&mut self, input: super::types::QuoteInput, effects: &mut Vec<AgentEffect>) {
+        let super::types::QuoteInput {
+            at,
+            preview,
+            markdown,
+            is_code,
+            code_language,
+            comment,
+            source,
+            images,
+        } = input;
+        let (target, chosen) = match at {
+            super::types::QuoteAt::Current => (self.composer.current_quote_target(&self.state), false),
+            super::types::QuoteAt::Chosen(mut target) => {
+                if let QuoteTarget::NewInProject(project) = &mut target {
+                    let Some(current) = self.project.destination(project) else {
+                        return;
+                    };
+                    project.start.clone_from(&current.start);
+                    if project.as_ref() != current {
+                        return;
+                    }
+                }
+                (target, true)
+            }
+        };
+        if !images.is_empty() && !self.accepts_image_quote(&target) {
+            return;
+        }
+        let (_, key) = self.composer.add_quote_to_target(
+            &self.state,
+            super::types::NewStagedQuote {
+                target,
+                preview,
+                markdown,
+                is_code,
+                code_language,
+                comment,
+                source,
+                images,
+                set_sticky: chosen,
+            },
+        );
+        if !chosen {
+            self.state.clear_error();
+        }
+        self.show_quoted_draft(&key, effects);
+        effects.push(AgentEffect::SyncAgentView);
+        effects.push(AgentEffect::RefreshWindows);
+        if !chosen || self.drawer_up {
+            effects.push(AgentEffect::NotifyDrawer);
+        }
     }
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {

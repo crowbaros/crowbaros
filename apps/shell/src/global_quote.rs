@@ -122,8 +122,8 @@ impl GlobalQuotePopover {
         }
         let comment = self.comment_input.read(cx).text().trim().to_string();
         let staged_images: Vec<StagedImage> = self.images.iter().map(|i| i.staged.clone()).collect();
-        let intent = AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
-            target: self.destination.target.clone(),
+        let intent = AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+            at: crate::agent::controller::QuoteAt::Chosen(self.destination.target.clone()),
             preview: self.text.clone(),
             markdown: self.text.clone(),
             is_code: false,

@@ -2064,13 +2064,14 @@ impl AgentSurface {
         }
         let intent = match popover.editing_id {
             Some(id) => AgentIntent::UpdateQuote { id, comment },
-            None => AgentIntent::AddQuote {
+            None => AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
                 preview: popover.preview,
                 markdown: popover.markdown,
                 is_code: popover.is_code,
                 code_language: popover.code_language,
                 comment,
-            },
+                ..Default::default()
+            })),
         };
         self.quotes.selection = None;
         self.quotes.selecting = false;
