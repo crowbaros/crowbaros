@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ItemKind, Launcher, LauncherItem, Model, SearchLaunch, pinnable};
+use super::{Command, ItemKind, Launcher, LauncherItem, Model, SearchLaunch, pinnable};
 use crate::{
     agent_workspaces, drawer,
     model::{Popover, close_window, pin_app, unpin_app},
@@ -21,6 +21,11 @@ pub(super) enum Action {
     Close,
     Move(i32),
     Folder(Option<FolderLaunch>),
+    Scale {
+        output: String,
+        scale_120: u32,
+        label: String,
+    },
 }
 
 impl Action {
@@ -37,6 +42,7 @@ impl Action {
             Self::Close => "Close window",
             Self::Move(_) => "Move to current workspace",
             Self::Folder(_) => "Open folder in Files",
+            Self::Scale { label, .. } => label,
         }
     }
 
@@ -82,7 +88,7 @@ impl Action {
             ItemKind::Workspace(_) | ItemKind::AgentWorkspace(_) => vec![Self::Primary("Switch workspace")],
             ItemKind::Setting(page) => vec![Self::Primary("Open page"), Self::CopyUri(page.uri)],
             ItemKind::WaitingThread(_) => vec![Self::Primary("Open thread in Agent")],
-            ItemKind::Screenshot => vec![Self::Primary("Take screenshot")],
+            ItemKind::Command(command) => vec![Self::Primary(command.title())],
             ItemKind::DesktopAction { .. } => vec![Self::Primary("Run action")],
         }
     }
@@ -124,6 +130,45 @@ impl Sheet {
         }
     }
 
+    fn scales(item: &LauncherItem, output: &crate::quick_status::OutputScale) -> Self {
+        use crate::quick_status::{
+            DISPLAY_SCALE_MAX_120, DISPLAY_SCALE_MIN_120, DISPLAY_SCALE_STEP_120, scale_120_to_percent,
+        };
+        let steps = (DISPLAY_SCALE_MIN_120..=DISPLAY_SCALE_MAX_120).step_by(DISPLAY_SCALE_STEP_120 as usize);
+        let selected = steps.clone().position(|s| s == output.scale_120).unwrap_or_default();
+        let actions: Vec<_> = steps
+            .map(|scale_120| {
+                let percent = scale_120_to_percent(scale_120);
+                let label = if scale_120 == output.scale_120 {
+                    format!("{percent}% · Current")
+                } else {
+                    format!("{percent}%")
+                };
+                Action::Scale {
+                    output: output.name.clone(),
+                    scale_120,
+                    label,
+                }
+            })
+            .collect();
+        Self {
+            id: item.id.clone(),
+            kind: item.kind.clone(),
+            name: item.title.clone(),
+            filter: String::new(),
+            matches: (0..actions.len()).collect(),
+            actions,
+            selected,
+        }
+    }
+
+    pub(super) fn heading(&self) -> String {
+        match self.actions.first() {
+            Some(Action::Scale { output, .. }) => format!("Display Scale · {output}"),
+            _ => self.name.clone(),
+        }
+    }
+
     pub(super) fn action(&self, index: usize) -> Option<&Action> {
         self.actions.get(*self.matches.get(index)?)
     }
@@ -159,6 +204,7 @@ impl Sheet {
         let m = launcher.model.read(cx);
         match action {
             Action::Full | Action::Folder(None) => false,
+            Action::Scale { output, .. } => m.quick_status.display_scale.scale_of(output).is_some(),
             Action::Keep | Action::Remove => *action == Action::dock(item, m),
             Action::Move(workspace) => {
                 *workspace > 0
@@ -184,6 +230,7 @@ impl Launcher {
         }
         let len = self.matches.len();
         if self.can_choose(cx) && len > 0 {
+            self.confirming = None;
             self.navigated = true;
             self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
             self.reveal();
@@ -192,7 +239,9 @@ impl Launcher {
     }
 
     pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_menu(w, cx) {
+        if self.confirming.take().is_some() {
+            cx.notify();
+        } else if !self.close_menu(w, cx) {
             self.close(w, cx);
         }
     }
@@ -226,10 +275,29 @@ impl Launcher {
     }
 
     pub(super) fn show_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.can_choose(cx)
-            && let Some(item) = self.selected_item()
+        if !self.can_choose(cx) {
+            return;
+        }
+        if let Some(ItemKind::Command(command)) = self.selected_item().map(|item| &item.kind)
+            && let Some(reason) = self.command_unavailable(*command, cx)
         {
-            self.menu = Some(Sheet::new(item, self.model.read(cx)));
+            self.error = Some(reason.into());
+            cx.notify();
+            return;
+        }
+        if let Some(item) = self.selected_item() {
+            let model = self.model.read(cx);
+            self.menu = Some(if matches!(item.kind, ItemKind::Command(Command::Scale)) {
+                let Some(output) = crate::quick_settings::target_output(&model.quick_status, None, w, cx) else {
+                    self.error = Some("Display unavailable.".into());
+                    cx.notify();
+                    return;
+                };
+                Sheet::scales(item, output)
+            } else {
+                Sheet::new(item, model)
+            });
+            self.confirming = None;
             self.navigated = true;
             self.results_revision += 1;
             w.focus(&self.menu_focus, cx);
@@ -326,6 +394,15 @@ impl Launcher {
 
     pub(super) fn activate_menu(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.menu else { return };
+        if let Some(Action::Scale { output, .. }) = menu.action(index)
+            && !crate::quick_settings::target_output(&self.model.read(cx).quick_status, None, w, cx)
+                .is_some_and(|current| current.name == *output)
+        {
+            self.close_menu(w, cx);
+            self.error = Some("Display changed. Choose the scale again.".into());
+            cx.notify();
+            return;
+        }
         let Some(action) = menu
             .action(index)
             .filter(|action| menu.enabled(action, self, cx))
@@ -364,6 +441,7 @@ impl Launcher {
                     close_window(&self.model, &address, drawer::put_agent_surface_away, cx);
                 }
             }
+            Action::Scale { output, scale_120, .. } => self.set_scale(output, scale_120, w, cx),
             Action::Folder(Some(folder)) => self.launch(SearchLaunch::Folder(folder), cx),
             Action::Folder(None) | Action::Full => {}
         }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT,
+    Command, ItemKind, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT,
     actions::{Action, Sheet},
     pinnable,
 };
@@ -131,6 +131,7 @@ impl Page {
 
 fn item_details(
     item: &super::LauncherItem,
+    title: &str,
     spans: &[std::ops::Range<usize>],
     m: &crate::model::Model,
     ink: u32,
@@ -158,7 +159,7 @@ fn item_details(
             None => p.icon(item.kind.icon(), ink, size).into_any_element(),
         }
     };
-    let title = StyledText::new(item.title.clone()).with_highlights(spans.iter().cloned().map(|span| {
+    let title = StyledText::new(title.to_owned()).with_highlights(spans.iter().cloned().map(|span| {
         (
             span,
             HighlightStyle {
@@ -262,14 +263,14 @@ impl Launcher {
                     div()
                         .id("launcher-menu-target")
                         .role(Role::Heading)
-                        .aria_label(menu.name.clone())
+                        .aria_label(menu.heading())
                         .debug_selector(|| "Action target".into())
                         .flex_1()
                         .min_w_0()
                         .text_ellipsis()
                         .text_size(p.interface.px(13.5))
                         .font_weight(p.interface.emphasis())
-                        .child(menu.name.clone()),
+                        .child(menu.heading()),
                 )
                 .when(menu.matches.len() > layout.rows, |d| {
                     d.child(
@@ -335,7 +336,16 @@ impl Launcher {
         let color = signal(p.ui);
         let ink = if selected { color } else { p.muted };
         let bg = crowbar_theme::mix(p.canvas, color, 0.10);
-        let name = item.title.clone();
+        let confirming = selected && self.confirming.is_some();
+        let satisfied = match item.kind {
+            ItemKind::Command(command) => self.satisfied(command),
+            _ => None,
+        };
+        let name = if confirming {
+            format!("{} now?", item.title)
+        } else {
+            satisfied.unwrap_or(&item.title).to_owned()
+        };
         let pinned = dock && m.dock.is_pinned(&item.id);
         let compact = self.layout.compact;
         div()
@@ -344,6 +354,7 @@ impl Launcher {
             .aria_label(name.clone())
             .aria_selected(selected)
             .aria_description(match (pinned, item.subtitle.is_empty()) {
+                _ if confirming => "Press Enter to confirm or Escape to cancel".to_owned(),
                 (true, false) => format!("{} · In Dock", item.subtitle),
                 (true, true) => "In Dock".to_owned(),
                 (false, true) => item.kind.label().to_owned(),
@@ -361,7 +372,23 @@ impl Launcher {
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
             .when(enabled, gpui::Styled::cursor_pointer)
-            .child(item_details(item, &hit.spans, m, ink, p, compact))
+            .when(confirming, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .font_weight(p.interface.emphasis())
+                        .child(p.icon(item.kind.icon(), p.warning(), 16.))
+                        .child(name.clone()),
+                )
+            })
+            .when(!confirming, |row| {
+                let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
+                row.child(item_details(item, &name, spans, m, ink, p, compact))
+            })
             .when(
                 (selected && pinned && self.layout.show_pin()) || self.layout.width >= 420.,
                 |d| {
@@ -378,7 +405,7 @@ impl Launcher {
                     )
                 },
             )
-            .when(selected && enabled, |d| {
+            .when(selected && enabled && !confirming, |d| {
                 let more = div()
                     .id("launcher-actions")
                     .role(Role::Button)
@@ -406,6 +433,7 @@ impl Launcher {
             })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if page.can_select(this, cx) && this.selected != i {
+                    this.confirming = None;
                     this.navigated = true;
                     this.selected = i;
                     cx.notify();
@@ -413,6 +441,9 @@ impl Launcher {
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if page.can_select(this, cx) && event.click_count() == 1 {
+                    if this.selected != i {
+                        this.confirming = None;
+                    }
                     this.navigated = true;
                     this.selected = i;
                     this.open(w, cx);
@@ -596,6 +627,11 @@ impl Launcher {
                 )
                 .child(shortcut("Esc", "back", p.ui));
         }
+        if self.confirming.is_some() {
+            return bar
+                .child(shortcut("Enter", "confirm", p.ui))
+                .child(shortcut("Esc", "cancel", p.ui));
+        }
         if let Some(error) = &self.error {
             return bar.child(
                 div()
@@ -609,7 +645,24 @@ impl Launcher {
             );
         }
         if self.busy {
-            return bar.child("Opening application…");
+            return bar.child(
+                if matches!(self.selected_item().map(|item| &item.kind), Some(ItemKind::Command(_))) {
+                    "Applying change…"
+                } else {
+                    "Opening application…"
+                },
+            );
+        }
+        if self.devices_failed && self.query.trim_start().starts_with('>') {
+            return bar.child(
+                div()
+                    .id("device-error")
+                    .role(Role::Alert)
+                    .aria_label("Device controls unavailable")
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child("Device controls unavailable"),
+            );
         }
         if self.input.read(cx).is_composing() {
             return bar.child("Finish typing to choose");
@@ -649,6 +702,8 @@ impl Launcher {
                 super::ItemKind::Window { .. } | super::ItemKind::Workspace(_) | super::ItemKind::AgentWorkspace(_),
             ) => "switch",
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
+            Some(ItemKind::Command(Command::Scale)) => "choose",
+            Some(ItemKind::Command(_)) => "run",
             _ => "open",
         };
         bar.child(

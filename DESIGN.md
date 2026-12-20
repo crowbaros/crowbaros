@@ -243,6 +243,18 @@ name above the actions and keep typing in a separate filter. Escape
 or Backspace with an empty filter returns to the selected result.
 Escape in search closes the launcher.
 
+For a control, name the change in the title and put its current state
+or level below it. If the requested state already holds, say so in
+the title. Omit unavailable devices. **Display Scale →** opens steps
+for the display under the launcher. Name that display above the list
+and mark its current scale.
+
+The first choice of **Restart** or **Shut Down** turns the selected
+row into a question with a warning icon. Keep Enter to confirm and Esc
+to cancel in the footer even at the smallest supported scale. A change
+of selection, a query edit or a loss of focus cancels the question.
+Keep a failed action's explanation in the panel with its query.
+
 ## Elevation & Depth
 
 The native surface authors no shadows, blur, translucent layers or entrance animation. Canvas/surface contrast and quiet one-pixel dividers establish depth. Two-pixel control borders communicate interactive state. Native window framing belongs to the compositor; the rounded, shadowed windows in the brand studies do not establish an app-authored frame here.

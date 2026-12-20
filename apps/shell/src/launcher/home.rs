@@ -56,8 +56,15 @@ mod tests {
     #[test]
     fn home_uses_decayed_totals_skips_missing_items_and_does_not_repeat_pins() {
         let mut history = LauncherUsage::default();
-        let items = ["one", "two", "three", "four"]
-            .map(|id| LauncherItem::new(id.into(), id.into(), String::new(), "", ItemKind::Screenshot));
+        let items = ["one", "two", "three", "four"].map(|id| {
+            LauncherItem::new(
+                id.into(),
+                id.into(),
+                String::new(),
+                "",
+                ItemKind::Command(crate::launcher::commands::Command::Screenshot),
+            )
+        });
         let time = 14 * 86400;
         for _ in 0..3 {
             history.record("one", Some("query"), 0).unwrap();

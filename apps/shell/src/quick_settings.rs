@@ -186,21 +186,7 @@ impl QuickSettingsPopover {
     }
 
     fn resolve_target_output<'a>(&self, status: &'a QuickStatus, window: &Window, cx: &App) -> Option<&'a OutputScale> {
-        let display = window.display(cx);
-        let origin = display.as_ref().map(|d| {
-            let b = d.bounds();
-            (
-                f32::from(b.origin.x).round() as i32,
-                f32::from(b.origin.y).round() as i32,
-            )
-        });
-        let physical = display
-            .as_ref()
-            .and_then(|d| d.physical_size())
-            .map(|s| (s.width.0, s.height.0));
-        status
-            .display_scale
-            .resolve_target(self.target_output.as_deref(), origin, physical)
+        target_output(status, self.target_output.as_deref(), window, cx)
     }
 
     fn display_scale_120(&self, output: &str, status: &QuickStatus, cx: &App) -> u32 {
@@ -210,6 +196,27 @@ impl QuickSettingsPopover {
             .display_scale_120(output, status)
             .unwrap_or(DISPLAY_SCALE_MIN_120)
     }
+}
+
+pub(crate) fn target_output<'a>(
+    status: &'a QuickStatus,
+    preferred: Option<&str>,
+    window: &Window,
+    cx: &App,
+) -> Option<&'a OutputScale> {
+    let display = window.display(cx);
+    let origin = display.as_ref().map(|d| {
+        let b = d.bounds();
+        (
+            f32::from(b.origin.x).round() as i32,
+            f32::from(b.origin.y).round() as i32,
+        )
+    });
+    let physical = display
+        .as_ref()
+        .and_then(|d| d.physical_size())
+        .map(|s| (s.width.0, s.height.0));
+    status.display_scale.resolve_target(preferred, origin, physical)
 }
 
 pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
@@ -379,6 +386,21 @@ impl Render for OsdOverlay {
 
 pub(crate) fn refresh_display_scales(model: &Entity<Model>, cx: &mut App) {
     input::dispatch(model, DeviceRequest::ReadOutputs, cx);
+}
+
+/// Reads every device and display again, as opening Quick Settings does.
+pub(crate) fn read_devices(model: &Entity<Model>, cx: &mut App) -> async_channel::Receiver<Result<(), String>> {
+    input::dispatch_waiting(model, DeviceRequest::Read, cx)
+}
+
+/// Makes `change` as a Quick Settings control does, in order with the panel
+/// and media keys, and returns where its outcome arrives.
+pub(crate) fn change(
+    model: &Entity<Model>,
+    change: Change,
+    cx: &mut App,
+) -> async_channel::Receiver<Result<(), String>> {
+    input::dispatch_waiting(model, DeviceRequest::Set(change), cx)
 }
 
 pub(crate) fn close_osd(model: &Entity<Model>, cx: &mut App) {

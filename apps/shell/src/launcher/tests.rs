@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod commands;
 mod compact;
 mod windows;
 
@@ -104,7 +105,7 @@ fn launcher_ignores_old_rows_until_redraw_and_pages_to_the_last_app(cx: &mut gpu
     use gpui::{MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, VisualTestContext, point, px};
 
     let apps = (0..9)
-        .map(|i| app_entry(&format!("{i}.desktop"), &format!("Item {i}")))
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("Fixture {i}")))
         .collect();
     let model = test_model(apps, cx);
     cx.update(|cx| toggle(model.clone(), cx));
@@ -112,7 +113,7 @@ fn launcher_ignores_old_rows_until_redraw_and_pages_to_the_last_app(cx: &mut gpu
     let mut window = VisualTestContext::from_window(*handle, cx);
     window.simulate_resize(gpui::size(px(800.), px(600.)));
     window.run_until_parked();
-    window.simulate_input("Item");
+    window.simulate_input("Fixture");
     window.run_until_parked();
     let position = point(px(400.), px(130.));
     window.simulate_mouse_move(position, None, Default::default());
@@ -151,7 +152,7 @@ fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContex
     use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
 
     let apps = (0..14)
-        .map(|i| app_entry(&format!("{i}.desktop"), &format!("Item {i}")))
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("Fixture {i}")))
         .collect();
     let model = test_model(apps, cx);
     cx.update(|cx| toggle(model.clone(), cx));
@@ -159,7 +160,7 @@ fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContex
     let mut window = VisualTestContext::from_window(*handle, cx);
     window.simulate_resize(gpui::size(px(800.), px(600.)));
     window.run_until_parked();
-    window.simulate_input("Item");
+    window.simulate_input("Fixture");
     window.run_until_parked();
     let position = window.update(|w, _| point(w.viewport_size().width / 2., px(130.)));
     window.simulate_mouse_move(position, None, Default::default());
@@ -191,7 +192,7 @@ fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContex
     cx.update(|cx| {
         handle
             .update(cx, |view, _, cx| {
-                view.input.update(cx, |input, cx| input.set_text("Item 1", cx));
+                view.input.update(cx, |input, cx| input.set_text("Fixture 1", cx));
             })
             .unwrap();
     });
@@ -421,15 +422,25 @@ fn paging_and_resizing_keep_the_keyboard_choice_visible(cx: &mut gpui::TestAppCo
     win.simulate_keystrokes("pagedown");
     assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 8);
     win.simulate_keystrokes("pagedown");
-    assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 13);
+    let (last, name) = handle
+        .read_with(cx, |v, _| {
+            let last = v.matches.len() - 1;
+            assert_eq!(v.selected, last);
+            (last, v.items[v.matches[last].index].title.clone())
+        })
+        .unwrap();
     win.simulate_resize(gpui::size(gpui::px(384.), gpui::px(244.)));
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);
-    let selected = tree.find(gpui::Role::ListBoxOption, "Default Apps").unwrap();
+    let selected = tree.find(gpui::Role::ListBoxOption, &name).unwrap();
     assert_eq!(selected.selected, Some(true));
     assert!(!selected.hidden && selected.bounds.is_some());
     win.simulate_keystrokes("pageup");
-    assert!(handle.read_with(cx, |v, _| v.selected < 13 && v.selected > 6).unwrap());
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.selected < last && v.selected > 6)
+            .unwrap()
+    );
 }
 
 fn control_center(win: &mut gpui::VisualTestContext, role: gpui::Role, label: &str) -> gpui::Point<gpui::Pixels> {

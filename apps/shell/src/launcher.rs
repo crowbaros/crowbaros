@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod actions;
+mod commands;
 mod home;
 mod items;
 mod search;
@@ -10,6 +11,8 @@ mod view;
 use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
 use actions::Sheet;
+use commands::Command;
+use crowbar_actions::power::PowerAct;
 use items::{ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
 
@@ -40,6 +43,10 @@ pub(crate) struct Launcher {
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
     menu: Option<Sheet>,
+    confirming: Option<PowerAct>,
+    session: u64,
+    devices_failed: bool,
+    _activation: Subscription,
     menu_focus: FocusHandle,
     _subscription: Subscription,
 }
@@ -48,6 +55,8 @@ impl Popover for Launcher {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         self.menu = None;
+        self.confirming = None;
+        self.session += 1;
         self.busy = false;
         self.error = None;
         window.set_layer_mapped(false);
@@ -56,6 +65,9 @@ impl Popover for Launcher {
 
 impl Launcher {
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.session += 1;
+        self.devices_failed = false;
+        self.confirming = None;
         self.items = entries(apps, self.model.read(cx));
         self.query.clear();
         self.rank(cx);
@@ -68,6 +80,7 @@ impl Launcher {
         self.input.update(cx, TextInput::clear);
         window.focus(&self.input.focus_handle(cx), cx);
         window.set_layer_mapped(true);
+        self.read_devices(cx);
         cx.notify();
     }
 
@@ -101,7 +114,10 @@ impl Launcher {
     }
 
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
-        let items = entries(apps, self.model.read(cx));
+        let mut items = entries(apps, self.model.read(cx));
+        if self.devices_failed {
+            items.retain(|item| !matches!(item.kind, ItemKind::Command(command) if command.is_control()));
+        }
         if items != self.items {
             self.refresh_ranking(Some(items), cx);
         }
@@ -125,6 +141,11 @@ impl Launcher {
             self.selected = index;
         }
         self.reveal();
+        if let Some(act) = self.confirming
+            && !matches!(self.selected_item().map(|item| &item.kind), Some(ItemKind::Command(Command::Power(current))) if *current == act)
+        {
+            self.confirming = None;
+        }
         cx.notify();
     }
 
@@ -166,6 +187,7 @@ impl Launcher {
         self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - self.layout.rows) as f32);
         let offset = self.offset();
         if offset != previous {
+            self.confirming = None;
             self.navigated = true;
             self.selected = offset + self.selected.saturating_sub(previous).min(self.layout.rows - 1);
             cx.notify();
@@ -183,6 +205,7 @@ impl Launcher {
                 i.saturating_sub(self.layout.rows)
             }
         };
+        self.confirming = None;
         self.navigated = true;
         self.selected = move_by_page(self.selected);
         self.scroll_rows = move_by_page(self.offset()) as f32;
@@ -205,12 +228,7 @@ impl Launcher {
         let choice = || Choice::new(&item.id, Query::parse(&self.query).text);
         let m = self.model.read(cx);
         match &item.kind {
-            ItemKind::Screenshot => {
-                let tx = m.tx.clone();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice()));
-                self.close(window, cx);
-                let _ = tx.send(crate::events::Event::Screenshot);
-            }
+            ItemKind::Command(command) => self.run_command(*command, choice(), window, cx),
             ItemKind::Setting(entry) => {
                 let compositor = m.compositor.clone();
                 let launcher_client = m.launcher_client.clone();
@@ -375,6 +393,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 let subscription = cx.observe(&input, |this: &mut Launcher, input, cx| {
                     let query = input.read(cx).text().to_string();
                     if query != this.query {
+                        this.confirming = None;
                         this.query = query;
                         this.rank(cx);
                         this.selected = 0;
@@ -399,9 +418,20 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     error: None,
                     busy: false,
                     menu: None,
+                    session: 0,
+                    devices_failed: false,
+                    confirming: None,
+                    _activation: cx.observe_window_activation(w, |this: &mut Launcher, w, cx| {
+                        if !w.is_window_active() && this.confirming.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
                     _subscription: subscription,
                 };
                 launcher.rank(cx);
+                if mapped {
+                    launcher.read_devices(cx);
+                }
                 launcher
             })
         },

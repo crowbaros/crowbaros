@@ -33,7 +33,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
 | [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
-| Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, fuzzy search, inline math, app launch and compact actions |
+| Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, search, math, Settings, window actions, shell tools, power confirmation and display scale |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and Viewer positions in `results.json` |
 | [App launch performance](#measure-launch-performance) | `lab/void/launch_timing.py --only editor,viewer` | First frame for each launch, median and range in `launch-timing.json` |
@@ -994,8 +994,14 @@ Check `:harnesses` and `:capabilities` the same way in Lever Settings.
 From Workspace 2, check the sample window's title and workspace, its
 Tab actions, and the return to Workspace 1 on Enter. Shift+Enter should
 open a second window. The app's actions include **Extra terminal**.
-At 640 × 400 and 300%, check the search field, the selected row and the
-first two Tab actions. Captures are in the run's directory as
+Check the Restart question and Escape cancellation. Confirm that
+Clipboard History, Character Picker, Screenshot, Quick Themes and
+the YOLO duration picker open. The check dismisses each, mutes and
+unmutes the current output, applies a five-point change in Display
+Scale and restores the original settings. At 640 × 400 and 300%, check
+the selected row, the first two Tab actions, the Shut Down question,
+cancellation by moving the selection and the current scale. Neither
+power request should reach Base. Captures are in the run's directory as
 `launcher-entries-*.png`.
 
 `desktop_check.py --only lever-settings-install` unlocks the same way and

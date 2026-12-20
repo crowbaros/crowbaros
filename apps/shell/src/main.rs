@@ -172,6 +172,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     let _ = handle.update(cx, |_, _, cx| cx.notify());
                     quick_settings::refresh_display_scales(model, cx);
                 }
+                if model.read(cx).popover::<launcher::Launcher>().is_some() {
+                    launcher::refresh_entries(model, cx);
+                    quick_settings::refresh_display_scales(model, cx);
+                }
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
@@ -190,6 +194,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 if let Some(handle) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
                     let _ = handle.update(cx, |_, _, cx| cx.notify());
                 }
+                launcher::refresh_entries(model, cx);
                 quick_settings::show_osd_with_detail(
                     model,
                     quick_status::OsdKind::DisplayScale,
@@ -240,6 +245,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         allowances: root.allowances,
                     })
                 });
+                launcher::refresh_entries(model, cx);
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }

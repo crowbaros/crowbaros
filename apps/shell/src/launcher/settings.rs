@@ -73,7 +73,7 @@ mod tests {
             "Screenshot".into(),
             "Capture and edit a region, window, or display".into(),
             "print screen capture",
-            ItemKind::Screenshot,
+            ItemKind::Command(crate::launcher::commands::Command::Screenshot),
         ));
 
         let scoped = ranked(&items, &Query::parse(":"), &Default::default(), 0);

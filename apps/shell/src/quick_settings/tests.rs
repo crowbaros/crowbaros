@@ -387,6 +387,47 @@ fn a_failed_switch_is_named_and_can_be_retried(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn waited_reads_and_changes_hear_base_in_order_behind_the_panel(cx: &mut TestAppContext) {
+    let mut outcomes = Vec::new();
+    let requests = with_devices(cx, |win| {
+        let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+        let model = panel.read_with(win, |p, _| p.model.clone());
+        let waits = win.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.change(super::Change::Level(super::Level::Volume, 30), cx);
+            });
+            [
+                super::read_devices(&model, cx),
+                super::change(&model, super::Change::Wifi(false), cx),
+                super::change(&model, super::Change::Bluetooth(true), cx),
+            ]
+        });
+        assert!(waits.iter().all(|outcome| outcome.try_recv().is_err()));
+        win.run_until_parked();
+        outcomes = waits.iter().map(|outcome| outcome.try_recv().unwrap()).collect();
+        assert!(waits.iter().all(|outcome| outcome.try_recv().is_err()));
+        model.read_with(win, |m, _| {
+            assert_eq!(m.quick_status.audio.volume, 30);
+            assert!(m.quick_status.wifi.available && !m.quick_status.wifi.powered);
+            assert!(!m.quick_status.bluetooth.available);
+            assert!(m.quick_requests.pending().is_none());
+        });
+    });
+    assert_eq!(outcomes[..2], [Ok(()), Ok(())]);
+    assert!(outcomes[2].as_ref().unwrap_err().contains("Radio unavailable"));
+    assert_eq!(
+        requests,
+        [
+            json!({"op":"set_volume","percent":30}),
+            json!({"op":"quick_status"}),
+            json!({"op":"transfer_status"}),
+            json!({"op":"set_wifi_power","powered":false}),
+            json!({"op":"set_bluetooth_power","powered":true}),
+        ]
+    );
+}
+
+#[gpui::test]
 fn a_pending_level_keeps_the_shortcut_still_and_skips_disabled_controls(cx: &mut TestAppContext) {
     let (_, mut win) = open(devices(), cx);
     win.simulate_keystrokes("tab");
