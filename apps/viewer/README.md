@@ -70,10 +70,10 @@ Shift+arrows to resize it and Enter to ask. **Mark up** uses the
 text, crop and redaction. Ask Agent includes the flattened result of your
 edits. The preview locates the selection in the original picture after
 file orientation, before any turns in Viewer. A small preview can refer
-to a region far across a panorama. PDF coordinates use pixels in the
-rendered page. After a
-cut, the bounds enclose the remaining source pixels. Inserted space alone
-has no source location.
+to a region far across a panorama. PDF coordinates use the page resolution
+at the zoom where you entered Markup. A crop keeps the detail from that
+zoom. After a cut, the bounds enclose the remaining source pixels.
+Inserted space alone has no source location.
 
 Use **Save copy** to choose a new PNG in Files. The copy includes rotation,
 edits and the selected area. Choose a fresh name even if another file
@@ -406,9 +406,10 @@ filters, masks, clipping, opacity groups and blending.
 
 For a PDF, Viewer tries a copy-on-write snapshot. On filesystems without
 that support, it copies up to 8 MiB or keeps a checked file descriptor
-for a larger document. Reading and signing use that same version. The base view
-uses a page up to 2,048 pixels wide and 4,096 pixels on the longer side. Zooming requests tiles
-of up to 1,024 pixels per side from Poppler. Viewer keeps up to 32 tiles.
+for a larger document. Reading and signing use that same version.
+The page overview fits within 2,048 pixels wide and 4,096 pixels on
+the longer side. Zooming requests tiles of up to 1,024 pixels per side
+from Poppler. Viewer keeps up to 32 tiles.
 Use a page region to export detail from a scan whose full page would
 exceed the output budget.
 

@@ -301,8 +301,13 @@ impl Original {
             let selection = native
                 .or_else(|| project(picture.crop, picture.source.dimensions(), self.dimensions()))
                 .ok_or(LIMIT)?;
-            let target = crowbar_ui::quote::dimensions(selection.width, selection.height);
-            return self.region(selection, target, cancelled).map(Arc::new);
+            if !matches!(&self.source.reader, Reader::Page { .. }) {
+                let target = crowbar_ui::quote::dimensions(selection.width, selection.height);
+                return self.region(selection, target, cancelled).map(Arc::new);
+            }
+            if selection == super::full(self.dimensions()) {
+                return picture.render().map_err(|e| e.to_string());
+            }
         }
         self.source.check(cancelled)?;
         let plan = Plan::new(self, picture, native)?;

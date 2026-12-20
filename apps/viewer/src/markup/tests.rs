@@ -879,3 +879,50 @@ fn a_large_marked_lasso_cannot_include_pixels_outside_the_native_crop() {
     }
     assert!(images == [quote::png(&expected, "Viewer selection").unwrap()]);
 }
+
+#[gpui::test]
+fn a_zoomed_page_selection_keeps_the_rendered_detail_after_the_document_closes(cx: &mut TestAppContext) {
+    let file = pdf_document::tests::fixture_with_streams(&["0 g 150 0 0.1 300 re f"]);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(file.path().into()), w, cx));
+    win.run_until_parked();
+    viewer.update(win, |v, cx| v.zoom_at(4., None, cx));
+    win.run_until_parked();
+    let (original, dpi, size) = viewer.read_with(win, |view, _| {
+        let Some(Document::Pdf(doc)) = &view.document else {
+            panic!("Expected a PDF")
+        };
+        let points = doc.page_size(0).unwrap();
+        let dpi = pdf_document::viewport_dpi(points, view.pdf_page_placement(0).page_w, view.window_scale_factor);
+        let size = pdf_document::page_pixel_size(points, dpi);
+        assert!(size.0 > view.pages[&0].width);
+        (doc.clone(), dpi, size)
+    });
+    win.simulate_keystrokes("ctrl-shift-l");
+    win.run_until_parked();
+    let (output, request) = viewer.update(win, |s, _| {
+        let markup = s.markup.as_mut().unwrap();
+        let preview = markup.editor.picture().source.dimensions();
+        let center = f64::from(preview.0) / 2.;
+        markup.region = Some(Region {
+            start: (center - 16., center - 16.),
+            end: (center + 16., center + 16.),
+        });
+        (markup.output(), markup.request.clone())
+    });
+    let preview = output.picture.source.dimensions();
+    let selection = large_image::project(output.picture.crop, preview, size).unwrap();
+    let PixelRect { x, y, width, height } = selection;
+    let crop = original.region(0, dpi, [x, y, width, height]).unwrap();
+    let expected = RgbaImage::from_raw(width, height, crop.rgba).unwrap();
+    assert!(expected.pixels().any(|p| p[0] < 120));
+    original.cancel();
+    let QuoteRequest::Submit { metadata, images, .. } = output.submit(request, &Arc::default()).unwrap();
+    assert_eq!(metadata.page, Some(1));
+    assert_eq!(metadata.region, Some(QuoteRegion { x, y, width, height }));
+    assert!(images == [quote::png(&expected, "Viewer selection").unwrap()]);
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("scan.png");
+    output.save(&saved, &Arc::default()).unwrap();
+    assert!(image::open(saved).unwrap().into_rgba8() == expected);
+}

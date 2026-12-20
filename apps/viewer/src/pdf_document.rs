@@ -283,8 +283,12 @@ impl PdfDocument {
 
     /// Media-box size in PDF points, with the page's rotation applied.
     pub(crate) fn page_size(&self, index: usize) -> Result<(f32, f32), String> {
+        self.page_size_from(index, &self.source)
+    }
+
+    fn page_size_from(&self, index: usize, source: &PdfSource) -> Result<(f32, f32), String> {
         let page = page_number(index, self.pages)?;
-        self.source.verify()?;
+        source.verify()?;
         if let Some(&cached) = self
             .page_sizes
             .lock()
@@ -293,7 +297,7 @@ impl PdfDocument {
         {
             return Ok(cached);
         }
-        let output = self.source.run_pdf_tool(
+        let output = source.run_pdf_tool(
             "pdfinfo",
             &[
                 "-box".into(),
@@ -321,7 +325,7 @@ impl PdfDocument {
         let (page_width, page_height) = self.page_size(index)?;
         let desired_edge = f64::from(width.clamp(1, MAX_EDGE)) * f64::from(page_width.max(page_height) / page_width);
         let edge = desired_edge.ceil().clamp(1.0, f64::from(MAX_EDGE)) as u32;
-        self.render_pdf_raster(
+        self.source.render_pdf_raster(
             "pdftoppm",
             &[
                 "-f".into(),
@@ -364,7 +368,7 @@ impl PdfDocument {
         if w > MAX_EDGE || h > MAX_EDGE || u64::from(w) * u64::from(h) > MAX_PIXELS {
             return Err("This PDF page exceeds the whole-page DPI budget; use crop tiling.".into());
         }
-        self.render_pdf_raster(
+        self.source.render_pdf_raster(
             "pdftoppm",
             &[
                 "-f".into(),
@@ -383,7 +387,7 @@ impl PdfDocument {
     }
 
     pub(crate) fn render_tile(&self, tile: PdfTileSpec) -> Result<RenderedPage, String> {
-        self.render_crop(tile, TILE_SIZE)
+        self.render_crop(tile, TILE_SIZE, &self.source)
     }
 
     pub(crate) fn region(
@@ -405,18 +409,30 @@ impl PdfDocument {
                 full_height,
             },
             MAX_EDGE,
+            &self.source,
         )
     }
 
-    fn render_crop(&self, tile: PdfTileSpec, edge: u32) -> Result<RenderedPage, String> {
+    pub(crate) fn export_crop(&self, tile: PdfTileSpec, cancelled: Arc<AtomicBool>) -> Result<RenderedPage, String> {
+        let mut source = self.source.for_export()?;
+        source.cancelled = cancelled;
+        self.render_crop(tile, MAX_VIRTUAL_EDGE, &source)
+    }
+
+    fn render_crop(&self, tile: PdfTileSpec, edge: u32, source: &PdfSource) -> Result<RenderedPage, String> {
         let page = page_number(tile.page, self.pages)?;
         if !(MIN_RENDER_DPI..=MAX_RENDER_DPI).contains(&tile.dpi) {
             return Err("Requested PDF tile DPI is out of bounds.".into());
         }
-        if tile.width == 0 || tile.height == 0 || tile.width > edge || tile.height > edge {
+        if tile.width == 0
+            || tile.height == 0
+            || tile.width > edge
+            || tile.height > edge
+            || u64::from(tile.width) * u64::from(tile.height) > MAX_PIXELS
+        {
             return Err("Requested PDF tile dimensions are out of bounds.".into());
         }
-        let size = self.page_size(tile.page)?;
+        let size = self.page_size_from(tile.page, source)?;
         let (full_w, full_h) = page_pixel_size(size, tile.dpi);
         if full_w > MAX_VIRTUAL_EDGE
             || full_h > MAX_VIRTUAL_EDGE
@@ -453,26 +469,11 @@ impl PdfDocument {
             "pdftoppm"
         };
         let pixels = u64::from(tile.width) * u64::from(tile.height);
-        let rendered = self.render_pdf_raster(renderer, &args, edge, pixels)?;
+        let rendered = source.render_pdf_raster(renderer, &args, edge, pixels)?;
         if (rendered.width, rendered.height) != (tile.width, tile.height) {
             return Err("The PDF renderer returned an incomplete region.".into());
         }
         Ok(rendered)
-    }
-
-    fn render_pdf_raster(
-        &self,
-        program: &str,
-        args: &[OsString],
-        max_edge: u32,
-        max_pixels: u64,
-    ) -> Result<RenderedPage, String> {
-        let permit = crate::render_queue::reserve(&self.source.cancelled)?;
-        let bytes = self.source.run_pdf_tool(program, args, max_pixels * 4 + 1024 * 1024)?;
-        drop(permit);
-        let raster = decode_bounded_png(&bytes, max_edge, max_pixels)?;
-        self.source.verify()?;
-        Ok(raster)
     }
 
     pub(crate) fn render_tiles(&self, tiles: &[PdfTileSpec]) -> Vec<(PdfTileSpec, Result<RenderedPage, String>)> {
@@ -766,6 +767,21 @@ impl SearchResults {
 }
 
 impl PdfSource {
+    fn render_pdf_raster(
+        &self,
+        program: &str,
+        args: &[OsString],
+        max_edge: u32,
+        max_pixels: u64,
+    ) -> Result<RenderedPage, String> {
+        let permit = crate::render_queue::reserve(&self.cancelled)?;
+        let bytes = self.run_pdf_tool(program, args, max_pixels * 4 + 1024 * 1024)?;
+        drop(permit);
+        let raster = decode_bounded_png(&bytes, max_edge, max_pixels)?;
+        self.verify()?;
+        Ok(raster)
+    }
+
     pub(crate) fn verify_copy(&self, file: &std::fs::File, pages: usize) -> Result<(), String> {
         let copy = Self::snapshot(file.try_clone().map_err(io_error)?);
         let info = copy.run_pdf_tool("pdfinfo", &[PDF_INPUT.into()], 1024 * 1024)?;

@@ -62,8 +62,8 @@ target with the original proportions, up to 1,920 pixels on the longest
 edge. A smaller picture keeps its size. Pass the flattened selection to
 `png`. For a large selection, pass full-width strips to `AttachmentRows`
 in order. It uses the same alpha-aware reduction as a single image.
-The encoder tries shorter edges
-of 1,280, 960 and 640 as needed to fit the 2 MiB PNG budget. The shell
+The encoder tries edges of 1,280, 960 and 640 pixels as needed to fit
+the 2 MiB PNG budget. The shell
 calls `preview` after its own input checks. The thumbnail comes from the
 same pixels as the attachment.
 

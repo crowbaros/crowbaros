@@ -29,6 +29,11 @@ enum Reader {
     },
     Drawing(Box<resvg::usvg::Tree>),
     Frame(crate::animation::Animation),
+    Page {
+        document: Arc<crate::pdf_document::PdfDocument>,
+        index: usize,
+        dpi: u32,
+    },
 }
 
 #[derive(Debug)]
@@ -122,6 +127,22 @@ impl Original {
         })
     }
 
+    pub(crate) fn page(
+        document: Arc<crate::pdf_document::PdfDocument>,
+        index: usize,
+        dpi: u32,
+        raw: (u32, u32),
+    ) -> Self {
+        Self {
+            source: Arc::new(Source {
+                reader: Reader::Page { document, index, dpi },
+                raw,
+                orientation: Orientation::NoTransforms,
+            }),
+            turns: 0,
+        }
+    }
+
     pub(crate) fn rotated(&self, turns: u8) -> Self {
         Self {
             source: self.source.clone(),
@@ -166,6 +187,26 @@ impl Original {
             } => bitmap.region(file, rect, output, cancelled)?,
             Reader::Picture { file, .. } => vips::read_region(file, self.source.raw, rect, output, cancelled)?,
             Reader::Frame(frame) => frame.region(rect, output, cancelled.clone())?,
+            Reader::Page { document, index, dpi } => {
+                if output != (rect.width, rect.height) {
+                    return Err("A PDF selection needs its original page scale.".into());
+                }
+                let (full_width, full_height) = self.source.raw;
+                let page = document.export_crop(
+                    crate::pdf_document::PdfTileSpec {
+                        page: *index,
+                        dpi: *dpi,
+                        x: rect.x,
+                        y: rect.y,
+                        width: rect.width,
+                        height: rect.height,
+                        full_width,
+                        full_height,
+                    },
+                    cancelled.clone(),
+                )?;
+                RgbaImage::from_raw(page.width, page.height, page.rgba).ok_or("Incomplete PDF selection.")?
+            }
         };
         self.source.check(cancelled)?;
         let mut pixels = DynamicImage::ImageRgba8(rgba);

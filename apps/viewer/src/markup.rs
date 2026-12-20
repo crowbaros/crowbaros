@@ -133,6 +133,25 @@ impl Viewer {
         }
     }
 
+    fn output_raster(&self) -> Option<Raster> {
+        let mut raster = self.visible_raster()?.clone();
+        if self.lightbox.is_none()
+            && let Some(Document::Pdf(doc)) = &self.document
+            && let Some(&points) = self.page_sizes.get(&self.page)
+        {
+            let width = self.pdf_page_placement(self.page).page_w;
+            let scale = self.window_scale_factor;
+            if pdf_document::needs_viewport_tiles(points, width, scale) {
+                let dpi = pdf_document::viewport_dpi(points, width, scale);
+                let size = pdf_document::page_pixel_size(points, dpi);
+                if size.0 > raster.width && size.0.max(size.1) <= pdf_document::MAX_VIRTUAL_EDGE {
+                    raster.original = Some(large_image::Original::page(doc.clone(), self.page, dpi, size));
+                }
+            }
+        }
+        Some(raster)
+    }
+
     fn visual_source(&self) -> Result<QuoteRequest, String> {
         if let Some(session) = &self.lightbox {
             return session.request();
@@ -216,7 +235,7 @@ impl Viewer {
         } else {
             None
         };
-        let raster = self.visible_raster().cloned();
+        let raster = self.output_raster();
         if raster.is_none() && frame.is_none() {
             self.status = "Wait for the picture or page to load.".into();
             cx.notify();
@@ -396,7 +415,7 @@ impl Viewer {
             return;
         };
         let Some(dir) = path.parent() else { return };
-        let raster = self.visible_raster().cloned();
+        let raster = self.output_raster();
         let frame = match &self.document {
             Some(Document::Media(media)) if self.lightbox.is_none() => media.frame(),
             _ => None,

@@ -243,7 +243,8 @@ rectangle in source pixels before thumbnail scaling, with zero-based `x`
 and `y` measured from the top left. The exclusive right and bottom
 edges each fit in a `u32`. These coordinates describe the source and
 do not determine the allocation for an attachment. A PDF uses the rendered
-page raster in Viewer. A screenshot uses the frozen frame of a single
+page raster at the zoom where Markup opened in Viewer. A screenshot
+uses the frozen frame of a single
 display, without a display identifier. After a cut, the bounds enclose the
 retained source pixels. A selection entirely within inserted space has no
 source region.
