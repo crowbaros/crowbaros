@@ -2362,7 +2362,8 @@ impl AgentSurface {
             let (paths, outcome) = cx
                 .background_executor()
                 .spawn(async move {
-                    let picked = picked.unwrap_or_else(|| launcher.pick_files(true).map_err(|e| e.to_string()));
+                    let picked =
+                        picked.unwrap_or_else(|| launcher.pick_files_for_draft(reference).map_err(|e| e.to_string()));
                     match picked {
                         Ok(paths) if paths.is_empty() => (None, None),
                         Ok(paths) if reference => match crate::composer_attachments::file_references(&paths) {

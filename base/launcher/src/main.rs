@@ -744,7 +744,7 @@ impl ShellServer {
             ));
             return;
         }
-        if let Request::PickFiles { multiple } = parsed {
+        if let Request::PickFiles { multiple, reference } = parsed {
             drop(reader);
             if self
                 .picker_busy
@@ -756,7 +756,7 @@ impl ShellServer {
             }
             let _busy = PickerBusyGuard(&self.picker_busy);
             let bus_address = session_bus::address(self.person.uid);
-            let picked = file_picker::pick_files_in_new_process(picker, &bus_address, multiple);
+            let picked = file_picker::pick_files_in_new_process(picker, &bus_address, multiple, reference);
             let reply = match picked {
                 Ok(paths) => Reply::Accepted(PickedFiles { paths }).to_value(),
                 Err(error) => refusal(error),
@@ -3079,8 +3079,6 @@ mod tests {
 
     #[test]
     fn shell_server_asks_for_files_from_a_new_process_of_the_picker() {
-        use std::os::unix::net::UnixStream;
-
         let dir = TempDir::new().unwrap();
         let socket_path = dir.path().join("launch.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
@@ -3089,7 +3087,13 @@ mod tests {
         let picker = dir.path().join("picker");
         std::fs::write(
             &picker,
-            "#!/bin/sh\n[ \"$1 $3\" = \"pick-files multiple\" ] && echo '[\"/home/alex/a.png\"]'\n",
+            r#"#!/bin/sh
+case "$1 $3 $4" in
+    "pick-files multiple ") echo '["/home/alex/a.png"]' ;;
+    "pick-files multiple --reference") echo '["/home/alex/b.txt"]' ;;
+    *) exit 1 ;;
+esac
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&picker, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3104,21 +3108,21 @@ mod tests {
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
 
-        let client_path = socket_path.clone();
-        let client = std::thread::spawn(move || {
-            let mut stream = UnixStream::connect(&client_path).unwrap();
-            stream
-                .write_all(b"{\"op\":\"pick_files\",\"multiple\":true}\n")
-                .unwrap();
-            let mut out = String::new();
-            stream.read_to_string(&mut out).unwrap();
-            serde_json::from_str::<Value>(&out).unwrap()
-        });
-        let (connection, _) = listener.accept().unwrap();
-        server.serve_shell_connection(connection, &picker, &mut FakeRunner::new());
-        let reply = client.join().unwrap();
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["paths"], json!(["/home/alex/a.png"]));
+        for (request, path) in [
+            (json!({"op":"pick_files","multiple":true}), "/home/alex/a.png"),
+            (
+                json!({"op":"pick_files","multiple":true,"reference":true}),
+                "/home/alex/b.txt",
+            ),
+        ] {
+            let client_path = socket_path.clone();
+            let client = std::thread::spawn(move || exchange_json(&client_path, &request));
+            let (connection, _) = listener.accept().unwrap();
+            server.serve_shell_connection(connection, &picker, &mut FakeRunner::new());
+            let reply = client.join().unwrap();
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["paths"], json!([path]));
+        }
     }
 
     fn wait_until(mut ready: impl FnMut() -> bool, timeout: Duration) {
