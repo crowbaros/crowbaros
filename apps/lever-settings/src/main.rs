@@ -143,9 +143,11 @@ fn main() -> std::process::ExitCode {
             &nav_request,
         ) {
             Ok(AcquireOutcome::Forwarded(reply)) => {
-                let _ = focus_app_window(&SocketWindows::from_env(), APP_ID);
                 return match reply {
-                    ControlReply::Ok { .. } => std::process::ExitCode::SUCCESS,
+                    ControlReply::Ok { .. } => {
+                        let _ = focus_app_window(&SocketWindows::from_env(), APP_ID);
+                        std::process::ExitCode::SUCCESS
+                    }
                     ControlReply::Error { message } => {
                         eprintln!("Lever Settings: {message}");
                         std::process::ExitCode::FAILURE

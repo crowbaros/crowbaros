@@ -16,11 +16,15 @@ pub fn assert_failed_forwarding(
     home: &Path,
     destination: SettingsApp,
     page: &str,
+    actions_socket_env: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = destination.control_socket_path(Some(home.into()), 0);
     fs::create_dir_all(path.parent().ok_or("missing runtime directory")?)?;
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
+    let actions_path = home.join("actions");
+    let actions = UnixListener::bind(&actions_path)?;
+    actions.set_nonblocking(true)?;
     for (reply, expected) in [
         ("incomplete reply", "single-instance exchange failed"),
         (
@@ -33,11 +37,16 @@ pub fn assert_failed_forwarding(
             .env_clear()
             .env("HOME", home)
             .env("XDG_RUNTIME_DIR", home)
+            .env(actions_socket_env, &actions_path)
             .args(["--page", page])
             .stderr(Stdio::piped())
             .spawn()?;
         let deadline = Instant::now() + Duration::from_secs(8);
+        let mut focused = false;
         while app.try_wait()?.is_none() {
+            if actions.accept().is_ok() {
+                focused = true;
+            }
             if let Ok((mut peer, _)) = listener.accept() {
                 peer.set_read_timeout(Some(Duration::from_secs(2)))?;
                 let line =
@@ -61,6 +70,10 @@ pub fn assert_failed_forwarding(
         }
         let result = app.wait_with_output()?;
         assert!(forwarded);
+        assert!(
+            !focused && actions.accept().is_err(),
+            "Rejected navigation raised the window"
+        );
         assert_eq!(result.status.code(), Some(1));
         let message = String::from_utf8_lossy(&result.stderr);
         assert!(message.contains(expected), "{message}");

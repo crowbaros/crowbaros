@@ -505,9 +505,13 @@ impl Settings {
                 },
             )
             .track_focus(&self.root)
-            .capture_key_down(cx.listener(|this, _, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 this.navigation.browsing = false;
-                if std::mem::take(&mut this.navigation.blocked_by_draft) {
+                if !matches!(
+                    event.keystroke.key.as_str(),
+                    "tab" | "shift" | "control" | "alt" | "platform"
+                ) && std::mem::take(&mut this.navigation.blocked_by_draft)
+                {
                     cx.notify();
                 }
             }))
@@ -1222,9 +1226,11 @@ fn main() -> std::process::ExitCode {
         &nav_request,
     ) {
         Ok(AcquireOutcome::Forwarded(reply)) => {
-            let _ = focus_app_window(&SocketWindows::from_env(), SettingsApp::StudioSettings.app_id());
             return match reply {
-                ControlReply::Ok { .. } => std::process::ExitCode::SUCCESS,
+                ControlReply::Ok { .. } => {
+                    let _ = focus_app_window(&SocketWindows::from_env(), SettingsApp::StudioSettings.app_id());
+                    std::process::ExitCode::SUCCESS
+                }
                 ControlReply::Error { message } => {
                     eprintln!("Studio Settings: {message}");
                     std::process::ExitCode::FAILURE

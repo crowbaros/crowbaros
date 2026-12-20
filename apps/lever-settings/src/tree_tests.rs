@@ -3331,6 +3331,30 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
         crowbar_ui::capture_window_tree(window).unwrap().focus
     );
 
+    let disconnected = window.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.state.apply_disconnected("Disconnected".into());
+            v.handle_external_navigation(
+                ControlRequest::Navigate {
+                    target: Some("crowbar-lever-settings://general".into()),
+                    trial_invitation: None,
+                },
+                w,
+                cx,
+            )
+        })
+    });
+    assert_eq!(disconnected, blocked_harness);
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.page, PageId::Harnesses);
+        assert_eq!(v.state.draft.as_ref().unwrap().name, "Unsaved Edit");
+    });
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "Reconnect to Lever to save your harness changes.")
+            .is_some()
+    );
     window.update(|w, _| w.remove_window());
 
     let (view, window) = open("providers-configured", cx);
@@ -3366,5 +3390,46 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
                 target: crate::state::ProviderDestination::Page(PageId::Capabilities),
             })
         );
+    });
+}
+
+#[gpui::test]
+fn a_forwarded_project_survives_the_provider_discard_prompt(cx: &mut TestAppContext) {
+    use crate::state::PageId;
+    use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
+
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("providers-unsaved", cx);
+    for (project, action) in [("first", "Keep editing"), ("second", "Discard edits")] {
+        let reply = window.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: Some(format!("crowbar-lever-settings://projects/{project}")),
+                        trial_invitation: None,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        assert_eq!(
+            reply,
+            ControlReply::Ok {
+                outcome: NavigateOutcome::BlockedByDraft
+            }
+        );
+        window.run_until_parked();
+        view.read_with(window, |v, _| {
+            assert_eq!(v.state.page, PageId::Providers);
+            assert!(v.providers.draft_is_dirty());
+            assert_ne!(v.projects.selected.as_deref(), Some(project));
+        });
+        click(window, Role::Button, action);
+    }
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.page, PageId::Projects);
+        assert_eq!(v.projects.selected.as_deref(), Some("second"));
+        assert!(!v.providers.draft_is_dirty());
     });
 }

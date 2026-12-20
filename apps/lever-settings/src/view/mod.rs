@@ -649,7 +649,9 @@ impl LeverSettingsView {
             }
             if self.providers.draft_is_dirty() {
                 self.state.confirm = Some(PendingConfirm::DiscardUnsavedProvider {
-                    target: ProviderDestination::Page(next),
+                    target: destination
+                        .project_id
+                        .map_or(ProviderDestination::Page(next), ProviderDestination::Project),
                 });
                 cx.notify();
                 return ControlReply::Ok {
@@ -665,7 +667,10 @@ impl LeverSettingsView {
             if self.editing.is_some() {
                 return self.navigation_blocked("Finish editing the harness field first.", cx);
             }
-            if self.state.page == PageId::Harnesses && self.state.connected && self.state.draft_is_dirty() {
+            if self.state.page == PageId::Harnesses && self.state.draft_is_dirty() {
+                if !self.state.connected {
+                    return self.navigation_blocked("Reconnect to Lever to save your harness changes.", cx);
+                }
                 window.focus(&self.focus_for("detail-save", cx), cx);
                 return self.navigation_blocked("Save or discard your harness changes first.", cx);
             }
@@ -727,8 +732,13 @@ impl LeverSettingsView {
             Some(PendingConfirm::DiscardUnsavedProvider { target }) => {
                 let target = target.clone();
                 self.state.confirm = None;
-                if let ProviderDestination::Page(page) = target {
-                    self.state.set_page_local(page, self.backend.as_ref());
+                match &target {
+                    ProviderDestination::Page(page) => self.state.set_page_local(*page, self.backend.as_ref()),
+                    ProviderDestination::Project(id) => {
+                        self.state.set_page_local(PageId::Projects, self.backend.as_ref());
+                        self.projects.select(id.clone());
+                    }
+                    _ => {}
                 }
                 self.providers.navigate(target);
                 true
@@ -1038,6 +1048,7 @@ impl LeverSettingsView {
                 PendingConfirm::DiscardUnsavedProvider { target } => (
                     match target {
                         ProviderDestination::Page(page) => format!("Discard Provider edits and open {}?", page.label()),
+                        ProviderDestination::Project(_) => "Discard Provider edits and open the project?".into(),
                         ProviderDestination::New(kind) => format!("Discard Provider edits and add {}?", kind.label()),
                         ProviderDestination::Existing(_) => "Discard edits and open another Provider?".into(),
                         ProviderDestination::Discard => "Discard unsaved Provider edits?".into(),

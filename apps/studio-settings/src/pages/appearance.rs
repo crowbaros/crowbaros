@@ -1273,10 +1273,20 @@ impl AppearancePage {
 
     fn accept_pending_trial(&mut self, cx: &mut Context<Settings>) {
         if let Some(invitation) = self.pending_trial_invitation.take()
-            && !self.state.has_unsaved_edits()
+            && !self.draft_blocks_preview()
         {
             self.accept_trial_invitation(invitation, cx);
         }
+    }
+
+    fn draft_blocks_preview(&mut self) -> bool {
+        if !self.state.has_unsaved_edits() {
+            return false;
+        }
+        self.state
+            .error
+            .get_or_insert_with(|| "Save or undo your edits before opening a preview.".into());
+        true
     }
 
     fn watch_preview_end(&self, preview_end: Option<async_channel::Receiver<()>>, cx: &mut Context<Settings>) {
@@ -1314,6 +1324,10 @@ impl AppearancePage {
         cx.spawn(async move |this, cx| {
             let received = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.page == crate::pages::PageId::Appearance && this.pages.appearance.draft_blocks_preview() {
+                    cx.notify();
+                    return;
+                }
                 if this.page != crate::pages::PageId::Appearance
                     || this.pages.any_save_busy()
                     || this.close_guard.confirming_close

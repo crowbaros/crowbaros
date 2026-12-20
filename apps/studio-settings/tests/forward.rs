@@ -8,5 +8,6 @@ fn a_failed_navigation_cannot_make_the_second_start_open_a_window() -> Result<()
         home.path(),
         crowbar_protocol::settings::SettingsApp::StudioSettings,
         "sound",
+        crowbar_actions::windows::ENV_ACTIONS_SOCKET,
     )
 }

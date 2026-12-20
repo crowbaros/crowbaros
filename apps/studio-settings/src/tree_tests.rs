@@ -3299,6 +3299,11 @@ pub(crate) mod tests {
             capture_window_tree(cx).unwrap().focus
         );
 
+        keypress(cx, "tab");
+        cx.run_until_parked();
+        super::compact::visible(cx, Role::Status, "Save or undo your Appearance changes first.");
+        super::compact::resize(cx, 213., 133.);
+        super::compact::visible(cx, Role::Status, "Save or undo first");
         let blocked_trial = cx.update(|window, cx| {
             view.update(cx, |settings, cx| {
                 settings.handle_external_navigation(
@@ -3319,6 +3324,40 @@ pub(crate) mod tests {
             }
         );
         assert!(cx.read(|cx| view.read(cx).pages.appearance.has_unsaved_edits()));
+    }
+
+    #[gpui::test]
+    fn an_edit_while_a_forwarded_preview_is_opening_is_kept_and_explained(cx: &mut TestAppContext) {
+        use crowbar_protocol::settings::ControlRequest;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        super::add_harbor(&paths);
+        let paths = paths.with_launcher_socket(dir.path().join("unavailable"));
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            view.update(cx, |settings, cx| {
+                settings.handle_external_navigation(
+                    ControlRequest::Navigate {
+                        target: None,
+                        trial_invitation: Some("a".repeat(32)),
+                    },
+                    w,
+                    cx,
+                );
+                let draft = &mut settings.pages.appearance.state.draft;
+                draft.reduced_motion = !draft.reduced_motion;
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let page = &view.read(cx).pages.appearance;
+            assert!(page.has_unsaved_edits());
+            assert_eq!(
+                page.error().as_deref(),
+                Some("Save or undo your edits before opening a preview.")
+            );
+        });
     }
 
     #[gpui::test]
@@ -3412,6 +3451,7 @@ pub(crate) mod tests {
 
         let reply = cx.update(|window, cx| {
             view.update(cx, |settings, cx| {
+                assert!(settings.pages.appearance.refresh(cx));
                 settings.handle_external_navigation(
                     ControlRequest::Navigate {
                         target: None,
