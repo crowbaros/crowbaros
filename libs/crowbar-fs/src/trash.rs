@@ -81,6 +81,15 @@ pub fn move_file_to_trash_in(file: &FileTarget, trash: &Path) -> Result<PathBuf,
 }
 
 fn move_in(src: &Path, trash: &Path, expected: Option<&FileTarget>) -> Result<PathBuf, String> {
+    let data = trash
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    crate::ensure_dir(data, 0o700).map_err(|e| format!("Cannot create the data folder: {e}"))?;
+    let trash = &data
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join(file_name_of(trash)?);
     let files_dir = trash.join("files");
     let info_dir = trash.join("info");
     for dir in [&files_dir, &info_dir] {
@@ -158,6 +167,20 @@ pub fn undo_move_in(entry: &FileTarget, trash: &Path, original: &Path) -> Result
     restore(entry.path(), trash, Some((entry, original)))
 }
 
+fn restore_parent(parent: &Path) -> io::Result<PathBuf> {
+    for ancestor in parent.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(resolved) => {
+                let missing = parent.strip_prefix(ancestor).map_err(io::Error::other)?;
+                return Ok(resolved.join(missing));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("Cannot locate the original folder."))
+}
+
 fn restore(trash_file: &Path, trash: &Path, expected: Option<(&FileTarget, &Path)>) -> Result<PathBuf, String> {
     crate::open_dir_beneath_nofollow(trash, Path::new("files")).map_err(|e| e.to_string())?;
     let files = trash.join("files");
@@ -176,10 +199,15 @@ fn restore(trash_file: &Path, trash: &Path, expected: Option<(&FileTarget, &Path
     let parent = original
         .parent()
         .ok_or_else(|| "Invalid original directory.".to_string())?;
-    crate::refuse_symlink_ancestors(parent).map_err(|e| e.to_string())?;
-    if parent.starts_with(trash) {
+    let resolved = restore_parent(parent).map_err(|e| e.to_string())?;
+    if expected.is_some() && resolved != parent {
+        return Err("The original folder changed. Check Trash in Files.".into());
+    }
+    if parent.starts_with(trash) || is_ancestor(trash, &resolved) {
         return Err("Cannot restore into the Trash.".into());
     }
+    let parent = resolved.as_path();
+    crate::refuse_symlink_ancestors(parent).map_err(|e| e.to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("Cannot recreate parent folder: {e}"))?;
     if is_ancestor(trash, parent) || (is_real_folder(trash_file) && is_ancestor(trash_file, parent)) {
         return Err("Cannot restore into the Trash.".into());
@@ -214,6 +242,7 @@ pub fn restore_from_trash(trash_file: &Path) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn a_half_written_trashinfo_does_not_hold_its_name() {
@@ -261,6 +290,87 @@ mod tests {
         let entry = move_to_trash_in(&original, &trash).unwrap().canonicalize().unwrap();
         let restored = undo_move_in(&FileTarget::inspect(&entry).unwrap(), &trash, &original).unwrap();
         assert_eq!(fs::read(restored).unwrap(), b"picture");
+    }
+
+    #[test]
+    fn a_linked_data_home_supports_move_and_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("photo");
+        let real = dir.path().join("data");
+        fs::create_dir(&real).unwrap();
+        let link = dir.path().join("local");
+        symlink(&real, &link).unwrap();
+        let trash = link.join("share/Trash");
+        fs::write(&original, b"photo").unwrap();
+        let target = FileTarget::inspect(&original).unwrap();
+        let entry = move_file_to_trash_in(&target, &trash).unwrap();
+        assert!(real.join("share/Trash/files/photo").exists());
+        let entry = FileTarget::inspect(&entry).unwrap();
+        assert_eq!(undo_move_in(&entry, &trash, &original).unwrap(), original);
+        assert_eq!(fs::read(original).unwrap(), b"photo");
+    }
+
+    #[test]
+    fn linked_trash_directories_cannot_redirect_a_move() {
+        for part in ["Trash", "Trash/files", "Trash/info"] {
+            let dir = tempfile::tempdir().unwrap();
+            let original = dir.path().join("photo");
+            fs::write(&original, b"photo").unwrap();
+            let link = dir.path().join(part);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let other = dir.path().join("other");
+            fs::create_dir(&other).unwrap();
+            symlink(&other, link).unwrap();
+            assert!(
+                move_to_trash_in(&original, &dir.path().join("Trash")).is_err(),
+                "{part}"
+            );
+            assert_eq!(fs::read(original).unwrap(), b"photo");
+            assert_eq!(fs::read_dir(other).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn another_apps_original_location_can_use_a_link_but_cannot_point_back_into_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("photo");
+        let trash = dir.path().join("Trash");
+        fs::write(&original, b"photo").unwrap();
+        let entry = move_to_trash_in(&original, &trash).unwrap();
+        let link = dir.path().join("photos");
+        let destination = link.join("album/photo");
+        let info = trash.join("info/photo.trashinfo");
+        fs::write(
+            &info,
+            format!("[Trash Info]\nPath={}\n", crate::percent_encode_path(&destination)),
+        )
+        .unwrap();
+        symlink(&trash, &link).unwrap();
+        assert!(restore_from_trash_in(&entry, &trash).is_err());
+        assert!(entry.exists() && info.exists() && !trash.join("album").exists());
+        fs::remove_file(&link).unwrap();
+        let actual = dir.path().join("pictures");
+        fs::create_dir(&actual).unwrap();
+        symlink(&actual, &link).unwrap();
+        let restored = restore_from_trash_in(&entry, &trash).unwrap();
+        assert_eq!(fs::read(restored).unwrap(), b"photo");
+        assert_eq!(fs::read(destination).unwrap(), b"photo");
+    }
+
+    #[test]
+    fn undo_refuses_a_redirected_original_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("photos");
+        fs::create_dir(&parent).unwrap();
+        let original = parent.join("photo");
+        let trash = dir.path().join("Trash");
+        fs::write(&original, b"photo").unwrap();
+        let entry = move_to_trash_in(&original, &trash).unwrap();
+        let target = FileTarget::inspect(&entry).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        symlink(dir.path(), &parent).unwrap();
+        assert!(undo_move_in(&target, &trash, &original).is_err());
+        assert!(entry.exists() && !original.exists());
     }
 
     #[test]

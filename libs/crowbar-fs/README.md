@@ -6,9 +6,11 @@ Pure-Rust filesystem and URI primitives shared across CrowbarOS libraries and ap
 
 - **FreeDesktop Trash**. Files and Viewer reserve a private `.trashinfo` before
   placing the item in the home Trash. The original path preserves Unix bytes.
-  Restore reads bounded regular metadata without following links and chooses
-  a free name on collision. Undo checks the recorded path against the original
-  before restoring. A cross-filesystem move publishes a staged copy
+  A link can lead to the data directory. Trash itself, its files and info
+  directories and the metadata file must be real entries. Restore reads
+  bounded metadata, resolves the original folder and chooses a free name
+  on collision. Undo also refuses a changed path or redirected parent.
+  A cross-filesystem move publishes a staged copy
   before checking the original tree for changes and removing it. Files and
   Trash use the same [placement routines](src/placement.rs).
 
