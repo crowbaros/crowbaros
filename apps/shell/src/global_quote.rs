@@ -372,8 +372,8 @@ impl Render for GlobalQuotePopover {
                 QuoteTarget::Thread(_) => "Open thread",
                 _ => "Open draft",
             };
-            let hint = if pasting {
-                "Pasting text…"
+            let hint = if let Some(status) = self.comment_input.read(cx).comment_paste_status() {
+                status
             } else if text_only {
                 "Choose another thread for images"
             } else if self.preparing_image() {

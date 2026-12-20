@@ -1079,6 +1079,43 @@ fn a_file_path_picked_for_a_message_cannot_turn_into_a_custom_answer(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_delayed_path_cannot_replace_a_new_selection(cx: &mut TestAppContext) {
+    use super::projects::deliver;
+    use gpui::Focusable;
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(428.), px(720.)));
+    deliver(&view, win, day_question("Which file?"));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Read this");
+    win.run_until_parked();
+    super::click_drawer_control(&view, win, "reference-files");
+    assert!(win.did_prompt_for_paths());
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_path_prompt_response(|_| Some(vec!["/work/travel".into()]));
+    win.run_until_parked();
+    let notice = "Couldn’t paste here. Try again.";
+    assert!(super::projects::has(win, gpui::Role::Status, notice));
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_string()),
+        "Read this"
+    );
+    win.simulate_input("Keep this");
+    win.run_until_parked();
+    assert!(!super::projects::has(win, gpui::Role::Status, notice));
+    model.read_with(win, |m, _| {
+        let question = m.agent.pending_question().unwrap();
+        assert_eq!(question.custom_answer, "Keep this");
+        assert!(!question.sending);
+    });
+}
+
+#[gpui::test]
 fn a_question_accepts_text_and_references_and_does_not_stage_a_hidden_file(cx: &mut TestAppContext) {
     use super::projects::{control_bounds, deliver, has};
     use gpui::{ClipboardItem, Focusable, Image, ImageFormat, Role};
@@ -1127,7 +1164,15 @@ fn a_delayed_text_paste_belongs_only_to_the_message_or_answer_it_started_in(cx: 
     use std::time::Duration;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    for situation in ["incoming", "reworded", "stopped", "answer", "submit"] {
+    for situation in [
+        "incoming",
+        "reworded",
+        "stopped",
+        "answer",
+        "submit",
+        "selection",
+        "typing",
+    ] {
         let model = review_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
@@ -1139,7 +1184,7 @@ fn a_delayed_text_paste_belongs_only_to_the_message_or_answer_it_started_in(cx: 
         }
         deliver(&view, win, thread);
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-        if situation == "submit" {
+        if matches!(situation, "submit" | "typing" | "selection") {
             win.simulate_input("On ");
             win.run_until_parked();
         }
@@ -1165,11 +1210,17 @@ fn a_delayed_text_paste_belongs_only_to_the_message_or_answer_it_started_in(cx: 
             "reworded" => deliver(&view, win, day_question("When do we return?")),
             "stopped" => super::click_drawer_control(&view, win, "stop"),
             "submit" => win.simulate_keystrokes("enter"),
+            "typing" => win.simulate_input(" here"),
+            "selection" => win.simulate_keystrokes("ctrl-a"),
             _ => {}
         }
         win.run_until_parked();
         win.executor().advance_clock(Duration::from_secs(3));
         win.run_until_parked();
+        if situation == "typing" {
+            win.simulate_input("!");
+            win.run_until_parked();
+        }
         model.read_with(win, |m, _| {
             let question = m.agent.pending_question();
             assert!(m.agent.state().turns()[0].requests[0].sending.is_none(), "{situation}");
@@ -1181,6 +1232,8 @@ fn a_delayed_text_paste_belongs_only_to_the_message_or_answer_it_started_in(cx: 
                 "reworded" => assert!(question.unwrap().custom_answer.is_empty()),
                 "stopped" => assert!(m.agent.current_draft().is_empty()),
                 "submit" => assert_eq!(question.unwrap().custom_answer, "On Friday"),
+                "typing" => assert_eq!(question.unwrap().custom_answer, "On Friday here!"),
+                "selection" => assert_eq!(question.unwrap().custom_answer, "On "),
                 _ => assert_eq!(question.unwrap().custom_answer, "Friday"),
             }
         });

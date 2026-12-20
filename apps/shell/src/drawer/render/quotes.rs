@@ -261,7 +261,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_S))
             .flex()
             .items_center()
-            .when(!pasting, |button| button.cursor_pointer())
+            .when(!pasting, Styled::cursor_pointer)
             .text_size(px(style::SMALL))
             .font_weight(FontWeight::MEDIUM)
             .border_1()
@@ -682,13 +682,15 @@ impl AgentSurface {
                             .text_color(rgb(p.muted))
                             .min_w_0()
                             .line_height(px(14.))
-                            .child(if self.pasting_comment(cx) {
-                                "Pasting text…"
-                            } else if width < 360. {
-                                "Shift+Enter for newline"
-                            } else {
-                                "Enter to add  ·  Shift+Enter for newline"
-                            }),
+                            .child(
+                                if let Some(status) = self.quote_comment_entity().read(cx).comment_paste_status() {
+                                    status
+                                } else if width < 360. {
+                                    "Shift+Enter for newline"
+                                } else {
+                                    "Enter to add  ·  Shift+Enter for newline"
+                                },
+                            ),
                     )
                     .child(
                         div()
@@ -1228,7 +1230,10 @@ impl AgentSurface {
                                 .text_ellipsis()
                                 .text_size(px(style::SMALL))
                                 .text_color(rgb(p.muted))
-                                .child(from),
+                                .child(match self.quote_comment_entity().read(cx).comment_paste_status() {
+                                    Some(status) => format!("{status} · {from}"),
+                                    None => from,
+                                }),
                         )
                         .when_some(quote.code_language.clone(), |row, language| {
                             row.child(

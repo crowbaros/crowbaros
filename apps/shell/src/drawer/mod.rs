@@ -38,7 +38,7 @@ use window::show_agent_surface;
 
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction},
-    composer::Composer,
+    composer::{Composer, PastePoint},
     compositor, drawer_place,
     model::{Model, agent_surface_moved},
 };
@@ -2228,27 +2228,41 @@ impl AgentSurface {
         .detach();
     }
 
-    fn apply_pasted_text(&mut self, target_key: String, result: Result<Vec<u8>, String>, cx: &mut Context<Self>) {
-        match result {
+    fn apply_pasted_text(
+        &mut self,
+        target_key: String,
+        point: PastePoint,
+        result: Result<Vec<u8>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = match result {
             Ok(bytes) if !bytes.is_empty() => {
                 let text = String::from_utf8_lossy(&bytes);
-                self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                if self
+                    .input
+                    .update(cx, |composer, cx| composer.paste_at(point, &text, cx))
+                {
+                    return;
+                }
+                "Couldn’t paste here. Try again.".into()
             }
-            Ok(_) => {}
-            Err(notice) => self.apply_intake_outcome(
-                target_key,
-                crate::composer_attachments::IntakeOutcome {
-                    notice: Some(notice),
-                    ..Default::default()
-                },
-                None,
-                cx,
-            ),
-        }
+            Ok(_) => return,
+            Err(notice) => notice,
+        };
+        self.apply_intake_outcome(
+            target_key,
+            crate::composer_attachments::IntakeOutcome {
+                notice: Some(notice),
+                ..Default::default()
+            },
+            None,
+            cx,
+        );
     }
 
     fn receive_pasted_text(&mut self, target_key: String, task: Task<Result<Vec<u8>, String>>, cx: &mut Context<Self>) {
         self.cancel_question_auto_advance();
+        let point = self.input.read(cx).paste_point();
         let pending = self.model.update(cx, |m, _| {
             m.agent.track_intake(&target_key, agent::DraftIntake::PasteText)
         });
@@ -2262,7 +2276,7 @@ impl AgentSurface {
                 let accepts = this.model.read(cx).agent.accepts_input(&pending);
                 drop(pending);
                 if accepts {
-                    this.apply_pasted_text(target_key, result, cx);
+                    this.apply_pasted_text(target_key, point, result, cx);
                 }
                 cx.notify();
             });
@@ -2330,7 +2344,8 @@ impl AgentSurface {
                         return;
                     };
                     if owned {
-                        self.apply_pasted_text(target_key, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
+                        let point = self.input.read(cx).paste_point();
+                        self.apply_pasted_text(target_key, point, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
                     } else {
                         let task = cx
                             .background_executor()
@@ -2412,6 +2427,7 @@ impl AgentSurface {
         }
         self.cancel_question_auto_advance();
         let pointer = window.mouse_position();
+        let point = reference.then(|| self.input.read(cx).paste_point());
         let source = if reference {
             agent::DraftIntake::Reference
         } else {
@@ -2500,15 +2516,15 @@ impl AgentSurface {
             let _ = this.update_in(cx, |this, window, cx| {
                 let accepts = this.model.read(cx).agent.accepts_input(&pending);
                 drop(pending);
-                if let Some(outcome) = outcome
+                if let Some(text) = paths
+                    && let Some(point) = point
+                    && accepts
+                {
+                    this.apply_pasted_text(target_key, point, Ok(text.into_bytes()), cx);
+                } else if let Some(outcome) = outcome
                     && (!reference || accepts)
                 {
                     this.apply_intake_outcome(target_key, outcome, Some(window), cx);
-                }
-                if let Some(text) = paths
-                    && accepts
-                {
-                    this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
                 }
                 cx.notify();
             });
