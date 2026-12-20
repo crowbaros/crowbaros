@@ -170,9 +170,13 @@ crowbaros-viewer compare draft.pdf --page 3 clip.mp4 --at-ms 1250 still.png --mo
 
 Choose `side-by-side`, `swipe`, `onion` or `grid` with `--mode`. Two items
 default to side by side and larger sets to Grid. PDF pages start at 1
-and video frames default to time zero. Use `--` before paths starting
-with a dash. Viewer loads 2–12 local items in order on one background
-worker. Together the frozen views can contain up to 80 million pixels.
+and video frames default to time zero. Place `--page` or `--at-ms` after
+its file. Put all options before `--`, which treats each remaining argument
+as a path, including names starting with a dash. Use `./-draft.pdf` to give
+such a file a page number.
+
+Viewer loads 2–12 local items in order on one background worker.
+Together the frozen views can contain up to 80 million pixels.
 An unreadable or oversized set leaves the open document in place.
 
 ## Folder grid and playlists

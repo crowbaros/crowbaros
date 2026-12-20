@@ -517,7 +517,15 @@ fn a_thread_hint_only_selects_an_available_destination_and_never_stages(cx: &mut
                 "The requested thread is unavailable. Check the destination."
             )
             .is_some(),
-            id != "b"
+            matches!(id, "missing" | "old")
+        );
+        assert_eq!(
+            tree.find(
+                Role::Status,
+                "The requested thread can’t receive images. Check the destination."
+            )
+            .is_some(),
+            id == "aside"
         );
         win.simulate_keystrokes("escape");
         win.run_until_parked();

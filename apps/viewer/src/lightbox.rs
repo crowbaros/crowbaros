@@ -383,6 +383,7 @@ pub(crate) fn choose(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
         );
         return;
     }
+    let current = current.or_else(|| view.held.clone().map(Input::Ready));
     let limit = source::LIMIT - usize::from(current.is_some());
     let request = cx.prompt_for_paths(gpui::PathPromptOptions {
         files: true,

@@ -1024,7 +1024,9 @@ today from the deliveries that establish these guarantees.
   `crowbar-markup` before handing them to Quote. Page, millisecond and
   pixel coordinates stay with the source through review and staging.
   The shell previews each attachment and lets the person choose a
-  project, draft or thread. It rechecks the destination and its support
+  project, draft or thread. An app can suggest an existing thread. The
+  shell resolves that suggestion against the available destinations.
+  It rechecks the destination and its support
   for images when the person confirms staging. Only
   Send delivers it. A link back to the source is local to the shell
   session and follows a successful send to that thread. It needs a

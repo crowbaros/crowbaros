@@ -504,6 +504,36 @@ fn quitting_a_comparison_closes_only_its_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn compare_keeps_the_held_picture_when_no_document_is_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = photo(dir.path(), "held.png", 10);
+    let next = photo(dir.path(), "other.png", 20);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(None, w, cx));
+    win.run_until_parked();
+    let held = Input::File(first.clone(), None).load().unwrap();
+    std::fs::remove_file(&first).unwrap();
+    viewer.update(win, |v, _| v.held = Some(held.clone()));
+    for response in [None, Some(vec![first]), Some(vec![next.clone()])] {
+        win.simulate_keystrokes("ctrl-d");
+        win.simulate_path_prompt_response(|_| response.clone());
+        win.run_until_parked();
+        viewer.read_with(win, |v, _| {
+            if response.as_ref().is_some_and(|paths| paths[0] == next) {
+                let session = v.lightbox.as_ref().unwrap();
+                assert_eq!(session.items.len(), 2);
+                assert!(Arc::ptr_eq(&session.items[0].raster.image, &held.raster.image));
+                assert_eq!(session.items[1].path, next);
+                assert!(v.held.is_none());
+            } else {
+                assert!(v.lightbox.is_none());
+                assert!(Arc::ptr_eq(&v.held.as_ref().unwrap().raster.image, &held.raster.image));
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn releasing_a_hold_keeps_the_open_picture_until_it_is_replaced(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = photo(dir.path(), "current.png", 40);

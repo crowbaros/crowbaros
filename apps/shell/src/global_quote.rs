@@ -999,14 +999,17 @@ fn open_quote_popover(
         let choices = m.agent.quote_target_options();
         let eligible =
             |choice: &&QuoteChoice| hint.is_none() || images.is_empty() || m.agent.accepts_image_quote(&choice.target);
-        let preferred = hint.as_ref().and_then(|hint| {
+        let requested = hint.as_ref().and_then(|hint| {
             choices
                 .iter()
-                .filter(eligible)
                 .find(|choice| matches!(&choice.target, QuoteTarget::Thread(id) if *id == hint.thread))
         });
-        let notice = (hint.is_some() && preferred.is_none())
-            .then_some("The requested thread is unavailable. Check the destination.");
+        let preferred = requested.filter(eligible);
+        let notice = match (&hint, requested, preferred) {
+            (Some(_), None, _) => Some("The requested thread is unavailable. Check the destination."),
+            (_, Some(_), None) => Some("The requested thread can’t receive images. Check the destination."),
+            _ => None,
+        };
         let Some(choice) = preferred.or_else(|| choices.iter().find(eligible)) else {
             return false;
         };
