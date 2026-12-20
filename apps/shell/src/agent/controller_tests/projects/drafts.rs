@@ -1565,6 +1565,23 @@ fn launcher_prompts_never_reuse_the_open_drafts_destination_text_quotes_or_share
 }
 
 #[test]
+fn launcher_prompts_are_not_sent_when_the_drawer_is_closed() {
+    let mut ctrl = AgentController::new(true);
+    ctrl.handle_event(connected(true));
+    let effects = act(
+        &mut ctrl,
+        ThreadAction::LauncherPrompt {
+            text: "Why is my fan loud?".into(),
+            send: true,
+        },
+    );
+    no_replay(&effects);
+    assert_eq!(ctrl.current_draft(), "Why is my fan loud?");
+    assert!(!ctrl.state().sending());
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+}
+
+#[test]
 fn launcher_prompts_keep_the_question_unsent_until_the_agent_is_ready() {
     for online in [false, true] {
         let mut ctrl = AgentController::new(true);

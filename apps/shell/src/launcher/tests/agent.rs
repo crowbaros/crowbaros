@@ -59,6 +59,7 @@ fn enter_sends_the_question_while_shortcuts_draft_even_when_an_app_matches(cx: &
         win.run_until_parked();
         if text.starts_with("why") {
             let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert!(tree.find(Role::Status, "Enter send").is_some());
             assert_eq!(
                 tree.find(Role::ListBoxOption, "Ask Agent: “why is my fan loud”")
                     .unwrap()
@@ -80,6 +81,116 @@ fn enter_sends_the_question_while_shortcuts_draft_even_when_an_app_matches(cx: &
             assert!(m.launcher_history.usage.entries().is_empty());
         });
     }
+}
+
+#[gpui::test]
+fn the_ask_row_explains_setup_and_keeps_the_question_unsent(cx: &mut TestAppContext) {
+    for (online, harness, detail) in [
+        (false, false, "Lever is offline · Open a draft in the Agent’s surface"),
+        (true, false, "No harness is on · Open the Agent’s surface for setup"),
+        (true, true, "Set up a harness in Lever Settings to send"),
+    ] {
+        let (model, _, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::AgentController::new(true);
+            if online {
+                m.agent = agent::connected_controller();
+                let harnesses: Vec<_> = harness
+                    .then(|| serde_json::json!({"id":"harness-1","name":"OpenCode"}))
+                    .into_iter()
+                    .collect();
+                m.agent.handle_event(
+                    parse_agent_event(&serde_json::json!({
+                        "reply":"status","version":"0.1.0","harness_started":false,"harnesses":harnesses,
+                        "free_hosted_models":false,"models_chosen":false
+                    }))
+                    .unwrap(),
+                );
+                assert_eq!(m.agent.state().no_harness(), !harness);
+            }
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input("why is my fan loud");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+        let option = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::ListBoxOption && node.label() == Some("Ask Agent: “why is my fan loud”")
+            })
+            .unwrap();
+        assert_eq!(option.1.description(), Some(detail));
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Status, "Enter open")
+                .is_some()
+        );
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.agent_window.is_some());
+            assert_eq!(m.agent.current_draft(), "why is my fan loud");
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn the_ask_shortcut_needs_text_after_the_scope(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    super::windows::install(&model, cx);
+    for (scope, term) in [
+        (">", "screenshot"),
+        (":", "sound"),
+        ("#", "workspace"),
+        ("#", "no such open window"),
+        ("@", "why is my fan loud"),
+        ("", "7+8"),
+    ] {
+        win.simulate_keystrokes("ctrl-a backspace");
+        win.simulate_input(scope);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, "Ctrl+Enter Ask Agent").is_none(), "{scope}");
+        win.simulate_keystrokes("ctrl-enter");
+        win.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.agent_window.is_none()));
+        win.simulate_input(term);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(
+            tree.find(Role::Status, "Ctrl+Enter Ask Agent").is_some(),
+            "{scope}{term}"
+        );
+    }
+}
+
+#[gpui::test]
+fn asking_while_a_project_form_is_open_leaves_the_query_in_place(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent
+            .handle_intent(AgentIntent::Action(agent::ThreadAction::AddProject));
+        assert!(m.agent.project_form_open());
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("why is my fan loud");
+    win.simulate_keystrokes("ctrl-enter");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(Role::Alert, "Finish the current action in the Agent’s surface first.")
+            .is_some()
+    );
+    handle
+        .read_with(cx, |v, _| assert_eq!(v.query, "why is my fan loud"))
+        .unwrap();
+    model.read_with(cx, |m, _| {
+        assert!(m.agent.project_form_open());
+        assert!(!m.agent.state().sending());
+    });
 }
 
 #[gpui::test]

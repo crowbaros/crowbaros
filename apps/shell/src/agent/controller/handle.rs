@@ -1202,6 +1202,7 @@ impl AgentController {
                 let send = matches!(action, ThreadAction::LauncherPrompt { send: true, .. });
                 if self.apply_action(action, &mut effects)
                     && send
+                    && self.drawer_up
                     && !self.state.needs_first_run_card()
                     && self.state.can_send()
                 {

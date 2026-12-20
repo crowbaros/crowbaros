@@ -758,6 +758,15 @@ impl Launcher {
         if self.input.read(cx).is_composing() {
             return bar.child("Finish typing to choose");
         }
+        let show_ask = width >= 530. && !super::Query::parse(&self.query).text.is_empty();
+        let ask_hint = |d: Div| {
+            d.child(
+                shortcut("Ctrl+Enter", "Ask Agent", p.ui)
+                    .id("launcher-ask")
+                    .role(Role::Status)
+                    .aria_label("Ctrl+Enter Ask Agent"),
+            )
+        };
         if math.is_some() || total == 0 {
             let prompt = match math {
                 Some(true) => "Calculator",
@@ -767,6 +776,7 @@ impl Launcher {
             };
             return bar
                 .child(div().min_w_0().text_ellipsis().child(prompt))
+                .when(show_ask, ask_hint)
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
@@ -812,13 +822,10 @@ impl Launcher {
                 .flex_none()
                 .items_center()
                 .gap(px(12.))
-                .when(width >= 530. && !self.query.trim().is_empty(), |d| {
-                    d.child(shortcut("Ctrl+Enter", "Ask Agent", p.ui))
+                .when(show_ask, ask_hint)
+                .when(total > 1 && width >= 355. && !show_ask, |d| {
+                    d.child(shortcut("↑ ↓", "choose", p.ui))
                 })
-                .when(
-                    total > 1 && width >= 355. && (width < 530. || self.query.trim().is_empty()),
-                    |d| d.child(shortcut("↑ ↓", "choose", p.ui)),
-                )
                 .when(
                     width >= 440.
                         && !self

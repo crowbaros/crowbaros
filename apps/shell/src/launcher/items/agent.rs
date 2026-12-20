@@ -121,8 +121,10 @@ pub(super) fn ask(m: &Model) -> LauncherItem {
     let state = m.agent.state();
     let detail = if !state.connected() {
         "Lever is offline · Open a draft in the Agent’s surface"
-    } else if state.no_harness() || state.needs_first_run_card() {
-        "Set up a harness in the Agent’s surface to send"
+    } else if state.no_harness() {
+        "No harness is on · Open the Agent’s surface for setup"
+    } else if state.needs_first_run_card() {
+        "Set up a harness in Lever Settings to send"
     } else {
         "Start a new thread in the Agent’s surface · Ctrl+Enter"
     };
