@@ -7,14 +7,57 @@ use crowbar_actions::displays::{DisplayMode, OutputDecision, OutputDraft, Output
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, Toggled, VisualTestContext};
 use std::sync::{Arc, Mutex};
-
 use std::time::Duration;
 
-struct Monitors(Mutex<Vec<OutputInfo>>, Mutex<Option<(OutputTrial, Vec<OutputInfo>)>>);
+pub(super) struct Monitors(Mutex<Vec<OutputInfo>>, Mutex<Option<(OutputTrial, Vec<OutputInfo>)>>);
 
 impl Monitors {
     fn new(outputs: Vec<OutputInfo>) -> Self {
         Self(Mutex::new(outputs), Mutex::new(None))
+    }
+}
+
+impl Default for Monitors {
+    fn default() -> Self {
+        Self::new(vec![
+            OutputInfo {
+                name: "DP-1".into(),
+                identity: "Dell U2723QE".into(),
+                width: 1920,
+                height: 1080,
+                refresh: 60000,
+                x: 0,
+                y: 0,
+                scale: 120,
+                modes: vec![
+                    DisplayMode {
+                        width: 1920,
+                        height: 1080,
+                        refresh: 60000,
+                    },
+                    DisplayMode {
+                        width: 2560,
+                        height: 1440,
+                        refresh: 60000,
+                    },
+                ],
+            },
+            OutputInfo {
+                name: "HDMI-A-1".into(),
+                identity: "Side Display".into(),
+                width: 1920,
+                height: 1080,
+                refresh: 60000,
+                x: 1920,
+                y: 0,
+                scale: 120,
+                modes: vec![DisplayMode {
+                    width: 1920,
+                    height: 1080,
+                    refresh: 60000,
+                }],
+            },
+        ])
     }
 }
 

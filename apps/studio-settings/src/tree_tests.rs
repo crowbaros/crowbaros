@@ -69,11 +69,10 @@ pub(crate) mod tests {
     use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
     use gpui::{Entity, Modifiers, Role, TestAppContext, Toggled, VisualTestContext, px, size};
 
+    use super::displays::Monitors;
     use crate::Settings;
     use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
     use crate::default_apps::DefaultAppsPaths;
-    use crate::displays::DisplayError;
-    use crate::fulcrum::FulcrumControl;
     use crate::network::{
         EthernetInterface, LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiSecurity,
         WifiState, WifiStation,
@@ -82,93 +81,6 @@ pub(crate) mod tests {
     use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
     use crate::storage::{StorageReport, Volume};
     use crate::system_info::SystemSummary;
-    use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
-
-    struct FakeFulcrumControl(Mutex<Vec<OutputInfo>>);
-    impl Default for FakeFulcrumControl {
-        fn default() -> Self {
-            Self(Mutex::new(vec![
-                OutputInfo {
-                    name: "DP-1".into(),
-                    identity: "Dell U2723QE".into(),
-                    width: 1920,
-                    height: 1080,
-                    refresh: 60000,
-                    x: 0,
-                    y: 0,
-                    scale: 120,
-                    modes: vec![
-                        DisplayMode {
-                            width: 1920,
-                            height: 1080,
-                            refresh: 60000,
-                        },
-                        DisplayMode {
-                            width: 2560,
-                            height: 1440,
-                            refresh: 60000,
-                        },
-                    ],
-                },
-                OutputInfo {
-                    name: "HDMI-A-1".into(),
-                    identity: "Side Display".into(),
-                    width: 1920,
-                    height: 1080,
-                    refresh: 60000,
-                    x: 1920,
-                    y: 0,
-                    scale: 120,
-                    modes: vec![DisplayMode {
-                        width: 1920,
-                        height: 1080,
-                        refresh: 60000,
-                    }],
-                },
-            ]))
-        }
-    }
-    impl FulcrumControl for FakeFulcrumControl {
-        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-
-        fn apply_outputs(
-            &self,
-            live: &[OutputInfo],
-            drafts: &[OutputDraft],
-        ) -> Result<Vec<String>, crate::displays::PartialApply> {
-            let mut outputs = self.0.lock().unwrap();
-            let mut applied = Vec::new();
-            for index in 0..outputs.len().min(drafts.len()).min(live.len()) {
-                let draft = &drafts[index];
-                if draft.matches_output(&live[index]) {
-                    continue;
-                }
-                let old_width =
-                    crate::displays::logical_size(outputs[index].width, outputs[index].height, outputs[index].scale).0;
-                let old_right = outputs[index].x + old_width;
-                applied.push(outputs[index].name.clone());
-                outputs[index].width = draft.width;
-                outputs[index].height = draft.height;
-                outputs[index].refresh = draft.refresh;
-                outputs[index].scale = draft.scale;
-                outputs[index].x = draft.x;
-                outputs[index].y = draft.y;
-                let new_width =
-                    crate::displays::logical_size(outputs[index].width, outputs[index].height, outputs[index].scale).0;
-                let shift = new_width - old_width;
-                if shift != 0 {
-                    for (other_idx, other) in outputs.iter_mut().enumerate() {
-                        if other_idx != index && other.x >= old_right {
-                            other.x += shift;
-                        }
-                    }
-                }
-            }
-            Ok(applied)
-        }
-    }
 
     #[derive(Default)]
     pub(super) struct FakeSettingsBridge {
@@ -469,7 +381,7 @@ pub(crate) mod tests {
             spelling_available: || true,
             trial_invitation: None,
             start_app: Arc::new(|_| panic!("unexpected app launch")),
-            fulcrum: Arc::new(FakeFulcrumControl::default()),
+            fulcrum: Arc::new(Monitors::default()),
             settings_bridge: Arc::new(FakeSettingsBridge {
                 cursor: AtomicBool::new(true),
                 ..Default::default()
