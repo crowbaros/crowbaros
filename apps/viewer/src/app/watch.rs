@@ -241,7 +241,7 @@ mod tests {
             win.update(|_, cx| {
                 let s = viewer.read(cx);
                 assert_eq!(s.raster.as_ref().unwrap().width, 33);
-                assert_eq!(s.previous.as_ref().unwrap().width, 22);
+                assert_eq!(s.previous.as_ref().unwrap().raster.width, 22);
                 assert!(!s.pending_reload && !s.busy);
             });
             win.update(|_, cx| viewer.update(cx, Viewer::reload_current));
@@ -285,7 +285,7 @@ mod tests {
         let second = cx.update(|_, cx| {
             let s = viewer.read(cx);
             assert!(s.lightbox.is_some());
-            assert!(Arc::ptr_eq(&before, &s.previous.as_ref().unwrap().image));
+            assert!(Arc::ptr_eq(&before, &s.previous.as_ref().unwrap().raster.image));
             assert_eq!(s.view, state);
             let r = s.raster.as_ref().unwrap();
             assert_eq!((r.width, r.height), (7, 10));
@@ -307,7 +307,7 @@ mod tests {
         cx.update(|_, cx| {
             let s = viewer.read(cx);
             assert!(s.lightbox.is_none());
-            assert!(Arc::ptr_eq(&second, &s.previous.as_ref().unwrap().image));
+            assert!(Arc::ptr_eq(&second, &s.previous.as_ref().unwrap().raster.image));
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();

@@ -189,7 +189,7 @@ fn a_live_comparison_keeps_both_images_after_the_source_disappears(cx: &mut Test
     std::fs::remove_file(path).unwrap();
     let old = Raster::new(1, 1, vec![255, 0, 0, 255]).unwrap();
     viewer.update(win, |s, cx| {
-        s.previous = Some(old.clone());
+        s.previous = Item::snapshot(s, old.clone());
         cx.notify();
     });
     win.run_until_parked();

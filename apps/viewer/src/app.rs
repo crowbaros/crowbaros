@@ -56,7 +56,7 @@ pub(crate) struct Viewer {
     pub(crate) path: Option<PathBuf>,
     collection: Collection,
     pub(crate) grid: grid::Grid,
-    pub(crate) previous: Option<Raster>,
+    pub(crate) previous: Option<lightbox::Item>,
     watch: Option<crowbar_fs::dir_watcher::WatchHandle>,
     target: Option<FileTarget>,
     pub(crate) trash: trash::Trash,
@@ -284,7 +284,7 @@ impl Viewer {
 
     pub(crate) fn dismiss_previous(&mut self) {
         if let Some(previous) = self.previous.take() {
-            self.retired.push(previous.image);
+            self.retired.push(previous.raster.image);
         }
     }
 
@@ -490,7 +490,10 @@ impl Viewer {
         let scroll_x = self.pdf_scroll_x;
         let page = self.page;
         let previous = if reload {
-            self.raster.take().or_else(|| self.pages.remove(&self.page))
+            self.raster
+                .take()
+                .or_else(|| self.pages.remove(&self.page))
+                .and_then(|raster| lightbox::Item::snapshot(self, raster))
         } else {
             None
         };

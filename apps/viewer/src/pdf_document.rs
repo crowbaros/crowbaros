@@ -2444,12 +2444,23 @@ pub(crate) mod tests {
                 assert_eq!(s.view.zoom, 1.2);
                 assert_eq!(s.pdf_scroll_x, 12.);
                 if expected == 1 {
-                    assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().image));
+                    assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().raster.image));
                 }
             });
             cx.simulate_keystrokes("ctrl-shift-d");
             cx.run_until_parked();
-            cx.update(|_, cx| assert!(viewer.read(cx).lightbox.is_some()));
+            for (key, original_page) in [(None, 2), (Some("right"), expected as u32 + 1)] {
+                if let Some(key) = key {
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                }
+                cx.update(|_, cx| {
+                    let s = viewer.read(cx);
+                    assert!(s.lightbox.is_some());
+                    let crowbar_ui::quote::QuoteRequest::Submit { metadata, .. } = s.quote(cx).unwrap();
+                    assert_eq!(metadata.page, Some(original_page));
+                });
+            }
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         }
@@ -2474,7 +2485,7 @@ pub(crate) mod tests {
             let s = viewer.read(cx);
             assert_eq!(s.page, 1);
             assert_eq!(s.text_page, Some(1));
-            assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().image));
+            assert!(std::sync::Arc::ptr_eq(&old, &s.previous.as_ref().unwrap().raster.image));
         });
     }
 }

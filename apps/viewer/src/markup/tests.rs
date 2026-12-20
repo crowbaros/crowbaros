@@ -357,7 +357,7 @@ fn external_saves_wait_until_the_crop_and_discard_prompt_are_closed(cx: &mut Tes
         let s = viewer.read(cx);
         assert!(s.markup.is_none());
         assert_eq!(s.raster.as_ref().unwrap().width, 128);
-        assert!(Arc::ptr_eq(&original, &s.previous.as_ref().unwrap().image));
+        assert!(Arc::ptr_eq(&original, &s.previous.as_ref().unwrap().raster.image));
     });
 }
 

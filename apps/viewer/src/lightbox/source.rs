@@ -106,15 +106,16 @@ impl Launch {
 
 impl Input {
     pub(super) fn current(view: &Viewer) -> Result<Self, String> {
-        let path = view.path.clone().ok_or("Open a file first.")?;
         if let Some(Document::Media(media)) = &view.document {
+            let path = view.path.clone().ok_or("Open a file first.")?;
             let frame = media.frame().ok_or("Wait for a video frame.")?;
             media.freeze()?;
             return Ok(Self::Frame(path, frame, media.position()));
         }
         let raster = view.visible_raster().ok_or("Wait for the page to load.")?.clone();
-        let position = matches!(view.document, Some(Document::Pdf(_))).then_some(Position::Page(view.page as u32 + 1));
-        Ok(Self::Ready(Item::new(path, raster, position)))
+        Item::snapshot(view, raster)
+            .map(Self::Ready)
+            .ok_or_else(|| "Open a file first.".into())
     }
 
     pub(super) fn load(self) -> Result<Item, String> {
@@ -171,6 +172,11 @@ pub(crate) struct Item {
 }
 
 impl Item {
+    pub(crate) fn snapshot(view: &Viewer, raster: Raster) -> Option<Self> {
+        let position = matches!(view.document, Some(Document::Pdf(_))).then_some(Position::Page(view.page as u32 + 1));
+        Some(Self::new(view.path.clone()?, raster, position))
+    }
+
     fn new(path: PathBuf, raster: Raster, position: Option<Position>) -> Self {
         Self {
             path,

@@ -217,7 +217,7 @@ impl Lightbox {
                             && !view
                                 .previous
                                 .as_ref()
-                                .is_some_and(|r| Arc::ptr_eq(&r.image, &item.raster.image))
+                                .is_some_and(|r| Arc::ptr_eq(&r.raster.image, &item.raster.image))
                         {
                             view.retired.push(item.raster.image);
                         }
@@ -411,11 +411,10 @@ pub(crate) fn previous(view: &mut Viewer, cx: &mut Context<Viewer>) {
     if !view.can_change_file() {
         return;
     }
-    if let Some(raster) = &view.previous
+    if let Some(previous) = &view.previous
         && let Ok(Input::Ready(mut current)) = Input::current(view)
     {
-        let mut prior = current.clone();
-        prior.raster = raster.clone();
+        let mut prior = previous.clone();
         prior.revision = Some("Previous");
         current.revision = Some("Current");
         view.lightbox = Some(Lightbox::new(vec![prior, current], Mode::Swipe, None));
