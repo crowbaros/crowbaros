@@ -229,10 +229,12 @@ breadcrumb, then a few terms the person can search for.
 
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on
-**Themes →** filters the list to installed themes. Arrow keys preview
-the highlighted design on the desktop. Offer **Keep** only when that
-design is visible. Escape or Backspace with an empty filter returns
-to the parent search and restores the saved desktop.
+**Themes →** filters the list to installed themes. Preview the design
+highlighted by the arrow keys or pointer on the desktop. Offer **Keep**
+only when that design is visible. Escape or Backspace with an empty
+filter returns to the parent search and restores the saved desktop.
+Losing focus closes the launcher and cancels any uncommitted preview.
+An accepted save or handoff continues after the launcher closes.
 
 Align each icon with the title and its muted description. Highlight
 matching title characters in the theme's signal color. Keep the

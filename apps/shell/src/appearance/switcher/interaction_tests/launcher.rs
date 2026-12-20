@@ -111,6 +111,31 @@ fn launcher_tab_scopes_search_and_empty_backspace_releases_the_trial(cx: &mut Te
 }
 
 #[gpui::test]
+fn pointer_highlight_previews_and_leaving_the_launcher_reverts(cx: &mut TestAppContext) {
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "theme");
+    ui.keys("enter");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    let scale = ui.window.update(|w, _| w.scale_factor());
+    let at = tree
+        .find(Role::ListBoxOption, "Nullkeel Light")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    ui.window.simulate_mouse_move(at, None, Default::default());
+    ui.window.run_until_parked();
+    ui.window
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    ui.window.run_until_parked();
+    show_light(&mut ui, cx);
+    ui.window.deactivate_window();
+    ui.window.run_until_parked();
+    assert_reverted(&ui, cx);
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
 fn launcher_filters_inside_themes_and_escape_reverts_without_saving(cx: &mut TestAppContext) {
     let mut ui = open(Reply::Ready, cx);
     search(&mut ui, "themes");

@@ -1667,11 +1667,13 @@ press Enter or Tab on **Themes →**. Type to filter the installed designs.
 **Active** marks the saved choice. **Switch to Dark** and **Switch to
 Light** prefer the matching variant of that design when available.
 
-Up and Down or Ctrl+P and Ctrl+N preview the highlighted design on the
-desktop. When the footer offers **Keep**, press Enter to save the preview.
-Escape, leaving the launcher or moving to a different kind of result
-restores the saved desktop. In **Themes**, Escape, Backspace with an
-empty search or the back arrow returns to the previous search.
+Highlight a design with Up and Down, Ctrl+P and Ctrl+N or the pointer
+to preview it on the desktop. When the footer offers **Keep**, press
+Enter to save the preview. Moving to a different kind of result restores
+the saved desktop. In **Themes**, Escape, Backspace with an empty search
+or the back arrow cancels the preview and returns to the previous search.
+Losing focus closes the launcher. Closing cancels a preview but lets
+a save or transfer to Settings finish.
 
 On a theme row, press Tab to apply it, mark or unmark it as a favorite,
 or open Theme Studio. **Customize in Studio Settings** carries the visible
