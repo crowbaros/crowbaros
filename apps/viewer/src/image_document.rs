@@ -11,12 +11,8 @@ pub(crate) const MAX_PIXELS: u64 = 40_000_000;
 pub(crate) const MAX_SIDE: u32 = 16_384;
 const INLINE_BYTES: u64 = 8 << 20;
 const HEADER_BYTES: u64 = 256 << 10;
-const MAX_SVG_BYTES: u64 = 4 << 20;
 const MAX_DECODE_BYTES: u64 = 160 << 20;
 const MAX_EXIF_BYTES: usize = 256 << 10;
-const MAX_SVG_NODES: usize = 20_000;
-const MAX_SVG_SEGMENTS: usize = 200_000;
-const MAX_SVG_DEPTH: usize = 128;
 
 #[derive(Debug)]
 pub(crate) struct LoadedImage {
@@ -109,14 +105,8 @@ pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
 pub(crate) fn load_image_until(path: &Path, cancelled: Arc<AtomicBool>) -> Result<LoadedImage, String> {
     let (mut file, size) = open_regular(path)?;
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
-        let mut bytes = Vec::new();
-        file.take(MAX_SVG_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_SVG_BYTES {
-            return Err("This SVG exceeds the 4 MiB vector file limit.".into());
-        }
-        return load_svg(&bytes);
+        let source = crate::large_image::Original::drawing(file, size, &cancelled)?;
+        return overview(source, "SVG".into(), None, size, &cancelled);
     }
 
     let mut head = Vec::new();
@@ -160,10 +150,22 @@ pub(crate) fn load_image_until(path: &Path, cancelled: Arc<AtomicBool>) -> Resul
         (_, Some(format)) => format!("{format:?}"),
         _ => return Err("Cannot identify the picture format.".into()),
     };
-    let error = |why: String| format!("Cannot open {format}. {why}");
-    let source = crate::large_image::Original::open(file, &cancelled).map_err(error)?;
+    let source = crate::large_image::Original::open(file, native_format, &cancelled)
+        .map_err(|why| format!("Cannot open {format}. {why}"))?;
+    overview(source, format, native_format, size, &cancelled)
+}
+
+fn overview(
+    source: crate::large_image::Original,
+    format: String,
+    native_format: Option<ImageFormat>,
+    size: u64,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<LoadedImage, String> {
     let (width, height) = source.dimensions();
-    let overview = source.overview(&cancelled).map_err(error)?;
+    let overview = source
+        .overview(cancelled)
+        .map_err(|why| format!("Cannot open {format}. {why}"))?;
     Ok(LoadedImage {
         original: (overview.dimensions() != (width, height)).then_some(source),
         native_format,
@@ -357,119 +359,6 @@ fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
             metadata.push((label.into(), value));
         }
     }
-}
-
-fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
-    // Explicitly reject SVG image hrefs rather than reading external paths or silently omitting them.
-    let referenced_image = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let data_seen = referenced_image.clone();
-    let string_seen = referenced_image.clone();
-    let mut options = resvg::usvg::Options {
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(move |_, _, _| {
-                data_seen.store(true, std::sync::atomic::Ordering::Relaxed);
-                None
-            }),
-            resolve_string: Box::new(move |_, _| {
-                string_seen.store(true, std::sync::atomic::Ordering::Relaxed);
-                None
-            }),
-        },
-        ..Default::default()
-    };
-    options
-        .fontdb_mut()
-        .load_font_data(crowbar_ui::MANROPE_REGULAR_TTF.to_vec());
-    options.font_family = "Manrope".into();
-    let text = std::str::from_utf8(bytes).map_err(|_| "SVG must be UTF-8 text.")?;
-    if text.contains("<!DOCTYPE") {
-        return Err("SVG document type declarations are not supported.".into());
-    }
-    // from_str deliberately excludes SVGZ and its unbounded decompression.
-    let tree = resvg::usvg::Tree::from_str(text, &options).map_err(|e| format!("Cannot read SVG: {e}"))?;
-    if referenced_image.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err("SVGs with linked or embedded images are not supported.".into());
-    }
-    validate_svg_render_tree(&tree)?;
-    let size = tree.size().to_int_size();
-    check_dimensions(size.width(), size.height())?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())
-        .ok_or("Cannot allocate SVG pixels within the image limit.")?;
-    resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
-    // tiny-skia produces premultiplied RGBA; the app uses straight RGBA8.
-    for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
-        let alpha = u32::from(pixel[3]);
-        if alpha > 0 {
-            for channel in &mut pixel[..3] {
-                *channel = (u32::from(*channel) * 255 + alpha / 2)
-                    .checked_div(alpha)
-                    .unwrap_or(0)
-                    .min(255) as u8;
-            }
-        }
-    }
-    Ok(LoadedImage {
-        original: None,
-        native_format: None,
-        width: size.width(),
-        height: size.height(),
-        rgba: pixmap.take(),
-        metadata: vec![
-            ("Dimensions".into(), format!("{} × {}", size.width(), size.height())),
-            ("Format".into(), "SVG".into()),
-            ("File size".into(), format!("{} bytes", bytes.len())),
-        ],
-        animation: None,
-    })
-}
-
-/// resvg's intermediate layer/filter/pattern pixmaps do not inherit our final
-/// canvas limit. Accept only the rendering paths that draw directly onto that
-/// bounded canvas. Examine the normalized tree, including flattened text, so
-/// CSS styles and references cannot bypass the check.
-fn validate_svg_render_tree(tree: &resvg::usvg::Tree) -> Result<(), String> {
-    use resvg::usvg::{Node, Paint};
-    let mut groups = vec![(tree.root(), 0usize)];
-    let mut nodes = 0usize;
-    let mut segments = 0usize;
-    while let Some((group, depth)) = groups.pop() {
-        if group.should_isolate() {
-            return Err(
-                "This SVG uses filters, masks, clipping, opacity groups, or blending that exceed Viewer's safe rendering support."
-                    .into(),
-            );
-        }
-        if depth > MAX_SVG_DEPTH {
-            return Err("This SVG has too many nested groups.".into());
-        }
-        for node in group.children() {
-            nodes += 1;
-            if nodes > MAX_SVG_NODES {
-                return Err("This SVG exceeds the 20,000 drawing-node limit.".into());
-            }
-            match node {
-                Node::Group(group) => groups.push((group, depth + 1)),
-                Node::Text(text) => groups.push((text.flattened(), depth + 1)),
-                Node::Image(_) => return Err("SVG image references are not supported.".into()),
-                Node::Path(path) => {
-                    if path
-                        .fill()
-                        .is_some_and(|fill| matches!(fill.paint(), Paint::Pattern(_)))
-                        || path
-                            .stroke()
-                            .is_some_and(|stroke| matches!(stroke.paint(), Paint::Pattern(_)))
-                    {
-                        return Err("SVG pattern fills and strokes are not supported.".into());
-                    }
-                    segments += path.data().segments().count();
-                    if segments > MAX_SVG_SEGMENTS {
-                        return Err("This SVG exceeds the 200,000 path-segment limit.".into());
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn is_image_path(path: &Path) -> bool {
@@ -784,6 +673,79 @@ mod tests {
     }
 
     #[test]
+    fn large_vector_ignores_comments_and_renders_detail_at_the_native_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vector.svg");
+        let mut out = File::create(&path).unwrap();
+        out.write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" width="40000" height="5000"><!--"#)
+            .unwrap();
+        std::io::copy(&mut std::io::repeat(b'x').take(5 << 20), &mut out).unwrap();
+        out.write_all(br##"--><rect x="39999" y="4999" width="1" height="1" fill="#ff1100"/></svg>"##)
+            .unwrap();
+        drop(out);
+        let loaded = load_image(&path).unwrap();
+        assert_eq!(loaded.dimensions(), (40_000, 5000));
+        let source = loaded.original.unwrap();
+        let rect = crowbar_markup::PixelRect {
+            x: 39_998,
+            y: 4998,
+            width: 2,
+            height: 2,
+        };
+        let detail = source.region(rect, (2, 2), &Arc::default()).unwrap();
+        assert_eq!(detail[(0, 0)].0, [0; 4]);
+        assert_eq!(detail[(1, 1)].0, [255, 17, 0, 255]);
+        assert!(load_image_until(&path, Arc::new(AtomicBool::new(true))).is_err());
+    }
+
+    #[test]
+    fn a_large_uncompressed_bitmap_reads_rows_in_both_orders_without_loading_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.bmp");
+        let width = 40_001i32;
+        let stride = (width as u32 * 3).next_multiple_of(4);
+        for height in [-1000i32, 1000] {
+            let mut header = [0u8; 54];
+            let length = 54 + stride * height.unsigned_abs();
+            header[..2].copy_from_slice(b"BM");
+            header[2..6].copy_from_slice(&length.to_le_bytes());
+            header[10..14].copy_from_slice(&54u32.to_le_bytes());
+            header[14..18].copy_from_slice(&40u32.to_le_bytes());
+            header[18..22].copy_from_slice(&width.to_le_bytes());
+            header[22..26].copy_from_slice(&height.to_le_bytes());
+            header[26..28].copy_from_slice(&1u16.to_le_bytes());
+            header[28..30].copy_from_slice(&24u16.to_le_bytes());
+            let mut file = File::create(&path).unwrap();
+            file.write_all(&header).unwrap();
+            file.set_len(length.into()).unwrap();
+            let row = if height < 0 { 999 } else { 0 };
+            file.seek(SeekFrom::Start(u64::from(54 + row * stride + 120_000)))
+                .unwrap();
+            file.write_all(&[22, 49, 250]).unwrap();
+            let loaded = load_image(&path).unwrap();
+            assert_eq!(loaded.dimensions(), (40_001, 1000));
+            let rect = crowbar_markup::PixelRect {
+                x: 39_999,
+                y: 999,
+                width: 2,
+                height: 1,
+            };
+            let detail = loaded.original.unwrap().region(rect, (2, 1), &Arc::default()).unwrap();
+            assert_eq!(detail[(0, 0)].0, [0, 0, 0, 255]);
+            assert_eq!(detail[(1, 0)].0, [250, 49, 22, 255]);
+            file.set_len(60).unwrap();
+            assert!(load_image(&path).is_err());
+        }
+    }
+
+    fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drawing.svg");
+        fs::write(&path, bytes).unwrap();
+        load_image(&path)
+    }
+
+    #[test]
     fn svg_is_bounded_and_does_not_read_image_references() {
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
         let loaded = load_svg(svg).unwrap();
@@ -795,7 +757,9 @@ mod tests {
                 .unwrap_err()
                 .contains("document type")
         );
-        assert!(load_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"/>"#).is_err());
+        let large = load_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"/>"#).unwrap();
+        assert_eq!(large.dimensions(), (20_000, 20_000));
+        assert_eq!((large.width, large.height), (2048, 2048));
         assert!(load_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="/dev/zero" width="4" height="4"/></svg>"#).unwrap_err().contains("linked or embedded"));
     }
 

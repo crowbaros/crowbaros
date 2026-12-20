@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
+mod bitmap;
 mod geometry;
+mod vector;
 use crate::vips;
 
 pub(crate) use geometry::project;
@@ -19,7 +21,12 @@ const OVERVIEW: u32 = 2048;
 
 #[derive(Debug)]
 enum Reader {
-    Picture { file: File, fingerprint: Fingerprint },
+    Picture {
+        file: File,
+        fingerprint: Fingerprint,
+        bitmap: Option<bitmap::Bitmap>,
+    },
+    Drawing(Box<resvg::usvg::Tree>),
     Frame(crate::animation::Animation),
 }
 
@@ -56,7 +63,7 @@ impl Source {
         if cancelled.load(Ordering::Acquire) {
             return Err("Reading this picture was cancelled.".into());
         }
-        if let Reader::Picture { file, fingerprint } = &self.reader
+        if let Reader::Picture { file, fingerprint, .. } = &self.reader
             && !file.metadata().is_ok_and(|meta| Fingerprint::of(&meta) == *fingerprint)
         {
             return Err("The picture changed. Reopen it to see the new pixels.".into());
@@ -66,17 +73,40 @@ impl Source {
 }
 
 impl Original {
-    pub(crate) fn open(file: File, cancelled: &AtomicBool) -> Result<Self, String> {
+    pub(crate) fn open(file: File, format: Option<image::ImageFormat>, cancelled: &AtomicBool) -> Result<Self, String> {
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         let fingerprint = Fingerprint::of(&metadata);
-        let (raw, orientation) = vips::inspect(&file, cancelled)?;
+        let bitmap = (format == Some(image::ImageFormat::Bmp))
+            .then(|| bitmap::Bitmap::open(&file, metadata.len()))
+            .transpose()?;
+        let (raw, orientation) = match &bitmap {
+            Some(bitmap) => (bitmap.dimensions, Orientation::NoTransforms),
+            None => vips::inspect(&file, cancelled)?,
+        };
         let source = Arc::new(Source {
-            reader: Reader::Picture { file, fingerprint },
+            reader: Reader::Picture {
+                file,
+                fingerprint,
+                bitmap,
+            },
             raw,
             orientation,
         });
         source.check(cancelled)?;
         Ok(Self { source, turns: 0 })
+    }
+
+    pub(crate) fn drawing(file: File, size: u64, cancelled: &AtomicBool) -> Result<Self, String> {
+        let tree = vector::read(file, size, cancelled)?;
+        let size = tree.size().to_int_size();
+        Ok(Self {
+            source: Arc::new(Source {
+                reader: Reader::Drawing(Box::new(tree)),
+                raw: (size.width(), size.height()),
+                orientation: Orientation::NoTransforms,
+            }),
+            turns: 0,
+        })
     }
 
     pub(crate) fn animation(animation: &crate::animation::Animation) -> Option<Self> {
@@ -131,6 +161,12 @@ impl Original {
         let output = geometry::oriented(output, orientation);
         self.source.check(cancelled)?;
         let rgba = match &self.source.reader {
+            Reader::Drawing(tree) => vector::render(tree, rect, output)?,
+            Reader::Picture {
+                file,
+                bitmap: Some(bitmap),
+                ..
+            } => bitmap.region(file, rect, output, cancelled)?,
             Reader::Picture { file, .. } => vips::read_region(file, self.source.raw, rect, output, cancelled)?,
             Reader::Frame(frame) => frame.region(rect, output, cancelled.clone())?,
         };
@@ -146,7 +182,7 @@ impl Original {
             .ok_or("The selection is outside this picture.")?;
         let cancelled = AtomicBool::new(false);
         self.source.check(&cancelled)?;
-        let Reader::Picture { file, .. } = &self.source.reader else {
+        let Reader::Picture { file, bitmap: None, .. } = &self.source.reader else {
             return Err("Select a smaller area to save this animation frame.".into());
         };
         vips::save(file, rect, orientation, out, &cancelled)?;
