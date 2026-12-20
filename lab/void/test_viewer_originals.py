@@ -1,0 +1,52 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from scenarios import viewer_originals, viewer_sources
+
+
+class ViewerOriginals(unittest.TestCase):
+    def test_the_budget_counts_viewers_and_all_descendants_once(self):
+        processes = {
+            11: ('crowbaros-viewe', 1, 14),
+            12: ('vips', 11, 28),
+            13: ('helper', 12, 17),
+            14: ('crowbaros-viewe', 11, 9),
+            15: ('crowbaros-viewe', 1, 3),
+            16: ('ffmpeg', 1, 100),
+            17: ('helper', 16, 2),
+        }
+        self.assertEqual(viewer_sources.tree_rss(processes), 71)
+        self.assertEqual(viewer_sources.tree_rss({}), 0)
+
+    def test_a_missing_phase_or_a_single_peak_over_budget_fails_the_check(self):
+        names = ['opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing']
+        peaks = dict.fromkeys(names, viewer_originals.PEAK_KIB)
+        self.assertTrue(viewer_originals.within_budget(peaks))
+        for phase in names:
+            absent = peaks.copy()
+            del absent[phase]
+            self.assertFalse(viewer_originals.within_budget(absent))
+            for invalid in (0, viewer_originals.PEAK_KIB + 1):
+                self.assertFalse(viewer_originals.within_budget({**peaks, phase: invalid}))
+
+    def test_sparse_movie_fingerprint_accounts_for_the_padding_and_the_video(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'clip.mp4'
+            with path.open('w+b') as out:
+                out.write(b'clip')
+                out.truncate(1 << 20)
+                out.flush()
+                first = viewer_sources.fingerprint(path)
+                out.truncate(2 << 20)
+                second = viewer_sources.fingerprint(path)
+                self.assertNotEqual(first, second)
+                out.seek(0)
+                out.write(b'edit')
+                out.flush()
+                self.assertNotEqual(second[2], viewer_sources.fingerprint(path)[2])
+
+    def test_one_pixel_checks_do_not_accept_a_scaled_overview(self):
+        pair = bytes((230, 15, 50, 10, 200, 85))
+        self.assertTrue(viewer_originals.checker([pair * 80] * 100))
+        self.assertFalse(viewer_originals.checker([bytes((120, 108, 68)) * 160] * 100))
