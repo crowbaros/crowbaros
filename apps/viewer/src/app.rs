@@ -1772,7 +1772,9 @@ impl Viewer {
             if pdf_document::needs_viewport_tiles(points, width, scale) {
                 let dpi = pdf_document::viewport_dpi(points, width, scale);
                 let size = pdf_document::page_pixel_size(points, dpi);
-                if size.0 > raster.width && size.0.max(size.1) <= pdf_document::MAX_VIRTUAL_EDGE {
+                if (size.0 > raster.width || size.1 > raster.height)
+                    && size.0.max(size.1) <= pdf_document::MAX_VIRTUAL_EDGE
+                {
                     raster.original = Some(large_image::Original::page(doc.clone(), self.page, dpi, size));
                 }
             }

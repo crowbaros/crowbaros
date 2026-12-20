@@ -2197,6 +2197,19 @@ pub(crate) mod tests {
         win.update(|_, cx| assert!(!view.read(cx).outline_open));
     }
 
+    #[gpui::test]
+    fn a_tall_scan_keeps_native_rows_even_when_its_overview_has_the_same_width(cx: &mut gpui::TestAppContext) {
+        let file = fixture_rotated(1, 14400, 0, "", "0 g 0 0 1 10 re f");
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.run_until_parked();
+        view.read_with(win, |viewer, _| {
+            let raster = viewer.output_raster().unwrap();
+            assert_eq!((raster.width, raster.height), (1, MAX_EDGE));
+            assert_eq!(raster.dimensions(), (1, 14400));
+        });
+    }
+
     fn fixture_rotated(media_w: u32, media_h: u32, rot: i32, crop: &str, stream: &str) -> NamedTempFile {
         let layout = format!("/MediaBox [0 0 {media_w} {media_h}] /Rotate {rot} {crop}");
         pages_with_boxes(&[layout], stream)
