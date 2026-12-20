@@ -41,6 +41,45 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 288.;
 /// The widest a thread's column grows, so lines stay readable.
 pub(crate) const COLUMN_MAX: f32 = 680.;
 
+/// A field without chrome of its own, as one of the drawer's bars or rows
+/// holds it: its text's designed size, and its height with that text's line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Field {
+    pub(crate) text: f32,
+    pub(crate) height: f32,
+    pub(crate) padding: f32,
+}
+
+impl Field {
+    const LINE: f32 = 20.;
+
+    /// `input` with this field's measures at the person's text size.
+    pub(crate) fn fit(self, input: crowbar_ui::TextInput, p: crowbar_ui::UiPalette) -> crowbar_ui::TextInput {
+        let mut input = input
+            .with_style(crowbar_ui::TextInputStyle::Bare)
+            .with_text_size(self.text)
+            .with_line_height(p.interface.px(Self::LINE).into())
+            .with_inner_height(p.grow(self.height).into())
+            .with_inner_padding(self.padding);
+        input.set_palette(p);
+        input
+    }
+
+    /// Measures a field again after the person's text size or theme changed.
+    pub(crate) fn refit(self, field: &Entity<crowbar_ui::TextInput>, p: crowbar_ui::UiPalette, cx: &mut App) {
+        field.update(cx, |input, cx| {
+            let current = std::mem::replace(input, crowbar_ui::TextInput::new("", 0, cx));
+            *input = self.fit(current, p);
+        });
+    }
+}
+
+/// Whether a surface is shorter than `designed`, a height that holds what it
+/// must beside the default text: larger text needs more room for the same.
+pub(crate) fn shorter_than(window: &Window, designed: f32, p: Palette) -> bool {
+    window.viewport_size().height < p.grow(designed)
+}
+
 pub(crate) fn column_inset(width: f32) -> f32 {
     ((width - COLUMN_MAX) / 2.).max(0.) + GUTTER
 }

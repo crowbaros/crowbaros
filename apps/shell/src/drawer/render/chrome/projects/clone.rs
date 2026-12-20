@@ -30,8 +30,8 @@ impl AgentSurface {
             div()
                 .w_full()
                 .flex_none()
-                .text_size(px(style::UI))
-                .line_height(px(20.))
+                .text_size(p.interface.px(style::UI))
+                .line_height(p.interface.px(20.))
                 .text_color(rgb(p.muted))
                 .child(text)
         };

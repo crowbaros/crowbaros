@@ -129,7 +129,7 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 let label = location(line);
                 body = body.child(
                     div()
-                        .pl(px(6. + SIGN_WIDTH))
+                        .pl(px(6.) + p.grow(SIGN_WIDTH))
                         .pr(px(6.))
                         .py(px(7.))
                         .font(literal_font(p.interface))
@@ -165,13 +165,13 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 .min_w_0()
                 .px(px(6.))
                 .py(px(4.))
-                .min_h(px(26.))
+                .min_h(p.grow(26.))
                 .bg(rgb(background))
                 .text_color(rgb(crowbar_theme::ensure_contrast(p.text, background, 4.5)))
                 .child(
                     div()
                         .flex_none()
-                        .w(px(SIGN_WIDTH))
+                        .w(p.grow(SIGN_WIDTH))
                         .text_color(rgb(ink))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(segment(sel, scope, sign, "\n", [])),

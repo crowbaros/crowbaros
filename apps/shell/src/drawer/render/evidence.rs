@@ -31,8 +31,8 @@ pub(super) fn stale_note(p: Palette) -> Div {
         .px(px(6.))
         .bg(rgb(fill))
         .text_color(rgb(crowbar_theme::ensure_contrast(p.warning(), fill, 4.5)))
-        .text_size(px(style::SMALL))
-        .line_height(px(18.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.px(18.))
         .font_weight(FontWeight::SEMIBOLD)
         .child("May be stale")
 }
@@ -212,14 +212,14 @@ fn row() -> Div {
 fn line(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .min_w_0()
-        .text_size(px(style::SMALL))
-        .line_height(px(18.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.px(18.))
         .text_color(rgb(p.muted))
         .child(text.into())
 }
 
 fn field(name: &'static str, p: Palette) -> Div {
-    row().child(line(name, p).flex_none().w(px(82.)))
+    row().child(line(name, p).flex_none().w(p.grow(82.)))
 }
 
 impl AgentSurface {
@@ -255,10 +255,10 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(4.))
-            .min_h(px(26.))
+            .min_h(p.grow(26.))
             .px(px(3.))
-            .text_size(px(style::SMALL))
-            .line_height(px(18.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.px(18.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(if enabled { link_ink(p) } else { p.muted }))
             .rounded(px(style::RADIUS_S))
@@ -446,7 +446,7 @@ impl AgentSurface {
                 )
                 .w_full()
                 .ml(px(-4.))
-                .min_h(px(28.))
+                .min_h(p.grow(28.))
                 .aria_description(format!("{description} · {summary}"))
                 .when(!summary.is_empty(), |d| {
                     d.child(line(format!("·  {summary}"), p).font_weight(FontWeight::NORMAL))
@@ -601,8 +601,8 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(style::UI))
-                    .line_height(px(19.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.px(19.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(color))
                     .child(div().flex_none().child(icon(symbol, color, 15.)))

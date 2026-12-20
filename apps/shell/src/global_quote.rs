@@ -194,13 +194,14 @@ impl Render for GlobalQuotePopover {
         };
         let columns = ((width - 20.) / (thumb_w + 6.)).floor().max(1.) as usize;
         let rows = self.images.len().div_ceil(columns);
+        let grown = |designed: f32| f32::from(p.grow(designed));
         let est_height = if menu_open {
-            490.
+            grown(490.)
         } else {
-            POPOVER_EST_HEIGHT
+            grown(POPOVER_EST_HEIGHT)
                 + rows as f32 * (thumb_h + 6.)
-                + if has_preview { 86. } else { 0. }
-                + if self.snapshot.is_some() { 38. } else { 0. }
+                + if has_preview { grown(86.) } else { 0. }
+                + if self.snapshot.is_some() { grown(38.) } else { 0. }
         }
         .min(max_card_h);
         let (left, top) = place_popover(
@@ -295,8 +296,8 @@ impl Render for GlobalQuotePopover {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
+                            .text_size(p.interface.px(12.))
+                            .line_height(p.interface.px(17.))
                             .text_color(rgb(p.text))
                             .child(format!("From {source_label}")),
                     ),
@@ -308,7 +309,7 @@ impl Render for GlobalQuotePopover {
                     .id("quote-notice")
                     .role(Role::Status)
                     .aria_label(notice)
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.text))
                     .child(notice),
             );
@@ -326,8 +327,8 @@ impl Render for GlobalQuotePopover {
                         .bg(rgb(p.canvas))
                         .border_l_2()
                         .border_color(rgb(p.accent))
-                        .text_size(px(12.))
-                        .line_height(px(17.))
+                        .text_size(p.interface.px(12.))
+                        .line_height(p.interface.px(17.))
                         .text_color(rgb(p.muted))
                         .child(preview),
                 );
@@ -347,10 +348,10 @@ impl Render for GlobalQuotePopover {
                         .items_center()
                         .justify_between()
                         .px(px(8.))
-                        .h(px(30.))
+                        .h(p.grow(30.))
                         .rounded(px(6.))
                         .bg(rgb(p.surface))
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(p.text))
                         .child(label)
                         .child(div().text_color(rgb(p.muted)).child("Ctrl+I"))
@@ -395,7 +396,7 @@ impl Render for GlobalQuotePopover {
                         .id("quote-hint")
                         .role(Role::Status)
                         .aria_label(hint)
-                        .text_size(px(11.))
+                        .text_size(p.interface.px(11.))
                         .text_color(rgb(p.muted))
                         .child(hint),
                 )
@@ -415,7 +416,7 @@ impl Render for GlobalQuotePopover {
                                 .px(px(8.))
                                 .py(px(5.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
@@ -439,7 +440,7 @@ impl Render for GlobalQuotePopover {
                                     .py(px(5.))
                                     .rounded(px(6.))
                                     .bg(rgb(if open && can_confirm { p.accent } else { p.surface }))
-                                    .text_size(px(12.))
+                                    .text_size(p.interface.px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(if !can_confirm {
                                         p.muted
@@ -532,7 +533,7 @@ impl Render for QuoteLandingPill {
             .child(
                 div()
                     .w_full()
-                    .h(px(LANDING_HEIGHT))
+                    .h(p.grow(LANDING_HEIGHT))
                     .px(px(12.))
                     .rounded(px(8.))
                     .bg(rgb(p.elevated()))
@@ -556,7 +557,7 @@ impl Render for QuoteLandingPill {
                                     .flex_1()
                                     .min_w_0()
                                     .text_ellipsis()
-                                    .text_size(px(12.))
+                                    .text_size(p.interface.px(12.))
                                     .text_color(rgb(p.text))
                                     .child(message),
                             ),
@@ -572,7 +573,7 @@ impl Render for QuoteLandingPill {
                                 .py(px(3.))
                                 .rounded(px(5.))
                                 .bg(rgb(p.accent))
-                                .text_size(px(11.))
+                                .text_size(p.interface.px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.on_accent))
                                 .cursor_pointer()
@@ -664,13 +665,14 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
         ttl,
     } = spec;
     let view_model = model.clone();
+    let p = model.read(cx).palette();
     let mut opts = with_margin(
         layer(
             crate::ui::QUOTE_LANDING_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::RIGHT,
-            LANDING_WIDTH,
-            LANDING_HEIGHT,
+            p.grow(LANDING_WIDTH).into(),
+            p.grow(LANDING_HEIGHT).into(),
             None,
             KeyboardInteractivity::None,
         ),

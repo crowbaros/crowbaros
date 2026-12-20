@@ -44,6 +44,26 @@ use crate::{
 };
 
 pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
+pub(super) const PROJECT_NAME_FIELD: style::Field = style::Field {
+    text: 14.,
+    height: 24.,
+    padding: 4.,
+};
+const PROJECT_SEARCH_FIELD: style::Field = style::Field {
+    text: 14.,
+    height: 24.,
+    padding: 2.,
+};
+const SEARCH_FIELD: style::Field = style::Field {
+    text: 13.,
+    height: 22.,
+    padding: 2.,
+};
+const RENAME_FIELD: style::Field = style::Field {
+    text: 13.,
+    height: 20.,
+    padding: 0.,
+};
 /// How wide the floating mark over a fullscreen window may grow: YOLO mode's
 /// state, the mark, and its Stop.
 pub(super) const MARK_OVERLAY_WIDTH: f32 = 248.;
@@ -486,69 +506,38 @@ impl AgentSurface {
         });
         let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
-            let mut field = crowbar_ui::TextInput::new("Project name", 128, cx)
+            let field = crowbar_ui::TextInput::new("Project name", 128, cx)
                 .with_aria_label("Project name")
-                .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(14.)
-                .with_line_height(20.)
-                .with_inner_height(24.)
-                .with_inner_padding(4.)
                 .with_submit_cancel_keys(false);
-            field.set_palette(ui_palette);
-            field
+            PROJECT_NAME_FIELD.fit(field, ui_palette)
         });
         let project_folder_input = project_folder::ProjectFolderInput::new(ui_palette, cx);
         let list_place = model.read(cx).agent.list_place().clone();
         let filter_input = cx.new(|cx| {
-            let mut field = crowbar_ui::TextInput::new("Filter threads", 128, cx)
-                .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(13.)
-                .with_line_height(20.)
-                .with_inner_height(22.)
-                .with_inner_padding(2.)
-                .with_submit_cancel_keys(false);
-            field.set_palette(ui_palette);
+            let field = crowbar_ui::TextInput::new("Filter threads", 128, cx).with_submit_cancel_keys(false);
+            let mut field = SEARCH_FIELD.fit(field, ui_palette);
             field.set_text(list_place.filter.clone(), cx);
             field
         });
         let filter_sub = cx.observe(&filter_input, |_, _, cx| cx.notify());
         let rename_input = cx.new(|cx| {
             // Let the thread row handle Enter and Escape so rename commit/cancel closes the inline field.
-            let mut field = crowbar_ui::TextInput::new("Thread title", 200, cx)
-                .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(13.)
-                .with_line_height(20.)
-                .with_inner_height(20.)
-                .with_inner_padding(0.)
+            let field = crowbar_ui::TextInput::new("Thread title", 200, cx)
                 .with_tab_stop(false)
                 .with_submit_cancel_keys(false);
-            field.set_palette(ui_palette);
-            field
+            RENAME_FIELD.fit(field, ui_palette)
         });
         let rename_sub = cx.observe(&rename_input, |_, _, cx| cx.notify());
         let picker_search = cx.new(|cx| {
-            let mut field = crowbar_ui::TextInput::new("Search Models", 128, cx)
-                .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(13.)
-                .with_line_height(20.)
-                .with_inner_height(22.)
-                .with_inner_padding(2.)
-                .with_submit_cancel_keys(false);
-            field.set_palette(ui_palette);
-            field
+            let field = crowbar_ui::TextInput::new("Search Models", 128, cx).with_submit_cancel_keys(false);
+            SEARCH_FIELD.fit(field, ui_palette)
         });
         let picker_sub = cx.observe(&picker_search, |_, _, cx| cx.notify());
         let project_search = cx.new(|cx| {
-            let mut field = crowbar_ui::TextInput::new("Filter, or type a path", 512, cx)
+            let field = crowbar_ui::TextInput::new("Filter, or type a path", 512, cx)
                 .with_aria_label("Filter folders or enter a path")
-                .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(14.)
-                .with_line_height(20.)
-                .with_inner_height(24.)
-                .with_inner_padding(2.)
                 .with_submit_cancel_keys(false);
-            field.set_palette(ui_palette);
-            field
+            PROJECT_SEARCH_FIELD.fit(field, ui_palette)
         });
         let project_search_sub = cx.subscribe(&project_search, |this, _, event, cx| {
             if *event == crowbar_ui::TextInputEvent::Changed {
@@ -673,12 +662,12 @@ impl AgentSurface {
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
         self.quotes.comment_input.update(cx, |input, _| input.palette = p);
-        self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
+        PROJECT_NAME_FIELD.refit(&self.project_name_input, ui_p, cx);
         self.project_folder_input.set_palette(ui_p, cx);
-        self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
-        self.rename_input.update(cx, |input, _| input.set_palette(ui_p));
-        self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
-        self.project_search.update(cx, |input, _| input.set_palette(ui_p));
+        SEARCH_FIELD.refit(&self.filter_input, ui_p, cx);
+        RENAME_FIELD.refit(&self.rename_input, ui_p, cx);
+        SEARCH_FIELD.refit(&self.picker_search, ui_p, cx);
+        PROJECT_SEARCH_FIELD.refit(&self.project_search, ui_p, cx);
         self.sync_shimmer_ticker(cx);
         cx.notify();
     }

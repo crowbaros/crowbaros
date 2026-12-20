@@ -55,8 +55,8 @@ impl GlobalQuotePopover {
                 .with_aria_label("Find a project, thread or draft")
                 .with_style(TextInputStyle::Bare)
                 .with_text_size(14.)
-                .with_line_height(20.)
-                .with_inner_height(24.)
+                .with_line_height(palette.interface.px(20.).into())
+                .with_inner_height(palette.grow(24.).into())
                 .with_inner_padding(4.)
                 .with_submit_cancel_keys(false);
             field.set_palette(palette);
@@ -196,7 +196,7 @@ impl GlobalQuotePopover {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
                     .child("To"),
             )
@@ -208,16 +208,16 @@ impl GlobalQuotePopover {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(p.interface.px(13.))
+                            .line_height(p.interface.px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(choice.title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
+                            .text_size(p.interface.px(12.))
+                            .line_height(p.interface.px(17.))
                             .text_color(rgb(p.muted))
                             .child(choice.detail.clone()),
                     ),
@@ -225,7 +225,7 @@ impl GlobalQuotePopover {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(p.interface.px(11.))
                     .text_color(rgb(p.muted))
                     .child("Ctrl+P"),
             )
@@ -279,16 +279,16 @@ impl GlobalQuotePopover {
                     .hover(move |s| s.bg(rgb(p.surface)))
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(p.interface.px(13.))
+                            .line_height(p.interface.px(18.))
                             .text_color(rgb(p.text))
                             .text_ellipsis()
                             .child(choice.title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
+                            .text_size(p.interface.px(12.))
+                            .line_height(p.interface.px(17.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
                             .child(choice.detail.clone()),
@@ -316,7 +316,7 @@ impl GlobalQuotePopover {
             .child(list)
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(p.interface.px(11.))
                     .text_color(rgb(p.muted))
                     .child("↑↓ move · Enter choose · Esc back"),
             )

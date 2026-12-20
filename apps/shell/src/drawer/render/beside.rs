@@ -51,8 +51,8 @@ impl AgentSurface {
                     .flex()
                     .flex_col()
                     .gap(px(28.))
-                    .text_size(px(style::BODY))
-                    .line_height(px(style::BODY_LINE));
+                    .text_size(p.interface.px(style::BODY))
+                    .line_height(p.interface.px(style::BODY_LINE));
                 if range.start == 0 {
                     for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
                         body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
@@ -80,7 +80,7 @@ impl AgentSurface {
                         if let Some(heading) = super::turn::harness_heading(&turn.message) {
                             record = record.child(
                                 div()
-                                    .text_size(px(style::SMALL))
+                                    .text_size(p.interface.px(style::SMALL))
                                     .text_color(rgb(p.muted))
                                     .child(heading),
                             );
@@ -88,7 +88,7 @@ impl AgentSurface {
                     } else if turn.from_wait {
                         record = record.child(
                             div()
-                                .text_size(px(style::SMALL))
+                                .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.muted))
                                 .child(wait_came_line(&turn.message)),
                         );
@@ -116,7 +116,12 @@ impl AgentSurface {
                         _ => None,
                     };
                     if let Some((label, tone)) = activity {
-                        record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
+                        record = record.child(
+                            div()
+                                .text_size(p.interface.px(style::SMALL))
+                                .text_color(rgb(tone))
+                                .child(label),
+                        );
                     }
                     let timeline = turn.timeline();
                     if turn.is_background_compaction()
@@ -186,8 +191,8 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(style::SMALL))
-                                        .line_height(px(18.))
+                                        .text_size(p.interface.px(style::SMALL))
+                                        .line_height(p.interface.px(18.))
                                         .text_color(rgb(p.muted))
                                         .child(div().flex_none().child(icon("brain", p.muted, 14.)))
                                         .child(
@@ -213,8 +218,8 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(style::SMALL))
-                                        .line_height(px(18.))
+                                        .text_size(p.interface.px(style::SMALL))
+                                        .line_height(p.interface.px(18.))
                                         .text_color(rgb(p.muted))
                                         .child(div().flex_none().child(icon(burst_icon.asset(), p.muted, 14.)))
                                         .child(
@@ -321,17 +326,17 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .gap(px(8.))
-                                        .text_size(px(style::SMALL))
-                                        .line_height(px(18.))
+                                        .text_size(p.interface.px(style::SMALL))
+                                        .line_height(p.interface.px(18.))
                                         .child(div().flex_none().flex().items_center().child(harness_icon))
                                         .child(
                                             div()
                                                 .flex_shrink(1.)
-                                                .min_w(px(48.))
-                                                .max_w(px(240.))
+                                                .min_w(p.grow(48.))
+                                                .max_w(p.grow(240.))
                                                 .overflow_hidden()
                                                 .text_ellipsis()
-                                                .text_size(px(style::UI))
+                                                .text_size(p.interface.px(style::UI))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(p.text))
                                                 .child(sub.title.clone()),
@@ -357,7 +362,7 @@ impl AgentSurface {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(4.))
-                                                    .text_size(px(style::META))
+                                                    .text_size(p.interface.px(style::META))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(p.warning()))
                                                     .child(icon("clock", p.warning(), 11.))
@@ -382,7 +387,7 @@ impl AgentSurface {
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(6.))
-                                                .text_size(px(style::SMALL))
+                                                .text_size(p.interface.px(style::SMALL))
                                                 .text_color(rgb(right_color))
                                                 .child(right_text)
                                                 .when(is_active, |right| {
@@ -472,7 +477,7 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .flex_none()
-                    .h(px(AGENT_HEADER_HEIGHT))
+                    .h(p.grow(AGENT_HEADER_HEIGHT))
                     .pl(px(if sidebar {
                         style::column_inset(reading.width().into())
                     } else {
@@ -555,13 +560,13 @@ impl AgentSurface {
                             .aria_label(format!("{label} · {title}"))
                             .aria_disabled(!enabled)
                             .when(enabled, |b| b.tab_index(0))
-                            .h(px(56.))
+                            .h(p.grow(56.))
                             .rounded(px(style::RADIUS_L))
                             .px(px(8.))
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .text_size(px(style::UI))
+                            .text_size(p.interface.px(style::UI))
                             .font_weight(FontWeight::MEDIUM)
                             .border_1()
                             .border_color(transparent_black())

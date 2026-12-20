@@ -14,6 +14,11 @@ pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
     }
 }
 
+/// The height of the mark's chips: grown beside the person's text, inside the bar.
+pub(crate) fn chip_height(p: theme::Palette) -> Pixels {
+    p.grow(18.).min(px(crate::ui::BAR_HEIGHT - 2.))
+}
+
 pub(crate) fn activity_mark(
     model: &Entity<Model>,
     output: &str,
@@ -30,7 +35,7 @@ pub(crate) fn activity_mark(
                 .id("agent-mark-stopping")
                 .role(Role::Status)
                 .aria_label("Agent stopping")
-                .h(px(18.))
+                .h(chip_height(p))
                 .px(px(6.))
                 .flex()
                 .items_center()
@@ -39,7 +44,7 @@ pub(crate) fn activity_mark(
                 .bg(rgb(p.surface))
                 .border_1()
                 .border_color(rgb(p.muted))
-                .text_size(px(10.5))
+                .text_size(p.interface.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
                 .child("Stopping"),
@@ -132,14 +137,14 @@ fn render_mark_pill(
         agent::Mark::Idle if highlight => Some(
             div()
                 .id("agent-mark")
-                .h(px(18.))
+                .h(chip_height(p))
                 .px(px(7.))
                 .flex()
                 .items_center()
                 .gap(px(5.))
                 .rounded(px(4.))
                 .bg(rgb(p.accent))
-                .text_size(px(10.5))
+                .text_size(p.interface.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.on_accent))
                 .child(div().size(px(6.)).rounded_full().bg(rgb(p.on_accent)))
@@ -149,7 +154,7 @@ fn render_mark_pill(
         agent::Mark::Working => Some(
             div()
                 .id(("agent-mark-working", revision))
-                .h(px(18.))
+                .h(chip_height(p))
                 .px(px(7.))
                 .flex()
                 .items_center()
@@ -157,7 +162,7 @@ fn render_mark_pill(
                 .rounded(px(4.))
                 .bg(rgb(if highlight { p.accent } else { p.surface }))
                 .when(!highlight, |d| d.border_1().border_color(rgb(p.focus)))
-                .text_size(px(10.5))
+                .text_size(p.interface.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(if highlight { p.on_accent } else { p.text }))
                 .child(
@@ -171,14 +176,14 @@ fn render_mark_pill(
         agent::Mark::Using => Some(
             div()
                 .id("agent-mark")
-                .h(px(18.))
+                .h(chip_height(p))
                 .px(px(7.))
                 .flex()
                 .items_center()
                 .gap(px(5.))
                 .rounded(px(4.))
                 .bg(rgb(p.accent))
-                .text_size(px(10.5))
+                .text_size(p.interface.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.on_accent))
                 .child(icon("pointer", p.on_accent, 10.))
@@ -187,7 +192,7 @@ fn render_mark_pill(
         agent::Mark::Looking => Some(
             div()
                 .id("agent-mark")
-                .h(px(18.))
+                .h(chip_height(p))
                 .px(px(7.))
                 .flex()
                 .items_center()
@@ -195,7 +200,7 @@ fn render_mark_pill(
                 .rounded(px(4.))
                 .bg(rgb(if highlight { p.accent } else { p.surface }))
                 .when(!highlight, |d| d.border_1().border_color(rgb(p.focus)))
-                .text_size(px(10.5))
+                .text_size(p.interface.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(if highlight { p.on_accent } else { p.text }))
                 .child(
@@ -210,7 +215,7 @@ fn render_mark_pill(
         agent::Mark::Waiting => Some(
             div()
                 .id(("agent-mark-waiting", revision))
-                .h(px(18.))
+                .h(chip_height(p))
                 .px(px(6.))
                 .flex()
                 .items_center()
@@ -219,7 +224,7 @@ fn render_mark_pill(
                 .bg(rgb(p.surface))
                 .border_1()
                 .border_color(rgb(p.warning()))
-                .text_size(px(10.5))
+                .text_size(p.interface.px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
                 .child(p.icon(crowbar_ui::Icon::Clock, p.warning(), 10.).flex_none())
@@ -237,7 +242,7 @@ fn render_mark_pill(
             Some(
                 div()
                     .id(("agent-mark-finished", revision))
-                    .h(px(18.))
+                    .h(chip_height(p))
                     .px(px(6.))
                     .flex()
                     .items_center()
@@ -245,7 +250,7 @@ fn render_mark_pill(
                     .rounded(px(4.))
                     .bg(rgb(if outline.is_some() { p.surface } else { p.accent }))
                     .when_some(outline, |d, ink| d.border_1().border_color(rgb(ink)))
-                    .text_size(px(10.5))
+                    .text_size(p.interface.px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(if outline.is_some() { p.text } else { p.on_accent }))
                     .child(
@@ -282,13 +287,13 @@ pub(crate) fn render_root_sign(
 ) -> Stateful<Div> {
     let (amber, hover) = yolo_fills(p.warning(), p.canvas);
     let pill = div()
-        .h(px(18.))
+        .h(chip_height(p))
         .px(px(6.))
         .flex()
         .items_center()
         .gap(px(4.))
         .rounded(px(4.))
-        .text_size(px(10.5))
+        .text_size(p.interface.px(10.5))
         .font_weight(FontWeight::BOLD);
     match sign {
         agent::RootSign::Yolo => pill
@@ -379,7 +384,7 @@ pub(crate) fn render_mark_stop(
         .aria_description("Stop the Agent across all threads")
         .aria_keyshortcuts("Meta+Escape")
         .relative()
-        .h(px(18.))
+        .h(chip_height(p))
         .px(px(6.))
         .flex()
         .items_center()
@@ -390,7 +395,7 @@ pub(crate) fn render_mark_stop(
         .border_color(rgb(danger))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(hover_bg)))
-        .text_size(px(10.5))
+        .text_size(p.interface.px(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(danger))
         .child(div().size(px(6.)).rounded(px(1.5)).bg(rgb(danger)))

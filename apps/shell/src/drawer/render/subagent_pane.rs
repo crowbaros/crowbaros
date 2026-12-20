@@ -107,15 +107,15 @@ impl AgentSurface {
                         .gap(px(4.))
                         .child(
                             div()
-                                .text_size(px(style::META))
+                                .text_size(p.interface.px(style::META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.muted))
                                 .child("Prompt"),
                         )
                         .child(
                             div()
-                                .text_size(px(style::SMALL))
-                                .line_height(px(18.))
+                                .text_size(p.interface.px(style::SMALL))
+                                .line_height(p.interface.px(18.))
                                 .text_color(rgb(p.muted))
                                 .child(sel.selectable_plain(
                                     &format!("sub-prompt-{}-{msg_ix}", sub.id),
@@ -211,13 +211,16 @@ impl AgentSurface {
         }
 
         if sub.messages.is_empty() && sub.acts.is_empty() && !matches!(sub.state, agent::SubagentState::Failed(_)) {
-            inner = inner.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(
-                if sub.state.is_working() {
-                    "Working…"
-                } else {
-                    "No messages recorded."
-                },
-            ));
+            inner = inner.child(
+                div()
+                    .text_size(p.interface.px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(if sub.state.is_working() {
+                        "Working…"
+                    } else {
+                        "No messages recorded."
+                    }),
+            );
         }
 
         let make_close = |cx: &mut Context<Self>| {
@@ -228,7 +231,7 @@ impl AgentSurface {
                 .relative()
                 .flex_none()
                 .tab_index(0)
-                .h(px(style::CONTROL))
+                .h(p.grow(style::CONTROL))
                 .px(px(if narrow { 8. } else { 6. }))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
@@ -239,7 +242,7 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .text_size(px(style::SMALL))
+                .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.muted))
                 .child(icon(if narrow { "chevron-left" } else { "close" }, p.muted, 14.))
                 .when(narrow, |btn| btn.child("Back"))
@@ -257,7 +260,7 @@ impl AgentSurface {
         let mut header = div()
             .w_full()
             .flex_none()
-            .h(px(AGENT_HEADER_HEIGHT))
+            .h(p.grow(AGENT_HEADER_HEIGHT))
             .px(px(style::GUTTER))
             .flex()
             .items_center()
@@ -285,7 +288,7 @@ impl AgentSurface {
                 )
                 .child(
                     div()
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .text_color(rgb(status_color))
                         .text_ellipsis()
                         .child(status),

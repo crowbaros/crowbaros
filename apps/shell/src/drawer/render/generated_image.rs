@@ -67,7 +67,7 @@ impl AgentSurface {
                 .aria_label(label)
                 .aria_disabled(!enabled)
                 .max_w_full()
-                .min_h(px(style::CONTROL))
+                .min_h(p.grow(style::CONTROL))
                 .border_2()
                 .border_color(transparent_black())
                 .rounded(px(style::RADIUS_M))
