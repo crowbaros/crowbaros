@@ -408,6 +408,9 @@ impl Tty {
             while let Some(candidate) = attempts.next() {
                 match self.light(state, &connector, crtc, (plane.id, cursor), candidate, &identity) {
                     Ok(mut monitor) => {
+                        if candidate != mode {
+                            state.preserve_saved_mode(monitor.output);
+                        }
                         monitor.initial_fallbacks = attempts.map(|mode| mode_triple(&mode)).collect();
                         self.monitors.push(monitor);
                         break;

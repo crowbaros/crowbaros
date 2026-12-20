@@ -316,6 +316,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the matching mode with the most pixels at its highest refresh rate.
   If the panel reports no reliable size, no mode matches or that mode
   fails to light, Fulcrum tries the preferred mode, then the first mode.
+  A scale or position change after a driver refusal leaves the saved mode
+  alone so the next connection can try the original choice again.
   A new monitor sits to the right of the others. Its scale comes from
   its pixel density and the physical size its EDID reports. A scale of 1
   suits about 110 pixels an inch on a monitor, and about 135 on a panel

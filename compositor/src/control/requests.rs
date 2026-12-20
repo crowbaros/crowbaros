@@ -1104,6 +1104,12 @@ mod tests {
             assert_eq!(untried, &candidates[(refusals + 1).min(candidates.len())..]);
             assert_eq!(state.outputs()[1].position, (state.outputs()[0].logical_size().0, 0));
             assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+            let position = r#"{"op":"configure_output","name":"DP-1","x":0,"y":12}"#;
+            assert_eq!(state.control_request(0, position), ok_reply());
+            assert_eq!(
+                state.saved_mode(&state.outputs()[0].identity),
+                (refusals == 0).then_some(candidates[0])
+            );
         }
     }
 
@@ -1138,6 +1144,18 @@ mod tests {
         state.recover_failed_modeset(number, failed, None, &[failed]);
         assert_eq!(state.outputs()[0].mode(), fallback);
         assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+        let scale = r#"{"op":"configure_output","name":"DP-1","scale":150}"#;
+        assert_eq!(state.control_request(0, scale), ok_reply());
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+        assert_eq!(
+            state.layout.get(&state.outputs()[0].identity).unwrap().scale_120,
+            Some(150)
+        );
+        assert_eq!(
+            state.control_request(0, fixture!("configure_output.request")),
+            ok_reply()
+        );
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), Some(fallback));
     }
 
     #[test]

@@ -231,10 +231,19 @@ impl State {
                     self.set_output_mode(number, mode, None);
                     return attempts.collect();
                 }
-                Err(error) => crate::log::warning!("could not show output {number} in its new mode: {error}"),
+                Err(error) => {
+                    self.preserve_saved_mode(number);
+                    crate::log::warning!("could not show output {number} in its new mode: {error}");
+                }
             }
         }
         Vec::new()
+    }
+
+    pub(crate) fn preserve_saved_mode(&mut self, number: u64) {
+        if let Some(output) = self.outputs.iter_mut().find(|o| o.number == number) {
+            output.mode_unconfirmed = true;
+        }
     }
 
     pub(crate) fn output_trial_active(&self) -> bool {
