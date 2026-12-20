@@ -546,6 +546,54 @@ mod tests {
     }
 
     #[test]
+    fn modern_pictures_open_within_budgets_and_refuse_what_exceeds_them() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, format) in [
+            ("tiny.heic", &include_bytes!("testdata/tiny.heic")[..], "HEIC"),
+            ("tiny.avif", &include_bytes!("testdata/tiny.avif")[..], "AVIF"),
+            ("tiny.jxl", &include_bytes!("testdata/tiny.jxl")[..], "JPEG XL"),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let loaded = load_image(&path).unwrap();
+            assert_eq!((loaded.width, loaded.height), (16, 12), "{name}");
+            assert!(
+                loaded.metadata.iter().any(|(k, v)| k == "Format" && v == format),
+                "{name}"
+            );
+            assert!(
+                loaded
+                    .metadata
+                    .iter()
+                    .any(|(k, v)| k == "File size" && *v == format!("{} bytes", bytes.len()))
+            );
+        }
+        let wide = dir.path().join("wide.jxl");
+        fs::write(&wide, include_bytes!("testdata/wide.jxl")).unwrap();
+        let error = load_image(&wide).map(|l| (l.width, l.height)).unwrap_err();
+        assert!(
+            error.contains("limit"),
+            "a decoded side over the limit is refused: {error}"
+        );
+
+        let oversized = dir.path().join("huge.heic");
+        let mut file = fs::File::create(&oversized).unwrap();
+        file.write_all(include_bytes!("testdata/tiny.heic")).unwrap();
+        file.set_len(MAX_FILE_BYTES + 1).unwrap();
+        assert!(load_image(&oversized).unwrap_err().contains("64 MiB"));
+
+        let fifo = dir.path().join("pipe.avif");
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
+        assert!(load_image(&fifo).unwrap_err().contains("regular files"));
+        let link = dir.path().join("device.jxl");
+        symlink("/dev/zero", &link).unwrap();
+        assert!(load_image(&link).unwrap_err().contains("regular files"));
+    }
+
+    #[test]
     fn raster_formats_decode_through_the_same_bounded_path() {
         let dir = tempfile::tempdir().unwrap();
         let pixels = image::RgbImage::from_pixel(3, 2, image::Rgb([40, 80, 120]));

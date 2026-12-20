@@ -310,7 +310,22 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/studio-settings"],
     },
     OutsideInterface {
+        name: "djxl",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
         name: "ffmpeg",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "heif-convert",
+        spelled_by: &[],
+        started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "heif-dec",
         spelled_by: &[],
         started_by: &["apps/viewer"],
     },

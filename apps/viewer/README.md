@@ -157,8 +157,8 @@ and output reaching 64 MiB.
 
 ## Build and run on Void
 
-With Base's GPUI build dependencies, `poppler` and `qpdf` installed, from this
-directory:
+With Base's GPUI build dependencies, `poppler`, `qpdf`, `ffmpeg6`,
+`libheif-tools` and `libjxl-tools` installed, from this directory:
 
 ```sh
 python3 ../../third_party/gpui/packaging/prepare-gpui.py
@@ -201,12 +201,17 @@ one with more is refused rather than cut short. Delays under 20 ms play at
 100 ms, as browsers do.
 
 HEIC, AVIF and JPEG XL are recognized by their contents, not their names.
-Viewer copies the file privately and has `ffmpeg` turn its first picture
-into a PNG in a child limited to 2 GiB of memory, 15 seconds of CPU, 20
-seconds in all and 192 MiB of output, reading local files only. That PNG then
-passes the same header, dimension and decode limits as any other picture.
-Without `ffmpeg`, or with one built without the format's decoder, Viewer
-says so instead of showing a partial picture. Dimensions must be readable
+Viewer copies the file into a private folder and has a decoder turn its first
+picture into a PNG there. HEIC goes to libheif's `heif-dec` (or
+`heif-convert`) first, because Void's ffmpeg 6.1 cannot read HEIF. AVIF and
+JPEG XL go to `ffmpeg` first, then to `heif-dec` or `djxl` if ffmpeg cannot
+read them. Each decoder runs with a cleared environment, in that folder, and
+is limited to 2 GiB of memory, 15 seconds of CPU, 20 seconds in all and
+192 MiB of output. ffmpeg reads local files only. The folder is removed
+afterwards. The PNG then passes the same header, dimension and decode
+limits as any other picture. If no installed decoder can read the file,
+Viewer says so instead of showing a partial picture. Base installs
+`ffmpeg6`, `libheif-tools` and `libjxl-tools`. Dimensions must be readable
 within the first 256 KiB before decoding begins. SVGs are limited to 4 MiB,
 20,000 drawing nodes, 200,000 path segments, and 128 nested groups, with the
 same final canvas size limits. Simple vectors, gradients, and text work.

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT
 
 use std::ffi::OsString;
-use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
-use tempfile::NamedTempFile;
+use crate::child::{Failure, Limits, Output, run_bounded_in};
 
 const FFMPEG: &str = "ffmpeg";
+const HEIF_DEC: &str = "heif-dec";
+const HEIF_CONVERT: &str = "heif-convert";
+const DJXL: &str = "djxl";
 const DECODE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_PNG_BYTES: u64 = 192 << 20;
+const DECODED: &str = "decoded.png";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -26,6 +29,30 @@ impl Format {
             Format::JpegXl => "JPEG XL",
         }
     }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Format::Heic => "heic",
+            Format::Avif => "avif",
+            Format::JpegXl => "jxl",
+        }
+    }
+
+    pub(crate) fn decoders(self) -> &'static [Decoder] {
+        match self {
+            Format::Heic => &[Decoder::HeifDec, Decoder::HeifConvert, Decoder::Ffmpeg],
+            Format::Avif => &[Decoder::Ffmpeg, Decoder::HeifDec, Decoder::HeifConvert],
+            Format::JpegXl => &[Decoder::Ffmpeg, Decoder::Djxl],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decoder {
+    Ffmpeg,
+    HeifDec,
+    HeifConvert,
+    Djxl,
 }
 
 pub(crate) fn sniff(head: &[u8]) -> Option<Format> {
@@ -55,7 +82,7 @@ pub(crate) fn is_modern_extension(ext: &str) -> bool {
     matches!(ext, "heic" | "heif" | "avif" | "jxl")
 }
 
-fn arguments(input: &Path) -> Vec<OsString> {
+fn ffmpeg_arguments(input: &Path, output: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "-nostdin",
         "-hide_banner",
@@ -85,40 +112,73 @@ fn arguments(input: &Path) -> Vec<OsString> {
             "-pix_fmt",
             "rgba",
             "-f",
-            "image2pipe",
+            "image2",
+            "-update",
+            "1",
             "-c:v",
             "png",
-            "-",
+            "-y",
         ]
         .into_iter()
         .map(OsString::from),
     );
+    args.push(output.as_os_str().to_owned());
     args
 }
 
-pub(crate) fn decode_to_png(bytes: &[u8], format: Format) -> Result<Vec<u8>, String> {
-    let mut snapshot = NamedTempFile::new().map_err(|e| format!("Cannot prepare this picture: {e}"))?;
-    std::io::Write::write_all(&mut snapshot, bytes).map_err(|e| format!("Cannot prepare this picture: {e}"))?;
-    snapshot
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| format!("Cannot prepare this picture: {e}"))?;
-    let limits = crate::child::Limits {
+fn heif_arguments(input: &Path, output: &Path) -> Vec<OsString> {
+    vec!["--quiet".into(), input.into(), output.into()]
+}
+
+fn djxl_arguments(input: &Path, output: &Path) -> Vec<OsString> {
+    vec![input.into(), output.into(), "--quiet".into()]
+}
+
+fn attempt(decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Failure> {
+    let scratch = tempfile::tempdir().map_err(Failure::Io)?;
+    let input = scratch.path().join(format!("picture.{}", format.extension()));
+    let output = scratch.path().join(DECODED);
+    std::fs::write(&input, bytes).map_err(Failure::Io)?;
+    let limits = Limits {
         memory: 2 << 30,
         cpu_seconds: 15,
         output: MAX_PNG_BYTES,
         wall: DECODE_TIMEOUT,
     };
+    let into = Output::File(&output);
+    let dir = scratch.path();
+    match decoder {
+        Decoder::Ffmpeg => run_bounded_in(dir, FFMPEG, &ffmpeg_arguments(&input, &output), limits, into),
+        Decoder::HeifDec => run_bounded_in(dir, HEIF_DEC, &heif_arguments(&input, &output), limits, into),
+        Decoder::HeifConvert => run_bounded_in(dir, HEIF_CONVERT, &heif_arguments(&input, &output), limits, into),
+        Decoder::Djxl => run_bounded_in(dir, DJXL, &djxl_arguments(&input, &output), limits, into),
+    }
+}
+
+pub(crate) fn decode_to_png(bytes: &[u8], format: Format) -> Result<Vec<u8>, String> {
+    decode_with(format.decoders(), bytes, format)
+}
+
+fn decode_with(decoders: &[Decoder], bytes: &[u8], format: Format) -> Result<Vec<u8>, String> {
     let name = format.name();
-    crate::child::run_bounded(FFMPEG, &arguments(snapshot.path()), limits).map_err(|failure| match failure {
-        crate::child::Failure::Start(_) => format!("Viewer opens {name} pictures with ffmpeg, which is not installed."),
-        crate::child::Failure::Exit => {
-            format!("Cannot decode this {name} picture. It may be damaged or use a feature ffmpeg cannot read.")
+    let mut decoded_by_none = None;
+    for &decoder in decoders {
+        match attempt(decoder, bytes, format) {
+            Ok(png) if png.starts_with(b"\x89PNG\r\n\x1a\n") => return Ok(png),
+            Ok(_) | Err(Failure::Exit) => decoded_by_none = Some(()),
+            Err(Failure::Start(_)) => {}
+            Err(Failure::Timeout) => return Err(format!("Decoding this {name} picture took too long.")),
+            Err(Failure::TooLarge) => return Err(format!("This {name} picture exceeds the decode limit.")),
+            Err(Failure::Wait(error) | Failure::Io(error)) => {
+                return Err(format!("Cannot decode this {name} picture: {error}"));
+            }
         }
-        crate::child::Failure::Timeout => format!("Decoding this {name} picture took too long."),
-        crate::child::Failure::TooLarge => format!("This {name} picture exceeds the decode limit."),
-        crate::child::Failure::Wait(error) | crate::child::Failure::Io(error) => {
-            format!("Cannot decode this {name} picture: {error}")
+    }
+    Err(match decoded_by_none {
+        Some(()) => {
+            format!("Cannot decode this {name} picture. It may be damaged or use a feature no installed decoder reads.")
         }
+        None => format!("Viewer opens {name} pictures with ffmpeg, libheif or libjxl, and none is installed."),
     })
 }
 
@@ -174,52 +234,102 @@ mod tests {
 
     #[test]
     fn the_file_only_ever_follows_the_input_flag() {
-        let path = Path::new("-f lavfi -i /tmp/evil");
-        let args = arguments(path);
+        let input = Path::new("-f lavfi -i /tmp/evil");
+        let output = Path::new("/scratch/decoded.png");
+        let args = ffmpeg_arguments(input, output);
         let at = args.iter().position(|arg| arg == "-i").unwrap();
-        assert_eq!(args[at + 1], path.as_os_str());
+        assert_eq!(args[at + 1], input.as_os_str());
         assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), 1);
-        assert_eq!(args.last().unwrap(), "-");
+        assert_eq!(args.last().unwrap(), output.as_os_str());
         let whitelist = args.iter().position(|arg| arg == "-protocol_whitelist").unwrap();
         assert_eq!(args[whitelist + 1], "file");
         assert!(whitelist < at, "the whitelist must apply to the input");
+        for args in [heif_arguments(input, output), djxl_arguments(input, output)] {
+            assert_eq!(args.iter().filter(|arg| *arg == input.as_os_str()).count(), 1);
+            assert!(
+                args.iter()
+                    .all(|arg| arg == input.as_os_str() || arg == output.as_os_str() || arg == "--quiet")
+            );
+        }
     }
 
     #[test]
-    fn ffmpeg_turns_an_encoded_picture_into_a_bounded_png() {
-        let Ok(probe) = std::process::Command::new(FFMPEG).arg("-version").output() else {
-            eprintln!("ffmpeg is not installed; the decode path was not exercised");
-            return;
-        };
-        assert!(probe.status.success());
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("source.png");
-        image::RgbaImage::from_pixel(8, 6, image::Rgba([200, 30, 40, 255]))
-            .save(&source)
-            .unwrap();
-        let encoded = dir.path().join("picture.jxl");
-        let made = std::process::Command::new(FFMPEG)
-            .args(["-nostdin", "-loglevel", "error", "-i"])
-            .arg(&source)
-            .args(["-c:v", "libjxl", "-distance", "0"])
-            .arg(&encoded)
-            .status();
-        if !made.is_ok_and(|status| status.success()) {
-            eprintln!("this ffmpeg cannot encode JPEG XL; the decode path was not exercised");
-            return;
+    fn every_format_has_a_fallback_and_heic_starts_with_libheif() {
+        for format in [Format::Heic, Format::Avif, Format::JpegXl] {
+            assert!(format.decoders().len() >= 2, "{format:?}");
         }
-        let bytes = std::fs::read(&encoded).unwrap();
-        assert_eq!(sniff(&bytes), Some(Format::JpegXl));
-        let png = decode_to_png(&bytes, Format::JpegXl).unwrap();
-        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        assert_eq!(Format::Heic.decoders()[0], Decoder::HeifDec);
+        assert_eq!(Format::JpegXl.decoders(), [Decoder::Ffmpeg, Decoder::Djxl]);
+    }
+
+    fn reference(fixture: &[u8], format: Format, decoders: &[Decoder]) -> image::RgbaImage {
+        let png =
+            decode_with(decoders, fixture, format).unwrap_or_else(|e| panic!("{format:?} with {decoders:?}: {e}"));
+        image::load_from_memory_with_format(&png, image::ImageFormat::Png)
             .unwrap()
-            .into_rgba8();
-        assert_eq!(decoded.dimensions(), (8, 6));
-        assert_eq!(decoded.get_pixel(3, 3).0, [200, 30, 40, 255]);
-        assert!(
-            decode_to_png(&bytes[..2], Format::JpegXl).is_err(),
-            "a bare signature is no picture"
+            .into_rgba8()
+    }
+
+    fn close(pixel: image::Rgba<u8>, expected: [u8; 3]) -> bool {
+        pixel.0[..3].iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 12) && pixel.0[3] == 255
+    }
+
+    const TINY_HEIC: &[u8] = include_bytes!("testdata/tiny.heic");
+    const TINY_AVIF: &[u8] = include_bytes!("testdata/tiny.avif");
+    const TINY_JXL: &[u8] = include_bytes!("testdata/tiny.jxl");
+
+    #[test]
+    fn each_installed_decoder_reads_the_synthetic_pictures() {
+        for (fixture, format) in [
+            (TINY_HEIC, Format::Heic),
+            (TINY_AVIF, Format::Avif),
+            (TINY_JXL, Format::JpegXl),
+        ] {
+            assert_eq!(sniff(fixture), Some(format));
+            let picture = reference(fixture, format, format.decoders());
+            assert_eq!(picture.dimensions(), (16, 12), "{format:?}");
+            assert!(
+                close(*picture.get_pixel(0, 0), [0, 0, 96]),
+                "{format:?} {:?}",
+                picture.get_pixel(0, 0)
+            );
+            assert!(
+                close(*picture.get_pixel(15, 11), [255, 255, 96]),
+                "{format:?} {:?}",
+                picture.get_pixel(15, 11)
+            );
+        }
+    }
+
+    #[test]
+    fn the_fallback_decoders_read_what_ffmpeg_may_not() {
+        let heif = |fixture, format| {
+            let only_heif = [Decoder::HeifDec, Decoder::HeifConvert];
+            assert_eq!(reference(fixture, format, &only_heif).dimensions(), (16, 12));
+        };
+        heif(TINY_HEIC, Format::Heic);
+        heif(TINY_AVIF, Format::Avif);
+        assert_eq!(
+            reference(TINY_JXL, Format::JpegXl, &[Decoder::Djxl]).dimensions(),
+            (16, 12)
         );
+    }
+
+    #[test]
+    fn damaged_or_missing_decoders_are_refused_without_a_partial_picture() {
+        assert!(
+            decode_with(&[], TINY_HEIC, Format::Heic)
+                .unwrap_err()
+                .contains("none is installed")
+        );
+        for (fixture, format) in [
+            (TINY_HEIC, Format::Heic),
+            (TINY_AVIF, Format::Avif),
+            (TINY_JXL, Format::JpegXl),
+        ] {
+            let damaged = decode_with(format.decoders(), &fixture[..fixture.len() / 2], format);
+            assert!(damaged.unwrap_err().contains("Cannot decode"), "{format:?}");
+        }
         assert!(decode_to_png(b"\xff\x0anot really", Format::JpegXl).is_err());
     }
 }

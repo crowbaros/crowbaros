@@ -3,10 +3,11 @@
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use tempfile::NamedTempFile;
+const SEARCH_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
@@ -26,17 +27,39 @@ pub(crate) enum Failure {
     TooLarge,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Output<'a> {
+    Stdout,
+    File(&'a Path),
+}
+
+pub(crate) fn run_bounded(program: &str, args: &[OsString], limits: Limits) -> Result<Vec<u8>, Failure> {
+    let scratch = tempfile::tempdir().map_err(Failure::Io)?;
+    run_bounded_in(scratch.path(), program, args, limits, Output::Stdout)
+}
+
 #[expect(
     unsafe_code,
     reason = "the limits on a child that reads an untrusted file are set in a pre_exec hook, which is unsafe by signature"
 )]
-pub(crate) fn run_bounded(program: &str, args: &[OsString], limits: Limits) -> Result<Vec<u8>, Failure> {
-    let mut output = NamedTempFile::new().map_err(Failure::Io)?;
-    let stdout = output.reopen().map_err(Failure::Io)?;
+pub(crate) fn run_bounded_in(
+    scratch: &Path,
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    output: Output<'_>,
+) -> Result<Vec<u8>, Failure> {
+    let mut stdout_file = tempfile::NamedTempFile::new_in(scratch).map_err(Failure::Io)?;
+    let stdout = stdout_file.reopen().map_err(Failure::Io)?;
     let mut command = Command::new(program);
     command
         .args(args)
+        .env_clear()
+        .env("PATH", SEARCH_PATH)
         .env("LC_ALL", "C")
+        .env("HOME", scratch)
+        .env("TMPDIR", scratch)
+        .current_dir(scratch)
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(Stdio::null());
@@ -85,16 +108,27 @@ pub(crate) fn run_bounded(program: &str, args: &[OsString], limits: Limits) -> R
             }
         }
     }
-    if output.as_file().metadata().map_err(Failure::Io)?.len() >= output_limit {
+    match output {
+        Output::Stdout => read_limited(stdout_file.as_file_mut(), output_limit),
+        Output::File(path) => match crowbar_fs::read_regular_bounded(path, output_limit.saturating_sub(1)) {
+            Ok(bytes) => Ok(bytes),
+            Err(crowbar_fs::ReadError::TooLarge { .. }) => Err(Failure::TooLarge),
+            Err(crowbar_fs::ReadError::NotFound(_) | crowbar_fs::ReadError::NotRegularFile) => Err(Failure::Exit),
+            Err(crowbar_fs::ReadError::PermissionDenied(error) | crowbar_fs::ReadError::Io(error)) => {
+                Err(Failure::Io(error))
+            }
+        },
+    }
+}
+
+fn read_limited(file: &mut std::fs::File, limit: u64) -> Result<Vec<u8>, Failure> {
+    if file.metadata().map_err(Failure::Io)?.len() >= limit {
         return Err(Failure::TooLarge);
     }
-    output.seek(SeekFrom::Start(0)).map_err(Failure::Io)?;
+    file.seek(SeekFrom::Start(0)).map_err(Failure::Io)?;
     let mut bytes = Vec::new();
-    output
-        .take(output_limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(Failure::Io)?;
-    if bytes.len() as u64 > output_limit {
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(Failure::Io)?;
+    if bytes.len() as u64 > limit {
         return Err(Failure::TooLarge);
     }
     Ok(bytes)
@@ -139,5 +173,54 @@ mod tests {
             Err(Failure::Timeout)
         ));
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn each_child_works_in_a_private_folder_with_a_cleared_environment_that_is_removed() {
+        let output = run_bounded("env", &[], limits(4096)).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let mut names = text
+            .lines()
+            .map(|line| line.split_once('=').unwrap().0)
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["HOME", "LC_ALL", "PATH", "TMPDIR"]);
+        let scratch = text
+            .lines()
+            .find_map(|line| line.strip_prefix("TMPDIR="))
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        assert!(text.contains(&format!("HOME={}", scratch.display())));
+        assert!(!scratch.exists(), "the private folder is removed after the child ends");
+        let cwd = run_bounded("pwd", &[], limits(4096)).unwrap();
+        assert_ne!(
+            String::from_utf8(cwd).unwrap().trim(),
+            std::env::current_dir().unwrap().to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_written_file_is_read_within_its_limit_and_refused_beyond_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let out = scratch.path().join("out.bin");
+        let write = |count: &str| -> Vec<OsString> {
+            vec![
+                "if=/dev/zero".into(),
+                format!("of={}", out.display()).into(),
+                "bs=1".into(),
+                format!("count={count}").into(),
+            ]
+        };
+        let bytes = run_bounded_in(scratch.path(), "dd", &write("10"), limits(64), Output::File(&out)).unwrap();
+        assert_eq!(bytes, vec![0; 10]);
+        assert!(matches!(
+            run_bounded_in(scratch.path(), "dd", &write("100"), limits(64), Output::File(&out)),
+            Err(Failure::TooLarge)
+        ));
+        let missing = scratch.path().join("never-written.png");
+        assert!(matches!(
+            run_bounded_in(scratch.path(), "true", &[], limits(64), Output::File(&missing)),
+            Err(Failure::Exit)
+        ));
     }
 }
