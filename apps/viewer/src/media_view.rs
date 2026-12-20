@@ -18,6 +18,8 @@ pub(crate) struct Media {
     state_store: playback_state::Writer,
     sibling_subtitles: Vec<SubtitleFile>,
     last_saved: u64,
+    pending_resume: Option<u64>,
+    stopped: bool,
     loop_enabled: bool,
     preferences: Preferences,
     subtitle_index: usize,
@@ -84,7 +86,7 @@ impl Media {
     }
 
     pub(crate) fn advancing(&self) -> bool {
-        self.ended() || !self.latest.state.paused
+        !self.stopped && (self.ended() || !self.latest.state.paused)
     }
 
     fn position(&self) -> u64 {
@@ -94,12 +96,37 @@ impl Media {
     fn duration(&self) -> u64 {
         self.latest.source.info.duration().unwrap_or_default()
     }
+
+    fn resume(&mut self, position: u64) {
+        self.pending_resume = Some(position);
+        self.last_saved = position;
+        let _ = self.playback.send(Control::Seek(position));
+    }
+
+    fn checkpoint(&self) -> u64 {
+        if self.stopped || self.ended() {
+            0
+        } else {
+            self.pending_resume.unwrap_or_else(|| self.position())
+        }
+    }
+
+    fn sync_desktop(&mut self) {
+        self.activity.update(
+            &self.title,
+            self.duration(),
+            if self.stopped { 0 } else { self.position() },
+            self.latest.state.paused,
+            self.stopped || self.ended(),
+            self.latest.state.volume,
+        );
+    }
+
     fn persist(&mut self, force: bool) {
-        let position = self.position();
-        if force || position.abs_diff(self.last_saved) >= 5_000 || self.latest.state.ended {
-            let checkpoint = if self.ended() { 0 } else { position };
+        let position = self.checkpoint();
+        if force || position.abs_diff(self.last_saved) >= 5_000 || self.ended() {
             self.state_store
-                .save(self.duration(), checkpoint, self.preferences.clone());
+                .save(self.duration(), position, self.preferences.clone());
             self.last_saved = position;
         }
     }
@@ -109,12 +136,16 @@ impl Media {
                 let _ = self.control(Control::Seek(0));
                 Control::Pause(false)
             }
-            DesktopCommand::PlayPause => Control::Pause(!self.latest.state.paused),
+            DesktopCommand::PlayPause => Control::Pause(!self.stopped && !self.latest.state.paused),
             DesktopCommand::Play => Control::Pause(false),
             DesktopCommand::Pause => Control::Pause(true),
             DesktopCommand::Stop => {
-                let _ = self.control(Control::Pause(true));
-                Control::Seek(0)
+                if self.control(Control::Pause(true)).is_ok() && self.control(Control::Seek(0)).is_ok() {
+                    self.stopped = true;
+                    self.sync_desktop();
+                    self.persist(true);
+                }
+                return None;
             }
             DesktopCommand::SetPosition(position) => Control::Seek(position),
             DesktopCommand::Next => return Some(true),
@@ -135,6 +166,8 @@ impl Media {
         self.playback.send(command.clone())?;
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
+            Control::Pause(false) => self.stopped = false,
+            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) => self.pending_resume = None,
             Control::SetVolume(volume) => self.preferences.volume = Some(volume),
             _ => {}
         }
@@ -264,6 +297,22 @@ impl Media {
     }
 }
 
+fn listen(commands: async_channel::Receiver<DesktopCommand>, cx: &mut Context<Viewer>) {
+    cx.spawn(async move |this, cx| {
+        while let Ok(command) = commands.recv().await {
+            let _ = this.update(cx, |view, cx| {
+                if let Some(Document::Media(media)) = &mut view.document
+                    && media.activity.commands.same_channel(&commands)
+                    && let Some(forward) = media.handle_desktop_command(command)
+                {
+                    view.step_file(forward, cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 pub(crate) fn open(
     view: &mut Viewer,
     path: PathBuf,
@@ -296,7 +345,7 @@ pub(crate) fn open(
                 Ok::<_, String>((update, path, state_store, subtitles))
             })
             .await;
-        let Ok(Some((generation, commands))) = this.update(cx, |view, cx| {
+        let Ok(Some(generation)) = this.update(cx, |view, cx| {
             view.busy = false;
             let playback = view.opening_media.take()?;
             cx.notify();
@@ -307,10 +356,12 @@ pub(crate) fn open(
                 }
                 Ok(update) => update,
             };
-            if let Some(Document::Media(current)) = &view.document {
-                let checkpoint = if current.ended() { 0 } else { current.position() };
-                state_store.continuing(&current.state_store, checkpoint, &current.preferences);
-            }
+            let previous_player = if let Some(Document::Media(current)) = &view.document {
+                state_store.continuing(&current.state_store, current.checkpoint(), &current.preferences);
+                Some(current.activity.clone())
+            } else {
+                None
+            };
             let preferences = state_store.preferences().clone();
             view.replace_document(media_path.clone(), latest.source.target.clone());
             finish(view, Ok(()), cx);
@@ -319,6 +370,17 @@ pub(crate) fn open(
                 .info
                 .duration()
                 .and_then(|duration| state_store.resume_ms(duration));
+            let title = media_path.file_name().and_then(|name| name.to_str()).unwrap_or("Media");
+            let next = view.can_step_file(true);
+            let previous = view.can_step_file(false);
+            let activity = if let Some(mut activity) = previous_player {
+                activity.change_track(next, previous);
+                activity
+            } else {
+                let activity = MediaActivity::start(title, next, previous);
+                listen(activity.commands.clone(), cx);
+                activity
+            };
             let mut media = Media {
                 playback,
                 latest,
@@ -326,78 +388,34 @@ pub(crate) fn open(
                 state_store: state_store.writer(),
                 sibling_subtitles,
                 last_saved: 0,
+                pending_resume: None,
+                stopped: false,
                 loop_enabled: false,
                 preferences,
                 subtitle_index: 0,
                 audio_index: 0,
-                title: media_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("Media")
-                    .to_owned(),
-                activity: MediaActivity::start(
-                    media_path.file_name().and_then(|name| name.to_str()).unwrap_or("Media"),
-                    view.can_step_file(true),
-                    view.can_step_file(false),
-                ),
+                title: title.to_owned(),
+                activity,
             };
-            media.activity.update(
-                &media.title,
-                media.duration(),
-                media.position(),
-                media.latest.state.paused,
-                media.latest.state.ended,
-                media.latest.state.volume,
-            );
+            media.sync_desktop();
             if let Some(volume) = media.preferences.volume {
                 let _ = media.control(Control::SetVolume(volume));
             }
             if let Some(position) = resume {
-                let _ = media.playback.send(Control::Seek(position));
+                media.resume(position);
             }
             media.choose_tracks();
             if autoplay {
                 let _ = media.control(Control::Pause(false));
             }
-            let commands = media.activity.commands.clone();
             view.document = Some(Document::Media(Box::new(media)));
             view.inspector = false;
-            Some((view.generation, commands))
+            Some(view.generation)
         }) else {
             return;
         };
-        enum PlaybackEvent {
-            Update(Result<Update, String>),
-            Command(DesktopCommand),
-        }
         loop {
-            let event = futures_lite::future::or(
-                async {
-                    updates.recv().await.map_or_else(
-                        |_| PlaybackEvent::Update(Err("Playback stopped.".into())),
-                        PlaybackEvent::Update,
-                    )
-                },
-                async {
-                    match commands.recv().await {
-                        Ok(command) => PlaybackEvent::Command(command),
-                        Err(_) => std::future::pending().await,
-                    }
-                },
-            )
-            .await;
-            if let PlaybackEvent::Command(command) = event {
-                let _ = this.update(cx, |view, cx| {
-                    if view.generation == generation
-                        && let Some(Document::Media(media)) = &mut view.document
-                        && let Some(forward) = media.handle_desktop_command(command)
-                    {
-                        view.step_file(forward, cx);
-                    }
-                });
-                continue;
-            }
-            let PlaybackEvent::Update(result) = event else { continue };
+            let result = updates.recv().await.unwrap_or_else(|_| Err("Playback stopped.".into()));
             if !this
                 .update(cx, |view, cx| {
                     if view.generation != generation {
@@ -418,14 +436,10 @@ pub(crate) fn open(
                                 view.status = "Could not load this subtitle file.".into();
                             }
                             media.latest = latest;
-                            media.activity.update(
-                                &media.title,
-                                media.duration(),
-                                media.position(),
-                                media.latest.state.paused,
-                                media.latest.state.ended,
-                                media.latest.state.volume,
-                            );
+                            if media.pending_resume.is_some_and(|target| media.position() >= target) {
+                                media.pending_resume = None;
+                            }
+                            media.sync_desktop();
                             media.persist(false);
                             true
                         }
@@ -1124,7 +1138,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn audio_seeks_to_its_bounds_ignores_markup_and_steps_to_the_next_file(cx: &mut gpui::TestAppContext) {
+    fn standalone_audio_seeks_to_its_bounds_and_ignores_markup(cx: &mut gpui::TestAppContext) {
         if !in_player_session() {
             return;
         }
@@ -1148,9 +1162,7 @@ pub(crate) mod tests {
                 .success()
         );
         cx.update(init);
-        let photo = dir.path().join("poster.png");
-        image::RgbaImage::new(5, 8).save(&photo).unwrap();
-        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([path, photo.clone()], w, cx));
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
         for (key, expected) in [(None, 0), (Some("end"), 12_000), (Some("home"), 0)] {
             if let Some(key) = key {
                 win.simulate_keystrokes(key);
@@ -1193,21 +1205,10 @@ pub(crate) mod tests {
             assert_eq!(s.hud.text(), Some("Audio has no video frame to mark up."));
         });
         wait(win, 350);
-        win.simulate_keystrokes("n");
-        win.run_until_parked();
-        win.update(|_, cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&photo)));
     }
 
-    #[gpui::test]
-    fn playback_keys_and_end_advance_the_playlist(cx: &mut gpui::TestAppContext) {
-        if !in_player_session() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let first = crate::media::tests::fixture(root.path(), "mp4");
-        let second = crate::media::tests::fixture(root.path(), "wav");
-        let captioned = crate::media::tests::captioned_movie(root.path(), &first);
-        let long = root.path().join("long.wav");
+    fn recording(root: &Path) -> PathBuf {
+        let long = root.join("long.wav");
         assert!(
             std::process::Command::new("ffmpeg")
                 .args([
@@ -1224,6 +1225,79 @@ pub(crate) mod tests {
                 .unwrap()
                 .success()
         );
+        long
+    }
+
+    #[gpui::test]
+    fn repeating_a_track_keeps_the_desktop_player_and_its_unsaved_position(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = recording(dir.path());
+        let preferences = Preferences {
+            volume: Some(40.),
+            ..Default::default()
+        };
+        let writer = PlaybackState::open(&path).writer();
+        writer.save(302_000, 0, preferences.clone());
+        drop(writer);
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([path.clone(), path.clone()], w, cx));
+        let wait = |win: &mut gpui::VisualTestContext, generation, position| {
+            let start = Instant::now();
+            loop {
+                win.run_until_parked();
+                if let Some(pair) = win.update(|_, cx| {
+                    let view = viewer.read(cx);
+                    let Some(Document::Media(media)) = &view.document else {
+                        return None;
+                    };
+                    (view.generation >= generation
+                        && !view.busy
+                        && media.position().abs_diff(position) < 50
+                        && (media.latest.state.volume - 40.).abs() < 0.01)
+                        .then(|| (view.generation, media.activity.commands.clone()))
+                }) {
+                    return pair;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(8),
+                    "waiting for track {generation} at {position}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let (generation, original) = wait(win, 0, 0);
+        win.update(|_, cx| viewer.update(cx, |view, cx| control(view, Control::Seek(3_000), cx)));
+        wait(win, generation, 3_000);
+        win.simulate_keystrokes("n");
+        let (_, replacement) = wait(win, generation + 1, 3_000);
+        assert!(original.same_channel(&replacement));
+        win.update(|_, cx| {
+            viewer.update(cx, |view, _| {
+                let Some(Document::Media(mut media)) = view.document.take() else {
+                    panic!()
+                };
+                media.resume(151_000);
+            })
+        });
+        let saved = PlaybackState::open(&path);
+        assert_eq!(saved.resume_ms(302_000), Some(151_000));
+        assert_eq!(saved.preferences(), &preferences);
+    }
+
+    #[gpui::test]
+    fn playback_keys_and_end_advance_the_playlist(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let first = crate::media::tests::fixture(root.path(), "mp4");
+        let second = crate::media::tests::fixture(root.path(), "wav");
+        let captioned = crate::media::tests::captioned_movie(root.path(), &first);
+        let long = recording(root.path());
         let broken = root.path().join("broken.mp4");
         std::fs::write(&broken, []).unwrap();
         cx.executor().allow_parking();
@@ -1277,6 +1351,18 @@ pub(crate) mod tests {
             check(win, "", |media| media.latest.state.paused);
             proxy.call::<_, _, ()>("Stop", &()).unwrap();
             check(win, "", |media| media.position() == 0);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while proxy.get_property::<String>("PlaybackStatus").unwrap() != "Stopped" {
+                assert!(Instant::now() < deadline, "Stop must publish Stopped");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let owner = observer.get_name_owner(name.try_into().unwrap()).unwrap();
+            proxy.call::<_, _, ()>("Next", &()).unwrap();
+            check(win, "", |media| media.title.ends_with("wav"));
+            assert_eq!(observer.get_name_owner(name.try_into().unwrap()).unwrap(), owner);
+            proxy.call::<_, _, ()>("Previous", &()).unwrap();
+            check(win, "", |media| media.title.ends_with("mp4"));
+            assert_eq!(observer.get_name_owner(name.try_into().unwrap()).unwrap(), owner);
         }
         check(win, "up", |media| media.latest.state.volume > 100.);
         check(win, "down", |media| media.latest.state.volume <= 100.);
@@ -1317,7 +1403,11 @@ pub(crate) mod tests {
             media.title.ends_with("wav") && !media.latest.state.paused
         });
         check(win, "alt-right", |media| media.title.ends_with("wav"));
-        check(win, "alt-left", |media| media.title.ends_with("mp4"));
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert!(s.grid.visible && s.status.contains("Could not open this file"));
+        });
+        check(win, "escape alt-left", |media| media.title.ends_with("mp4"));
         check(win, "space", |media| media.latest.state.paused);
         check(win, "end", |media| {
             media.title == "movie.mkv" && media.latest.state.subtitle == Some(2)

@@ -38,10 +38,17 @@ pub(crate) enum DesktopCommand {
 struct PlayerState {
     title: String,
     track: String,
+    next_available: bool,
+    previous_available: bool,
     status: &'static str,
     duration_us: i64,
     position_us: i64,
     volume: f64,
+}
+
+fn track_id() -> String {
+    static TRACK: AtomicU64 = AtomicU64::new(1);
+    format!("{MPRIS_PATH}/Track/{}", TRACK.fetch_add(1, Ordering::Relaxed))
 }
 
 impl PlayerState {
@@ -66,8 +73,6 @@ struct MprisCore {
 }
 #[derive(Debug)]
 struct MprisPlayer {
-    next_available: bool,
-    previous_available: bool,
     commands: Sender<DesktopCommand>,
     state: SharedState,
 }
@@ -164,11 +169,11 @@ impl MprisPlayer {
     }
     #[zbus(property)]
     fn can_go_next(&self) -> bool {
-        self.next_available
+        self.state.lock().is_ok_and(|state| state.next_available)
     }
     #[zbus(property)]
     fn can_go_previous(&self) -> bool {
-        self.previous_available
+        self.state.lock().is_ok_and(|state| state.previous_available)
     }
     #[zbus(property)]
     fn can_play(&self) -> bool {
@@ -188,7 +193,9 @@ impl MprisPlayer {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct MediaActivity {
+    pending_track: Option<(bool, bool)>,
     pub(crate) commands: Receiver<DesktopCommand>,
     state: SharedState,
     signals: async_channel::Sender<()>,
@@ -265,9 +272,11 @@ impl MediaActivity {
         next_available: bool,
         previous_available: bool,
     ) -> (Self, MprisPlayer, Receiver<()>, Receiver<bool>) {
-        static TRACK: AtomicU64 = AtomicU64::new(1);
         let state = Arc::new(Mutex::new(PlayerState {
-            track: format!("{MPRIS_PATH}/Track/{}", TRACK.fetch_add(1, Ordering::Relaxed)),
+            track: track_id(),
+            next_available,
+            previous_available,
+            volume: 100.,
             title: title.to_owned(),
             status: "Paused",
             ..Default::default()
@@ -276,18 +285,21 @@ impl MediaActivity {
         let (signals, signal_rx) = async_channel::bounded(1);
         let (playing, playing_rx) = async_channel::bounded(1);
         let player = MprisPlayer {
-            next_available,
-            previous_available,
             commands,
             state: state.clone(),
         };
         let activity = Self {
+            pending_track: None,
             commands: received,
             state,
             signals,
             playing,
         };
         (activity, player, signal_rx, playing_rx)
+    }
+
+    pub(crate) fn change_track(&mut self, next: bool, previous: bool) {
+        self.pending_track = Some((next, previous));
     }
 
     pub(crate) fn update(
@@ -310,7 +322,11 @@ impl MediaActivity {
         };
         state.position_us = micros(position_ms);
         let duration_us = micros(duration_ms);
-        if state.title == title
+        if let Some((next, previous)) = self.pending_track.take() {
+            state.track = track_id();
+            state.next_available = next;
+            state.previous_available = previous;
+        } else if state.title == title
             && state.status == status
             && state.duration_us == duration_us
             && state.volume.to_bits() == volume.to_bits()
@@ -333,6 +349,8 @@ async fn emit_properties(emitter: &zbus::object_server::SignalEmitter<'_>, state
     let mut changed = HashMap::new();
     changed.insert("PlaybackStatus", Value::from(state.status.to_owned()));
     changed.insert("Metadata", Value::from(metadata));
+    changed.insert("CanGoNext", Value::from(state.next_available));
+    changed.insert("CanGoPrevious", Value::from(state.previous_available));
     changed.insert("Volume", Value::from(state.volume / 100.));
     Properties::properties_changed(
         emitter,
@@ -404,6 +422,13 @@ mod tests {
         assert_eq!(activity.commands.try_recv().unwrap(), DesktopCommand::SetPosition(500));
         assert!(player.can_go_next());
         assert!(!player.can_go_previous());
+        activity.change_track(false, true);
+        activity.update("fixture", 600_000, 1_000, true, false, 100.);
+        signals.try_recv().unwrap();
+        assert!(!player.can_go_next());
+        assert!(player.can_go_previous());
+        player.set_position(id.as_ref().clone(), 500_000);
+        assert!(activity.commands.is_empty());
         player.play();
         assert_eq!(activity.commands.try_recv().unwrap(), DesktopCommand::Play);
         activity.update("fixture", 600_000, 1_000, false, false, 150.);
@@ -485,6 +510,7 @@ mod tests {
         let instance = names(2).into_iter().find(|name| name.as_str() != MPRIS_NAME).unwrap();
         let proxy = zbus::blocking::Proxy::new(&observer, instance.as_str(), MPRIS_PATH, MPRIS_PLAYER).unwrap();
         assert_eq!(proxy.get_property::<String>("PlaybackStatus").unwrap(), "Paused");
+        assert_eq!(proxy.get_property::<f64>("Volume").unwrap().to_bits(), 1_f64.to_bits());
         proxy.call::<_, _, ()>("Play", &()).unwrap();
         assert_eq!(second.commands.try_recv().unwrap(), DesktopCommand::Play);
         assert!(first.commands.try_recv().is_err());

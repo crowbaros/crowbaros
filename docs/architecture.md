@@ -832,8 +832,10 @@ for the extension.
 
 Each media window serves MPRIS on the session bus. The first uses
 `org.mpris.MediaPlayer2.crowbaros_viewer`. Further players add an instance
-suffix from their unique bus name. Commands wake the player even when it
-is paused. Status, title, duration and volume changes signal the desktop.
+suffix from their unique bus name. Switching tracks keeps the window's
+connection and publishes a fresh track ID and navigation controls.
+Commands wake the player even when it is paused. Status, title, duration
+and volume changes signal the desktop.
 Position is read on demand. A separate worker holds a
 `crowbar_actions::windows::IdleInhibitor` only during playback, even if
 the session bus is unavailable. Pause, end of file, replacement and close
