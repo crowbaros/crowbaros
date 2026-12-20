@@ -406,6 +406,37 @@ fn a_trial_is_live_but_restart_and_revert_leave_only_the_saved_layout() {
 }
 
 #[test]
+fn a_saved_neighbor_still_sits_beside_a_confirmed_mode_after_restart() {
+    let path = layout_file("trial-neighbor");
+    let open = || {
+        let path = path.clone();
+        Compositor::start_with(own_uid(), own_uid(), move |state| {
+            state.keep_layout_in(&path);
+            let output = plug(state, "DP-1", MONITOR, (2560, 1440, 60_000), DENSE_MM);
+            state.set_output_modes(output, vec![(2560, 1440, 60_000), (1920, 1080, 60_000)]);
+            plug(state, "DP-2", DENSE, FOUR_K, DENSE_MM);
+            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+        })
+    };
+    let kept = {
+        let compositor = open();
+        let mut control = Control::connect(&compositor);
+        assert_eq!(
+            control.ask(r#"{"op":"configure_output","name":"DP-2","x":2560,"y":48,"scale":240}"#),
+            OK
+        );
+        let saved = std::fs::read(&path).unwrap();
+        let deadline = trial(&mut control);
+        let shifted = rects(&compositor);
+        assert_eq!(shifted[1], Rect::new(1920, 48, 1920, 1080));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(decide(&mut control, "confirm_output", deadline), OK);
+        shifted
+    };
+    assert_eq!(rects(&open()), kept);
+}
+
+#[test]
 fn scroll_saves_and_disconnect_never_capture_the_trial_mode() {
     use crowbar_compositor::InputSource;
     let path = layout_file("trial-scroll");

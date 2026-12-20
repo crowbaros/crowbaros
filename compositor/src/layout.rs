@@ -123,9 +123,20 @@ impl Layout {
         self.flush();
     }
 
-    pub(crate) fn confirm(&mut self, identity: &str, placement: Placement) -> std::io::Result<()> {
+    pub(crate) fn confirm<'a>(
+        &mut self,
+        output: &Output,
+        shifted: impl Iterator<Item = &'a Output>,
+    ) -> std::io::Result<()> {
         let before = self.monitors.clone();
-        self.stage(identity, placement);
+        self.stage(&output.identity, output.into());
+        for other in shifted {
+            if let Some(saved) = self.monitors.get_mut(&other.identity)
+                && saved.position.is_some()
+            {
+                saved.position = Some(other.position);
+            }
+        }
         if let Err(error) = self.save() {
             self.monitors = before;
             return Err(error);

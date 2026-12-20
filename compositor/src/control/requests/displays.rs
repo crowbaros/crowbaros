@@ -138,8 +138,14 @@ impl State {
         if !self.backend.as_ref().is_some_and(|backend| backend.mode_ready(number)) {
             return Err("the display has not switched to this mode".into());
         }
+        let shifted = self.outputs.iter().filter(|other| {
+            trial
+                .positions
+                .iter()
+                .any(|&(id, before)| other.number == id && other.position != before)
+        });
         self.layout
-            .confirm(&output.identity, output.into())
+            .confirm(output, shifted)
             .map_err(|error| format!("could not save the display mode: {error}"))?;
         self.finish_output_trial(number, false);
         Ok(())
