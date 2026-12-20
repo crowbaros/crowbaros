@@ -7,6 +7,11 @@ use gpui::{Role, TestAppContext, VisualTestContext, px, size};
 
 fn open(reply: Reply, cx: &mut TestAppContext) -> Switcher {
     let mut ui = Switcher::fixture(false, reply, cx);
+    open_launcher(&mut ui, cx);
+    ui
+}
+
+fn open_launcher(ui: &mut Switcher, cx: &mut TestAppContext) {
     cx.update(|cx| launcher::toggle(ui.model.clone(), cx));
     cx.run_until_parked();
     let handle = ui
@@ -16,7 +21,6 @@ fn open(reply: Reply, cx: &mut TestAppContext) -> Switcher {
     ui.window.update(|w, _| w.activate_window());
     ui.window.simulate_resize(size(px(960.), px(720.)));
     ui.window.run_until_parked();
-    ui
 }
 
 fn search(ui: &mut Switcher, text: &str) {
@@ -173,6 +177,29 @@ fn direct_launcher_preview_ends_on_a_command_focus_loss_toggle_or_switcher(cx: &
         assert_eq!(ui.model.read_with(cx, |m, _| m.trial_sequence), None, "{exit}");
         assert_reverted(&ui, cx);
     }
+}
+
+#[gpui::test]
+fn opening_the_launcher_releases_the_quick_themes_preview_before_browsing(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    show_light(&mut ui, cx);
+    assert!(
+        ui.model
+            .read_with(cx, |m, _| m.cancellable_preview && m.trial_sequence == Some(1))
+    );
+
+    open_launcher(&mut ui, cx);
+    assert_reverted(&ui, cx);
+    search(&mut ui, "nord");
+    ui.keys("enter");
+    let requests = ui.trials();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1]["action"], "browse");
+    assert_eq!(requests[1]["id"], "nord");
+    ui.keys("escape");
+    ui.assert_disconnected();
+    assert_eq!(ui.trials(), requests);
 }
 
 #[gpui::test]

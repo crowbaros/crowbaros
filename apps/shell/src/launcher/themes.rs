@@ -254,11 +254,25 @@ mod tests {
     #[test]
     fn quick_actions_choose_the_requested_tone_and_prefer_the_current_family_in_either_direction() {
         for (dark, light) in [
-            ("one-dark", "one-light"),
-            ("nord", "nord-light"),
+            ("afterglow", "afterglow-daylight"),
+            ("dusk", "dusk-daylight"),
             ("ember", "ember-daylight"),
-            ("rose-pine-main", "rose-pine-dawn"),
+            ("evergreen", "evergreen-daylight"),
+            ("glacier", "glacier-daylight"),
+            ("graphite", "graphite-daylight"),
+            ("porcelain-dark", "porcelain"),
+            ("catppuccin-frappe", "catppuccin-latte"),
+            ("catppuccin-macchiato", "catppuccin-latte"),
+            ("catppuccin-mocha", "catppuccin-latte"),
+            ("dracula-classic", "dracula-alucard"),
             ("gruvbox-dark-hard", "gruvbox-light-hard"),
+            ("nord", "nord-light"),
+            ("one-dark", "one-light"),
+            ("rose-pine-main", "rose-pine-dawn"),
+            ("rose-pine-moon", "rose-pine-dawn"),
+            ("solarized-dark", "solarized-light"),
+            ("tokyo-night", "tokyo-night-light"),
+            ("tokyo-night-storm", "tokyo-night-light"),
         ] {
             let mut catalog = [
                 nullkeel_dark(),
