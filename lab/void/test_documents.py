@@ -143,6 +143,8 @@ class DocumentChecks(unittest.TestCase):
               patch.object(documents, 'viewer_signing') as signing,
               patch.object(documents, 'viewer_quiet') as quiet,
               patch.object(documents, 'viewer_folder') as folder,
+              patch.object(documents, 'viewer_media') as media,
+              patch.object(documents, 'media_library') as library,
               patch.object(documents, 'match_highlights', return_value=True)):
             checks = self.run_check('viewer')
         quotes.assert_called_once_with(self.session, '/tmp/with space')
@@ -150,6 +152,8 @@ class DocumentChecks(unittest.TestCase):
         signing.assert_called_once_with(self.session, '/tmp/with space')
         quiet.assert_called_once_with(self.session, '/tmp/with space')
         folder.assert_called_once_with(self.session, '/tmp/with space')
+        media.assert_called_once_with(self.session, '/tmp/with space')
+        self.assertEqual(library.call_args_list, [call(self.session, False)] * 2)
         return checks
 
     def test_the_marked_wallpaper_needs_the_redaction_and_the_original_band(self):
@@ -165,6 +169,23 @@ class DocumentChecks(unittest.TestCase):
         self.assertTrue(documents.landscape_preview(stripe + sky))
         for incomplete in (b'', stripe, sky, stripe + sky[:30], stripe[:30] + sky):
             self.assertFalse(documents.landscape_preview(incomplete))
+
+    def test_media_probe_checks_color_in_matching_rgb_channels(self):
+        for channel in range(3):
+            data = bytes(250 if i == channel else 2 for i in range(3)) * 320
+            for target in range(3):
+                self.assertEqual(documents.frame_color(data, target), len(data) if target == channel else 0)
+        self.assertEqual(documents.frame_color(bytes((255, 255, 255)) * 320, 2), 0)
+
+    def test_media_probe_requires_one_player_and_no_playback_library_for_pictures(self):
+        for expected in (False, True):
+            for actual in ([expected], [not expected], [], [expected, expected]):
+                self.session.python.return_value = str(actual)
+                if actual == [expected]:
+                    documents.media_library(self.session, expected)
+                else:
+                    with self.assertRaises(AssertionError):
+                        documents.media_library(self.session, expected)
 
     def test_stripe_measurement_is_pixel_aligned_and_ignores_isolated_gold(self):
         gold = bytes((221, 163, 74))

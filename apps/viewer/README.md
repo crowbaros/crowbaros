@@ -139,14 +139,25 @@ and PDFs with other PDFs. Opening a video in a folder with audio selects
 the music group, which skips album covers. The grid shows all supported files.
 Selecting multiple files in Files or passing several paths starts a playlist
 in the supplied order, including repeated files, without adding siblings.
-Audio and video tiles identify the media type. This build has no audio or
-video playback or video previews.
+Video tiles show a still frame. Audio tiles identify the media type.
 
 **Move to Trash** uses the same [home Trash as Files](../files/README.md).
 Deleting an open file advances to the next file or, at the end, the previous
 one. Deleting from the grid keeps the grid open. **Undo** restores the most
 recent move in this folder or playlist. If the original name is taken, the
 restored file gets a copy name. Earlier moves remain in Trash in Files.
+
+## Video and audio
+
+Opening a local video or audio file loads `libmpv` and starts paused.
+Space plays or pauses. The left and right arrows move five seconds.
+Press I for **Media tools** to see tracks and chapters, or click a
+preview to seek. Viewer keeps the opened file for playback and capture.
+
+Ctrl+C copies the current frame at its source size. Ctrl+S saves a PNG in
+Files. Ctrl+Shift+W pins it as wallpaper and Ctrl+Shift+P saves a copy to
+open in Theme Studio. Ctrl+Shift+A offers the playback time in Quote.
+Attach a frame explicitly or select a region with Ctrl+Shift+L.
 
 ## Live updates
 
@@ -214,7 +225,7 @@ and output reaching 64 MiB.
 
 ## Build and run on Void
 
-With Base's GPUI build dependencies, `poppler`, `qpdf`, `ffmpeg6`,
+With Base's GPUI build dependencies, `poppler`, `qpdf`, `mpv`, `ffmpeg6`,
 `libheif-tools` and `libjxl-tools` installed, from this directory:
 
 ```sh

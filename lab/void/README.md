@@ -30,7 +30,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
-| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing |
+| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback and frame capture |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
@@ -614,6 +614,13 @@ Right follows the argument order. Replace the zoomed picture on disk.
 **Updated · Compare** shows the gold band beside the blue portrait.
 In Light, frames 10–12 show a save on page 12. The heading turns green,
 the clipboard includes the new title and Ctrl+Shift+D compares the pages.
+
+Check that the picture and PDF windows have no playback library loaded.
+In `viewer-media-01` through `08`, start a red clip, seek five seconds
+to blue, inspect the tracks and previews, copy and save the same frame,
+then pin it as wallpaper. Check the time and blue pixels in Quote for
+both a frame and a selected region. In Light, check the red frame
+in Theme Studio and the separate audio window in frames 09–11.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

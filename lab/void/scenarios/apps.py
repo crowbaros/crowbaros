@@ -474,6 +474,38 @@ def write_viewer_fixtures(session, directory):
                        f'Path({path!r}).write_bytes(base64.b64decode({encoded!r}))', person)
 
 
+def write_media_fixtures(session, directory):
+    session.python(f"""
+from pathlib import Path
+import subprocess
+
+root = Path({directory!r})
+clips = root / 'Clips'
+clips.mkdir(exist_ok=True)
+album = root / 'Album'
+album.mkdir(exist_ok=True)
+(album / 'cover.png').write_bytes((root / 'sample.png').read_bytes())
+chapters = clips / 'chapters.txt'
+chapters.write_text(';FFMETADATA1\\n' + ''.join(
+    f'[CHAPTER]\\nTIMEBASE=1/1000\\nSTART={{start}}000\\nEND={{end}}000\\ntitle={{title}}\\n'
+    for start, end, title in [(0, 3, 'Red'), (3, 7, 'Blue'), (7, 9, 'Green')]))
+tone = 'sine=frequency=440:sample_rate=16000:duration=9'
+video = ('color=red:s=320x180:r=10:d=3[r];color=blue:s=320x180:r=10:d=4[b];'
+         'color=lime:s=320x180:r=10:d=2[g];[r][b][g]concat=n=3:v=1:a=0')
+
+def encode(*args):
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', *args], check=True, timeout=30)
+
+encode('-f', 'lavfi', '-i', tone, '-c:a', 'pcm_s16le', album / 'Tone.wav')
+encode('-f', 'lavfi', '-i', video, '-f', 'lavfi', '-i', tone, '-i', chapters,
+       '-map', '0:v', '-map', '1:a', '-map_chapters', '2', '-c:v', 'mpeg4', '-threads', '1',
+       '-c:a', 'aac', '-metadata:s:a:0', 'language=fra', clips / 'Colors.mp4')
+encode('-i', clips / 'Colors.mp4', '-map', '0:v', '-map', '0:a', '-map_chapters', '0',
+       '-c', 'copy', clips / 'Chapters.mkv')
+(clips / 'Chapters.en.srt').write_text('1\\n00:00:00,000 --> 00:00:08,900\\nOnly in the captions.\\n')
+""", session.person()[0])
+
+
 def viewer_check(session, theme):
     """Exercise Viewer for PNG and PDF MIME defaults, clipboard, wallpaper, and thumbnails."""
     person, _ = session.person()
