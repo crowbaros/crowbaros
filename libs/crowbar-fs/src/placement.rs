@@ -601,6 +601,33 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_refuses_to_move_a_folder_even_when_the_name_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("album");
+        let dst = root.path().join("destination");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("picture"), b"original").unwrap();
+        let original = identity(&src).unwrap();
+
+        for occupied in [false, true] {
+            let destination = occupied.then(|| {
+                fs::create_dir(&dst).unwrap();
+                identity(&dst).unwrap()
+            });
+            let error = rename_noreplace_fallback(&src, &dst).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert_eq!(identity(&src).unwrap(), original);
+            assert_eq!(fs::read(src.join("picture")).unwrap(), b"original");
+            if let Some(expected) = destination {
+                assert_eq!(identity(&dst).unwrap(), expected);
+                assert!(fs::read_dir(&dst).unwrap().next().is_none());
+            } else {
+                assert_eq!(identity(&dst).unwrap_err().kind(), io::ErrorKind::NotFound);
+            }
+        }
+    }
+
+    #[test]
     fn the_fallback_rename_never_replaces_either() {
         let root = temp_dir("fallback");
         fs::write(root.join("a"), "a").unwrap();
