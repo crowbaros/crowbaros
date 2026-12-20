@@ -1567,19 +1567,27 @@ class MurmurationPair(unittest.TestCase):
 chroot() {
     test "$*" = "$R /lib64/ld-linux-x86-64.so.2 --list /usr/local/lib/murmuration/fjord" || return 2
     printf '%s\n' 'libc.so.6 => /usr/lib/libc.so.6'
-    if [ -n "$DIAGNOSTIC" ]; then printf '%s\n' "$DIAGNOSTIC" >&2; fi
+    printf '%s\n' "$MISSING"
+    printf '%s' "$DIAGNOSTIC" >&2
     return "$STATUS"
 }
 '''
-        for status, diagnostic in [(0, ''), (0, 'GLIBC version not found'), (127, 'missing library'), (1, '')]:
-            with self.subTest(status=status, diagnostic=diagnostic), tempfile.TemporaryDirectory() as root:
+        for status, diagnostic, missing in [
+            (0, '', ''),
+            (0, 'GLIBC version not found', ''),
+            (127, 'missing library', ''),
+            (0, '', '\tlibmissing.so.1 => not found'),
+            (1, '', ''),
+        ]:
+            with self.subTest(status=status, diagnostic=diagnostic, missing=missing), tempfile.TemporaryDirectory() as root:
                 run = subprocess.run(
                     ['sh', '-eu', '-c', loader + install],
                     env=dict(os.environ, MURMURATION_PAIR=str(self.source), MURMURATION_DIGEST=self.expected,
-                             REPO_ROOT=str(rootfs.ROOT), R=root, STATUS=str(status), DIAGNOSTIC=diagnostic),
+                             REPO_ROOT=str(rootfs.ROOT), R=root, STATUS=str(status), DIAGNOSTIC=diagnostic,
+                             MISSING=missing),
                     text=True, capture_output=True)
-                self.assertEqual(run.returncode == 0, status == 0 and not diagnostic, run.stderr)
-                self.assertIn(diagnostic, run.stderr)
+                self.assertEqual(run.returncode == 0, status == 0 and not (diagnostic or missing), run.stderr)
+                self.assertIn(diagnostic or missing, run.stderr)
 
     def test_same_record_inside_the_pair_or_linked_outside_is_not_an_independent_pin(self):
         edition = self.source / 'edition.json'
