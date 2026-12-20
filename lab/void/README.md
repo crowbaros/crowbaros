@@ -971,6 +971,7 @@ answer and the return to the app. After a shell restart in Light the
 chosen app should lead Home and Enter should open it without typing.
 Check that `:resolution` opens Displays. With the sample app in focus,
 `:sound` should return to the same Studio Settings window on Sound.
+Check `:harnesses` and `:capabilities` the same way in Lever Settings.
 At 640 × 400 and 300%, check the search field, the selected row and its
 menu. Captures are in the run's directory as `launcher-entries-*.png`.
 

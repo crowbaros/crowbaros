@@ -1,8 +1,8 @@
 import shlex
 import time
 
-from desktop_session import APPEARANCE_CONFIG
-from scenarios import compact_notifications, portal
+from desktop_session import APPEARANCE_CONFIG, frames_differ
+from scenarios import compact_notifications, lever_settings, portal
 
 APP_ID = 'com.example.SampleVendor'
 ENTRY = f'{APP_ID}.desktop'
@@ -158,6 +158,35 @@ def _settings_pages(session):
     _close_entry(session)
 
 
+def _lever_pages(session):
+    address = None
+    prior = None
+    for page in ('harnesses', 'capabilities'):
+        _open_launcher(session)
+        session.type(':' + page)
+        session.capture(f'launcher-entries-lever-{page}-search')
+        session.key('ret')
+        active = session.wait('Lever Settings takes focus', lambda: (window := session.snapshot()['active'])
+                              and window['class'] == lever_settings.APP_ID and window['address'])
+        time.sleep(0.6)
+        heading = session.region(f'launcher-entries-lever-{page}', 310, 120, 720, 120)
+        windows = [c['address'] for c in session.snapshot()['clients'] if c['class'] == lever_settings.APP_ID]
+        if prior is None:
+            address = active
+            prior = heading
+            session.check('Harnesses opens in one Lever Settings window', windows == [address])
+            _open_launcher(session)
+            session.type('smplvndr')
+            session.key('ret')
+            session.wait('the sample app takes focus', lambda: session.snapshot()['active']['class'] == APP_ID)
+        else:
+            session.check('Capabilities changes the page in the same Lever Settings window',
+                          windows == [address] and active == address and frames_differ([prior], [heading]))
+    session.key('ctrl', 'q')
+    session.wait('Lever Settings closes', lambda: portal._client(session, lever_settings.APP_ID) is None)
+    _close_entry(session)
+
+
 def _compact(session):
     display = compact_notifications.output(session)
     original = {key: display[key] for key in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
@@ -199,6 +228,7 @@ def launcher_entries(session):
             session.ready()
             _in_theme(session, 'light')
             _settings_pages(session)
+            _lever_pages(session)
             _compact(session)
         finally:
             _remove_entry(session)
