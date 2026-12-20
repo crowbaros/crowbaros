@@ -33,14 +33,14 @@ fn deliver_event(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event
     win.run_until_parked();
 }
 
-fn show_tip(win: &mut VisualTestContext) {
+pub(super) fn show_tip(win: &mut VisualTestContext) {
     win.executor().advance_clock(std::time::Duration::from_millis(800));
     win.run_until_parked();
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
 }
 
-fn has(win: &mut VisualTestContext, role: Role, name: &str) -> bool {
+pub(super) fn has(win: &mut VisualTestContext, role: Role, name: &str) -> bool {
     crowbar_ui::capture_window_tree(win)
         .unwrap()
         .nodes
@@ -928,7 +928,7 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
     }
 }
 
-fn control_bounds(
+pub(super) fn control_bounds(
     view: &Entity<AgentSurface>,
     win: &mut VisualTestContext,
     key: &str,

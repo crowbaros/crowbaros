@@ -201,6 +201,27 @@ fn choosing_a_share_keeps_the_readers_place_and_the_answer_in_its_own_thread() {
 }
 
 #[test]
+fn opening_a_request_puts_away_the_command_list_and_keeps_the_slash_draft() {
+    let mut ctrl = controller_with_two_threads();
+    let key = RequestLink {
+        share: true,
+        ..link("second")
+    };
+    ctrl.handle_event(threads(std::slice::from_ref(&key)));
+    act(&mut ctrl, ThreadAction::Open("second".into()));
+    ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"second","turns":[]})).unwrap());
+    ctrl.handle_intent(AgentIntent::DraftChanged("/mod".into()));
+    assert!(ctrl.menu().is_some());
+    act(&mut ctrl, ThreadAction::List);
+    act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
+    let opened = ctrl.handle_event(source(&key));
+    assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Request)));
+    assert_eq!(ctrl.pending_ask().unwrap().link, key);
+    assert_eq!(ctrl.current_draft(), "/mod");
+    assert!(ctrl.menu().is_none());
+}
+
+#[test]
 fn a_request_in_the_thread_being_read_keeps_a_separate_return_position() {
     let mut ctrl = controller_with_two_threads();
     let key = link("second");
@@ -531,6 +552,117 @@ fn stop_covers_a_question_before_the_list_catches_up_but_never_a_later_turn() {
         assert_eq!(ctrl.current_draft(), "Notes in progress");
         ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
         assert_eq!(ctrl.pending_question().unwrap().custom_answer, "");
+    }
+}
+
+#[test]
+fn refreshed_permission_choices_keep_their_identity_until_the_query_changes() {
+    let offer = |ids: &[&str]| {
+        let mut offer = sample_offer();
+        offer.modes = ids
+            .iter()
+            .map(|id| ModeInfo {
+                id: (*id).into(),
+                name: (*id).into(),
+            })
+            .collect();
+        AgentEvent::Offer(offer)
+    };
+    let mut orders = vec![Vec::new()];
+    for mode in ["ask-first", "full-access", "read-only"] {
+        for list in orders.clone() {
+            for at in 0..=list.len() {
+                let mut order = list.clone();
+                order.insert(at, mode);
+                orders.push(order);
+            }
+        }
+    }
+    for draft in ["/mode ", "/default-mode "] {
+        for order in &orders {
+            let mut ctrl = controller_with_two_threads();
+            ctrl.handle_event(offer(&["ask-first", "full-access"]));
+            ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+            assert_eq!(ctrl.menu().unwrap().items[0].id, "choice:ask-first");
+            ctrl.handle_event(offer(order));
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.items[0].id, "choice:ask-first");
+            assert_eq!(menu.items[1].id, "choice:full-access");
+            for item in menu.items {
+                let id = item.id.strip_prefix("choice:").unwrap();
+                assert_eq!(item.refusal.is_none(), order.contains(&id));
+            }
+            let effects = ctrl.handle_intent(AgentIntent::Enter);
+            let picked = effects.iter().find_map(|effect| match effect {
+                AgentEffect::SendLeverCommand(
+                    AgentCommand::SetMode { mode, .. } | AgentCommand::SetDefaultMode { mode },
+                ) => Some(mode.as_str()),
+                _ => None,
+            });
+            assert_eq!(picked, order.contains(&"ask-first").then_some("ask-first"));
+            assert_eq!(ctrl.current_draft().is_empty(), order.contains(&"ask-first"));
+            ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+            ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.items.len(), order.len());
+            for (item, id) in menu.items.iter().zip(order) {
+                assert_eq!(item.id, format!("choice:{id}"));
+                assert!(item.refusal.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stop_command_stays_bound_to_the_listed_turn_until_the_person_edits_the_command() {
+    let message = |turn| {
+        parse_agent_event(&json!({
+            "event":"message","thread":"t-1","turn":turn,"text":"Build the index"
+        }))
+        .unwrap()
+    };
+    for draft in ["/", "/s", "/st", "/stop"] {
+        for advance in [false, true] {
+            let mut ctrl = controller_with_two_threads();
+            ctrl.handle_event(message(1));
+            ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+            let menu = ctrl.menu().unwrap();
+            let index = menu.items.iter().position(|i| i.id == "command:stop").unwrap();
+            ctrl.handle_intent(AgentIntent::HoverMenuRow(index));
+            ctrl.handle_event(AgentEvent::Stopped {
+                thread: "t-1".into(),
+                turn: 1,
+            });
+            if advance {
+                ctrl.handle_event(message(2));
+            }
+            let stale = ctrl.handle_intent(AgentIntent::Enter);
+            assert!(
+                !has_command(&stale, |cmd| matches!(
+                    cmd,
+                    AgentCommand::Lifecycle { .. } | AgentCommand::Stop { .. } | AgentCommand::Send { .. }
+                )),
+                "{draft}, new turn {advance}"
+            );
+            assert_eq!(ctrl.current_draft(), draft);
+            assert!(ctrl.state().error().is_none(), "{draft}, new turn {advance}");
+            let menu = ctrl.menu().unwrap();
+            let stop = &menu.items[index];
+            assert_eq!(stop.id, "command:stop");
+            assert!(stop.refusal.is_some());
+            ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+            ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
+            let menu = ctrl.menu().unwrap();
+            let stop = menu.items.iter().position(|i| i.id == "command:stop");
+            assert_eq!(stop.is_some(), advance);
+            if let Some(at) = stop {
+                let fresh = ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
+                assert!(has_command(
+                    &fresh,
+                    |cmd| matches!(cmd, AgentCommand::Stop{thread,turn:Some(2)} if thread=="t-1")
+                ));
+            }
+        }
     }
 }
 

@@ -504,7 +504,6 @@ impl AgentController {
                 self.slash_menu.provider = None;
                 self.slash_menu.effort_after = None;
                 effects.push(AgentEffect::ResetScroll);
-                effects.push(AgentEffect::ScrollToBottom);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::DiscardDraft(draft_id) => {
@@ -1299,7 +1298,6 @@ impl AgentController {
         self.slash_menu.provider = None;
         self.slash_menu.effort_after = None;
         effects.push(AgentEffect::ResetScroll);
-        effects.push(AgentEffect::ScrollToBottom);
     }
 
     pub(super) fn open_side(
@@ -1483,6 +1481,9 @@ impl AgentController {
         self.show_thread(thread, request.is_some(), effects);
         self.in_hand.before_visit = previous;
         let focus = if request.is_some() {
+            if self.menu().is_some() {
+                self.slash_menu.dismiss_for(self.composer.current_draft.clone());
+            }
             FocusTarget::Request
         } else {
             self.in_hand.focus(&self.state)
@@ -1495,10 +1496,17 @@ impl AgentController {
         self.state.thread() == Some(thread) && self.state.task_parent().is_some() && !self.state.list_view()
     }
 
+    pub(super) fn sync_stopping(&mut self, effects: &mut Vec<AgentEffect>) {
+        if !self.state.list_view() && self.state.stopping(self.stopping_threads()) {
+            effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+        }
+        self.sync_pending_question(effects);
+    }
+
     pub(super) fn stop_work(&mut self, thread: String, turn: Option<u64>, effects: &mut Vec<AgentEffect>) {
         self.in_hand.stop(&self.state, &thread, turn);
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn }));
-        self.sync_pending_question(effects);
+        self.sync_stopping(effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         effects.push(AgentEffect::NotifyMarkOverlay);

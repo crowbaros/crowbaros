@@ -355,14 +355,6 @@ fn row_number(place: &RowPlace<'_>, p: Palette) -> Option<Stateful<Div>> {
     })
 }
 
-fn clipped_title(title: SharedString, tip: SharedString, p: Palette) -> InteractiveText {
-    let text = StyledText::new(title.clone());
-    let layout = text.layout().clone();
-    InteractiveText::new(tip.clone(), text).tooltip(move |_, _, cx| {
-        (layout.text() != title.as_ref()).then(|| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
-    })
-}
-
 fn row_label(row: &ThreadRow, place: &RowPlace<'_>, expanded: bool, number: Option<Stateful<Div>>, p: Palette) -> Div {
     let key = format!("thread-title-{}", place.id);
     let name = div()
@@ -390,7 +382,7 @@ fn row_label(row: &ThreadRow, place: &RowPlace<'_>, expanded: bool, number: Opti
         let name = if place.hint.is_some() {
             name.child(title)
         } else {
-            name.child(clipped_title(title.clone(), title, p))
+            name.child(style::clipped_text(title.clone(), title, p))
         };
         return body
             .items_center()

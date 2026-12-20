@@ -1211,7 +1211,7 @@ impl AgentController {
                     );
                 }
                 self.in_hand.stop_all();
-                self.sync_pending_question(&mut effects);
+                self.sync_stopping(&mut effects);
                 self.stop_all_hands(&mut effects);
             }
             AgentIntent::AnswerRequest { request, answer } => {

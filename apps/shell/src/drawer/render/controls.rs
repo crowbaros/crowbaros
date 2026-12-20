@@ -378,7 +378,7 @@ impl AgentSurface {
         self.control(id, true)
     }
 
-    pub(super) fn project_row_control(&self, id: String) -> impl IntoElement {
+    pub(super) fn visible_control(&self, id: String) -> impl IntoElement {
         let frame = self.frame.clone();
         canvas(
             move |bounds, window, _| {
@@ -836,7 +836,7 @@ impl AgentSurface {
                         .child(note),
                 )
             })
-            .child(self.project_row_control(control))
+            .child(self.visible_control(control))
             .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
