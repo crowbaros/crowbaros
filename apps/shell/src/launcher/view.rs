@@ -879,7 +879,7 @@ impl Render for Launcher {
         if let Some(menu) = &mut self.menu
             && let Some(action) = menu.review()
         {
-            menu.set_review(review::lines(action, layout, p, w).unwrap_or_default());
+            menu.set_review(review::lines(action, layout, p, w).unwrap_or_default(), layout.rows);
         }
         let calculation = self
             .themes

@@ -132,6 +132,7 @@ pub(super) struct Sheet {
     actions: Vec<Action>,
     pub(super) matches: Vec<usize>,
     pub(super) selected: usize,
+    review_rows_shown: usize,
 }
 
 impl Sheet {
@@ -145,6 +146,7 @@ impl Sheet {
             matches: (0..actions.len()).collect(),
             actions,
             selected: 0,
+            review_rows_shown: 0,
         }
     }
 
@@ -189,6 +191,7 @@ impl Sheet {
             matches: (0..actions.len()).collect(),
             actions,
             selected,
+            review_rows_shown: 0,
         }
     }
 
@@ -229,7 +232,7 @@ impl Sheet {
         }
     }
 
-    pub(super) fn set_review(&mut self, lines: Vec<String>) {
+    pub(super) fn set_review(&mut self, lines: Vec<String>, rows: usize) {
         let mut actions: Vec<_> = lines.into_iter().map(Action::Detail).collect();
         if !actions.is_empty() {
             actions.push(Action::Run);
@@ -238,7 +241,11 @@ impl Sheet {
             self.matches = (0..actions.len()).collect();
             self.actions = actions;
             self.selected = 0;
+            self.review_rows_shown = 0;
         }
+        self.selected = self.selected.min(self.review_rows_shown);
+        let end = (self.offset(rows) + rows).min(self.actions.len());
+        self.review_rows_shown = self.review_rows_shown.max(end);
     }
 
     fn refilter(&mut self) {
@@ -278,7 +285,10 @@ impl Sheet {
             Action::Theme(command) => launcher.themes.enabled(item, *command, cx),
             Action::Full | Action::Folder(None) => false,
             Action::Scale { output, .. } => m.quick_status.display_scale.scale_of(output).is_some(),
-            Action::Run => self.review().is_some_and(|action| super::scripts::can_run(m, action)),
+            Action::Run => {
+                self.review_rows_shown == self.actions.len()
+                    && self.review().is_some_and(|action| super::scripts::can_run(m, action))
+            }
             Action::ProjectSettings | Action::ProjectThread(_) => {
                 matches!(&item.kind, ItemKind::Project {id,primary,..}
                 if m.agent.project().get(id).is_some_and(|p| p.primary == *primary))
@@ -381,8 +391,11 @@ impl Launcher {
         if let Some(menu) = &mut self.menu
             && !menu.matches.is_empty()
         {
-            menu.selected = (menu.selected as i32 + delta).rem_euclid(menu.matches.len() as i32) as usize;
-            cx.notify();
+            let next = (menu.selected as i32 + delta).rem_euclid(menu.matches.len() as i32) as usize;
+            if menu.review().is_none() || next <= menu.review_rows_shown {
+                menu.selected = next;
+                cx.notify();
+            }
         }
     }
 

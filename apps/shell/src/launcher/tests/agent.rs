@@ -407,6 +407,26 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
         details.concat(),
         format!("Project · BookFolder · /work/artCommand · {command}")
     );
+    win.simulate_keystrokes("up enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    win.simulate_keystrokes("pageup");
+    win.run_until_parked();
+    let previous = super::control_center(&mut win, Role::Button, "Previous action");
+    win.simulate_click(previous, Default::default());
+    win.run_until_parked();
+    let position = super::control_center(&mut win, Role::MenuItem, &details[0]);
+    win.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -1000.)),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItem, &details[2]).is_some());
+    assert!(tree.find(Role::MenuItem, run).is_none());
+    win.simulate_keystrokes("pageup pageup");
+    win.run_until_parked();
     for label in details {
         let tree = crowbar_ui::assert_window_tree(&mut win);
         assert!(tree.find(Role::MenuItem, label).is_some(), "{label}");
