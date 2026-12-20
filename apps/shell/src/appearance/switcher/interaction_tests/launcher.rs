@@ -144,7 +144,47 @@ fn typing_never_starts_a_desktop_preview_until_a_theme_is_chosen(cx: &mut TestAp
         .advance_clock(std::time::Duration::from_millis(100));
     ui.window.run_until_parked();
     show_light(&mut ui, cx);
-    ui.keys("escape");
+    ui.keys("ctrl-a n o r d");
+    assert_reverted(&ui, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(Role::Status, "Enter preview").is_some());
+}
+
+#[gpui::test]
+fn arrowing_onto_a_theme_in_the_main_search_never_previews_it(cx: &mut TestAppContext) {
+    for query in ["theme", "light", "nord"] {
+        let mut ui = open(Reply::Ready, cx);
+        search(&mut ui, query);
+        for _ in 0..8 {
+            ui.keys("down");
+            ui.window.executor().advance_clock(std::time::Duration::from_secs(1));
+            ui.window.run_until_parked();
+        }
+        assert!(ui.trials().is_empty(), "{query}");
+        ui.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn a_desktop_change_does_not_stop_tab_from_previewing_an_unpreviewed_row(cx: &mut TestAppContext) {
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "nullkeel light");
+    ui.model.update(cx, |m, _| {
+        let catalog = m.themes.as_mut().unwrap();
+        let mut extra = catalog.themes[0].clone();
+        extra.id = "nullkeel-extra".into();
+        catalog.themes.push(extra);
+    });
+    cx.update(gpui::App::refresh_windows);
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(
+        tree.find(Role::Alert, "The desktop changed. Review the current choice.")
+            .is_none()
+    );
+    ui.keys("tab");
+    show_light(&mut ui, cx);
+    ui.keys("escape escape");
     assert_reverted(&ui, cx);
 }
 
@@ -282,6 +322,14 @@ fn launcher_never_displaces_an_external_trial_or_keeps_a_receipt_after_reconnect
 fn launcher_dismissal_cancels_both_the_debounce_and_an_unanswered_trial(cx: &mut TestAppContext) {
     let mut ui = open(Reply::Withhold, cx);
     search(&mut ui, "nord");
+    ui.window.simulate_keystrokes("enter");
+    ui.window.run_until_parked();
+    assert!(ui.window.update(|w, cx| {
+        w.root::<launcher::Launcher>()
+            .unwrap()
+            .unwrap()
+            .update(cx, |this, _| this.browser().pending.is_some())
+    }));
     ui.keys("escape");
     assert!(ui.trials().is_empty());
     cx.update(|cx| launcher::toggle(ui.model.clone(), cx));

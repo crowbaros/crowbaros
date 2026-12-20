@@ -140,7 +140,7 @@ impl Launcher {
             self.themes.browser.refresh(cx);
             self.themes.requested = false;
             self.set_apps(apps, cx);
-            self.themes.highlighted = self.selected_theme();
+            self.themes.highlighted = self.themes.highlighted.and(self.selected_theme());
         }
         if !self.themes.requested
             && self
