@@ -237,6 +237,11 @@ impl State {
     pub fn set_output_modes(&mut self, number: u64, modes: Vec<(i32, i32, i32)>) {
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
             output.modes = modes;
+            if let Some(trial) = &output.trial
+                && !output.modes.contains(&trial.previous)
+            {
+                self.finish_output_trial(number, false);
+            }
         }
     }
 

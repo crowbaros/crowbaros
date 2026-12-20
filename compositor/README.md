@@ -297,8 +297,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   up to 15 seconds for `confirm_output` before saving the mode. On
   `revert_output` or expiry it restores the previous mode and placement
   even if the app has exited. Other layout changes wait for this trial
-  to end. A disconnect cancels it without saving. Of monitors
-  connected at once that report one identity, the first keeps it and
+  to end. If the monitor disconnects or stops offering the previous
+  mode, the trial ends without saving. Of monitors connected at once
+  that report one identity, the first keeps it and
   each further one is kept by the identity and its connector's name, so
   each keeps a place of its own.
   Once the person has set the place of one kept by its connector, each
@@ -461,7 +462,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   through libinput; and monitors and input devices plugged in and out, heard
   from the kernel's netlink uevents. A monitor still plugged in that offers
   other modes, as a virtual machine's display does when its window is
-  resized, shows its saved mode from them, or else its preferred one.
+  resized, follows the same mode selection rules as a new connection.
   Ctrl+Alt+F1 to F12 switch virtual
   terminals. The kernel never sees Ctrl+Alt+Del, so with
   `--ctrl-alt-del-socket` the compositor says `ctrl-alt-del` at that socket,

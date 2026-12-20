@@ -891,6 +891,26 @@ mod tests {
     }
 
     #[test]
+    fn a_monitor_that_withdraws_the_rollback_mode_ends_the_trial_without_saving_it() {
+        let mut state = desk_with_two_displays();
+        let output = &state.outputs()[0];
+        let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+        state.control_request(0, fixture!("trial_output.request"));
+        let applied = state.outputs()[0].mode();
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let timer = pending.timer;
+        let keep = fixture!("confirm_output.request").replace("15000000000", &pending.deadline_ns.to_string());
+        state.set_output_modes(number, vec![before, applied]);
+        assert!(state.timer_is_set(timer));
+        state.set_output_modes(number, vec![applied]);
+        assert!(!state.output_trial_active());
+        assert!(!state.timer_is_set(timer));
+        assert!(state.control_request(0, &keep).contains("error"));
+        assert_eq!(state.saved_mode(&identity), None);
+        state.set_output_scale(state.outputs()[1].number, 150).unwrap();
+    }
+
+    #[test]
     fn failed_reverts_remain_protected_and_retry_until_the_backend_can_restore_the_mode() {
         let mut state = desk_with_two_displays();
         let before = state.outputs()[0].mode();
