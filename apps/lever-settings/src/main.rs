@@ -14,10 +14,10 @@ mod tree_tests;
 
 use backend::{LeverBackend, LiveLeverBackend};
 use crowbar_actions::windows::{SocketWindows, focus_app_window};
-use crowbar_protocol::settings::single_instance::{AcquireOutcome, acquire_or_forward};
 use crowbar_protocol::settings::{
     ControlReply, ControlRequest, LeverSettingsTarget, SettingsApp, parse_lever_settings_arg,
 };
+use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use state::{LeverSettingsState, PageId, ProviderSettingsState};

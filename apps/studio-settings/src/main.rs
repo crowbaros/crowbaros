@@ -22,8 +22,8 @@ use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher, WatchHandle};
 use crowbar_actions::windows::{SocketWindows, focus_app_window};
-use crowbar_protocol::settings::single_instance::{AcquireOutcome, acquire_or_forward};
 use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, SettingsApp};
+use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
 use crowbar_ui::{
     DraftGuard, FontBook, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
     status_footer, titlebar, window_controls,

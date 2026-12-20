@@ -1666,7 +1666,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -1748,6 +1747,7 @@ dependencies = [
  "proptest",
  "rustix",
  "serde_json",
+ "tempfile",
  "unicode-segmentation",
 ]
 

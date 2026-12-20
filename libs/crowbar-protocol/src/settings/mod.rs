@@ -2,8 +2,6 @@
 //! Shared typed Settings page registry, deep-link URI parsing, and single-instance
 //! navigation control socket contract for Studio Settings and Lever Settings.
 
-pub mod single_instance;
-
 use crate::launcher::{LEVER_SETTINGS_DESKTOP, STUDIO_SETTINGS_DESKTOP};
 use crate::lever::project_settings_id;
 use serde::{Deserialize, Serialize};

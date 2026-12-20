@@ -2,17 +2,18 @@
 //! Per-user single-instance control socket for Settings apps, verified with
 //! `SO_PEERCRED` and framed with [`crowbar_ipc::line`].
 
-use super::{ControlReply, ControlRequest, MAX_CONTROL_REPLY_BYTES, MAX_CONTROL_REQUEST_BYTES};
 use crowbar_ipc::line::{LineError, line_exchange_stream, read_bounded_line, write_json_line};
 use crowbar_ipc::{current_euid, peer_uid};
+use crowbar_protocol::settings::{ControlReply, ControlRequest, MAX_CONTROL_REPLY_BYTES, MAX_CONTROL_REQUEST_BYTES};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::fs::OFlags;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -70,29 +71,44 @@ pub enum AcquireOutcome {
 #[derive(Debug)]
 pub struct SingleInstanceListener {
     listener: UnixListener,
-    socket_path: PathBuf,
+    bound: BoundSocket,
+    stop: (UnixStream, UnixStream),
     lock_file: File,
     expected_uid: u32,
 }
 
 /// Keeps the background accept loop, socket file, and instance lock alive until dropped.
 pub struct SingleInstanceGuard {
-    socket_path: PathBuf,
-    stopped: Arc<AtomicBool>,
+    _bound: BoundSocket,
+    stop: UnixStream,
     thread: Option<JoinHandle<()>>,
     _lock_file: File,
 }
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        if UnixStream::connect(&self.socket_path).is_err() {
-            return;
-        }
+        let _ = self.stop.shutdown(std::net::Shutdown::Both);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
-        remove_socket_if_socket(&self.socket_path);
+    }
+}
+
+#[derive(Debug)]
+struct BoundSocket {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
+        if let Ok(meta) = fs::symlink_metadata(&self.path)
+            && meta.file_type().is_socket()
+            && (meta.dev(), meta.ino()) == (self.dev, self.ino)
+        {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -103,14 +119,6 @@ enum ForwardError {
 
 fn lock_path_for(socket_path: &Path) -> PathBuf {
     socket_path.with_extension("lock")
-}
-
-fn remove_socket_if_socket(path: &Path) {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_socket()
-    {
-        let _ = fs::remove_file(path);
-    }
 }
 
 fn ensure_private_dir(dir: &Path, expected_uid: u32) -> Result<(), SingleInstanceError> {
@@ -155,10 +163,11 @@ fn open_lock_file(path: &Path, expected_uid: u32) -> Result<File, SingleInstance
         .create(true)
         .truncate(false)
         .mode(0o600)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
         .open(path)
         .map_err(SingleInstanceError::Io)?;
     let meta = file.metadata().map_err(SingleInstanceError::Io)?;
-    if !meta.is_file() {
+    if !meta.is_file() || meta.nlink() != 1 {
         return Err(SingleInstanceError::InvalidPath(format!(
             "instance lock path is not a regular file: {}",
             path.display()
@@ -243,11 +252,20 @@ fn acquire_or_forward_with_timeout(
                         Err(ForwardError::Other(err)) => return Err(err),
                     }
                 }
+                let stop = UnixStream::pair().map_err(SingleInstanceError::Io)?;
                 let listener = UnixListener::bind(socket_path).map_err(SingleInstanceError::Io)?;
+                let meta = fs::symlink_metadata(socket_path).map_err(SingleInstanceError::Io)?;
+                let bound = BoundSocket {
+                    path: socket_path.to_path_buf(),
+                    dev: meta.dev(),
+                    ino: meta.ino(),
+                };
+                listener.set_nonblocking(true).map_err(SingleInstanceError::Io)?;
                 fs::set_permissions(socket_path, Permissions::from_mode(0o600)).map_err(SingleInstanceError::Io)?;
                 return Ok(AcquireOutcome::Primary(SingleInstanceListener {
                     listener,
-                    socket_path: socket_path.to_path_buf(),
+                    bound,
+                    stop,
                     lock_file,
                     expected_uid,
                 }));
@@ -286,8 +304,8 @@ fn serve_stream(
     let reply = match read_bounded_line(&stream, MAX_CONTROL_REQUEST_BYTES) {
         Ok(line) => match serde_json::from_str::<ControlRequest>(&line) {
             Ok(request) => handler(request),
-            Err(err) => ControlReply::Error {
-                message: format!("invalid navigation request: {err}"),
+            Err(_) => ControlReply::Error {
+                message: "Invalid navigation request.".into(),
             },
         },
         Err(err) => ControlReply::Error {
@@ -301,28 +319,32 @@ impl SingleInstanceListener {
     /// Spawns a background thread accepting control requests until the returned
     /// [`SingleInstanceGuard`] is dropped.
     pub fn spawn(self, handler: impl Fn(ControlRequest) -> ControlReply + Send + 'static) -> SingleInstanceGuard {
-        let stopped = Arc::new(AtomicBool::new(false));
-        let stopped_for_thread = Arc::clone(&stopped);
+        let (stop, wake) = self.stop;
         let listener = self.listener;
         let expected_uid = self.expected_uid;
-        let socket_path = self.socket_path;
         let lock_file = self.lock_file;
-
         let thread = thread::spawn(move || {
-            for incoming in listener.incoming() {
-                if stopped_for_thread.load(Ordering::Acquire) {
-                    break;
+            let mut fds = [PollFd::new(&wake, PollFlags::IN), PollFd::new(&listener, PollFlags::IN)];
+            loop {
+                match poll(&mut fds, None) {
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(_) => break,
+                    Ok(_) if !fds[0].revents().is_empty() => break,
+                    Ok(_) => {}
                 }
-                if let Ok(stream) = incoming {
-                    let _ = serve_stream(stream, expected_uid, &handler);
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = serve_stream(stream, expected_uid, &handler);
+                    }
+                    Err(err) if matches!(err.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => continue,
+                    Err(_) => break,
                 }
             }
-            drop(listener);
         });
 
         SingleInstanceGuard {
-            socket_path,
-            stopped,
+            _bound: self.bound,
+            stop,
             thread: Some(thread),
             _lock_file: lock_file,
         }
@@ -332,10 +354,10 @@ impl SingleInstanceListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::NavigateOutcome;
+    use crowbar_protocol::settings::NavigateOutcome;
     use std::io::Write;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::{Barrier, Mutex};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
 
     fn temp_socket() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -382,6 +404,46 @@ mod tests {
 
         drop(guard);
         assert!(!sock.exists(), "socket should be removed when guard drops");
+    }
+
+    #[test]
+    fn replacing_the_socket_cannot_block_shutdown_or_remove_its_successor() {
+        let (_dir, sock) = temp_socket();
+        let AcquireOutcome::Primary(listener) = acquire_or_forward(&sock, &nav(None)).unwrap() else {
+            panic!("expected primary");
+        };
+        let guard = listener.spawn(|_| ControlReply::Ok {
+            outcome: NavigateOutcome::Navigated,
+        });
+        let old = sock.with_extension("old");
+        fs::rename(&sock, &old).unwrap();
+        let successor = UnixListener::bind(&sock).unwrap();
+        let (closed, done) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            drop(guard);
+            let _ = closed.send(());
+        });
+        let result = done.recv_timeout(Duration::from_secs(2));
+        if result.is_err() {
+            let _ = UnixStream::connect(&old);
+        }
+        worker.join().unwrap();
+        assert!(result.is_ok());
+        assert!(sock.exists());
+        successor.set_nonblocking(true).unwrap();
+        assert_eq!(successor.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn a_link_to_another_lock_is_refused() {
+        let (dir, sock) = temp_socket();
+        fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        let original = dir.path().join("another");
+        fs::write(&original, "keep me").unwrap();
+        fs::hard_link(&original, lock_path_for(&sock)).unwrap();
+        assert!(acquire_or_forward(&sock, &nav(None)).is_err());
+        assert!(!sock.exists());
+        assert_eq!(fs::read_to_string(&original).unwrap(), "keep me");
     }
 
     #[test]

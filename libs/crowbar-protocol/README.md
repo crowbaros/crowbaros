@@ -172,9 +172,9 @@ links none of what is here (`xtask` checks it,
   `parse_studio_settings_arg`, `parse_lever_settings_uri`,
   `parse_lever_settings_arg`, `lever_project_uri`, `parse_settings_uri`), and
   the per-user single-instance navigation control socket contract
-  (`ControlRequest`, `ControlReply`, `NavigateOutcome`, and
-  `single_instance::acquire_or_forward`, verified with `SO_PEERCRED` and framed
-  with `crowbar_ipc::line`).
+  (`ControlRequest`, `ControlReply` and `NavigateOutcome`).
+  [The shared UI library](../crowbar-ui/README.md#settings-navigation)
+  verifies both peers with `SO_PEERCRED` and uses `crowbar_ipc::line` for framing.
 
 - **`settings_bridge`**: The shell accepts display, input and power requests
   (`outputs`, `configure_output`, `trial_output`, `confirm_output`,

@@ -19,7 +19,7 @@ pub mod harness_marks;
 mod icons;
 pub mod quote;
 pub mod scroll;
-mod settings_navigation;
+pub mod settings_navigation;
 pub mod spelling;
 pub mod text_buffer;
 pub mod text_input;

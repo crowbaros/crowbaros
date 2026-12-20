@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_protocol::settings::{
-    ControlReply, ControlRequest,
-    single_instance::{SingleInstanceGuard, SingleInstanceListener},
-};
+mod single_instance;
+
+use crowbar_protocol::settings::{ControlReply, ControlRequest};
 use gpui::{App, Context, Entity, Window};
+pub use single_instance::{
+    AcquireOutcome, SingleInstanceError, SingleInstanceGuard, SingleInstanceListener, acquire_or_forward,
+};
 use std::{
     sync::mpsc::{SyncSender, sync_channel},
     time::{Duration, Instant},

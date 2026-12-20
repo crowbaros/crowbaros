@@ -45,6 +45,15 @@ space without reading any window content. In history, include artwork only
 for verified bundled pictures outside Studio Mode. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 
+## Settings navigation
+
+Studio Settings and Lever Settings call `settings_navigation::acquire_or_forward`
+before opening a window. The first process holds an advisory lock and accepts
+one bounded request at a time on its private socket. Later invocations forward
+the requested page or focus the existing window. `SettingsNavigation` delivers
+requests on the window thread so each app can protect its drafts. A disconnected
+listener leaves a socket that the next lock holder can replace.
+
 ## Spelling settings
 
 A participating app calls `spelling::install` once with a subscription,
