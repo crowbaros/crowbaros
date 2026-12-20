@@ -114,6 +114,7 @@ def viewer(session):
         viewer_reading(session, directory)
         viewer_signing(session, directory)
         viewer_quiet(session, directory)
+        viewer_folder(session, directory)
 
 
 def viewer_quotes(session, directory):
@@ -531,5 +532,119 @@ Path({path!r}).write_bytes(bytes.fromhex('89504e470d0a1a0a') + chunk(b'IHDR', he
         review_theme(session, 'viewer-' + theme + '-quiet-10-design', landscape_preview)
         session.wait('Discarding the new theme returns to Viewer',
                      lambda: focused(session, 'Viewer', 'landscape.png') == window)
+    close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'dark')
+
+
+def preview_pair(body, previous, current):
+    def pixels(start, end, color):
+        return sum(row[start * 3:end * 3].count(bytes(color)) for row in body[100:515:4])
+
+    return (pixels(0, 430, previous) > 280 and pixels(510, 876, current) > 280
+            and pixels(0, 430, current) < 60 and pixels(510, 876, previous) < 60)
+
+
+def viewer_folder(session, directory):
+    person, _ = session.person()
+    folder = directory + '/Roll'
+    gold, blue = (221, 163, 74), (74, 163, 221)
+    before, after = (38, 64, 97), (38, 140, 71)
+    first, second, pages = (folder + '/' + name for name in ('01.png', '02.png', '03.pdf'))
+    data = directory + '/grid-data'
+    command = 'XDG_DATA_HOME=' + shlex.quote(data) + ' crowbaros-viewer '
+    log = '/tmp/viewer-folder.log'
+    session.python(f"""
+from pathlib import Path
+root = Path({directory!r})
+roll = root / 'Roll'
+roll.mkdir()
+for src, dest in (('sample.png', '01.png'), ('sibling.png', '02.png'), ('sample.pdf', '03.pdf')):
+    (roll / dest).write_bytes((root / src).read_bytes())
+""", person)
+
+    def start(paths, title):
+        session.as_app(command + shlex.join(paths), log)
+        return session.wait('Viewer opens ' + title, lambda: focused(session, 'Viewer', title))
+
+    def capture(title, step, check, previous=None):
+        return frame(session, 'Viewer', title, window, 'folder-' + step, check, previous)
+
+    def tiles(body):
+        return color_size(body, gold)[0] >= 24 and color_size(body, blue)[0] >= 48 and color_size(body, before)[0] >= 48
+
+    window = start([folder], 'Roll')
+    grid = capture('Roll', '01-grid', tiles)
+    session.key('ctrl', 'equal')
+    larger = capture('Roll', '02-bigger', tiles, grid)
+    session.check('Enlarging grid tiles grows the portrait preview',
+                  color_size(larger, blue)[0] > color_size(grid, blue)[0] + 8)
+    session.key('ctrl', 'minus')
+    session.tap('home')
+    session.tap('ret')
+    session.wait('Enter opens the first tile', lambda: focused(session, 'Viewer', '01.png') == window)
+    picture = capture('01.png', '03-first', lambda body: color_size(body, gold)[0] > 95)
+    session.key('ctrl', 'm')
+    capture('Roll', '04-return', tiles, picture)
+    session.tap('delete')
+
+    def trash_state():
+        return session.python(f"""
+from pathlib import Path
+from urllib.parse import unquote
+root = Path({data!r}) / 'Trash'
+source = Path({first!r})
+expected = Path({directory!r}, 'sample.png').read_bytes()
+entry = root / 'files/01.png'
+info = root / 'info/01.png.trashinfo'
+if entry.is_file() and info.is_file() and not source.exists() and entry.read_bytes() == expected:
+    if 'Path=' + str(source) in unquote(info.read_text()).splitlines():
+        print('trashed')
+elif not entry.exists() and not info.exists() and source.is_file() and source.read_bytes() == expected:
+    print('restored')
+""", person).strip()
+
+    session.wait('Delete moves the file and records its original path', lambda: trash_state() == 'trashed')
+    deleted = capture('Roll', '05-trash', lambda body: color_size(body, gold)[0] < 8 and color_size(body, blue)[0] > 48)
+    session.key('ctrl', 'z')
+    session.wait('Undo restores the same bytes and clears the Trash entry', lambda: trash_state() == 'restored')
+    capture('Roll', '06-restored', tiles, deleted)
+    close_document(session, 'Viewer', 'q')
+
+    window = start([second, first], '02.png')
+    session.tap('right')
+    session.wait('The playlist follows argument order', lambda: focused(session, 'Viewer', '01.png') == window)
+    session.key('ctrl', 'equal')
+    zoomed = capture('01.png', '07-zoom', lambda body: color_size(body, gold)[0] > 120)
+    session.python(f"""
+from pathlib import Path
+new = Path({folder!r}) / 'next'
+new.write_bytes(Path({second!r}).read_bytes())
+new.replace({first!r})
+""", person)
+    changed = capture('01.png', '08-updated', lambda body: color_size(body, blue)[0] > 220, zoomed)
+    session.check('The replacement keeps the manual zoom', abs(color_size(changed, blue)[0] - 240) <= 8)
+    session.key('ctrl', 'shift', 'd')
+    capture('01.png', '09-compare', lambda body: preview_pair(body, gold, blue), changed)
+    close_document(session, 'Viewer', 'q')
+
+    notifications.use_theme(session, 'light')
+    window = start([pages], '03.pdf')
+    session.key('ctrl', 'g')
+    session.type('12')
+    session.tap('ret')
+    session.wait('The PDF is on page twelve', lambda: 'VIEWER page=12' in session.run('cat ' + log))
+    original = capture('03.pdf', '10-document', lambda body: color_size(body, before)[0] > 300)
+    session.python(f"""
+from pathlib import Path
+path = Path({pages!r})
+pdf = path.read_bytes().replace(b'The next page', b'Freshly saved').replace(b'0.15 0.25 0.38 rg', b'0.15 0.55 0.28 rg')
+path.write_bytes(pdf)
+""", person)
+    saved = capture('03.pdf', '11-reloaded', lambda body: color_size(body, after)[0] > 300, original)
+    session.key('ctrl', 'shift', 'c')
+    copied = session.wait('Viewer copies the saved page', lambda: session.clipboard('text/plain;charset=utf-8'))
+    session.check('Saving in place keeps page twelve and updates its text', b'Freshly saved - 12' in copied)
+    session.key('ctrl', 'shift', 'd')
+    capture('03.pdf', '12-document-compare', lambda body: preview_pair(body, before, after), saved)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')

@@ -607,6 +607,14 @@ closes one layer, leaving Image tools open. Pin the wallpaper and return
 to the theme wallpaper. Check the picture and the palette in Theme Studio
 before discarding the draft.
 
+In `viewer-folder-01` through `06`, enlarge and shrink the grid tiles,
+open the first image and press Ctrl+M. Delete moves it to Trash and Ctrl+Z
+restores it. Check the bytes and original location in the log. In 07–09,
+Right follows the argument order. Replace the zoomed picture on disk.
+**Updated · Compare** shows the gold band beside the blue portrait.
+In Light, frames 10–12 show a save on page 12. The heading turns green,
+the clipboard includes the new title and Ctrl+Shift+D compares the pages.
+
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
 

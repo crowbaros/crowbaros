@@ -142,12 +142,14 @@ class DocumentChecks(unittest.TestCase):
               patch.object(documents, 'viewer_reading') as reading,
               patch.object(documents, 'viewer_signing') as signing,
               patch.object(documents, 'viewer_quiet') as quiet,
+              patch.object(documents, 'viewer_folder') as folder,
               patch.object(documents, 'match_highlights', return_value=True)):
             checks = self.run_check('viewer')
         quotes.assert_called_once_with(self.session, '/tmp/with space')
         reading.assert_called_once_with(self.session, '/tmp/with space')
         signing.assert_called_once_with(self.session, '/tmp/with space')
         quiet.assert_called_once_with(self.session, '/tmp/with space')
+        folder.assert_called_once_with(self.session, '/tmp/with space')
         return checks
 
     def test_the_marked_wallpaper_needs_the_redaction_and_the_original_band(self):
@@ -171,6 +173,12 @@ class DocumentChecks(unittest.TestCase):
             self.assertEqual(documents.gold_band([row] * 301), (64 + padding, 43))
             self.assertIsNone(documents.gold_band([bytes(1) + row] * 301))
         self.assertIsNone(documents.gold_band([(gold + bytes(3)) * 45] * 301))
+
+    def test_comparison_needs_both_renderings_in_order(self):
+        gold, blue = (221, 163, 74), (74, 163, 221)
+        for left, right in ((gold, blue), (blue, gold), (blue, blue), (gold, gold)):
+            pair = bytes(left) * 430 + bytes(80 * 3) + bytes(right) * 366
+            self.assertEqual(documents.preview_pair([pair] * 590, gold, blue), (left, right) == (gold, blue))
 
     def test_pdf_highlights_must_move_in_the_page_not_just_the_controls(self):
         plain = bytes(876 * 3)
