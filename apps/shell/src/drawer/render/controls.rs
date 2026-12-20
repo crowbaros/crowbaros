@@ -4,9 +4,9 @@ use super::*;
 const LOG_LINE: f32 = 17.;
 const LOG_INSET: f32 = 6.;
 
-pub(super) fn log_size(column: f32, viewport: Pixels) -> Size<Pixels> {
+pub(super) fn log_size(column: f32, viewport: Pixels, p: Palette) -> Size<Pixels> {
     let lines = ((f32::from(viewport) - 240.) / 60.).floor().clamp(4., 10.);
-    size(px(column), px(lines * LOG_LINE))
+    size(px(column), p.mono.px(LOG_LINE) * lines)
 }
 
 pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_bottom: bool) -> impl IntoElement {
@@ -408,7 +408,7 @@ impl AgentSurface {
                 .debug_selector(move || id.to_owned())
                 .relative()
                 .flex_none()
-                .min_h(px(if short { 24. } else { 32. }))
+                .min_h(p.grow(if short { 24. } else { 32. }))
                 .px(px(8.))
                 .border_1()
                 .border_color(transparent_black())
@@ -552,7 +552,7 @@ impl AgentSurface {
             .tab_index(0)
             .block_mouse_except_scroll()
             .relative()
-            .h(px(style::CONTROL))
+            .h(p.grow(style::CONTROL))
             .pl(px(8.))
             .pr(px(12.))
             .rounded_full()
@@ -566,7 +566,7 @@ impl AgentSurface {
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             .shadow_md()
             .cursor_pointer()
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(ink))
             .child(icon("chevron-down", ink, 14.))
@@ -591,7 +591,7 @@ impl AgentSurface {
             .aria_label(label)
             .relative()
             .tab_index(0)
-            .h(px(24.))
+            .h(p.grow(24.))
             .flex_none()
             .flex()
             .items_center()
@@ -638,6 +638,7 @@ impl AgentSurface {
                 colors: button_colors(p, false),
                 strong: false,
             },
+            p,
             cx,
         )
     }
@@ -660,6 +661,7 @@ impl AgentSurface {
                 colors: button_colors(p, true),
                 strong: true,
             },
+            p,
             cx,
         )
     }
@@ -682,11 +684,12 @@ impl AgentSurface {
                 colors: danger_colors(p),
                 strong: true,
             },
+            p,
             cx,
         )
     }
 
-    pub(super) fn button_with(&self, spec: ButtonSpec, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn button_with(&self, spec: ButtonSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let ButtonSpec {
             id,
             label,
@@ -727,7 +730,7 @@ impl AgentSurface {
             .aria_disabled(!enabled)
             .relative()
             .when(enabled, |d| d.tab_index(0))
-            .min_h(px(style::CONTROL))
+            .min_h(p.grow(style::CONTROL))
             .px(px(12.))
             .py(px(3.))
             .flex()
@@ -735,7 +738,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
-            .text_size(px(style::UI))
+            .text_size(p.interface.px(style::UI))
             .text_color(rgb(colors.text))
             .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
             .font_weight(if strong {
@@ -792,7 +795,7 @@ impl AgentSurface {
             .relative()
             .flex_none()
             .w_full()
-            .min_h(px(style::CONTROL))
+            .min_h(p.grow(style::CONTROL))
             .py(px(4.))
             .px(px(8.))
             .rounded(px(style::RADIUS_S))
@@ -831,7 +834,7 @@ impl AgentSurface {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .child(note),
                 )
@@ -867,7 +870,7 @@ impl AgentSurface {
             .relative()
             .max_w_full()
             .min_w_0()
-            .min_h(px(24.))
+            .min_h(p.grow(24.))
             .border_1()
             .border_color(transparent_black())
             .focus(style::button_focus(p))
@@ -922,7 +925,7 @@ impl AgentSurface {
             .border_1()
             .border_color(transparent_black())
             .focus(style::button_focus(p))
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
@@ -994,7 +997,7 @@ impl AgentSurface {
             .bg(rgb(style::block_fill(p)))
             .font(literal_font(p.mono))
             .text_size(p.mono.px(style::META))
-            .line_height(px(LOG_LINE))
+            .line_height(p.mono.px(LOG_LINE))
             .text_color(rgb(p.muted))
             .on_scroll(cx.listener(move |_, _, _, cx| {
                 let offset_y: f32 = scroll_handle.offset().y.into();
@@ -1014,7 +1017,7 @@ impl AgentSurface {
                 .py(px(LOG_INSET))
                 .rounded(px(style::RADIUS_S))
                 .bg(rgb(style::block_fill(p)))
-                .child(scroll_panel(log, handle.clone(), px(LOG_LINE), p)),
+                .child(scroll_panel(log, handle.clone(), p.mono.px(LOG_LINE), p)),
         );
         if !pinned {
             let control = format!("tail-live:{key}");
@@ -1039,7 +1042,7 @@ impl AgentSurface {
                         .aria_label("Jump to live output")
                         .relative()
                         .tab_index(0)
-                        .h(px(22.))
+                        .h(p.grow(22.))
                         .px(px(8.))
                         .rounded(px(style::RADIUS_S))
                         .border_1()
@@ -1050,7 +1053,7 @@ impl AgentSurface {
                         .items_center()
                         .gap(px(4.))
                         .cursor_pointer()
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.muted))
                         .child(icon("chevron-down", p.muted, 11.))

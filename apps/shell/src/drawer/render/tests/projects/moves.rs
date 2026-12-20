@@ -55,18 +55,13 @@ fn visible(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) {
 
 #[gpui::test]
 fn a_saved_thread_waiting_for_project_metadata_does_not_offer_draft_actions(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
     let (view, win) = opened(cx, 427., 750.);
     let model = view.read_with(win, |v, _| v.model.clone());
-    for scale in [Size::Small, Size::Medium, Size::Large] {
+    for scale in [11, 13, 20] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
             catalog.active = crate::theme::embedded(&m.preferences);
-            FontEdits {
-                interface_size: Some(scale),
-                ..Default::default()
-            }
-            .apply(&mut catalog.active.typography);
+            catalog.active.text_size = super::super::text_size(scale);
             m.themes = Some(catalog);
         });
         deliver(&view, win, json!({"event":"threads", "threads":[]}));

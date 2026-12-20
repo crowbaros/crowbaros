@@ -19,12 +19,12 @@ pub(super) fn wait_came_line(message: &str) -> String {
 
 const WAITS_DETAILS_MAX: f32 = 260.;
 
-pub(super) fn short_display(window: &Window) -> bool {
-    window.viewport_size().height < px(448.)
+pub(super) fn short_display(window: &Window, p: Palette) -> bool {
+    style::shorter_than(window, 448., p)
 }
 
-fn header_height(window: &Window) -> Pixels {
-    px(if short_display(window) {
+fn header_height(window: &Window, p: Palette) -> Pixels {
+    p.grow(if short_display(window, p) {
         36.
     } else {
         AGENT_HEADER_HEIGHT
@@ -350,7 +350,7 @@ impl AgentSurface {
             .debug_selector(|| "thread-filter".into())
             .relative()
             .w_full()
-            .h(px(30.))
+            .h(p.grow(30.))
             .pl(px(8.))
             .pr(px(4.))
             .rounded(px(style::RADIUS_M))
@@ -449,7 +449,7 @@ impl AgentSurface {
                     .w_auto()
                     .px(px(9.))
                     .gap(px(6.))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .bg(rgb(style::block_fill(p)))
@@ -502,7 +502,7 @@ impl AgentSurface {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(style::BODY))
+                    .text_size(p.interface.px(style::BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
@@ -517,7 +517,7 @@ impl AgentSurface {
                         .py(px(1.))
                         .rounded(px(style::RADIUS_S))
                         .bg(rgb(style::hover_fill(p)))
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(trouble),
@@ -561,7 +561,11 @@ impl AgentSurface {
             .focus(style::button_focus(p))
             .relative()
             .flex_none()
-            .h(px(style::CONTROL))
+            .h(if show_label {
+                p.grow(style::CONTROL)
+            } else {
+                px(style::CONTROL)
+            })
             .pl(px(2.))
             .pr(px(6.))
             .rounded(px(style::RADIUS_S))
@@ -569,7 +573,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(2.))
             .cursor_pointer()
-            .text_size(px(style::UI))
+            .text_size(p.interface.px(style::UI))
             .text_color(rgb(p.muted))
             .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
             .child(icon("chevron-left", p.muted, 16.))
@@ -602,9 +606,9 @@ impl AgentSurface {
             .role(Role::Button)
             .aria_label(label)
             .aria_disabled(!enabled)
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(if enabled { evidence::link_ink(p) } else { p.muted }))
-            .h(px(24.))
+            .h(p.grow(24.))
             .px(px(5.))
             .font_weight(FontWeight::SEMIBOLD)
             .flex()
@@ -678,7 +682,7 @@ impl AgentSurface {
             width - if workspace_thread.is_some() { 32. } else { 0. } - if root.is_some() { 56. } else { 0. };
         let mut bar = div()
             .flex_none()
-            .h(header_height(window))
+            .h(header_height(window, p))
             .pl(px(if beside || split {
                 style::column_inset(width)
             } else if titled {
@@ -774,8 +778,8 @@ impl AgentSurface {
                             .aria_label(title.clone())
                             .w_full()
                             .debug_selector(|| "current-thread-title".into())
-                            .text_size(px(style::UI))
-                            .line_height(px(17.))
+                            .text_size(p.interface.px(style::UI))
+                            .line_height(p.interface.px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
                             .when(origin.is_none() && folder.is_none(), |d| d.line_clamp(2))
@@ -789,7 +793,7 @@ impl AgentSurface {
                         let mut row = div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(style::SMALL))
+                            .text_size(p.interface.px(style::SMALL))
                             .text_color(rgb(p.muted));
                         let turn = format!("Parent turn {}", parent.turn);
                         if beside {
@@ -857,8 +861,14 @@ impl AgentSurface {
                 )
                 .flex_none()
                 .flex_row_reverse()
-                .h(px(style::CONTROL))
-                .when(label.is_empty(), |b| b.w(px(style::CONTROL)).gap_0().px_0())
+                .h(if label.is_empty() {
+                    px(style::CONTROL)
+                } else {
+                    p.grow(style::CONTROL)
+                })
+                .when(label.is_empty(), |b| {
+                    b.w(px(style::CONTROL)).min_h(px(style::CONTROL)).gap_0().px_0()
+                })
                 .when(!label.is_empty(), |b| b.px(px(if glyph { 4. } else { 2. })))
                 .text_color(rgb(p.muted))
                 .justify_center()
@@ -915,7 +925,7 @@ impl AgentSurface {
                     .aria_disabled(!enabled)
                     .relative()
                     .flex_none()
-                    .h(px(style::CONTROL))
+                    .h(p.grow(style::CONTROL))
                     .px(px(8.))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
@@ -923,7 +933,7 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.muted))
                     .focus(style::button_focus(p))
@@ -1060,7 +1070,7 @@ impl AgentSurface {
                     .when(beside, |d| {
                         d.items_center()
                             .pl(px(8.))
-                            .text_size(px(style::META))
+                            .text_size(p.interface.px(style::META))
                             .text_color(rgb(p.muted))
                             .child("Drawer")
                     })
@@ -1246,14 +1256,14 @@ impl AgentSurface {
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .relative()
                 .w_full()
-                .min_h(px(32.))
+                .min_h(p.grow(32.))
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(px(style::RADIUS_S))
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .text_size(px(style::UI))
+                .text_size(p.interface.px(style::UI))
                 .text_color(rgb(if enabled { p.text } else { p.muted }))
                 .when(enabled, |row| {
                     row.cursor_pointer()
@@ -1265,8 +1275,8 @@ impl AgentSurface {
                     |col| {
                         col.child(
                             div()
-                                .text_size(px(style::META))
-                                .line_height(px(15.))
+                                .text_size(p.interface.px(style::META))
+                                .line_height(p.interface.px(15.))
                                 .text_color(rgb(p.muted))
                                 .child(reason),
                         )
@@ -1276,9 +1286,9 @@ impl AgentSurface {
         let mut menu = div()
             .id("agent-thread-menu")
             .absolute()
-            .top(header_height(window) - px(6.))
+            .top(header_height(window, p) - px(6.))
             .right(px(44.))
-            .w(px(248.))
+            .w(p.grow(248.))
             .p(px(4.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(p.elevated()))
@@ -1398,7 +1408,7 @@ impl AgentSurface {
             .tab_index(0)
             .relative()
             .flex_none()
-            .h(px(style::CONTROL))
+            .h(p.grow(style::CONTROL))
             .px(px(4.))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(ground))
@@ -1410,7 +1420,7 @@ impl AgentSurface {
             .gap(px(4.))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(hover)))
-            .text_size(px(style::META))
+            .text_size(p.interface.px(style::META))
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(p.text))
             .child("Root")
@@ -1463,7 +1473,7 @@ impl AgentSurface {
             .child(
                 div()
                     .flex_none()
-                    .h(header_height(window))
+                    .h(header_height(window, p))
                     .pl(px(style::GUTTER))
                     .pr(px(8.))
                     .flex()
@@ -1500,7 +1510,7 @@ impl AgentSurface {
         div()
             .flex_none()
             .w_full()
-            .h(px(40.))
+            .h(p.grow(40.))
             .px(px(8.))
             .flex()
             .items_center()
@@ -1511,7 +1521,7 @@ impl AgentSurface {
                     .aria_label("Lever Settings")
                     .tab_index(0)
                     .relative()
-                    .h(px(30.))
+                    .h(p.grow(30.))
                     .px(px(7.))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
@@ -1547,14 +1557,14 @@ impl AgentSurface {
             .aria_disabled(!enabled)
             .relative()
             .flex_none()
-            .h(px(22.))
+            .h(p.grow(22.))
             .px(px(6.))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
             .flex()
             .items_center()
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.muted))
             .when(!enabled, |b| b.opacity(0.45))
@@ -1698,7 +1708,7 @@ impl AgentSurface {
             .relative()
             .flex_none()
             .tab_index(0)
-            .h(px(22.))
+            .h(p.grow(22.))
             .px(px(6.))
             .rounded(px(style::RADIUS_S))
             .border_1()
@@ -1707,7 +1717,7 @@ impl AgentSurface {
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(if folded { p.muted } else { p.text }))
             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
@@ -1792,8 +1802,8 @@ impl AgentSurface {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(style::SMALL))
-                    .line_height(px(18.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.px(18.))
                     .text_color(rgb(p.muted))
                     .child(shimmer::shimmer_text(summary_text, p, row_phase)),
             )
@@ -1877,8 +1887,8 @@ impl AgentSurface {
                                         .gap(px(1.))
                                         .child(
                                             div()
-                                                .text_size(px(style::SMALL))
-                                                .line_height(px(18.))
+                                                .text_size(p.interface.px(style::SMALL))
+                                                .line_height(p.interface.px(18.))
                                                 .text_color(rgb(p.text))
                                                 .text_ellipsis()
                                                 .line_clamp(2)
@@ -1886,8 +1896,8 @@ impl AgentSurface {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(style::META))
-                                                .line_height(px(16.))
+                                                .text_size(p.interface.px(style::META))
+                                                .line_height(p.interface.px(16.))
                                                 .text_color(rgb(color))
                                                 .text_ellipsis()
                                                 .child(line),
@@ -1971,8 +1981,8 @@ impl AgentSurface {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(style::META))
-                                                .line_height(px(16.))
+                                                .text_size(p.interface.px(style::META))
+                                                .line_height(p.interface.px(16.))
                                                 .text_color(rgb(p.muted))
                                                 .child(status),
                                         ),
@@ -1985,7 +1995,7 @@ impl AgentSurface {
                             } else {
                                 block = block.child(
                                     div()
-                                        .text_size(px(style::META))
+                                        .text_size(p.interface.px(style::META))
                                         .text_color(rgb(p.muted))
                                         .child("Waiting for output…"),
                                 );
@@ -2044,7 +2054,11 @@ impl AgentSurface {
             .aria_label(tip)
             .tab_index(0)
             .focus(style::button_focus(p))
-            .h(px(style::CONTROL))
+            .h(if label.is_none() {
+                px(style::CONTROL)
+            } else {
+                p.grow(style::CONTROL)
+            })
             .when(label.is_none(), |b| {
                 b.w(px(style::CONTROL))
                     .rounded_full()
@@ -2053,7 +2067,7 @@ impl AgentSurface {
             .when(label.is_some(), |b| {
                 b.px(px(9.))
                     .gap(px(6.))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .font_weight(FontWeight::MEDIUM)
                     .rounded(px(style::RADIUS_M))
                     .bg(rgb(style::stop_fill(p)))
@@ -2126,7 +2140,7 @@ impl AgentSurface {
             .aria_disabled(!ready)
             .relative()
             .child(tracked(&self.frame, id.into(), false))
-            .h(px(28.))
+            .h(p.grow(28.))
             .px(px(if advance { 11. } else { 9. }))
             .rounded(px(style::RADIUS_M))
             .border_1()
@@ -2134,7 +2148,7 @@ impl AgentSurface {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.text))
             .when(advance, |b| {
@@ -2310,7 +2324,11 @@ impl AgentSurface {
                 .border_color(transparent_black())
                 .relative()
                 .flex_none()
-                .h(px(style::CONTROL))
+                .h(if show_quote_pill {
+                    p.grow(style::CONTROL)
+                } else {
+                    px(style::CONTROL)
+                })
                 .when(show_quote_pill, |btn| btn.pl(px(12.)).pr(px(10.)).gap(px(5.)))
                 .when(!show_quote_pill, |btn| btn.w(px(style::CONTROL)))
                 .rounded_full()
@@ -2325,7 +2343,7 @@ impl AgentSurface {
                         .hover(|s| s.opacity(0.9))
                         .map(|button| activate_once(button, send_message, cx))
                         .when(show_quote_pill, |btn| {
-                            btn.text_size(px(style::SMALL))
+                            btn.text_size(p.interface.px(style::SMALL))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.on_accent))
                                 .child(if state.queues_follow_up() { "Queue" } else { "Send" })
@@ -2350,9 +2368,9 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let short = window.viewport_size().height < px(560.);
+        let short = style::shorter_than(window, 560., p);
         let ask = self.docked_ask(controller);
-        let tight = short_display(window) && ask.is_some_and(|a| !a.collapsed);
+        let tight = short_display(window, p) && ask.is_some_and(|a| !a.collapsed);
         let stacked = column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let inline_actions = tight && stacked && !review && !state.in_side();
         let inline_settings = inline_actions && controller.pending_question.is_none();
@@ -2381,7 +2399,7 @@ impl AgentSurface {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .when(
                             !q.active_question.multi_select
@@ -2645,7 +2663,7 @@ impl AgentSurface {
                                 } else if inline_actions {
                                     div()
                                         .w_full()
-                                        .h(px(composer::ONE_LINE_HEIGHT))
+                                        .h(composer::box_height(1, p))
                                         .flex_none()
                                         .pl(px(10.))
                                         .pr(px(6.))
@@ -2668,14 +2686,17 @@ impl AgentSurface {
                                         .px(px(12.))
                                         .pt(px(10.))
                                         .pb(px(6.))
-                                        .min_h(px(40.))
+                                        .min_h(p.grow(40.))
                                         .when(short && ask.is_some_and(|a| !a.collapsed), |d| {
                                             d.flex()
                                                 .flex_col()
                                                 .py(px(5.))
-                                                .max_h(px(10. + composer::TWO_LINE_HEIGHT))
+                                                .max_h(px(10.) + composer::box_height(2, p))
                                         })
-                                        .when(tight, |d| d.py(px(2.)).min_h(px(32.)).max_h(px(32.)))
+                                        .when(tight, |d| {
+                                            let height = composer::box_height(1, p) + px(4.);
+                                            d.py(px(2.)).min_h(height).max_h(height)
+                                        })
                                         .child(self.input.clone())
                                 })
                                 .when(
@@ -2691,8 +2712,8 @@ impl AgentSurface {
                                                 .aria_label("Messages sent to a Model can’t be recalled.")
                                                 .px(px(12.))
                                                 .pb(px(4.))
-                                                .text_size(px(style::SMALL))
-                                                .line_height(px(17.))
+                                                .text_size(p.interface.px(style::SMALL))
+                                                .line_height(p.interface.px(17.))
                                                 .text_color(rgb(p.muted))
                                                 .child("Messages sent to a Model can’t be recalled."),
                                         )
@@ -2818,7 +2839,9 @@ impl AgentSurface {
                         })
                         .when(!enabled, |b| b.opacity(0.45))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-                        .when(reference, |b| b.text_color(rgb(p.muted)).text_size(px(15.)).child("@"))
+                        .when(reference, |b| {
+                            b.text_color(rgb(p.muted)).text_size(p.interface.px(15.)).child("@")
+                        })
                         .when(!reference, |b| b.child(icon("paperclip", p.muted, 15.)))
                         .child(tracked(&self.frame, control.into(), false)),
                 );
@@ -2863,7 +2886,7 @@ impl AgentSurface {
                         .role(Role::Group)
                         .aria_label(aria)
                         .relative()
-                        .h(px(26.))
+                        .h(p.grow(26.))
                         .pl(px(8.))
                         .pr(px(4.))
                         .rounded(px(style::RADIUS_S))
@@ -2877,16 +2900,16 @@ impl AgentSurface {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(style::META))
+                                .text_size(p.interface.px(style::META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.focus))
                                 .child("Delegate"),
                         )
                         .child(
                             div()
-                                .max_w(px(260.))
+                                .max_w(p.grow(260.))
                                 .text_ellipsis()
-                                .text_size(px(style::SMALL))
+                                .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.text))
                                 .child(label),
                         )
@@ -2926,7 +2949,7 @@ impl AgentSurface {
                 row = row.child(
                     div()
                         .id(SharedString::from(format!("staged-att-img-{img_id}")))
-                        .h(px(26.))
+                        .h(p.grow(26.))
                         .pl(px(8.))
                         .pr(px(4.))
                         .rounded(px(style::RADIUS_S))
@@ -2945,9 +2968,9 @@ impl AgentSurface {
                         .child(div().flex_none().child(icon("image", p.muted, 13.)))
                         .child(
                             div()
-                                .max_w(px(176.))
+                                .max_w(p.grow(176.))
                                 .text_ellipsis()
-                                .text_size(px(style::SMALL))
+                                .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.text))
                                 .child(label),
                         )
@@ -2977,7 +3000,7 @@ impl AgentSurface {
                 row = row.child(
                     div()
                         .id(SharedString::from(format!("staged-att-doc-{doc_id}")))
-                        .h(px(26.))
+                        .h(p.grow(26.))
                         .pl(px(8.))
                         .pr(px(4.))
                         .rounded(px(style::RADIUS_S))
@@ -2996,9 +3019,9 @@ impl AgentSurface {
                         .child(div().flex_none().child(icon("file", p.muted, 13.)))
                         .child(
                             div()
-                                .max_w(px(176.))
+                                .max_w(p.grow(176.))
                                 .text_ellipsis()
-                                .text_size(px(style::SMALL))
+                                .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.text))
                                 .child(doc.name.clone()),
                         )
@@ -3006,7 +3029,7 @@ impl AgentSurface {
                             el.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(style::META))
+                                    .text_size(p.interface.px(style::META))
                                     .text_color(rgb(p.muted))
                                     .child(sz),
                             )
@@ -3034,13 +3057,13 @@ impl AgentSurface {
                 row = row.child(
                     div()
                         .id("composer-clear-attachments")
-                        .h(px(24.))
+                        .h(p.grow(24.))
                         .px(px(7.))
                         .rounded(px(style::RADIUS_S))
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(p.text)))
                         .child("Clear")
@@ -3073,7 +3096,7 @@ impl AgentSurface {
                                     .flex_1()
                                     .min_w_0()
                                     .text_ellipsis()
-                                    .text_size(px(style::META))
+                                    .text_size(p.interface.px(style::META))
                                     .text_color(rgb(p.muted))
                                     .child(notice),
                             ),

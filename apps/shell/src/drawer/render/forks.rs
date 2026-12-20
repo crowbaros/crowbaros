@@ -33,7 +33,7 @@ fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div>
         .aria_disabled(!enabled)
         .relative()
         .min_w_0()
-        .min_h(px(26.))
+        .min_h(p.grow(26.))
         .flex()
         .items_center()
         .px(px(5.))
@@ -41,7 +41,7 @@ fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div>
         .border_1()
         .border_color(transparent_black())
         .text_color(rgb(if enabled { p.focus } else { p.muted }))
-        .text_size(px(style::SMALL))
+        .text_size(p.interface.px(style::SMALL))
         .when(enabled, |d| {
             d.tab_index(0)
                 .cursor_pointer()
@@ -274,7 +274,7 @@ impl AgentSurface {
                 .when(fork.native, |d| {
                     d.child(
                         div()
-                            .text_size(px(style::META))
+                            .text_size(p.interface.px(style::META))
                             .text_color(rgb(p.muted))
                             .child("Native fork"),
                     )
@@ -291,7 +291,7 @@ impl AgentSurface {
         let state = &controller.state;
         if controller.forking {
             let pending = div()
-                .text_size(px(style::SMALL))
+                .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.muted))
                 .child("Opening fork…");
             return Some((state.turns().last()?.turn, pending));
@@ -323,8 +323,8 @@ impl AgentSurface {
             .py(px(8.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
-            .text_size(px(style::SMALL))
-            .line_height(px(17.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.px(17.))
             .text_color(rgb(p.muted))
             .child(detail)
             .child("Attachments, tool activity, shares and root allowance stay with the source. The mode carries over.")
@@ -456,7 +456,7 @@ impl AgentSurface {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(style::TITLE))
+                    .text_size(p.interface.px(style::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Separate copy"),
             )
@@ -465,8 +465,8 @@ impl AgentSurface {
                     .id("fork-copy-list")
                     .min_h_0()
                     .overflow_y_scroll()
-                    .text_size(px(style::SMALL))
-                    .line_height(px(17.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.px(17.))
                     .text_color(rgb(p.muted))
                     .when(!folder.busy(), |list| {
                         list.child(self.folder_choices(folder, connected, p, cx))

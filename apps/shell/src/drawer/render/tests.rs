@@ -14,6 +14,7 @@ mod forks;
 mod generated_image;
 mod placement;
 mod side;
+mod text_size;
 mod thread_links;
 mod visible_turns;
 
@@ -1458,6 +1459,10 @@ fn new_thread_before_inventory(cx: &mut gpui::TestAppContext) -> gpui::Entity<cr
     model
 }
 
+fn text_size(px: u8) -> crowbar_theme::typography::TextSize {
+    crowbar_theme::typography::TextSize::new(px).unwrap()
+}
+
 fn large_text_drawer(
     setup: fn(&mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model>,
 ) -> (gpui::TestAppContext, gpui::Entity<crate::model::Model>) {
@@ -1469,11 +1474,7 @@ fn large_text_drawer(
     model.update(&mut cx, |m, _| {
         let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
         catalog.active = crate::theme::embedded(&m.preferences);
-        crowbar_theme::typography::FontEdits {
-            interface_size: Some(crowbar_theme::typography::Size::Large),
-            ..Default::default()
-        }
-        .apply(&mut catalog.active.typography);
+        catalog.active.text_size = text_size(20);
         m.themes = Some(catalog);
     });
     (cx, model)

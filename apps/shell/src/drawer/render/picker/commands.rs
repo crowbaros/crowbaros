@@ -59,9 +59,9 @@ impl Choices {
             .relative()
             .flex_none()
             .w_full()
-            .when(!modes, |r| r.h(px(ROW_HEIGHT)))
+            .when(!modes, |r| r.h(p.grow(ROW_HEIGHT)))
             .when(modes, |r| {
-                r.min_h(px(ROW_HEIGHT)).py(px(4.)).aria_toggled(if item.current {
+                r.min_h(p.grow(ROW_HEIGHT)).py(px(4.)).aria_toggled(if item.current {
                     Toggled::True
                 } else {
                     Toggled::False
@@ -94,7 +94,7 @@ impl Choices {
                 div()
                     .flex_none()
                     .when(commands, |d| {
-                        d.min_w(px(100.))
+                        d.min_w(p.grow(100.))
                             .font(literal_font(p.mono))
                             .text_size(p.mono.px(style::SMALL))
                     })
@@ -170,7 +170,7 @@ impl AgentSurface {
             .tab_index(0)
             .relative()
             .flex_none()
-            .h(px(26.))
+            .h(p.grow(26.))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -221,8 +221,8 @@ impl AgentSurface {
     ) -> Div {
         let highlight = controller.highlight.min(menu.items.len().saturating_sub(1));
         let modes = matches!(menu.kind, MenuKind::Modes | MenuKind::DefaultModes);
-        let short = window.viewport_size().height < px(560.);
-        let compact = chrome::short_display(window);
+        let short = style::shorter_than(window, 560., p);
+        let compact = chrome::short_display(window, p);
         let state = &controller.state;
         let waiting = controller.pending_ask.as_ref().filter(|ask| {
             matches!(
@@ -298,7 +298,7 @@ impl AgentSurface {
         let mut body = div()
             .w_full()
             .min_h_0()
-            .max_h(px(ROW_HEIGHT * LIST_ROWS as f32))
+            .max_h(p.grow(ROW_HEIGHT) * LIST_ROWS as f32)
             .flex()
             .gap(px(6.));
         if !menu.rail.is_empty() {
@@ -323,14 +323,14 @@ impl AgentSurface {
                         .aria_label(provider.name.clone())
                         .aria_toggled(if on { Toggled::True } else { Toggled::False })
                         .w_full()
-                        .h(px(ROW_HEIGHT))
+                        .h(p.grow(ROW_HEIGHT))
                         .pl(px(8.))
                         .pr(px(14.))
                         .flex()
                         .items_center()
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .when(on, |r| {
                             r.bg(rgb(p.surface))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -347,7 +347,7 @@ impl AgentSurface {
                         })),
                 );
             }
-            body = body.child(scroll_column(rail, providers, p).flex_none().w(px(108.)));
+            body = body.child(scroll_column(rail, providers, p).flex_none().w(p.grow(108.)));
         }
 
         body = body.child(rows.flex_1());
@@ -375,7 +375,7 @@ impl AgentSurface {
                         .flex_none()
                         .px(px(8.))
                         .pt(px(2.))
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(title),
@@ -387,8 +387,8 @@ impl AgentSurface {
                     div()
                         .px(px(10.))
                         .py(px(6.))
-                        .text_size(px(style::SMALL))
-                        .line_height(px(18.))
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.px(18.))
                         .text_color(rgb(p.muted))
                         .child(note),
                 )

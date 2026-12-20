@@ -707,7 +707,7 @@ fn quote_source(
                             .child(
                                 div()
                                     .flex_none()
-                                    .w(px(64.))
+                                    .w(p.grow(64.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.muted))
                                     .child(name),
@@ -1135,7 +1135,7 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
         .child(
             div()
                 .w_full()
-                .h(px(32.))
+                .h(p.grow(32.))
                 .pl(px(12.))
                 .pr(px(2.))
                 .flex()
@@ -1281,7 +1281,7 @@ pub(super) fn answer_blocks_at(
                             .child(
                                 div()
                                     .flex_none()
-                                    .min_w(px(14.))
+                                    .min_w(p.grow(14.))
                                     .text_color(rgb(p.muted))
                                     .child(item.marker),
                             )

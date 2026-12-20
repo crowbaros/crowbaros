@@ -81,8 +81,8 @@ fn line(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .text_size(px(style::SMALL))
-        .line_height(px(18.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.px(18.))
         .text_color(rgb(p.muted))
         .child(text.into())
 }
@@ -180,7 +180,7 @@ impl AgentSurface {
             } else if !attached {
                 actions = actions.child(
                     div()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .child("Independent"),
                 );
@@ -234,7 +234,7 @@ impl AgentSurface {
                     .aria_disabled(!enabled)
                     .w_full()
                     .min_w_0()
-                    .h(px(28.))
+                    .h(p.grow(28.))
                     .flex()
                     .items_center()
                     .px(px(4.))
@@ -242,7 +242,7 @@ impl AgentSurface {
                     .border_1()
                     .border_color(transparent_black())
                     .rounded(px(style::RADIUS_S))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .child(div().min_w_0().flex_1().text_ellipsis().child(choice.name))
                     .child(div().flex_none().text_color(rgb(p.muted)).child(choice.status))
                     .child(self.control(id, false));

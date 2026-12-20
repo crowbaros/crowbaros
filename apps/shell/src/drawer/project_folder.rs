@@ -1,5 +1,5 @@
-use super::{AgentIntent, AgentSurface};
-use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle, UiPalette};
+use super::{AgentIntent, AgentSurface, PROJECT_NAME_FIELD};
+use crowbar_ui::{TextInput, TextInputEvent, UiPalette};
 use gpui::{App, AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Window, px};
 
 pub(super) struct ProjectFolderInput {
@@ -13,16 +13,7 @@ pub(super) struct ProjectFolderInput {
 impl ProjectFolderInput {
     pub(super) fn new(palette: UiPalette, cx: &mut Context<AgentSurface>) -> Self {
         let field = |input: TextInput, label| {
-            let mut input = input
-                .with_aria_label(label)
-                .with_style(TextInputStyle::Bare)
-                .with_text_size(14.)
-                .with_line_height(20.)
-                .with_inner_height(24.)
-                .with_inner_padding(4.)
-                .with_submit_cancel_keys(false);
-            input.set_palette(palette);
-            input
+            PROJECT_NAME_FIELD.fit(input.with_aria_label(label).with_submit_cancel_keys(false), palette)
         };
         let remote = cx.new(|cx| {
             field(
@@ -60,7 +51,7 @@ impl ProjectFolderInput {
 
     pub(super) fn set_palette(&self, palette: UiPalette, cx: &mut App) {
         for input in [&self.remote, &self.destination] {
-            input.update(cx, |input, _| input.set_palette(palette));
+            PROJECT_NAME_FIELD.refit(input, palette, cx);
         }
     }
 

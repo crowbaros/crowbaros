@@ -262,7 +262,18 @@ pub(crate) fn picker_panel_height(surface_height: f32) -> f32 {
 
 /// The height of a line of a heading over one of the picker's lists.
 const PICKER_HEADING: f32 = 16.;
-const MIN_LISTS_ROOM: f32 = 3. * style::CONTROL + PICKER_HEADING + 20.;
+
+fn picker_heading(p: Palette) -> f32 {
+    p.interface.px(PICKER_HEADING).into()
+}
+
+fn picker_row(p: Palette) -> f32 {
+    p.grow(style::CONTROL).into()
+}
+
+fn min_lists_room(p: Palette) -> f32 {
+    3. * picker_row(p) + picker_heading(p) + 20.
+}
 
 /// Why a harness has no Models to pick, where its state says, as the
 /// picker's rail and its list tell the person. `offer_known` is whether
@@ -371,8 +382,8 @@ fn project_sources(fields: [(&str, &str); 4], p: Palette) -> Div {
     div()
         .px(px(6.))
         .pb(px(4.))
-        .text_size(px(style::SMALL))
-        .line_height(px(18.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.px(18.))
         .text_color(rgb(p.muted))
         .children(groups.into_iter().enumerate().map(|(i, (source, names))| {
             let info = format!("{source} · {}", names.join(", "));
@@ -409,8 +420,8 @@ fn model_sources(switch: Option<Stateful<Div>>, settings: Stateful<Div>, p: Pale
                     .aria_label(HOSTED_SCOPE)
                     .w_full()
                     .px(px(6.))
-                    .text_size(px(style::META))
-                    .line_height(px(16.))
+                    .text_size(p.interface.px(style::META))
+                    .line_height(p.interface.px(16.))
                     .text_color(rgb(p.muted))
                     .child(HOSTED_SCOPE),
             )
@@ -443,14 +454,14 @@ fn free_models_switch(
         .border_1()
         .border_color(transparent_black())
         .focus(style::button_focus(p))
-        .h(px(style::CONTROL))
+        .h(p.grow(style::CONTROL))
         .px(px(5.))
         .rounded(px(style::RADIUS_S))
         .flex()
         .items_center()
         .gap(px(5.))
         .cursor_pointer()
-        .text_size(px(style::UI))
+        .text_size(p.interface.px(style::UI))
         .text_color(rgb(p.text))
         .hover(move |s| s.bg(rgb(p.surface)))
         .child(div().min_w_0().truncate().text_ellipsis_middle().child(name))
@@ -487,14 +498,14 @@ fn settings_control(id: &'static str, label: &'static str, has_switch: bool, col
         .border_1()
         .border_color(transparent_black())
         .focus(style::button_focus(p))
-        .h(px(style::CONTROL))
+        .h(p.grow(style::CONTROL))
         .px(px(5.))
         .rounded(px(style::RADIUS_S))
         .flex()
         .items_center()
         .gap(px(5.))
         .cursor_pointer()
-        .text_size(px(style::UI))
+        .text_size(p.interface.px(style::UI))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(ink))
         .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
@@ -541,7 +552,7 @@ impl AgentSurface {
         div()
             .flex_1()
             .min_w_0()
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
             .text_ellipsis()
             .child(parts.join("  ·  "))
@@ -561,7 +572,7 @@ impl AgentSurface {
     ) -> Div {
         const SETTING_HEIGHT: f32 = 24.;
         if !state.thread_options_available() {
-            return div().flex_1().h(px(SETTING_HEIGHT));
+            return div().flex_1().h(view.palette.grow(SETTING_HEIGHT));
         }
         let chrome::ComposerView { column, palette: p, .. } = view;
         let compact = column < 520.;
@@ -640,7 +651,7 @@ impl AgentSurface {
                         .aria_expanded(self.picker_open)
                         .relative()
                         .min_w_0()
-                        .h(px(SETTING_HEIGHT))
+                        .h(p.grow(SETTING_HEIGHT))
                         .px(px(6.))
                         .rounded(px(style::RADIUS_S))
                         .bg(rgb(fill))
@@ -651,7 +662,7 @@ impl AgentSurface {
                         .gap(px(4.))
                         .tab_index(0)
                         .cursor_pointer()
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.text_color(rgb(p.text)))
                         .when(self.picker_open, |c| c.text_color(rgb(p.text)))
@@ -696,7 +707,7 @@ impl AgentSurface {
                 .aria_disabled(!live)
                 .relative()
                 .min_w_0()
-                .h(px(SETTING_HEIGHT))
+                .h(p.grow(SETTING_HEIGHT))
                 .px(px(if narrow { 4. } else { 6. }))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
@@ -704,7 +715,7 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .gap(px(if compact { 3. } else { 4. }))
-                .text_size(px(style::SMALL))
+                .text_size(p.interface.px(style::SMALL))
                 .child(tracked(&self.frame, control.into(), false))
                 .when(live, |chip| {
                     chip.tab_index(0)
@@ -745,7 +756,7 @@ impl AgentSurface {
                             div()
                                 .debug_selector(|| "composer-effort".into())
                                 .flex_none()
-                                .max_w(px(84.))
+                                .max_w(p.grow(84.))
                                 .when(beside_send && column < 460., |d| d.max_w(gpui::relative(0.28)))
                                 .text_color(rgb(p.muted))
                                 .truncate()
@@ -841,13 +852,13 @@ impl AgentSurface {
             .aria_expanded(self.picker_harness.show_current_settings)
             .relative()
             .w_full()
-            .min_h(px(28.))
+            .min_h(p.grow(28.))
             .px(px(6.))
             .rounded(px(style::RADIUS_S))
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
             .cursor_pointer()
             .border_1()
@@ -948,8 +959,8 @@ impl AgentSurface {
                 .aria_label(text)
                 .px(px(8.))
                 .pb(px(4.))
-                .text_size(px(style::SMALL))
-                .line_height(px(PICKER_HEADING))
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.px(PICKER_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.muted))
                 .child(text)
@@ -959,8 +970,8 @@ impl AgentSurface {
                 .flex_none()
                 .px(px(8.))
                 .py(px(4.))
-                .text_size(px(style::SMALL))
-                .line_height(px(18.))
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.px(18.))
                 .text_color(rgb(p.muted))
                 .child(text)
         };
@@ -989,13 +1000,13 @@ impl AgentSurface {
                 .relative()
                 .flex_none()
                 .w_full()
-                .h(px(if detail.is_some() { 42. } else { style::CONTROL }))
+                .h(p.grow(if detail.is_some() { 42. } else { style::CONTROL }))
                 .px(px(8.))
                 .rounded(px(style::RADIUS_S))
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .text_size(px(style::UI))
+                .text_size(p.interface.px(style::UI))
                 .text_color(rgb(p.text))
                 .when(on, |r| r.bg(rgb(selected)).font_weight(FontWeight::SEMIBOLD))
                 .when(!locked, gpui::Styled::cursor_pointer)
@@ -1012,7 +1023,7 @@ impl AgentSurface {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .line_height(px(18.))
+                        .line_height(p.interface.px(18.))
                         .child(div().w_full().truncate().text_ellipsis_middle().child(label))
                         .when_some(detail, |text, detail| {
                             text.child(
@@ -1020,8 +1031,8 @@ impl AgentSurface {
                                     .w_full()
                                     .truncate()
                                     .text_ellipsis_middle()
-                                    .line_height(px(16.))
-                                    .text_size(px(style::SMALL))
+                                    .line_height(p.interface.px(16.))
+                                    .text_size(p.interface.px(style::SMALL))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(rgb(p.muted))
                                     .child(detail),
@@ -1043,24 +1054,24 @@ impl AgentSurface {
         };
 
         let height = f32::from(window.viewport_size().height);
-        let short = height < 580.;
+        let short = style::shorter_than(window, 580., p);
         let stacked = column < 512.;
         let inline_harness = stacked && short;
         let min_lists = if inline_harness {
-            2. * style::CONTROL + PICKER_HEADING + 12.
+            2. * picker_row(p) + picker_heading(p) + 12.
         } else if searching {
-            MIN_LISTS_ROOM
+            min_lists_room(p)
         } else if stacked {
-            MIN_LISTS_ROOM + PICKER_HEADING + 6.
+            min_lists_room(p) + picker_heading(p) + 6.
         } else {
-            MIN_LISTS_ROOM - style::CONTROL
+            min_lists_room(p) - picker_row(p)
         };
         let mut harness_rail = div()
             .flex_none()
             .flex()
             .gap(px(2.))
             .when(stacked, |d| d.w_full().items_center().flex_wrap())
-            .when(!stacked, |d| d.w(px(172.)).flex_col())
+            .when(!stacked, |d| d.w(p.grow(172.)).flex_col())
             .child(
                 heading("Harness")
                     .when(stacked && !short, gpui::Styled::w_full)
@@ -1071,15 +1082,15 @@ impl AgentSurface {
                 .id(id)
                 .relative()
                 .flex_none()
-                .h(px(style::CONTROL))
-                .when(stacked, |r| r.max_w(px(172.)))
+                .h(p.grow(style::CONTROL))
+                .when(stacked, |r| r.max_w(p.grow(172.)))
                 .when(!stacked, gpui::Styled::w_full)
                 .px(px(if inline_harness { 4. } else { 8. }))
                 .rounded(px(style::RADIUS_S))
                 .flex()
                 .items_center()
                 .gap(px(if inline_harness { 4. } else { 6. }))
-                .text_size(px(if inline_harness { style::SMALL } else { style::UI }))
+                .text_size(p.interface.px(if inline_harness { style::SMALL } else { style::UI }))
                 .text_color(rgb(p.muted))
                 .border_1()
                 .border_color(transparent_black())
@@ -1168,7 +1179,7 @@ impl AgentSurface {
                         r.child(
                             div()
                                 .flex_none()
-                                .text_size(px(style::META))
+                                .text_size(p.interface.px(style::META))
                                 .text_color(rgb(p.muted))
                                 .child(label),
                         )
@@ -1184,7 +1195,7 @@ impl AgentSurface {
         let show_providers = providers.len() > 1 || providers.first().is_some_and(|p| !p.id.is_empty());
         let rail = div()
             .flex_none()
-            .w(px((column * 0.24).clamp(122., 148.)))
+            .w(p.grow((column * 0.24).clamp(122., 148.)))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -1213,13 +1224,13 @@ impl AgentSurface {
                     .relative()
                     .flex_none()
                     .w_full()
-                    .h(px(style::CONTROL))
+                    .h(p.grow(style::CONTROL))
                     .px(px(8.))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .text_size(px(style::UI))
+                    .text_size(p.interface.px(style::UI))
                     .when(on, |r| {
                         r.bg(rgb(selected))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1266,8 +1277,8 @@ impl AgentSurface {
                 .role(Role::Label)
                 .aria_label(hint)
                 .flex_none()
-                .text_size(px(style::META))
-                .line_height(px(16.))
+                .text_size(p.interface.px(style::META))
+                .line_height(p.interface.px(16.))
                 .text_color(rgb(p.muted))
                 .child(hint)
         };
@@ -1282,7 +1293,7 @@ impl AgentSurface {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(px(30.))
+                    .h(p.grow(30.))
                     .pl(px(8.))
                     .pr(px(4.))
                     .rounded(px(style::RADIUS_S))
@@ -1413,13 +1424,13 @@ impl AgentSurface {
                     .aria_disabled(locked)
                     .relative()
                     .flex_none()
-                    .h(px(26.))
+                    .h(p.grow(26.))
                     .px(px(8.))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_size(px(style::UI))
+                    .text_size(p.interface.px(style::UI))
                     .when(on && caution, |c| {
                         c.bg(rgb(style::mix(p.canvas, p.warning(), 0.18)))
                             .child(icon("shield-off", p.warning(), 13.))
@@ -1496,11 +1507,11 @@ impl AgentSurface {
                     .id("picker-current-effort")
                     .role(Role::Status)
                     .aria_label(format!("{effort_heading}, {label}"))
-                    .h(px(26.))
-                    .line_height(px(26.))
+                    .h(p.grow(26.))
+                    .line_height(p.interface.px(26.))
                     .min_w_0()
                     .px(px(8.))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.muted))
                     .text_ellipsis()
                     .child(label),
@@ -1576,7 +1587,7 @@ impl AgentSurface {
         let columns = div()
             .w_full()
             .flex_1()
-            .min_h(px(PICKER_HEADING + 6. + style::CONTROL))
+            .min_h(px(picker_heading(p) + 6. + picker_row(p)))
             .flex()
             .gap(px(8.))
             .children(beside)
@@ -1647,8 +1658,8 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .text_size(px(style::SMALL))
-                        .line_height(px(18.))
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.px(18.))
                         .text_color(rgb(p.text))
                         .child(div().flex_none().child(icon("swap", p.muted, 14.)))
                         .child(div().flex_1().min_w_0().child(hint)),
@@ -1695,7 +1706,7 @@ impl AgentSurface {
                         .w_full()
                         .px(px(16.))
                         .pb(px(6.))
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .child("The Agent is working on this thread. These can change once it stops."),
                 )

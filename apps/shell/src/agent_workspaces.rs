@@ -234,7 +234,7 @@ impl Render for ChipTip {
                 .border_1()
                 .border_color(rgb(p.line))
                 .font_family("Manrope")
-                .text_size(px(11.5))
+                .text_size(p.interface.px(11.5))
                 .text_color(rgb(p.text))
                 .child(self.label.clone()),
         )
@@ -321,7 +321,7 @@ impl WindowMenu {
             .border_color(rgb(p.line))
             .cursor_pointer()
             .hover(|s| s.opacity(0.85))
-            .text_size(px(11.))
+            .text_size(p.interface.px(11.))
             .text_color(rgb(p.text))
             .when(focused, |d| {
                 d.border_dashed().border_color(rgb(crowbar_ui::compact::signal(p.ui)))
@@ -387,15 +387,15 @@ impl Render for WindowMenu {
             .border_1()
             .border_color(rgb(p.line))
             .text_color(rgb(p.text))
-            .text_size(px(12.))
-            .line_height(px(15.))
+            .text_size(p.interface.px(12.))
+            .line_height(p.interface.px(15.))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex_none()
                     .px(px(6.))
                     .pb(px(3.))
-                    .text_size(px(11.))
+                    .text_size(p.interface.px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .truncate()
@@ -443,7 +443,13 @@ impl Render for WindowMenu {
                                     .child(entry.label.clone()),
                             )
                             .when_some(subtitle, |d, sub| {
-                                d.child(div().text_size(px(10.5)).text_color(rgb(p.muted)).truncate().child(sub))
+                                d.child(
+                                    div()
+                                        .text_size(p.interface.px(10.5))
+                                        .text_color(rgb(p.muted))
+                                        .truncate()
+                                        .child(sub),
+                                )
                             }),
                     )
                     .child(div().flex_none().flex().items_center().gap(px(4.)).children(buttons)),

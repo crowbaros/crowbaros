@@ -1862,19 +1862,14 @@ fn chooser_tips_only_expand_a_title_that_did_not_fit(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_activity_chooser_scales_its_heading_and_both_lines_of_each_choice(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
     bind(cx);
     let mut previous = None;
-    for scale in [Size::Small, Size::Medium, Size::Large] {
+    for scale in [11, 13, 20] {
         let model = new_thread_before_inventory(cx);
         model.update(cx, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
             catalog.active = crate::theme::embedded(&m.preferences);
-            FontEdits {
-                interface_size: Some(scale),
-                ..Default::default()
-            }
-            .apply(&mut catalog.active.typography);
+            catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });
         let (view, win) =
@@ -2573,11 +2568,7 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
                 m.preferences.theme = theme;
                 let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
                 catalog.active = crate::theme::embedded(&m.preferences);
-                crowbar_theme::typography::FontEdits {
-                    interface_size: Some(crowbar_theme::typography::Size::Large),
-                    ..Default::default()
-                }
-                .apply(&mut catalog.active.typography);
+                catalog.active.text_size = super::text_size(20);
                 m.themes = Some(catalog);
                 m.drawer_columns.threads = std::num::NonZeroU16::new(224);
             });
@@ -2624,7 +2615,8 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             let stop = control_bounds(&view, win, "stop-thread:notes").unwrap();
             let details = control_bounds(&view, win, "thread-details:notes").unwrap();
             let path = control_bounds(&view, win, "project-details:one").unwrap();
-            assert!(row.size.height <= px(32.) && row.size.width > px(124.), "{row:?}");
+            let one_line = model.read_with(win, |m, _| m.palette().grow(32.));
+            assert!(row.size.height <= one_line && row.size.width > px(124.), "{row:?}");
             assert!(
                 row.right() <= stop.left() && stop.right() <= details.left(),
                 "{row:?} {stop:?} {details:?}"
