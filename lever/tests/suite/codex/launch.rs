@@ -1709,6 +1709,8 @@ fn the_main_claude_session_can_send_to_and_stop_codex_but_its_native_helper_cann
     let project = open(&mut peer, &book);
     let chapter = send_in_mode(&mut peer, &book, "unrestricted", "Chapter");
     wait_for_project(&mut peer, &chapter, &project);
+    let renamed = call(&mut peer, json!({"op":"rename","thread":chapter,"title":"Chapter one"}));
+    assert_eq!(renamed["reply"], "ok", "{renamed}");
     let send = |id| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"send_thread","arguments":{"thread_id":chapter,"message":"wait"}});
     let stop = |id| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"stop_thread","arguments":{"thread_id":chapter}});
     crate::common::write_script(
@@ -1752,6 +1754,17 @@ fn the_main_claude_session_can_send_to_and_stop_codex_but_its_native_helper_cann
         "{events:?}"
     );
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let receipts: Vec<Value> = events
+        .iter()
+        .filter(|event| event["event"] == "act" && event["state"] == "done")
+        .map(|event| serde_json::from_str(event["detail"].as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(receipts.len(), 2, "{events:?}");
+    let link = format!("[Chapter one](crowbar-thread://{chapter})");
+    assert_eq!(receipts[0]["link"], link);
+    assert_eq!(receipts[0]["delivered"], "started");
+    assert_eq!(receipts[1]["link"], link);
+    assert_eq!(receipts[1]["stopped"], true);
     wait_until("the chapter to stop", || {
         resume(&mut peer, &chapter)["turns"][1]["state"] == "stopped"
     });
