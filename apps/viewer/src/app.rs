@@ -109,6 +109,7 @@ pub(crate) struct Viewer {
     pub(crate) motion: fn() -> bool,
     pub(crate) generation: u64,
     pub(crate) opening_media: Option<media::Playback>,
+    pub(crate) media_muted: bool,
     pub(crate) timeline_hover: bool,
     pub(crate) scrub_at: Option<u64>,
     pdf_busy: bool,
@@ -197,6 +198,7 @@ impl Viewer {
             motion: animation::saved_motion,
             generation: 0,
             opening_media: None,
+            media_muted: false,
             timeline_hover: false,
             scrub_at: None,
             pdf_busy: false,
@@ -588,7 +590,6 @@ impl Viewer {
         for raster in self.tile_cache.reset() {
             self.retired.push(raster.image);
         }
-        self.opening_media = None;
         if let Some(Document::Media(media)) = self.document.take() {
             media.retire(&mut self.retired);
         }

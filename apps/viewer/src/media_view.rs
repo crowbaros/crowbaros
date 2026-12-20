@@ -338,7 +338,8 @@ pub(crate) fn open(
     finish: impl FnOnce(&mut Viewer, Result<(), String>, &mut Context<Viewer>) + 'static,
     cx: &mut Context<Viewer>,
 ) {
-    let (player, updates) = match Playback::start(path.clone()) {
+    let muted = view.media_muted;
+    let (player, updates) = match Playback::start(path.clone(), muted) {
         Ok(pair) => pair,
         Err(error) => {
             finish(view, Err(error), cx);
@@ -374,6 +375,12 @@ pub(crate) fn open(
                 }
                 Ok(update) => update,
             };
+            if muted != view.media_muted
+                && let Err(error) = playback.send(Control::SetMute(view.media_muted))
+            {
+                finish(view, Err(error), cx);
+                return None;
+            }
             let previous_player = if let Some(Document::Media(current)) = &view.document {
                 state_store.continuing(&current.state_store, current.checkpoint(), &current.preferences);
                 Some(current.activity.clone())
@@ -534,7 +541,13 @@ pub(crate) fn speed(view: &mut Viewer, change: i8, cx: &mut Context<Viewer>) {
 }
 
 pub(crate) fn mute(view: &mut Viewer, cx: &mut Context<Viewer>) {
-    control(view, Control::ToggleMute, cx);
+    if let Some(Document::Media(media)) = &mut view.document {
+        let muted = !view.media_muted;
+        match media.control(Control::SetMute(muted)) {
+            Ok(()) => view.media_muted = muted,
+            Err(error) => view.report(error, cx),
+        }
+    }
 }
 
 pub(crate) fn loop_playback(view: &mut Viewer, cx: &mut Context<Viewer>) {
@@ -1210,6 +1223,44 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_failed_player_cannot_discard_its_pending_replacement(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let first = media::tests::fixture(dir.path(), "mp4");
+        let second = media::tests::fixture(dir.path(), "wav");
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new([first], w, cx));
+        let wait = |win: &mut gpui::VisualTestContext| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                win.run_until_parked();
+                if win.update(|_, cx| !viewer.read(cx).busy) {
+                    return;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(win);
+        win.update(|_, cx| {
+            viewer.update(cx, |s, cx| {
+                assert!(matches!(s.document, Some(Document::Media(_))));
+                open(s, second.clone(), false, |_, result, _| result.unwrap(), cx);
+                s.playback_failed("Playback stopped.".into(), cx);
+            });
+        });
+        wait(win);
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            assert_eq!(s.path.as_ref(), Some(&second));
+            assert!(matches!(&s.document, Some(Document::Media(m)) if m.latest.state.paused));
+        });
+    }
+
+    #[gpui::test]
     fn standalone_audio_seeks_to_its_bounds_and_ignores_markup(cx: &mut gpui::TestAppContext) {
         if !in_player_session() {
             return;
@@ -1680,13 +1731,19 @@ pub(crate) mod tests {
                 assert!(media.latest.state.paused && !media.stopped);
                 assert_eq!(media.checkpoint(), media.position());
             });
+            check(win, "m", |media| media.latest.state.muted);
             let owner = observer.get_name_owner(name.try_into().unwrap()).unwrap();
             proxy.call::<_, _, ()>("Next", &()).unwrap();
-            check(win, "", |media| media.title.ends_with("wav"));
+            check(win, "", |media| {
+                media.title.ends_with("wav") && media.latest.state.muted
+            });
             assert_eq!(observer.get_name_owner(name.try_into().unwrap()).unwrap(), owner);
             proxy.call::<_, _, ()>("Previous", &()).unwrap();
-            check(win, "", |media| media.title.ends_with("mp4"));
+            check(win, "", |media| {
+                media.title.ends_with("mp4") && media.latest.state.muted
+            });
             assert_eq!(observer.get_name_owner(name.try_into().unwrap()).unwrap(), owner);
+            check(win, "m", |media| !media.latest.state.muted);
         }
         check(win, "up", |media| media.latest.state.volume > 100.);
         check(win, "down", |media| media.latest.state.volume <= 100.);
@@ -1721,11 +1778,13 @@ pub(crate) mod tests {
         check(win, "backspace", |media| {
             (media.latest.state.speed - 1.).abs() < f64::EPSILON
         });
+        check(win, "m", |media| media.latest.state.muted);
         check(win, "9", |media| media.position() == 2700);
         check(win, "space", Media::ended);
         check(win, "enter", |media| {
-            media.title.ends_with("wav") && !media.latest.state.paused
+            media.title.ends_with("wav") && !media.latest.state.paused && media.latest.state.muted
         });
+        check(win, "m", |media| !media.latest.state.muted);
         win.simulate_keystrokes("alt-right");
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
@@ -1743,6 +1802,7 @@ pub(crate) mod tests {
         });
         if let Some(bus) = &session {
             let observer = zbus::blocking::fdo::DBusProxy::new(bus).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(8);
             while observer.name_has_owner(name.try_into().unwrap()).unwrap() {
                 assert!(Instant::now() < deadline, "the closed track still owns MPRIS");
                 std::thread::sleep(Duration::from_millis(5));

@@ -86,7 +86,7 @@ fn plays_pauses_and_seeks_local_media_with_no_display_or_audio_device() {
     let root = tempfile::tempdir().unwrap();
     for ext in ["mp4", "mkv", "wav"] {
         let path = fixture(root.path(), ext);
-        let (player, rx) = Playback::start(path.clone()).unwrap();
+        let (player, rx) = Playback::start(path.clone(), false).unwrap();
         let first = until(&rx, |u| u.state.paused);
         let info = &first.source.info;
         assert!(info.streams.iter().any(|s| s.codec_type == "audio"));
@@ -216,7 +216,7 @@ fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_save
 fn closing_playback_releases_queued_readers_even_if_an_offer_still_exists() {
     let dir = tempfile::tempdir().unwrap();
     let path = fixture(dir.path(), "mp4");
-    let (player, updates) = Playback::start(path).unwrap();
+    let (player, updates) = Playback::start(path, false).unwrap();
     until(&updates, |u| u.state.paused);
     let frames = player.frames.clone();
     let strip = frames.preview().unwrap();
@@ -345,7 +345,7 @@ proptest::proptest! {
 #[test]
 fn the_boost_is_bounded_and_an_unavailable_output_does_not_stop_playback() {
     let root = tempfile::tempdir().unwrap();
-    let (player, rx) = Playback::start(fixture(root.path(), "wav")).unwrap();
+    let (player, rx) = Playback::start(fixture(root.path(), "wav"), false).unwrap();
     until(&rx, |u| u.state.paused);
     player.send(Control::SetVolume(170.)).unwrap();
     until(&rx, |u| u.state.gain == Some(150.));
@@ -410,7 +410,7 @@ Captions
     let file = crate::playback_state::sibling_subtitles(&path).pop().unwrap();
     let descriptor = Arc::downgrade(&file.file);
     fs::remove_file(subtitle).unwrap();
-    let (player, rx) = Playback::start(path).unwrap();
+    let (player, rx) = Playback::start(path, false).unwrap();
     until(&rx, |u| u.state.paused);
     player.send(Control::AddSubtitle(file)).unwrap();
     until(&rx, |u| {
@@ -425,7 +425,7 @@ Captions
 #[test]
 fn each_unreadable_subtitle_reports_a_failure() {
     let root = tempfile::tempdir().unwrap();
-    let (player, rx) = Playback::start(fixture(root.path(), "mp4")).unwrap();
+    let (player, rx) = Playback::start(fixture(root.path(), "mp4"), false).unwrap();
     until(&rx, |u| u.state.paused);
     for count in 1..=2 {
         let unreadable = crate::playback_state::SubtitleFile {
@@ -457,7 +457,7 @@ fn embedded_and_sibling_subtitles_select_once_and_can_be_disabled() {
     let subtitles = crate::playback_state::sibling_subtitles(&movie);
     assert_eq!(subtitles.len(), 3);
     fs::remove_file(subtitle).unwrap();
-    let (player, rx) = Playback::start(movie).unwrap();
+    let (player, rx) = Playback::start(movie, false).unwrap();
     let first = until(&rx, |u| u.state.paused);
     assert_eq!(first.state.subtitle, None);
     let info = &first.source.info;

@@ -21,7 +21,7 @@ pub(crate) enum Control {
     Relative(i64),
     FrameStep(bool),
     SetVolume(f64),
-    ToggleMute,
+    SetMute(bool),
     SetSpeed(f64),
     SetLoop(bool),
     AudioTrack(Option<u32>),
@@ -137,7 +137,7 @@ pub(crate) struct Playback {
 }
 
 impl Playback {
-    pub(crate) fn start(path: PathBuf) -> Result<(Self, Updates), String> {
+    pub(crate) fn start(path: PathBuf, muted: bool) -> Result<(Self, Updates), String> {
         let (control, commands) = bounded(16);
         let (frames, requests) = Frames::new();
         let (tx, rx) = bounded(1);
@@ -146,7 +146,7 @@ impl Playback {
         let owner = thread::Builder::new()
             .name("viewer-playback".into())
             .spawn(move || {
-                let result = run(&path, commands, requests, &tx, &stopped);
+                let result = run(&path, muted, commands, requests, &tx, &stopped);
                 if let Err(error) = result {
                     let _ = tx.force_send(Err(error));
                 }
@@ -188,6 +188,7 @@ impl Drop for Playback {
 
 fn run(
     path: &Path,
+    muted: bool,
     commands: Receiver<Control>,
     requests: Readers,
     tx: &ResultChannel<Update>,
@@ -197,7 +198,7 @@ fn run(
     if stopped.load(Ordering::Acquire) {
         return Ok(());
     }
-    let player = Player::open(&source)?;
+    let player = Player::open(&source, muted)?;
     thread::scope(|scope| {
         thread::Builder::new()
             .name("viewer-frames".into())
@@ -238,7 +239,7 @@ fn play(
                 Control::Relative(ms) => player.seek_relative(ms)?,
                 Control::FrameStep(forward) => player.frame_step(forward)?,
                 Control::SetVolume(value) => player.volume(value, &state)?,
-                Control::ToggleMute => player.toggle_mute()?,
+                Control::SetMute(muted) => player.mute(muted)?,
                 Control::SetSpeed(value) => player.speed(value)?,
                 Control::SetLoop(enabled) => player.loop_file(enabled)?,
                 Control::AudioTrack(track) => player.select_audio(track)?,

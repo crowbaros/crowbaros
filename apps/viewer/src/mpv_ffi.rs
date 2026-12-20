@@ -157,7 +157,7 @@ impl State {
 }
 
 impl Player {
-    pub(crate) fn open(source: &Source) -> Result<Self, String> {
+    pub(crate) fn open(source: &Source, muted: bool) -> Result<Self, String> {
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
         let api = API
             .get_or_init(|| Api::load().map_err(|_| "Install libmpv 2 to play media.".to_owned()))
@@ -191,6 +191,7 @@ impl Player {
             (c"vo", c"libmpv"),
             (c"keep-open", c"yes"),
             (c"pause", c"yes"),
+            (c"mute", if muted { c"yes" } else { c"no" }),
             (c"audio-client-name", c"CrowbarOS Viewer"),
             (c"ao", c"pipewire"),
             (c"pipewire-volume-mode", c"channel"),
@@ -291,8 +292,8 @@ impl Player {
         }
         self.command(&["set", "volume", &gain.to_string()])
     }
-    pub(crate) fn toggle_mute(&self) -> Result<(), String> {
-        self.command(&["cycle", "mute"])
+    pub(crate) fn mute(&self, muted: bool) -> Result<(), String> {
+        self.command(&["set", "mute", if muted { "yes" } else { "no" }])
     }
     pub(crate) fn speed(&self, value: f64) -> Result<(), String> {
         self.command(&["set", "speed", &value.clamp(0.25, 4.).to_string()])
