@@ -50,3 +50,8 @@ class ViewerOriginals(unittest.TestCase):
         pair = bytes((230, 15, 50, 10, 200, 85))
         self.assertTrue(viewer_originals.checker([pair * 80] * 100))
         self.assertFalse(viewer_originals.checker([bytes((120, 108, 68)) * 160] * 100))
+
+    def test_a_blurred_scan_does_not_count_as_visible_detail(self):
+        blurred = bytes((134,) * 3) * 800
+        self.assertFalse(viewer_originals.scan_detail([blurred] * 200))
+        self.assertTrue(viewer_originals.scan_detail([bytes((38,) * 3 + (229,) * 3) * 400] * 200))

@@ -1,5 +1,6 @@
 """Exercise large originals, native detail, and consent in a fresh Void desktop."""
 import base64
+from itertools import pairwise
 import json
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ GOLD = bytes((230, 161, 62))
 
 
 def run(session):
-    with session.backup_config((), prefix='viewer-originals-') as root:
+    with session.backup_config(('crowbaros/appearance',), prefix='viewer-originals-') as root:
         user = session.person()[0]
         apps.write_viewer_fixtures(session, root)
         apps.write_media_fixtures(session, root)
@@ -106,29 +107,47 @@ def pictures(session, root, phase):
     documents.close_document(session, 'Viewer', 'q')
 
 
+def scan_detail(rows):
+    changes = 0
+    for row in rows:
+        gray = row[0::3]
+        changes += sum(abs(left - right) > 72 for left, right in pairwise(gray))
+    return changes >= 10000
+
+
 def scan(session, root, phase):
     phase('scan')
     path = root + '/scan.pdf'
     info = viewer_actions.act(session, 'viewer', 'info', path)
     session.check('The scanned PDF has one page', info['pages'] == 1)
+    crop = root + '/scan-detail.png'
+    viewer_actions.act(session, 'viewer', 'page', path, '--page', '1', '--dpi', '288',
+                       '--region', '684,100,128,128', '-o', crop)
+    result = session.work / 'viewer-originals-06-scan-detail.png'
+    result.write_bytes(base64.b64decode(session.run('base64 ' + shlex.quote(crop))))
+    width, height, rows = guest.png_pixels(result)
+    expected = [bytes((38,) * 3 + (229,) * 3) * 64, bytes((229,) * 3 + (38,) * 3) * 64] * 64
+    session.check('The page action preserves each pixel in the scan', (width, height) == (128, 128) and rows == expected)
     address = documents.open_document(session, 'Viewer', path, '/tmp/scan.log')
     before = documents.frame(session, 'Viewer', 'scan.pdf', address, 'originals-06-scan',
                              lambda rows: b''.join(rows).count(bytes((198,)) * 3) > 5000)
-    for _ in range(8):
+    for _ in range(13):
         session.key('ctrl', 'equal')
-    documents.frame(session, 'Viewer', 'scan.pdf', address, 'originals-07-tile',
-                    lambda rows: b''.join(rows).count(bytes((134,)) * 3) > 5000, before)
+    documents.frame(session, 'Viewer', 'scan.pdf', address, 'originals-07-tile', scan_detail, before)
     documents.close_document(session, 'Viewer', 'q')
 
 
 def motion(session, root, phase):
     phase('animation')
+    session.save_appearance('dark', reduced_motion=True)
     path = root + '/loop.gif'
     session.check('Viewer recognizes the long animation', viewer_actions.act(session, 'viewer', 'info', path)['animated'])
     address = documents.open_document(session, 'Viewer', path, '/tmp/loop.log')
-    for name, color in [('08-blue', BLUE), ('09-gold', GOLD)]:
-        session.wait('The animation advances to ' + name, lambda: session.region(
-            'viewer-originals-' + name, 300, 260, 500, 340).count(color) > 7000)
+    session.wait('The animation starts on the blue frame', lambda: session.region(
+        'viewer-originals-08-blue', 300, 260, 500, 340).count(BLUE) > 7000)
+    session.tap('spc')
+    session.wait('The animation advances to the gold frame', lambda: session.region(
+        'viewer-originals-09-gold', 300, 260, 500, 340).count(GOLD) > 7000)
     session.check('The animation keeps focus', documents.focused(session, 'Viewer', 'loop.gif') == address)
     documents.close_document(session, 'Viewer', 'q')
     phase('seeking')

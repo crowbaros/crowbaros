@@ -36,7 +36,7 @@ def picture(path, width, height, noisy):
 
 
 def scanned_page(path, side=8192):
-    drawing = b'q 1024 0 0 1024 0 0 cm /Scan Do Q\n'
+    drawing = b'q 2048 0 0 2048 0 0 cm /Scan Do Q\n'
     with path.open('wb') as out:
         offsets = []
 
@@ -47,8 +47,8 @@ def scanned_page(path, side=8192):
         out.write(b'%PDF-1.4\n')
         for obj in (b'<< /Type /Catalog /Pages 2 0 R >>',
                     b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-                    b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1024 1024] '
-                    b'/Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>',
+                    (b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2048 2048] '
+                     b'/Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>'),
                     f'<< /Length {len(drawing)} >>\nstream\n'.encode() + drawing + b'endstream'):
             start()
             out.write(obj + b'\nendobj\n')
