@@ -3,7 +3,8 @@
 
 pub(crate) use crowbar_markup::PixelRect;
 use crowbar_markup::Region;
-use image::{ExtendedColorType, GenericImageView, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
+use gpui::RenderImage;
+use image::{ExtendedColorType, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
 use std::sync::Arc;
 
 /// Positions are in logical pixels relative to this output's top-left corner.
@@ -28,16 +29,28 @@ pub(crate) struct LastRegion {
 
 /// A single capture in display orientation, taken before opening the overlay.
 pub(crate) struct FrozenOutput {
-    frame: Arc<RgbaImage>,
+    preview: Arc<RenderImage>,
+    width: u32,
+    height: u32,
     logical_size: (f64, f64),
 }
 
 impl FrozenOutput {
-    pub(crate) fn new(frame: RgbaImage, logical_size: (f64, f64)) -> Option<Self> {
+    pub(crate) fn from_bgra(preview: Arc<RenderImage>, logical_size: (f64, f64)) -> Option<Self> {
         let (w, h) = logical_size;
-        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && frame.width() > 0 && frame.height() > 0).then_some(
+        let size = preview.size(0);
+        let width = u32::try_from(size.width.0).ok()?;
+        let height = u32::try_from(size.height.0).ok()?;
+        let expected_len = usize::try_from(width)
+            .ok()
+            .and_then(|pw| usize::try_from(height).ok().and_then(|ph| pw.checked_mul(ph)))
+            .and_then(|px| px.checked_mul(4))?;
+        let valid_bytes = preview.as_bytes(0).is_some_and(|bytes| bytes.len() == expected_len);
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && width > 0 && height > 0 && valid_bytes).then_some(
             Self {
-                frame: Arc::new(frame),
+                preview,
+                width,
+                height,
                 logical_size,
             },
         )
@@ -46,7 +59,7 @@ impl FrozenOutput {
     /// Shared by the live dimension label and final crop. Include partially
     /// selected edge pixels, but a click alone selects no region.
     pub(crate) fn pixel_rect(&self, selection: Selection) -> Option<PixelRect> {
-        let (w, h) = self.frame.dimensions();
+        let (w, h) = (self.width, self.height);
         let (start, end) = match selection {
             Selection::Region { start, end } => (start, end),
             Selection::Window { top_left, bottom_right } => (top_left, bottom_right),
@@ -64,13 +77,21 @@ impl FrozenOutput {
 
     pub(crate) fn pixels(&self, selection: Selection) -> Option<Arc<RgbaImage>> {
         let rect = self.pixel_rect(selection)?;
-        if (rect.width, rect.height) == self.frame.dimensions() {
-            Some(self.frame.clone())
-        } else {
-            Some(Arc::new(
-                self.frame.view(rect.x, rect.y, rect.width, rect.height).to_image(),
-            ))
+        let bgra = self.preview.as_bytes(0)?;
+        let full_w = self.width as usize;
+        let crop_x = rect.x as usize;
+        let crop_y = rect.y as usize;
+        let crop_w = rect.width as usize;
+        let crop_h = rect.height as usize;
+        let mut rgba = Vec::with_capacity(crop_w * crop_h * 4);
+        for row in crop_y..crop_y + crop_h {
+            let start = (row * full_w + crop_x) * 4;
+            let end = start + crop_w * 4;
+            for &[b, g, r, a] in bgra[start..end].as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[r, g, b, a]);
+            }
         }
+        RgbaImage::from_raw(rect.width, rect.height, rgba).map(Arc::new)
     }
 }
 
@@ -83,11 +104,17 @@ pub(crate) fn png(image: &RgbaImage) -> ImageResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{ImageFormat, Rgba};
+    use image::{GenericImageView, ImageFormat, Rgba};
+    use proptest::prelude::*;
+
+    fn sample_rgba() -> RgbaImage {
+        RgbaImage::from_fn(12, 8, |x, y| Rgba([x as u8, y as u8, 42, 255]))
+    }
 
     fn output() -> FrozenOutput {
-        let frame = RgbaImage::from_fn(12, 8, |x, y| Rgba([x as u8, y as u8, 42, 255]));
-        FrozenOutput::new(frame, (8.0, 4.0)).unwrap()
+        let frame = sample_rgba();
+        let preview = crowbar_ui::render_image_from_rgba(frame.width(), frame.height(), frame.into_raw()).unwrap();
+        FrozenOutput::from_bgra(preview, (8.0, 4.0)).unwrap()
     }
 
     fn decoded(selection: Selection) -> RgbaImage {
@@ -130,7 +157,7 @@ mod tests {
 
     #[test]
     fn display_preserves_every_pixel() {
-        assert_eq!(decoded(Selection::Display), *output().frame);
+        assert_eq!(decoded(Selection::Display), sample_rgba());
     }
 
     #[test]
@@ -141,6 +168,43 @@ mod tests {
             ((f64::NAN, 0.0), (1.0, 1.0)),
         ] {
             assert!(output().pixels(Selection::Region { start, end }).is_none());
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn bgra_crop_matches_rgba_reference_for_arbitrary_selections(
+            width in 1u32..=24,
+            height in 1u32..=24,
+            logical_w in 1u32..=24,
+            logical_h in 1u32..=24,
+            x1 in -4.0f64..28.0,
+            y1 in -4.0f64..28.0,
+            x2 in -4.0f64..28.0,
+            y2 in -4.0f64..28.0,
+            seed in any::<u32>(),
+        ) {
+            let reference = RgbaImage::from_fn(width, height, |x, y| {
+                let h = seed.wrapping_add(x.wrapping_mul(37) ^ y.wrapping_mul(131));
+                Rgba([(h & 0xff) as u8, ((h >> 8) & 0xff) as u8, ((h >> 16) & 0xff) as u8, ((h >> 24) & 0xff) as u8])
+            });
+            let preview =
+                crowbar_ui::render_image_from_rgba(width, height, reference.as_raw().clone()).unwrap();
+            let frozen = FrozenOutput::from_bgra(preview, (f64::from(logical_w), f64::from(logical_h))).unwrap();
+            let selection = Selection::Region {
+                start: (x1, y1),
+                end: (x2, y2),
+            };
+            match frozen.pixel_rect(selection) {
+                Some(rect) => {
+                    let expected = reference.view(rect.x, rect.y, rect.width, rect.height).to_image();
+                    let actual = frozen.pixels(selection).unwrap();
+                    prop_assert_eq!(&*actual, &expected);
+                }
+                None => {
+                    prop_assert!(frozen.pixels(selection).is_none());
+                }
+            }
         }
     }
 }

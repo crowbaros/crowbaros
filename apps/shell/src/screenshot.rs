@@ -10,9 +10,9 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use std::{process::Command, sync::Arc};
+use std::sync::Arc;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use image::RgbaImage;
 
@@ -45,26 +45,29 @@ struct Frame {
 
 impl Frame {
     fn capture(target: Target) -> Result<Self> {
-        let scale = (f64::from(target.scale_120) / 120.).to_string();
-        let result = Command::new("timeout")
-            .args(["10", "grim", "-l", "1", "-s", &scale, "-o", &target.output, "-"])
-            .env_remove("WAYLAND_SOCKET")
-            .output()
-            .context("Starting grim")?;
-        ensure!(result.status.success(), "Could not capture the display");
-        let rgba = image::load_from_memory_with_format(&result.stdout, image::ImageFormat::Png)?.into_rgba8();
-        drop(result);
-        Self::from_pixels(target, rgba)
+        let captured =
+            crowbar_actions::screencopy::capture_output(&target.output).context("Could not capture the display")?;
+        Self::from_bgra(target, captured.width, captured.height, captured.bgra)
     }
 
-    fn from_pixels(target: Target, rgba: RgbaImage) -> Result<Self> {
-        let preview = preview(rgba.clone())?;
-        let frozen =
-            FrozenOutput::new(rgba, (f64::from(target.width), f64::from(target.height))).context("Empty display")?;
+    fn from_bgra(target: Target, width: u32, height: u32, bgra: Vec<u8>) -> Result<Self> {
+        let preview = crowbar_ui::render_image_from_bgra(width, height, bgra).context("Empty screenshot")?;
+        let frozen = FrozenOutput::from_bgra(preview.clone(), (f64::from(target.width), f64::from(target.height)))
+            .context("Empty display")?;
         Ok(Self {
             source: Source::Display(target, Arc::new(frozen)),
             preview,
         })
+    }
+
+    #[cfg(test)]
+    fn from_pixels(target: Target, rgba: RgbaImage) -> Result<Self> {
+        let (width, height) = rgba.dimensions();
+        let mut bgra = rgba.into_raw();
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        Self::from_bgra(target, width, height, bgra)
     }
 
     fn edit(previous: Box<Saved>) -> Result<Self> {

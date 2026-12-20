@@ -2239,8 +2239,8 @@ the programs a crate starts is
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,
   and so does a `started_by` crate that no longer starts its program.
-  `PROGRAMS_ANYONE_RUNS` names the one program any crate may start,
-  `timeout`, with why.
+  `PROGRAMS_ANYONE_RUNS` names any program any crate may start, each with
+  why; it is currently empty.
 - **What the test reads as a start.** A program is started where
   `Command::new` is given its name, or a function that hands a parameter on
   to such a start is called. The name is read where it is a string, a
