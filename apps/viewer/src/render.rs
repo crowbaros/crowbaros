@@ -143,6 +143,7 @@ impl Render for Viewer {
         let p = self.palette;
         let has = self.document.is_some();
         let playing_media = matches!(self.document, Some(Document::Media(_)));
+        let frame_available = matches!(&self.document, Some(Document::Media(media)) if media.frame().is_some());
         let pdf = matches!(self.document, Some(Document::Pdf(_)));
         let title = self
             .path
@@ -1269,8 +1270,7 @@ impl Render for Viewer {
                             )
                         })
                         .when(has && !self.fill.active, |footer| {
-                            let ready = (self.visible_raster().is_some()
-                                || matches!(&self.document, Some(Document::Media(media)) if media.frame().is_some()))
+                            let ready = (self.visible_raster().is_some() || frame_available)
                                 && !self.busy
                                 && self.prompt.is_none();
                             footer
@@ -1315,9 +1315,12 @@ impl Render for Viewer {
                                         .child(format!("{} / {}", playback.displayed() + 1, playback.count())),
                                 )
                         })
-                        .when(has && !pdf, |footer| {
-                            footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
-                        })
+                        .when(
+                            matches!(self.document, Some(Document::Image(..))) || frame_available,
+                            |footer| {
+                                footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
+                            },
+                        )
                         .when(pdf, |footer| {
                             let (_, count) = self.position().unwrap_or_default();
                             footer

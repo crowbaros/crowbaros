@@ -439,6 +439,9 @@ pub(crate) fn open(
                                 media.pending_resume = None;
                             }
                             media.sync_desktop();
+                            if state.restarts != before.restarts {
+                                media.activity.seeked();
+                            }
                             media.persist(false);
                             if state.subtitle_failures != before.subtitle_failures {
                                 view.report("Could not load this subtitle file.", cx);
@@ -1434,6 +1437,26 @@ pub(crate) mod tests {
             check(win, "", |media| !media.latest.state.paused && media.position() >= 100);
             proxy.call::<_, _, ()>("Pause", &()).unwrap();
             check(win, "", |media| media.latest.state.paused);
+            {
+                use futures_lite::{
+                    StreamExt,
+                    future::{block_on, poll_once},
+                };
+                let mut signals = block_on(proxy.inner().receive_signal("Seeked")).unwrap();
+                proxy.call::<_, _, ()>("Seek", &(1_000_000_i64,)).unwrap();
+                check(win, "", |media| media.position() >= 1_000 && media.latest.state.paused);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let at = loop {
+                    win.run_until_parked();
+                    if let Some(Some(signal)) = block_on(poll_once(signals.next())) {
+                        break signal.body().deserialize::<i64>().unwrap();
+                    }
+                    assert!(Instant::now() < deadline, "a completed seek must emit Seeked");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                assert!(at >= 1_000_000);
+                assert_eq!(at, proxy.get_property::<i64>("Position").unwrap());
+            }
             proxy.call::<_, _, ()>("Stop", &()).unwrap();
             check(win, "", |media| media.position() == 0);
             let deadline = Instant::now() + Duration::from_secs(3);

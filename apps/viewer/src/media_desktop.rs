@@ -43,6 +43,7 @@ struct PlayerState {
     status: &'static str,
     duration_us: i64,
     position_us: i64,
+    seeked_us: Option<i64>,
     volume: f64,
 }
 
@@ -125,6 +126,9 @@ impl MprisPlayer {
     fn stop(&self) {
         notify(&self.commands, DesktopCommand::Stop);
     }
+    #[zbus(signal)]
+    async fn seeked(emitter: &zbus::object_server::SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
+
     fn seek(&self, offset_us: i64) {
         notify(&self.commands, DesktopCommand::Seek(offset_us));
     }
@@ -249,9 +253,16 @@ fn serve_mpris(bus: Connection, player: MprisPlayer, signals: Receiver<()>) -> z
         }
     }
     while signals.recv_blocking().is_ok() && !signals.is_closed() {
-        let Ok(snapshot) = state.lock().map(|state| state.clone()) else {
+        let Ok(snapshot) = state.lock().map(|mut state| {
+            let snapshot = state.clone();
+            state.seeked_us = None;
+            snapshot
+        }) else {
             break;
         };
+        if let Some(position) = snapshot.seeked_us {
+            futures_lite::future::block_on(MprisPlayer::seeked(emitter, position))?;
+        }
         futures_lite::future::block_on(emit_properties(emitter, &snapshot))?;
     }
     Ok(())
@@ -303,6 +314,13 @@ impl MediaActivity {
         (activity, player, signal_rx, playing_rx)
     }
 
+    pub(crate) fn seeked(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.seeked_us = Some(state.position_us);
+            let _ = self.signals.try_send(());
+        }
+    }
+
     pub(crate) fn change_track(&mut self, next: bool, previous: bool) {
         self.pending_track = Some((next, previous));
     }
@@ -329,6 +347,7 @@ impl MediaActivity {
         let duration_us = micros(duration_ms);
         if let Some((next, previous)) = self.pending_track.take() {
             state.track = track_id();
+            state.seeked_us = None;
             state.next_available = next;
             state.previous_available = previous;
         } else if state.title == title

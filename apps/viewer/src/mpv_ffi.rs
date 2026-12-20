@@ -125,6 +125,7 @@ pub(crate) struct State {
     pub(crate) paused: bool,
     pub(crate) ended: bool,
     pub(crate) ready: bool,
+    pub(crate) restarts: u64,
     pub(crate) volume: f64,
     pub(crate) channel_volume: Option<f64>,
     pub(crate) gain: Option<f64>,
@@ -321,7 +322,10 @@ impl Player {
                 }
                 5 => checked(event.error)?,
                 18 => self.apply_volume(state)?,
-                21 => state.ready = true,
+                21 => {
+                    state.ready = true;
+                    state.restarts = state.restarts.wrapping_add(1);
+                }
                 22 if !event.data.is_null() => {
                     let prop = unsafe { &*event.data.cast::<Property>() };
                     if matches!(event.key, SUBTITLE | AUDIO) {
