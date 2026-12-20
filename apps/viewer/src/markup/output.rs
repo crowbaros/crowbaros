@@ -13,6 +13,7 @@ const CLIPBOARD_BYTES: u64 = 128 << 20;
 
 pub(super) struct Output {
     pub(super) picture: Picture,
+    pub(super) native: Option<PixelRect>,
     pub(super) original: Option<large_image::Original>,
     pub(super) turns: u8,
 }
@@ -30,6 +31,7 @@ impl Raster {
     pub(super) fn output(&self) -> Result<Output, String> {
         Ok(Output {
             picture: Picture::new(Arc::new(self.pixels()?), FONT),
+            native: None,
             original: self.original.clone(),
             turns: self.turns,
         })
@@ -58,6 +60,7 @@ impl Markup {
         }
         Output {
             picture,
+            native: self.native_selection(),
             original: self.original.clone(),
             turns: self.turns,
         }
@@ -77,7 +80,10 @@ impl Output {
         let crop = self.picture.source_bounds()?;
         let size = self.picture.source.dimensions();
         let PixelRect { x, y, width, height } = if let Some(source) = &self.original {
-            source.source_bounds(large_image::project(crop, size, source.dimensions())?)?
+            source.source_bounds(
+                self.native
+                    .or_else(|| large_image::project(crop, size, source.dimensions()))?,
+            )?
         } else {
             large_image::unrotate(crop, size, self.turns)?
         };
@@ -92,7 +98,7 @@ impl Output {
 
     pub(super) fn attachment(&self, label: &str, cancelled: &Arc<AtomicBool>) -> Result<quote::QuoteImage, String> {
         let pixels = match &self.original {
-            Some(source) => source.attachment(&self.picture, cancelled)?,
+            Some(source) => source.attachment(&self.picture, self.native, cancelled)?,
             None => self.picture.render().map_err(|e| e.to_string())?,
         };
         quote::png(&pixels, label)
@@ -107,7 +113,7 @@ impl Output {
 
     fn write(&self, file: &File, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
         if let Some(source) = &self.original {
-            source.save(&self.picture, file, cancelled)
+            source.save(&self.picture, self.native, file, cancelled)
         } else {
             let pixels = self.picture.render().map_err(|e| e.to_string())?;
             encode(file, &pixels)

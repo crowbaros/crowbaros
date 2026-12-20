@@ -103,6 +103,20 @@ impl Axis {
         })
     }
 
+    fn narrow(&mut self, origin: u32, length: u32) -> Result<(), String> {
+        let [run] = self.runs.as_mut_slice() else {
+            return Err(LIMIT.into());
+        };
+        let offset = origin.checked_sub(run.source.ok_or(LIMIT)?).ok_or(LIMIT)?;
+        if length == 0 || length > self.length.saturating_sub(offset) {
+            return Err(LIMIT.into());
+        }
+        run.source = Some(origin);
+        run.end = length;
+        self.length = length;
+        Ok(())
+    }
+
     fn coverage(&self, run: &Run, at: u32) -> [u32; 2] {
         let pixel = run.source.unwrap_or_default() + (at - run.start);
         let first = u64::from(pixel) * u64::from(self.preview) / u64::from(self.native);
@@ -119,7 +133,7 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(source: &Original, picture: &Picture) -> Result<Self, String> {
+    fn new(source: &Original, picture: &Picture, native: Option<PixelRect>) -> Result<Self, String> {
         let crop = picture.crop;
         let extent = picture.extent();
         if !crop.fits_inside(extent.width, extent.height) {
@@ -127,20 +141,24 @@ impl Plan {
         }
         let grid = picture.source_grid();
         let (w, h) = source.dimensions();
-        let columns = Axis::new(
+        let mut columns = Axis::new(
             crop.x,
             crop.width,
             picture.source.width(),
             w,
             grid.as_ref().map(|g| g.columns),
         )?;
-        let rows = Axis::new(
+        let mut rows = Axis::new(
             crop.y,
             crop.height,
             picture.source.height(),
             h,
             grid.as_ref().map(|g| g.rows),
         )?;
+        if let Some(rect) = native {
+            columns.narrow(rect.x, rect.width)?;
+            rows.narrow(rect.y, rect.height)?;
+        }
         if columns.runs.len() * rows.runs.len() > 256 || columns.length > BAND_PIXELS {
             return Err(LIMIT.into());
         }
@@ -249,30 +267,45 @@ impl Plan {
 }
 
 impl Original {
-    pub(crate) fn save(&self, picture: &Picture, out: &File, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
+    pub(crate) fn save(
+        &self,
+        picture: &Picture,
+        native: Option<PixelRect>,
+        out: &File,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
         self.source.check(cancelled)?;
         if let Reader::Picture { file, bitmap: None, .. } = &self.source.reader
             && picture.layers.is_empty()
             && picture.source_grid().is_none()
         {
             let orientation = self.orientation();
-            let selection = project(picture.crop, picture.source.dimensions(), self.dimensions()).ok_or(LIMIT)?;
+            let selection = native
+                .or_else(|| project(picture.crop, picture.source.dimensions(), self.dimensions()))
+                .ok_or(LIMIT)?;
             let rect = geometry::original(selection, self.source.raw, orientation).ok_or(LIMIT)?;
             vips::save(file, rect, orientation, out, cancelled)?;
         } else {
-            Plan::new(self, picture)?.write(self, out, cancelled)?;
+            Plan::new(self, picture, native)?.write(self, out, cancelled)?;
         }
         self.source.check(cancelled)
     }
 
-    pub(crate) fn attachment(&self, picture: &Picture, cancelled: &Arc<AtomicBool>) -> Result<Arc<RgbaImage>, String> {
+    pub(crate) fn attachment(
+        &self,
+        picture: &Picture,
+        native: Option<PixelRect>,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Arc<RgbaImage>, String> {
         if picture.layers.is_empty() && picture.source_grid().is_none() {
-            let selection = project(picture.crop, picture.source.dimensions(), self.dimensions()).ok_or(LIMIT)?;
+            let selection = native
+                .or_else(|| project(picture.crop, picture.source.dimensions(), self.dimensions()))
+                .ok_or(LIMIT)?;
             let target = crowbar_ui::quote::dimensions(selection.width, selection.height);
             return self.region(selection, target, cancelled).map(Arc::new);
         }
         self.source.check(cancelled)?;
-        let plan = Plan::new(self, picture)?;
+        let plan = Plan::new(self, picture, native)?;
         let (width, height) = (plan.columns.length, plan.rows.length);
         if u64::from(width) * u64::from(height) > vips::REGION_PIXELS {
             return picture.render().map_err(|e| e.to_string());

@@ -89,6 +89,28 @@ impl Markup {
         *picture != Picture::new(picture.source.clone(), FONT)
     }
 
+    fn native_selection(&self) -> Option<PixelRect> {
+        let original = self.original.as_ref()?;
+        let picture = self.editor.picture();
+        if picture.source_grid().is_some() {
+            return None;
+        }
+        let region = self.region?;
+        let crop = picture.crop;
+        let absolute = |(x, y): (f64, f64)| {
+            (
+                f64::from(crop.x) + x.clamp(0., f64::from(crop.width)),
+                f64::from(crop.y) + y.clamp(0., f64::from(crop.height)),
+            )
+        };
+        let extent = (f64::from(picture.source.width()), f64::from(picture.source.height()));
+        Region {
+            start: absolute(region.start),
+            end: absolute(region.end),
+        }
+        .pixels(extent, original.dimensions())
+    }
+
     fn selection(&self) -> Option<PixelRect> {
         let crop = self.editor.picture().crop;
         let extent = (f64::from(crop.width), f64::from(crop.height));

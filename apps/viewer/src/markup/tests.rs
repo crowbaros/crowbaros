@@ -5,6 +5,7 @@ use gpui::{TestAppContext, point};
 fn visual_quote(request: QuoteRequest, picture: Picture) -> Result<QuoteRequest, String> {
     output::Output {
         picture,
+        native: None,
         original: None,
         turns: 0,
     }
@@ -782,4 +783,59 @@ fn an_original_is_checked_for_changes_and_cancelled_exports_are_never_published(
     std::fs::write(&path, b"new picture").unwrap();
     assert!(out.save(&copy, &Arc::default()).unwrap_err().contains("changed"));
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn lasso_rounds_at_native_pixels_only_once_after_an_edit_and_a_crop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = panorama(dir.path());
+    let image = image_document::load_image(&path).unwrap();
+    let raster = Raster::photo(&image, 0, 0).unwrap();
+    let request = quote::document("com.crowbaros.Viewer", Some(&path), None, None).unwrap();
+    let mut markup = Markup::new(raster, request, true).unwrap();
+    markup.editor.document.picture.crop = PixelRect {
+        x: 1990,
+        y: 1,
+        width: 40,
+        height: 3,
+    };
+    markup.region = Some(Region {
+        start: (12.75, 1.75),
+        end: (10.25, 0.25),
+    });
+    let redacted = crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(2001., 1.),
+        end: Pt::from_xy(2002., 3.),
+        color: 0,
+        width: 1.,
+    };
+    for marked in [false, true] {
+        if marked {
+            markup.editor.document.picture.layers.push(redacted.clone());
+        }
+        let output = markup.output();
+        let QuoteRequest::Submit { metadata, images, .. } =
+            output.submit(markup.request.clone(), &Arc::default()).unwrap();
+        assert_eq!(
+            metadata.region,
+            Some(QuoteRegion {
+                x: 40005,
+                y: 25,
+                width: 50,
+                height: 30
+            })
+        );
+        let expected = RgbaImage::from_fn(50, 30, |x, _| {
+            image::Rgba(if marked && (15..35).contains(&x) {
+                [0, 0, 0, 255]
+            } else {
+                [255, 0, 0, 255]
+            })
+        });
+        assert_eq!(images, [quote::png(&expected, "Viewer selection").unwrap()]);
+        let saved = dir.path().join(format!("selection-{marked}.png"));
+        output.save(&saved, &Arc::default()).unwrap();
+        assert!(image::open(saved).unwrap().into_rgba8() == expected);
+    }
 }
