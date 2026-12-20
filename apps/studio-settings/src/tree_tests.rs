@@ -663,6 +663,27 @@ pub(crate) mod tests {
         }
     }
 
+    #[gpui::test]
+    fn opening_displays_checks_a_shrink_observed_on_another_page(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(crate::opening_size());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let current = crate::display_size(window, cx).unwrap();
+                let larger = size(current.width + px(640.), current.height + px(360.));
+                this.display_size = Some(larger);
+                this.fit_display(window, cx);
+                assert_eq!(this.display_size, Some(larger));
+                this.select_page(PageId::Displays, window, cx);
+                assert_eq!(this.display_size, Some(current));
+            });
+        });
+    }
+
     #[test]
     fn a_snapped_window_stays_in_its_tile_when_the_desktop_shrinks() {
         let bounds = gpui::Bounds::new(gpui::Point::default(), size(px(636.), px(854.)));

@@ -239,6 +239,7 @@ impl Settings {
         }
         self.page = next;
         self.navigation.panel = None;
+        self.fit_display(window, cx);
         window.focus(self.page_focus(window), cx);
         self.pages.active_mut(next).on_enter(cx);
         cx.notify();
@@ -345,15 +346,16 @@ impl Settings {
 
 impl Settings {
     fn fit_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != PageId::Displays {
+            return;
+        }
         let Some(size) = display_size(window, cx) else { return };
         let previous = self.display_size.replace(size);
-        if self.page == PageId::Displays {
-            self.navigation.reveal |= !self.navigation.browsing;
-            if previous
-                .is_some_and(|old| maximize_on_shrink(window.window_bounds(), window.window_decorations(), old, size))
-            {
-                window.zoom_window();
-            }
+        self.navigation.reveal |= !self.navigation.browsing;
+        if previous
+            .is_some_and(|old| maximize_on_shrink(window.window_bounds(), window.window_decorations(), old, size))
+        {
+            window.zoom_window();
         }
     }
 
