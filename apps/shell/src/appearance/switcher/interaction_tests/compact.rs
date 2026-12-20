@@ -221,7 +221,7 @@ fn compact_keep_is_only_available_on_the_displayed_choice(cx: &mut TestAppContex
 
 #[test]
 fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
-    use crowbar_theme::typography::{Font, Size, Weight};
+    use crowbar_theme::typography::{Font, TextSize, Weight};
     use gpui::{TestDispatcher, TextRun};
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
@@ -229,47 +229,74 @@ fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
     let mut ui = Switcher::open(false, &mut cx);
     ui.keys("right");
     ui.observe(1);
-    let face = ui.model.update(&mut cx, |m, _| {
-        m.themes.as_mut().unwrap().active.typography.locked.interface = Some(Font {
-            weight: Weight::Bold,
-            size: Size::Large,
-            ..Default::default()
-        });
-        m.palette().interface
-    });
-    for mode in [ContrastMode::High, ContrastMode::Adjusted] {
-        contrast(&mut ui, mode);
-        for (width, height, narrow) in [(1000., 640., false), (360., 200., false), (213., 133., true)] {
-            resize(&mut ui, width, height);
-            let tree = capture_window_tree(&mut ui.window).unwrap();
-            let report = audit_tree(Some(&tree)).unwrap();
-            assert!(!report.find(Role::Button, "Cancel").unwrap().disabled);
-            assert!(!report.find(Role::Button, "Keep").unwrap().disabled);
-            let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
-            let notice = mode.notice().unwrap();
-            if width > 360. {
-                assert!(status.name.contains(notice), "{status:?}");
-                continue;
-            }
-            let needed = ui.window.update(|w, _| {
-                let run = TextRun {
-                    font: face.font(),
-                    len: status.name.len(),
-                    ..Default::default()
-                };
-                let line = w
-                    .text_system()
-                    .shape_line(status.name.clone().into(), px(11.5), &[run], None);
-                f64::from(f32::from(line.width()) * w.scale_factor())
+    for pixels in [11, 13, 20] {
+        let face = ui.model.update(&mut cx, |m, _| {
+            let active = &mut m.themes.as_mut().unwrap().active;
+            active.typography.locked.interface = Some(Font {
+                weight: Weight::Bold,
+                ..Default::default()
             });
-            let available = status.bounds.unwrap().width();
-            assert!(available >= needed, "{} needs {needed}, has {available}", status.name);
-            if mode == ContrastMode::Adjusted && narrow {
-                assert_eq!(status.name, "Safer colors");
-                let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
-                assert_eq!(node.description(), Some(notice));
-            } else {
-                assert_eq!(status.name, notice);
+            active.text_size = TextSize::new(pixels).unwrap();
+            m.palette().interface
+        });
+        for mode in [ContrastMode::High, ContrastMode::Adjusted] {
+            contrast(&mut ui, mode);
+            for (width, height, narrow) in [(1000., 640., false), (360., 200., false), (213., 133., true)] {
+                resize(&mut ui, width, height);
+                let tree = capture_window_tree(&mut ui.window).unwrap();
+                let report = audit_tree(Some(&tree)).unwrap();
+                let cancel = report.find(Role::Button, "Cancel").unwrap();
+                let keep = report.find(Role::Button, "Keep").unwrap();
+                assert!(!cancel.disabled && !keep.disabled);
+                let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
+                let notice = mode.notice().unwrap();
+                if width > 360. {
+                    assert!(status.name.contains(notice), "{status:?}");
+                    continue;
+                }
+                let shaped = |ui: &mut Switcher, label: &str| {
+                    ui.window.update(|w, _| {
+                        let run = TextRun {
+                            font: face.font(),
+                            len: label.len(),
+                            ..Default::default()
+                        };
+                        let line = w
+                            .text_system()
+                            .shape_line(label.to_owned().into(), face.px(11.5), &[run], None);
+                        f64::from(f32::from(line.width()) * w.scale_factor())
+                    })
+                };
+                let available = status.bounds.unwrap().width();
+                let larger = pixels > 13;
+                if larger {
+                    let (status, keep, cancel) = (status.bounds.unwrap(), keep.bounds.unwrap(), cancel.bounds.unwrap());
+                    assert!(
+                        status.x0 >= 0. && status.x1 <= keep.x0 && keep.x1 <= cancel.x0,
+                        "{pixels} {width}"
+                    );
+                    for (label, button) in [("Keep", keep), ("Cancel", cancel)] {
+                        let needed = shaped(&mut ui, label);
+                        assert!(
+                            button.width() >= needed,
+                            "{pixels}: {label} needs {needed}, has {button:?}"
+                        );
+                    }
+                } else {
+                    let needed = shaped(&mut ui, &status.name);
+                    assert!(
+                        available >= needed,
+                        "{pixels}: {} needs {needed}, has {available}",
+                        status.name
+                    );
+                }
+                if mode == ContrastMode::Adjusted && (narrow || larger) {
+                    assert_eq!(status.name, "Safer colors");
+                    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
+                    assert_eq!(node.description(), Some(notice));
+                } else {
+                    assert_eq!(status.name, notice);
+                }
             }
         }
     }
@@ -540,4 +567,103 @@ fn favorite_and_customize_name_their_independent_choices(cx: &mut TestAppContext
     ui.keys("escape escape");
     assert!(ui.calls("favorite_theme").is_empty());
     assert!(ui.calls("customize_theme").is_empty());
+}
+
+#[test]
+fn the_switcher_and_its_menu_grow_their_rows_and_keep_controls_apart_at_every_text_size() {
+    use crate::ui::text_sizes;
+    use gpui::{Font, TestDispatcher};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut ui = Switcher::open(false, &mut cx);
+    let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+    let roles = [
+        Role::Button,
+        Role::RadioButton,
+        Role::Tab,
+        Role::TextInput,
+        Role::Status,
+    ];
+    for (width, height) in [(1280., 800.), (640., 400.), (320., 200.)] {
+        let small = width < 600. || height < 368.;
+        let mut rows = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&ui.model, pixels, &mut ui.window);
+            let text = p.text_size();
+            resize(&mut ui, width, height);
+            let report = assert_window_tree(&mut ui.window);
+            text_sizes::assert_apart(&mut ui.window, &report, &roles);
+            visible(&mut ui, Role::Dialog, "Quick Theme Switcher", 190., 88.);
+            let name = f64::from(text.grow(21.));
+            visible(&mut ui, Role::RadioButton, "Nullkeel Dark", 90., name);
+            let (row, size) = if small { (24., 11.5) } else { (32., 13.) };
+            let close = visible(&mut ui, Role::Button, "Close", 42., f64::from(text.grow(row)));
+            let close = close.bounds.unwrap();
+            assert_eq!(
+                close.height(),
+                f64::from(text.grow(row)) * scale,
+                "{pixels} at {width} × {height}"
+            );
+            assert!(close.height() >= f64::from(f32::from(text_sizes::line(p.interface.px(size)))) * scale);
+            let emphasis = Font {
+                weight: p.interface.emphasis(),
+                ..p.interface.font()
+            };
+            let needed = text_sizes::shaped(&mut ui.window, "Close", emphasis.clone(), p.interface.px(size));
+            assert!(close.width() >= needed, "{pixels}: Close needs {needed} in {close:?}");
+            rows.push(close.height());
+
+            ui.click_button("Theme options");
+            let report = assert_window_tree(&mut ui.window);
+            let menu = visible(&mut ui, Role::Group, "Theme options", 150., 30.)
+                .bounds
+                .unwrap();
+            let options: Vec<_> = [
+                "All themes",
+                "Favorites",
+                "Recent",
+                "See theme defaults",
+                "Create theme…",
+            ]
+            .into_iter()
+            .filter_map(|name| report.find(Role::Button, name).filter(|c| !c.hidden)?.bounds)
+            .collect();
+            assert!(options.len() >= 3, "{pixels} at {width} × {height}: {options:?}");
+            for (i, a) in options.iter().enumerate() {
+                for b in &options[..i] {
+                    assert!(
+                        a.x0 >= b.x1 || a.x1 <= b.x0 || a.y0 >= b.y1 || a.y1 <= b.y0,
+                        "{pixels} at {width} × {height}: {a:?} crosses {b:?}"
+                    );
+                }
+            }
+            let grouped = small && height < text.grow(240.);
+            let (title, size) = match (grouped, height < text.grow(164.)) {
+                (true, true) => ("All", 11.5),
+                (true, false) => ("All", 12.5),
+                (false, _) => ("All themes", 13.),
+            };
+            let option = report.find(Role::Button, "All themes").unwrap().bounds.unwrap();
+            assert!(
+                option.y0 >= menu.y0 && option.y1 <= menu.y1 && option.x0 >= menu.x0 && option.x1 <= menu.x1,
+                "{pixels} at {width} × {height}: {option:?} in {menu:?}"
+            );
+            assert!(
+                option.height() >= f64::from(f32::from(text_sizes::line(p.interface.px(size)))) * scale,
+                "{pixels}"
+            );
+            let needed = text_sizes::shaped(&mut ui.window, title, emphasis, p.interface.px(size));
+            assert!(
+                option.width() >= needed,
+                "{pixels} at {width} × {height}: {title} needs {needed} in {option:?}"
+            );
+            ui.keys("escape");
+        }
+        assert!(text_sizes::grows(&rows), "{rows:?}");
+    }
+    ui.click_button("Close");
+    assert!(ui.trials().is_empty());
+    assert!(ui.model.read_with(&cx, |m, _| m.active_popover.is_none()));
 }

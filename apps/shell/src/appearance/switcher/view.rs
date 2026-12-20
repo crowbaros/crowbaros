@@ -2,7 +2,7 @@
 
 use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::visible};
 use crate::{model::Popover, ui::Close};
-use crowbar_theme::wallpaper::Status;
+use crowbar_theme::{typography::TextSize, wallpaper::Status};
 use crowbar_ui::compact::{accent_caption, choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
 use crowbar_ui::{
     ButtonLabel, ButtonVariant, Icon, UiPalette, artwork_title, bind_activate, button, styled_desktop_scene,
@@ -14,6 +14,9 @@ use std::{ops::Range, sync::Arc};
 mod compact;
 
 const REOPEN: &str = "Some apps may need reopening.";
+const NAME_ROW: f32 = 21.;
+const SMALL_HEADING: f32 = 28.;
+const SMALL_ACTION: f32 = 24.;
 
 struct Layout {
     width: f32,
@@ -25,10 +28,11 @@ struct Layout {
     position: usize,
     limit: usize,
     wallpapers: bool,
+    text: TextSize,
 }
 
 impl Layout {
-    fn new(view: &ThemeSwitcher, w: &Window) -> Self {
+    fn new(view: &ThemeSwitcher, w: &Window, text: TextSize) -> Self {
         let width: f32 = w.viewport_size().width.into();
         let width = if width > 0. { width } else { 800. };
         let height = f32::from(w.viewport_size().height);
@@ -57,7 +61,11 @@ impl Layout {
             },
             compact,
             height: if compact {
-                (height * 0.68).floor().clamp(101., 228.).min((height - 4.).max(1.))
+                let rows = taller(text, SMALL_HEADING) + taller(text, SMALL_ACTION);
+                (height * 0.68)
+                    .floor()
+                    .clamp(101. + rows, 228. + rows + taller(text, NAME_ROW))
+                    .min((height - 4.).max(1.))
             } else {
                 height - 32.
             },
@@ -75,19 +83,26 @@ impl Layout {
             position: if wallpapers { picture } else { position },
             limit,
             wallpapers,
+            text,
         }
     }
 
+    fn holds(&self, designed: f32) -> bool {
+        self.width >= self.text.grow(designed)
+    }
+
     fn tile_height(&self) -> f32 {
+        let name = taller(self.text, NAME_ROW);
         if self.compact {
-            let available = (self.height - 76.).clamp(25., 152.);
-            if available < 49. || available < 70. && self.tile_width() < 192. {
-                available.min(34.)
+            let rows = taller(self.text, SMALL_HEADING) + taller(self.text, SMALL_ACTION);
+            let available = (self.height - 76. - rows).clamp(25., 152. + name);
+            if available < 49. + name || available < 70. + name && self.tile_width() < 192. {
+                available.min(34. + name)
             } else {
                 available
             }
         } else {
-            152.
+            152. + name
         }
     }
 
@@ -100,14 +115,14 @@ impl Layout {
     }
 
     fn inline(&self) -> bool {
-        self.tile_width() >= 192. && self.tile_height() < 82.
+        self.tile_width() >= 192. && self.tile_height() < 82. + taller(self.text, NAME_ROW)
     }
 
     fn scene_width(&self) -> Option<f32> {
         let width = if self.inline() {
             ((self.tile_height() - 8.) * 16. / 9.).min(self.tile_width() - 120.)
         } else {
-            ((self.tile_height() - 29.) * 16. / 9.).min(self.tile_width() - 10.)
+            ((self.tile_height() - 8. - self.text.grow(NAME_ROW)) * 16. / 9.).min(self.tile_width() - 10.)
         };
         (width >= 72.).then_some(width.min(196.))
     }
@@ -124,6 +139,10 @@ impl Layout {
                 .rounded(px(7.))
         })
     }
+}
+
+fn taller(text: TextSize, designed: f32) -> f32 {
+    text.grow(designed) - designed
 }
 
 fn row() -> Div {
@@ -223,7 +242,6 @@ impl ThemeSwitcher {
             variant,
             enabled && !self.browser.busy,
         )
-        .h(px(32.))
         .px(px(9.))
         .text_size(palette.interface.px(13.))
         .whitespace_nowrap()
@@ -231,6 +249,7 @@ impl ThemeSwitcher {
             !matches!(control, Control::Keep | Control::Themes | Control::Wallpapers),
             |el| quiet_action(el, palette),
         )
+        .h(palette.grow(32.))
         .when(focused, |el| focus_ring(el, palette));
         self.link(el, control, enabled, cx)
     }
@@ -386,7 +405,7 @@ impl ThemeSwitcher {
                 row()
                     .w_full()
                     .min_w_0()
-                    .h(px(21.))
+                    .h(ui.grow(NAME_ROW))
                     .justify_between()
                     .child(
                         row()
@@ -494,7 +513,7 @@ impl ThemeSwitcher {
                 row()
                     .w_full()
                     .min_w_0()
-                    .h(px(21.))
+                    .h(ui.grow(NAME_ROW))
                     .justify_between()
                     .child(label(title).font_weight(ui.interface.emphasis()))
                     .when(selected, |el| el.child(ui.icon(Icon::Check, check, 15.).flex_none())),
@@ -606,7 +625,7 @@ impl ThemeSwitcher {
             div()
                 .id("theme-status")
                 .role(Role::Status)
-                .min_h(px(24.))
+                .min_h(p.grow(24.))
                 .flex()
                 .items_center()
                 .text_size(p.interface.px(12.))
@@ -659,11 +678,11 @@ impl ThemeSwitcher {
             return message("Studio Mode keeps the desktop neutral.".into());
         }
         if let Some(live) = self.displayed(cx) {
-            if self.browser.busy || self.menu_open || !self.cursor_focused(w) || layout.width < 798. {
+            if self.browser.busy || self.menu_open || !self.cursor_focused(w) || !layout.holds(798.) {
                 return message(REOPEN.into());
             }
             let mut keys = Vec::new();
-            if layout.width >= 984. {
+            if layout.holds(984.) {
                 keys.push((
                     "← →",
                     if layout.wallpapers {
@@ -673,7 +692,7 @@ impl ThemeSwitcher {
                     },
                 ));
             }
-            if !self.backgrounds().is_empty() && layout.width >= 904. {
+            if !self.backgrounds().is_empty() && layout.holds(904.) {
                 keys.push(if layout.wallpapers {
                     ("↑", "Themes")
                 } else {
@@ -771,11 +790,11 @@ impl ThemeSwitcher {
                     cx,
                 )
             });
-            search_field(&self.input, clear, p.ui, w, cx)
+            search_field(&self.input, clear, p.ui, w, cx).h(p.grow(34.))
         };
         let search = row()
-            .min_h(px(34.))
-            .child(field.w(px(if layout.width < 700. { 144. } else { 216. })))
+            .min_h(p.grow(34.))
+            .child(field.w(p.grow(if layout.holds(700.) { 216. } else { 144. })))
             .child(
                 self.action(
                     Control::More,
@@ -825,7 +844,7 @@ impl ThemeSwitcher {
                 .map_or_else(|| "Browsing themes".into(), |name| format!("Saved · {name}"))
         };
         let note_by_keep = ready
-            && layout.width >= 984.
+            && layout.holds(984.)
             && !self.browser.busy
             && !self.menu_open
             && self.cursor_focused(w)
@@ -877,7 +896,7 @@ impl ThemeSwitcher {
             .flex_col()
             .min_w_0()
             .gap(px(2.))
-            .when(layout.width >= 560., gpui::Styled::flex_1)
+            .when(layout.holds(560.), gpui::Styled::flex_1)
             .child(heading)
             .child(status);
         let dismiss = if self.browser.live.is_some() || self.browser.pending.is_some() {
@@ -901,7 +920,7 @@ impl ThemeSwitcher {
                 el.child(self.action(Control::Keep, "Keep", true, w, cx).px_4())
             })
             .child(self.action(Control::Customize, "Customize", customize, w, cx))
-            .child(self.action(Control::Cancel, dismiss, true, w, cx).w(px(68.)));
+            .child(self.action(Control::Cancel, dismiss, true, w, cx).w(p.grow(68.)));
         row()
             .flex_shrink_0()
             .flex_wrap()
@@ -915,9 +934,9 @@ impl Render for ThemeSwitcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(w, cx);
         self.focus_visible = self.input.focus_handle(cx).is_focused(w);
-        let layout = Layout::new(self, w);
-        self.prepare_tiles(&layout, w, cx);
         let p = self.browser.model.read(cx).palette();
+        let layout = Layout::new(self, w, p.text_size());
+        self.prepare_tiles(&layout, w, cx);
         self.input.update(cx, |input, _| input.set_palette(p.ui));
         let panel = div()
             .id("theme-panel")
