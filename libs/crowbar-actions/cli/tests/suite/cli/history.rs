@@ -896,10 +896,7 @@ fn typography_flags_and_json_keep_the_requested_font_visible_through_switching_a
     }
     let first = result(&home, &args);
     let summary = run(&home, &["appearance", "get"], None);
-    assert!(
-        summary.contains("IBM Plex Sans · Semibold · This theme"),
-        "{summary}"
-    );
+    assert!(summary.contains("IBM Plex Sans · Semibold · This theme"), "{summary}");
     assert!(
         summary.contains("Space Mono · Bold · Locked across themes"),
         "{summary}"
@@ -951,9 +948,15 @@ fn the_text_size_flag_sets_one_size_that_outlives_a_theme_change_until_it_is_und
     let help = run(&home, &["appearance", "set", "--help"], None);
     assert!(help.contains("--text-size <11|12|13|14|15|16|18|20>"), "{help}");
     assert_eq!(result(&home, &["appearance", "get"])["text_size"], 13);
-    assert_eq!(result(&home, &["appearance", "set", "--text-size", "18"])["text_size"], 18);
+    assert_eq!(
+        result(&home, &["appearance", "set", "--text-size", "18"])["text_size"],
+        18
+    );
     let switched = result(&home, &["appearance", "set", "--theme", "light"]);
-    assert_eq!((&switched["theme"], &switched["text_size"]), (&json!("light"), &json!(18)));
+    assert_eq!(
+        (&switched["theme"], &switched["text_size"]),
+        (&json!("light"), &json!(18))
+    );
     let summary = run(&home, &["appearance", "get"], None);
     assert!(summary.contains("text-size: 18 px"), "{summary}");
     let smaller = result(&home, &["appearance", "set", "--input", r#"{"text_size":11}"#]);
@@ -965,7 +968,12 @@ fn the_text_size_flag_sets_one_size_that_outlives_a_theme_change_until_it_is_und
     let report = run(&home, &["appearance", "history"], None);
     assert!(report.contains("18 px → 11 px"), "{report}");
     assert_eq!(result(&home, &["theme", "undo"])["text_size"], 18);
-    for bad in ["--text-size=17", "--text-size=large", "--text-size=", "--text-size=13.5"] {
+    for bad in [
+        "--text-size=17",
+        "--text-size=large",
+        "--text-size=",
+        "--text-size=13.5",
+    ] {
         refused(&home, &["appearance", "set", bad], ErrorKind::InvalidInput);
     }
     refused(

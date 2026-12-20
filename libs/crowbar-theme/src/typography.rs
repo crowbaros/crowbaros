@@ -108,6 +108,13 @@ impl TextSize {
     }
 }
 
+impl TextSize {
+    /// A measure that holds text: wider or taller beside larger text, never smaller than designed.
+    pub fn grow(self, designed: f32) -> f32 {
+        self.scale(designed).max(designed)
+    }
+}
+
 impl Default for TextSize {
     fn default() -> Self {
         Self::DEFAULT

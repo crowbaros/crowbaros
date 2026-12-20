@@ -26,6 +26,7 @@ pub(crate) fn embedded(prefs: &Preferences) -> crowbar_theme::ActiveTheme {
     let mut theme = crowbar_theme::ActiveTheme::from_theme(prefs.theme.builtin(), false, None);
     let display = prefs.display_colors(theme.appearance, &theme.colors, Default::default());
     theme.studio = prefs.studio;
+    theme.text_size = prefs.text_size;
     theme.colors = display.colors;
     theme.contrast = display.contrast;
     theme

@@ -380,7 +380,10 @@ fn foot_keeps_its_own_font_at_the_default_text_size_and_scales_it_to_the_half_po
         active.text_size = size;
         let ini = render_foot_ini(&active);
         let main = ini.split_once("[colors-dark]").unwrap().0;
-        let fonts = main.lines().filter(|line| line.starts_with("font=")).collect::<Vec<_>>();
+        let fonts = main
+            .lines()
+            .filter(|line| line.starts_with("font="))
+            .collect::<Vec<_>>();
         assert!(!ini.split_once("[colors-dark]").unwrap().1.contains("font="));
         let points = if size.is_default() {
             assert!(fonts.is_empty(), "{fonts:?}");

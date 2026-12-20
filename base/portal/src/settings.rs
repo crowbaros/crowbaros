@@ -49,10 +49,7 @@ impl Appearance {
         ]
     }
 
-    pub(crate) fn changes_since(
-        self,
-        previous: Self,
-    ) -> impl Iterator<Item = (&'static str, &'static str, Setting)> {
+    pub(crate) fn changes_since(self, previous: Self) -> impl Iterator<Item = (&'static str, &'static str, Setting)> {
         self.values()
             .into_iter()
             .filter(move |value| !previous.values().contains(value))

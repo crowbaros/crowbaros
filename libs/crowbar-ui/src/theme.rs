@@ -71,6 +71,11 @@ impl UiPalette {
         self.interface.text_size
     }
 
+    /// A height or width that holds text: larger beside larger text, never smaller than designed.
+    pub fn grow(self, designed: f32) -> gpui::Pixels {
+        gpui::px(self.text_size().grow(designed))
+    }
+
     /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
     pub fn surface_style(self, settings: StyleSettings) -> SurfaceStyle {
         let style = self.contrast.surface_style(settings, true);

@@ -39,6 +39,7 @@ proptest! {
         prop_assert!(scaled >= designed.min(9.));
         prop_assert_eq!(TextSize::DEFAULT.scale(designed), designed);
         prop_assert_eq!(size.scale(13.), f32::from(size.px()));
+        prop_assert_eq!(size.grow(designed), scaled.max(designed));
         if size <= other {
             prop_assert!(scaled <= other.scale(designed));
         }
@@ -146,7 +147,10 @@ fn a_default_text_size_is_left_out_of_what_is_saved_and_sent() {
     sized.text_size = TextSize::new(16).unwrap();
     let json = serde_json::to_value(&sized).unwrap();
     assert_eq!(json["text_size"], 16);
-    assert_eq!(serde_json::from_value::<crowbar_theme::ActiveTheme>(json).unwrap(), sized);
+    assert_eq!(
+        serde_json::from_value::<crowbar_theme::ActiveTheme>(json).unwrap(),
+        sized
+    );
 }
 
 #[test]
