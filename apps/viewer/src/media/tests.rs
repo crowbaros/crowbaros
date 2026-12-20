@@ -423,6 +423,29 @@ Captions
 }
 
 #[test]
+fn a_subtitle_that_outgrows_its_limit_before_selection_cannot_be_loaded() {
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path(), "mp4");
+    let subtitle = path.with_extension("en.srt");
+    fs::write(&subtitle, b"1\n00:00:00,000 --> 00:00:02,999\nCaptions\n").unwrap();
+    let track = crate::playback_state::sibling_subtitles(&path).pop().unwrap();
+    let (player, rx) = Playback::start(path, false).unwrap();
+    until(&rx, |u| u.state.paused);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&subtitle)
+        .unwrap()
+        .set_len((8 << 20) + 1)
+        .unwrap();
+    player.send(Control::AddSubtitle(track)).unwrap();
+    let failed = until(&rx, |u| u.state.subtitle_failures > 0 || u.state.subtitle.is_some());
+    assert_eq!(failed.state.subtitle, None);
+    assert_eq!(failed.state.subtitle_failures, 1);
+    player.send(Control::Seek(1500)).unwrap();
+    until(&rx, |u| u.state.paused && u.state.position.unwrap() >= 1.4);
+}
+
+#[test]
 fn each_unreadable_subtitle_reports_a_failure() {
     let root = tempfile::tempdir().unwrap();
     let (player, rx) = Playback::start(fixture(root.path(), "mp4"), false).unwrap();

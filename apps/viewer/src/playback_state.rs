@@ -251,11 +251,21 @@ fn trim(entries: &mut BTreeMap<String, ResumeEntry>) {
     }
 }
 
+const SUBTITLE_BYTES: u64 = 8 << 20;
+
 #[derive(Clone)]
 pub(crate) struct SubtitleFile {
     pub(crate) demuxer: &'static str,
     pub(crate) file: std::sync::Arc<fs::File>,
     pub(crate) language: Option<String>,
+}
+
+impl SubtitleFile {
+    pub(crate) fn is_regular_and_bounded(&self) -> bool {
+        self.file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && (1..=SUBTITLE_BYTES).contains(&m.len()))
+    }
 }
 
 pub(crate) fn sibling_subtitles(path: &Path) -> Vec<SubtitleFile> {
@@ -291,9 +301,12 @@ pub(crate) fn sibling_subtitles(path: &Path) -> Vec<SubtitleFile> {
     candidates
         .into_iter()
         .filter_map(|(candidate, language, demuxer)| {
-            let (file, _) =
-                crowbar_fs::open_regular_beneath_nofollow(parent, Path::new(candidate.file_name()?), Some(8 << 20))
-                    .ok()?;
+            let (file, _) = crowbar_fs::open_regular_beneath_nofollow(
+                parent,
+                Path::new(candidate.file_name()?),
+                Some(SUBTITLE_BYTES),
+            )
+            .ok()?;
             Some(SubtitleFile {
                 demuxer,
                 file: std::sync::Arc::new(file),

@@ -232,6 +232,7 @@ fn play(
     let mut image = None;
     let mut deadline = Some(Instant::now() + Duration::from_secs(12));
     while !stopped.load(Ordering::Acquire) {
+        let previous = state;
         while let Ok(cmd) = commands.try_recv() {
             match cmd {
                 Control::Pause(paused) => player.pause(paused)?,
@@ -244,10 +245,12 @@ fn play(
                 Control::SetLoop(enabled) => player.loop_file(enabled)?,
                 Control::AudioTrack(track) => player.select_audio(track)?,
                 Control::SubtitleTrack(track) => player.select_subtitle(track)?,
+                Control::AddSubtitle(subtitle) if !subtitle.is_regular_and_bounded() => {
+                    state.subtitle_failures = state.subtitle_failures.wrapping_add(1);
+                }
                 Control::AddSubtitle(subtitle) => player.add_subtitle(subtitle.file, subtitle.demuxer)?,
             }
         }
-        let previous = state;
         player.events(&mut state)?;
         let frame = player.render()?;
         let changed = frame.is_some() || previous != state;
