@@ -3,7 +3,11 @@
 
 use crate::{
     State,
-    model::{cursor::Cursor, ids::SurfaceId, seat::InputConfig},
+    model::{
+        cursor::Cursor,
+        ids::{ClientId, SurfaceId},
+        seat::InputConfig,
+    },
 };
 
 impl State {
@@ -20,6 +24,7 @@ impl State {
 
     /// The pointer is over nothing.
     pub(crate) fn forget_pointer_focus(&mut self) {
+        self.cancel_pointer_gesture();
         self.seat.set_pointer_focus(None);
     }
 
@@ -61,5 +66,64 @@ impl State {
     /// The surface that has the keyboard.
     pub(crate) fn keyboard_focus_surface(&self) -> Option<SurfaceId> {
         self.seat.keyboard_focus()
+    }
+
+    pub(crate) fn forget_client_gesture(&mut self, client: ClientId) {
+        if self.seat.gesture().is_some_and(|active| active.client == client) {
+            self.seat.take_gesture();
+        }
+    }
+
+    pub(crate) fn cancel_client_gesture(&mut self, client: ClientId) {
+        if self.seat.gesture().is_some_and(|active| active.client == client) {
+            self.cancel_pointer_gesture();
+        }
+    }
+
+    pub(crate) fn cancel_pointer_gesture(&mut self) {
+        if let Some(active) = self.seat.take_gesture() {
+            self.send_gesture_end(active.client, active.kind, active.objects, active.time, true);
+        }
+    }
+
+    pub(crate) fn send_gesture_end(
+        &mut self,
+        client_id: ClientId,
+        kind: fulcrum_sys::libinput::GestureKind,
+        objects: Vec<u32>,
+        time: u32,
+        cancelled: bool,
+    ) {
+        use fulcrum_sys::libinput::GestureKind;
+        use fulcrum_wire::protocol::pointer_gestures_unstable_v1::{
+            zwp_pointer_gesture_pinch_v1 as pinch, zwp_pointer_gesture_swipe_v1 as swipe,
+        };
+
+        let serial = self.next_serial();
+        self.record_human_serial(serial);
+        let Some(client) = self.client_mut(client_id) else {
+            return;
+        };
+        let cancelled = i32::from(cancelled);
+        for id in objects {
+            match kind {
+                GestureKind::Pinch => client.send(
+                    id,
+                    pinch::Event::End {
+                        serial,
+                        time,
+                        cancelled,
+                    },
+                ),
+                GestureKind::Swipe => client.send(
+                    id,
+                    swipe::Event::End {
+                        serial,
+                        time,
+                        cancelled,
+                    },
+                ),
+            }
+        }
     }
 }

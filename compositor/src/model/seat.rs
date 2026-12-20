@@ -4,7 +4,10 @@ use fulcrum_sys::xkb::{Keyboard, KeymapNames, Modifiers};
 
 use crate::{
     log,
-    model::{cursor::Cursor, ids::SurfaceId},
+    model::{
+        cursor::Cursor,
+        ids::{ClientId, SurfaceId},
+    },
 };
 
 /// Key repeat: keys a second, and the wait before the first repeat in
@@ -33,7 +36,16 @@ impl Default for InputConfig {
     }
 }
 
+pub(crate) struct ActiveGesture {
+    pub(crate) client: ClientId,
+    pub(crate) surface: SurfaceId,
+    pub(crate) kind: fulcrum_sys::libinput::GestureKind,
+    pub(crate) objects: Vec<u32>,
+    pub(crate) time: u32,
+}
+
 pub(crate) struct Seat {
+    gesture: Option<ActiveGesture>,
     keyboard: Option<Keyboard>,
     input: InputConfig,
     keyboard_focus: Option<SurfaceId>,
@@ -76,6 +88,7 @@ impl Seat {
             }
         };
         Seat {
+            gesture: None,
             keyboard,
             input: InputConfig::default(),
             keyboard_focus: None,
@@ -92,6 +105,29 @@ impl Seat {
             bar_click: None,
             buttons: Vec::new(),
             drag_press: None,
+        }
+    }
+
+    pub(crate) fn gesture(&self) -> Option<&ActiveGesture> {
+        self.gesture.as_ref()
+    }
+
+    pub(crate) fn take_gesture(&mut self) -> Option<ActiveGesture> {
+        self.gesture.take()
+    }
+
+    pub(crate) fn begin_gesture(&mut self, gesture: ActiveGesture) {
+        self.gesture = Some(gesture);
+    }
+
+    pub(crate) fn remove_gesture_object(&mut self, client: ClientId, object: u32) {
+        if let Some(active) = &mut self.gesture
+            && active.client == client
+        {
+            active.objects.retain(|id| *id != object);
+            if active.objects.is_empty() {
+                self.gesture = None;
+            }
         }
     }
 

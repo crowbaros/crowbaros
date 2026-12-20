@@ -157,6 +157,8 @@ impl State {
     /// Sends a true `wl_pointer.leave` on `client_id` if `client_id` currently
     /// has a wire pointer focus entered.
     pub(crate) fn leave_client_pointer(&mut self, client_id: ClientId) {
+        self.cancel_client_gesture(client_id);
+
         let Some((surface, _)) = self.agent_input.take_pointer_focus(client_id) else {
             return;
         };

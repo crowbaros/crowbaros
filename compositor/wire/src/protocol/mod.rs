@@ -12,6 +12,7 @@ pub mod fractional_scale_v1;
 pub mod idle_inhibit_unstable_v1;
 pub mod linux_dmabuf_v1;
 pub mod linux_drm_syncobj_v1;
+pub mod pointer_gestures_unstable_v1;
 pub mod presentation_time;
 pub mod primary_selection_unstable_v1;
 pub mod server_decoration;
@@ -64,6 +65,10 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &linux_drm_syncobj_v1::wp_linux_drm_syncobj_manager_v1::INFO,
     &linux_drm_syncobj_v1::wp_linux_drm_syncobj_timeline_v1::INFO,
     &linux_drm_syncobj_v1::wp_linux_drm_syncobj_surface_v1::INFO,
+    &pointer_gestures_unstable_v1::zwp_pointer_gestures_v1::INFO,
+    &pointer_gestures_unstable_v1::zwp_pointer_gesture_swipe_v1::INFO,
+    &pointer_gestures_unstable_v1::zwp_pointer_gesture_pinch_v1::INFO,
+    &pointer_gestures_unstable_v1::zwp_pointer_gesture_hold_v1::INFO,
     &presentation_time::wp_presentation::INFO,
     &presentation_time::wp_presentation_feedback::INFO,
     &primary_selection_unstable_v1::zwp_primary_selection_device_manager_v1::INFO,
@@ -205,6 +210,14 @@ pub fn reencode(
         ("wp_linux_drm_syncobj_timeline_v1", false) => linux_drm_syncobj_v1::wp_linux_drm_syncobj_timeline_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_linux_drm_syncobj_surface_v1", true) => linux_drm_syncobj_v1::wp_linux_drm_syncobj_surface_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_linux_drm_syncobj_surface_v1", false) => linux_drm_syncobj_v1::wp_linux_drm_syncobj_surface_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gestures_v1", true) => pointer_gestures_unstable_v1::zwp_pointer_gestures_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gestures_v1", false) => pointer_gestures_unstable_v1::zwp_pointer_gestures_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gesture_swipe_v1", true) => pointer_gestures_unstable_v1::zwp_pointer_gesture_swipe_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gesture_swipe_v1", false) => pointer_gestures_unstable_v1::zwp_pointer_gesture_swipe_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gesture_pinch_v1", true) => pointer_gestures_unstable_v1::zwp_pointer_gesture_pinch_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gesture_pinch_v1", false) => pointer_gestures_unstable_v1::zwp_pointer_gesture_pinch_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gesture_hold_v1", true) => pointer_gestures_unstable_v1::zwp_pointer_gesture_hold_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zwp_pointer_gesture_hold_v1", false) => pointer_gestures_unstable_v1::zwp_pointer_gesture_hold_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_presentation", true) => presentation_time::wp_presentation::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_presentation", false) => presentation_time::wp_presentation::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_presentation_feedback", true) => presentation_time::wp_presentation_feedback::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

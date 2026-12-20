@@ -8,7 +8,7 @@ use common::Compositor;
 
 /// Globals shared by ordinary apps and the shell. The test compositor names a GPU,
 /// so linux-dmabuf is among them. Explicit sync needs a real render node.
-const EVERY_CLIENT: [&str; 20] = [
+const EVERY_CLIENT: [&str; 21] = [
     "org_kde_kwin_server_decoration_manager",
     "wl_compositor",
     "wl_data_device_manager",
@@ -24,6 +24,7 @@ const EVERY_CLIENT: [&str; 20] = [
     "zwlr_screencopy_manager_v1",
     "zwp_idle_inhibit_manager_v1",
     "zwp_linux_dmabuf_v1",
+    "zwp_pointer_gestures_v1",
     "zwp_primary_selection_device_manager_v1",
     "zxdg_decoration_manager_v1",
     "zxdg_exporter_v2",

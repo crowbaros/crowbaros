@@ -139,6 +139,7 @@ impl Tty {
                 horizontal,
                 vertical,
             } => state.pointer_axis(horizontal, vertical, time),
+            InputEvent::Gesture { time, gesture } => state.pointer_gesture(time, gesture),
         }
     }
 }

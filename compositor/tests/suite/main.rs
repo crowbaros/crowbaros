@@ -49,6 +49,7 @@ mod minimize;
 mod modes;
 mod nested;
 mod outputs;
+mod pointer_gestures;
 mod presentation;
 mod primary_selection;
 mod probe_apps;

@@ -18,6 +18,21 @@ use crate::{
 pub(crate) const SCALE_SCROLL_DETENT: f64 = 15.0;
 
 impl State {
+    pub fn pointer_gesture(&mut self, time: u32, gesture: fulcrum_sys::libinput::Gesture) {
+        crate::timing::note_input();
+        self.input_seen();
+        if self.locked() || self.ask_takes_pointer() || self.dragging() || self.grab.is_some() {
+            self.cancel_pointer_gesture();
+            return;
+        }
+        if let fulcrum_sys::libinput::Gesture::Begin { kind, fingers } = gesture {
+            self.pointer_follows_scene();
+            self.begin_pointer_gesture(time, kind, fingers);
+        } else {
+            self.continue_pointer_gesture(time, gesture);
+        }
+    }
+
     fn activate_control(&mut self, window: SurfaceId, part: Part) {
         match part {
             Part::Close => self.close_toplevel(window),

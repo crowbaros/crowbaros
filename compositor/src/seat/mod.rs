@@ -228,6 +228,7 @@ impl State {
             hotspot_y,
         } = request
         else {
+            self.release_gesture_pointer(client_id, object);
             return Ok(());
         };
         if self.agent_input.thread_for_serial(serial).is_some() {

@@ -64,6 +64,11 @@ pub(crate) enum ObjectKind {
     PrimarySource(crate::model::ids::PrimarySourceId),
     /// A `zwp_primary_selection_offer_v1` the compositor made.
     PrimaryOffer(crate::model::ids::PrimaryOfferId),
+    PointerGestures,
+    PointerGesture {
+        kind: fulcrum_sys::libinput::GestureKind,
+        pointer: Option<u32>,
+    },
     DataDevice,
     Viewporter,
     /// A `wp_viewport`, for the surface it crops and scales.

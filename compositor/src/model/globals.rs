@@ -22,6 +22,7 @@ pub(crate) enum GlobalKind {
     Presentation,
     ExplicitSync,
     PrimarySelection,
+    PointerGestures,
     IdleInhibitManager,
     CursorShapeManager,
     Exporter,
