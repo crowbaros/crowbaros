@@ -162,7 +162,7 @@ fn a_style_change_reaches_the_frames_without_a_palette_change() {
 #[gpui::test]
 fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mut gpui::TestAppContext) {
     use crate::{apply_appearance, tests::test_model};
-    use crowbar_theme::typography::{FontEdits, Pairing, Size, Weight};
+    use crowbar_theme::typography::{FontEdits, Pairing, TextSize, Weight};
 
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -176,17 +176,18 @@ fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mu
     saved.revision += 1;
     FontEdits {
         pairing: Some(Pairing::Modern),
-        interface_size: Some(Size::Large),
         monospace_weight: Some(Weight::Bold),
         lock_interface: Some(true),
         ..Default::default()
     }
     .apply(&mut saved.catalog.active.typography);
+    saved.catalog.active.text_size = TextSize::new(20).unwrap();
     event(&mut stream, 2, 2);
     service.reply(&saved);
     cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
     let after = model.read_with(cx, |m, _| m.palette().ui);
-    assert_eq!(after.interface.size, Size::Large);
+    assert_eq!(after.interface.text_size, TextSize::new(20).unwrap());
+    assert_eq!(after.mono.text_size, after.interface.text_size);
     assert_eq!(after.mono.weight, Weight::Bold);
     assert_eq!(after.interface.family, crowbar_ui::FONT_UI);
     assert_eq!(after.mono.family, crowbar_ui::FONT_MONO);
@@ -967,11 +968,11 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     light.preferences.reduced_motion = false;
     crowbar_theme::typography::FontEdits {
         pairing: Some(crowbar_theme::typography::Pairing::Geometric),
-        monospace_size: Some(crowbar_theme::typography::Size::Large),
         lock_monospace: Some(true),
         ..Default::default()
     }
     .apply(&mut light.catalog.active.typography);
+    light.catalog.active.text_size = crowbar_theme::typography::TextSize::new(20).unwrap();
     crowbar_theme::icons::IconEdits {
         treatment: Some(crowbar_theme::icons::Treatment::Solid),
         folder: Some(crowbar_theme::icons::FolderColor::Gold),
@@ -984,10 +985,7 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
     cx.update(|cx| follow_appearance(model.clone(), watcher, cx));
     assert!(!model.read_with(cx, |m, _| m.palette().is_dark()));
-    assert_eq!(
-        model.read_with(cx, |m, _| m.palette().mono.size),
-        crowbar_theme::typography::Size::Large
-    );
+    assert_eq!(model.read_with(cx, |m, _| m.palette().mono.text_size.px()), 20);
     assert_eq!(
         model.read_with(cx, |m, _| m.palette().icons.treatment),
         crowbar_theme::icons::Treatment::Solid
