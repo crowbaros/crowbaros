@@ -697,9 +697,10 @@ historical behavior evidence, not a current Fedora workflow.
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
   `/delete`. An unavailable command shows why. If the turn finishes while
   the list is open, `/stop` stays in place and cannot stop a later turn.
-  The choices under `/mode` and `/default-mode` keep their positions when
-  the harness refreshes them. A withdrawn choice stays disabled. Edit
-  the command or reopen the list to see the current order.
+  Commands, Models and permission choices keep their positions while
+  the list updates. New choices appear at the end. A withdrawn choice
+  stays disabled. Edit the command, switch providers or reopen the list
+  to see the current order.
 - The message box (and the quote comment fields that share it) keeps plain
   Markdown in its buffer while assisting with multi-line prompts:
   - `Shift+Enter` continues ordered (`1. `, `1) `), bullet (`- `, `* `, `+ `),

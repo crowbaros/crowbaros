@@ -936,3 +936,36 @@ fn returning_from_threads_requires_the_same_destination_to_still_exist() {
         )));
     }
 }
+
+#[test]
+fn a_new_turn_keeps_the_highlight_on_archive_and_makes_stop_available() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
+    let at = ctrl
+        .menu()
+        .unwrap()
+        .items
+        .iter()
+        .position(|item| item.id == "command:archive")
+        .unwrap();
+    ctrl.handle_intent(AgentIntent::HoverMenuRow(at));
+    ctrl.handle_event(
+        parse_agent_event(&json!({
+            "event":"message","thread":"t-1","turn":1,"text":"Build the index"
+        }))
+        .unwrap(),
+    );
+    let menu = ctrl.menu().unwrap();
+    assert_eq!(menu.items[at].id, "command:archive");
+    assert!(
+        menu.items
+            .iter()
+            .any(|item| item.id == "command:stop" && item.refusal.is_none())
+    );
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd, AgentCommand::Lifecycle { thread, delete: false } if thread == "t-1")
+    ));
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Stop { .. })));
+}
