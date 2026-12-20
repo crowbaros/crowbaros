@@ -26,6 +26,7 @@ use crate::{
 const PAGE_SIZE: usize = 8;
 const ROW_HEIGHT: f32 = 44.;
 const ROW_GAP: f32 = 2.;
+const CHECKING_DEVICES: &str = "Checking devices. Try again in a moment.";
 
 pub(crate) struct Launcher {
     model: Entity<Model>,
@@ -136,7 +137,15 @@ impl Launcher {
     }
 
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
-        let mut items = entries(apps, self.model.read(cx));
+        let model = self.model.read(cx);
+        let mut items = entries(apps, model);
+        if self.error.as_deref() == Some(CHECKING_DEVICES)
+            && !model.quick_requests.reading()
+            && model.quick_requests.pending().is_none()
+        {
+            self.error = None;
+            cx.notify();
+        }
         if self.devices_failed {
             items.retain(|item| !matches!(item.kind, ItemKind::Command(command) if command.is_control()));
         }

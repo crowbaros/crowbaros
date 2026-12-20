@@ -82,13 +82,13 @@ impl Command {
             Self::Volume(muted) => (
                 "volume",
                 if muted { "Unmute Volume" } else { "Mute Volume" },
-                "mute unmute silence speaker volume audio sound",
+                "mute unmute silence speaker volume audio sound turn on off",
                 if muted { Icon::Muted } else { Icon::Volume },
             ),
             Self::Microphone(muted) => (
                 "microphone",
                 if muted { "Unmute Microphone" } else { "Mute Microphone" },
-                "mute unmute mic microphone input audio sound",
+                "mute unmute mic microphone input audio sound turn on off",
                 if muted { Icon::MicrophoneOff } else { Icon::Microphone },
             ),
             Self::Transfer(on) => (
@@ -131,6 +131,9 @@ impl Command {
     }
 
     pub(in crate::launcher) fn matches_intent(self, phrase: &str) -> bool {
+        if self.explicit_target(phrase).is_some() {
+            return true;
+        }
         match self {
             Self::Volume(_) => matches!(
                 phrase,
@@ -157,11 +160,8 @@ impl Command {
                     | "microphone mute"
                     | "microphone unmute"
             ),
-            Self::Wifi(_) => {
-                matches!(phrase, "wifi" | "wireless" | "wi-fi" | "wi‑fi") || self.explicit_target(phrase).is_some()
-            }
-            Self::Bluetooth(_) => phrase == "bt" || self.explicit_target(phrase).is_some(),
-            Self::Transfer(_) => self.explicit_target(phrase).is_some(),
+            Self::Wifi(_) => matches!(phrase, "wifi" | "wireless" | "wi-fi" | "wi‑fi"),
+            Self::Bluetooth(_) => phrase == "bt",
             Self::Lock => matches!(phrase, "lock" | "lock screen"),
             Self::Power(PowerAct::Off) => matches!(phrase, "shutdown" | "shut down" | "power off" | "halt"),
             Self::Power(PowerAct::Sleep) => matches!(phrase, "sleep" | "suspend"),
@@ -182,15 +182,19 @@ impl Command {
         match self {
             Self::Wifi(_) if matches!(device, "wifi" | "wi-fi" | "wi‑fi" | "wireless") => Some(on),
             Self::Bluetooth(_) if matches!(device, "bluetooth" | "bt") => Some(on),
+            Self::Volume(_) if matches!(device, "volume" | "sound" | "audio" | "speaker") => Some(on),
+            Self::Microphone(_) if matches!(device, "mic" | "microphone" | "input") => Some(on),
             Self::Transfer(_) if matches!(device, "transfer" | "nearby transfer" | "localsend" | "drop") => Some(on),
             _ => None,
         }
     }
 
     pub(in crate::launcher) fn satisfied(self, text: &str) -> Option<&'static str> {
-        let muted = |on| {
-            text.split_whitespace()
-                .any(|word| matches!((on, word), (true, "mute" | "silence") | (false, "unmute")))
+        let mute_matches = |muted: bool| {
+            self.explicit_target(text) == Some(!muted)
+                || text
+                    .split_whitespace()
+                    .any(|word| matches!((muted, word), (true, "mute" | "silence") | (false, "unmute")))
         };
         match self {
             Self::Wifi(on) if self.explicit_target(text) == Some(on) => {
@@ -206,12 +210,16 @@ impl Command {
             } else {
                 "Transfer already hidden"
             }),
-            Self::Volume(on) if muted(on) => Some(if on {
+            Self::Volume(muted) if mute_matches(muted) => Some(if muted {
                 "Volume already muted"
             } else {
                 "Volume already unmuted"
             }),
-            Self::Microphone(on) if muted(on) => Some(if on { "Mic already muted" } else { "Mic already unmuted" }),
+            Self::Microphone(muted) if mute_matches(muted) => Some(if muted {
+                "Mic already muted"
+            } else {
+                "Mic already unmuted"
+            }),
             _ => None,
         }
     }

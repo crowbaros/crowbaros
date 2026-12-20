@@ -272,8 +272,8 @@ def _tools(session):
         session.capture(f'launcher-entries-{name}')
         session.key('esc')
         time.sleep(0.4)
+    session.wait('YOLO duration picker closes', lambda: 'SHELL yolo-menu open=false' in session.shell_log()[offset:])
     session.check('The shell tools open and YOLO mode stays off',
-                  'SHELL yolo-menu open=false' in session.shell_log()[offset:] and
                   'SHELL yolo-menu duration=' not in session.shell_log()[offset:])
 
 

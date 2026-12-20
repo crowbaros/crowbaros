@@ -385,8 +385,12 @@ impl Launcher {
                         .items_center()
                         .gap(px(8.))
                         .font_weight(p.interface.emphasis())
-                        .child(p.icon(item.kind.icon(), p.warning(), 16.))
-                        .child(name.clone()),
+                        .child(p.icon(
+                            item.kind.icon(),
+                            crowbar_theme::ensure_contrast(p.warning(), bg, 3.0),
+                            16.,
+                        ))
+                        .child(div().min_w_0().text_ellipsis().child(name.clone())),
                 )
             })
             .when(!confirming, |row| {

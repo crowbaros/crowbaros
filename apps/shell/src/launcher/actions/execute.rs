@@ -162,7 +162,7 @@ impl Launcher {
     pub(in crate::launcher) fn command_unavailable(&self, command: Command, cx: &gpui::App) -> Option<&'static str> {
         let requests = &self.model.read(cx).quick_requests;
         if command.is_control() && (requests.reading() || requests.pending().is_some()) {
-            return Some("Checking devices. Try again in a moment.");
+            return Some(crate::launcher::CHECKING_DEVICES);
         }
         if self.satisfied(command).is_some() {
             return Some("Already set. No change needed.");

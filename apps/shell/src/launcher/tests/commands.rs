@@ -155,6 +155,43 @@ fn escape_edits_movement_menu_and_held_enter_never_send_a_power_request(cx: &mut
 }
 
 #[gpui::test]
+fn a_double_click_cannot_confirm_power_and_losing_focus_cancels_it(cx: &mut TestAppContext) {
+    for (text, name, act) in [
+        ("restart", "Restart", PowerAct::Restart),
+        ("shutdown", "Shut Down", PowerAct::Off),
+    ] {
+        for lose_focus in [false, true] {
+            let seen = requests(cx, json!({"ok":true}), |win| {
+                win.update(|w, _| w.activate_window());
+                query(win, text);
+                let at = super::control_center(win, Role::ListBoxOption, name);
+                win.simulate_click(at, Default::default());
+                win.run_until_parked();
+                super::second_click(win, at);
+                let pending = |win: &mut VisualTestContext| {
+                    win.update(|w, cx| w.root::<Launcher>().unwrap().unwrap().read(cx).confirming)
+                };
+                assert_eq!(pending(win), Some(act));
+                if lose_focus {
+                    win.deactivate_window();
+                    assert_eq!(pending(win), None);
+                } else {
+                    win.simulate_keystrokes("enter");
+                }
+            });
+            if lose_focus {
+                assert!(seen.is_empty(), "{seen:?}");
+            } else {
+                assert_eq!(
+                    seen,
+                    [json!({"op":"power","action":crowbar_protocol::launcher::power_word(act)})]
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     for text in [">wifi", ">bluetooth", ">volume", ">mic", ">localsend", ">dpi"] {
@@ -180,6 +217,13 @@ fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx:
             (">bt", Command::Bluetooth(on), if on { "on" } else { "off" }),
             ("mute", Command::Volume(!on), "65%"),
             ("mute mic", Command::Microphone(!on), if on { "on" } else { "muted" }),
+            ("turn mic on", Command::Microphone(!on), if on { "on" } else { "muted" }),
+            (
+                "microphone off",
+                Command::Microphone(!on),
+                if on { "on" } else { "muted" },
+            ),
+            ("turn off volume", Command::Volume(!on), "65%"),
             (
                 "localsend",
                 Command::Transfer(on),
@@ -228,38 +272,73 @@ fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx:
 #[gpui::test]
 fn an_explicit_state_never_changes_the_device_the_other_way(cx: &mut TestAppContext) {
     let seen = requests(cx, json!({"ok":true}), |win| {
-        for text in [
-            "turn on wifi",
-            "wifi on",
-            "turn on bluetooth",
-            "unmute mic",
-            "unmute volume",
-            "mic unmute",
-            "volume unmute",
-            "turn transfer on",
-            "turn on nearby transfer",
+        for (on, phrases) in [
+            (
+                true,
+                &[
+                    "turn on wifi",
+                    "wifi on",
+                    "turn on bluetooth",
+                    "unmute mic",
+                    "unmute volume",
+                    "mic unmute",
+                    "volume unmute",
+                    "turn transfer on",
+                    "turn on nearby transfer",
+                    "mic on",
+                    "turn on microphone",
+                    "volume on",
+                    "turn sound on",
+                ][..],
+            ),
+            (
+                false,
+                &[
+                    "turn off wifi",
+                    "wifi off",
+                    "turn off bluetooth",
+                    "mute mic",
+                    "mute volume",
+                    "mic mute",
+                    "silence",
+                    "transfer off",
+                    "turn off nearby transfer",
+                    "mic off",
+                    "turn microphone off",
+                    "volume off",
+                    "turn off sound",
+                ][..],
+            ),
         ] {
-            query(win, text);
-            let tree = crowbar_ui::assert_window_tree(win);
-            assert!(
-                tree.controls
-                    .iter()
-                    .any(|c| c.role == Role::ListBoxOption && c.name.contains("already")),
-                "{text}"
-            );
-            win.simulate_keystrokes("enter");
-            win.run_until_parked();
-            assert!(
-                win.update(|w, cx| w
-                    .root::<Launcher>()
-                    .unwrap()
-                    .unwrap()
-                    .read(cx)
-                    .error
-                    .as_ref()
-                    .is_some_and(|e| e.starts_with("Already"))),
-                "{text}"
-            );
+            win.update(|w, cx| {
+                w.root::<Launcher>().unwrap().unwrap().update(cx, |view, cx| {
+                    view.model.update(cx, |m, _| m.quick_status = devices(on));
+                    view.set_apps(view.model.read(cx).apps.clone(), cx);
+                });
+            });
+            for &text in phrases {
+                query(win, text);
+                let tree = crowbar_ui::assert_window_tree(win);
+                assert!(
+                    tree.controls
+                        .iter()
+                        .any(|c| c.role == Role::ListBoxOption && c.name.contains("already")),
+                    "{text}"
+                );
+                win.simulate_keystrokes("enter");
+                win.run_until_parked();
+                assert!(
+                    win.update(|w, cx| w
+                        .root::<Launcher>()
+                        .unwrap()
+                        .unwrap()
+                        .read(cx)
+                        .error
+                        .as_ref()
+                        .is_some_and(|e| e.starts_with("Already"))),
+                    "{text}"
+                );
+            }
         }
     });
     assert!(seen.is_empty());
@@ -518,10 +597,15 @@ fn a_failed_refresh_removes_stale_controls_and_explains_why(cx: &mut TestAppCont
                 .is_some()
         }));
         win.update(|w, cx| {
-            w.root::<Launcher>()
-                .unwrap()
-                .unwrap()
-                .update(cx, Launcher::read_devices);
+            w.root::<Launcher>().unwrap().unwrap().update(cx, |view, cx| {
+                view.read_devices(cx);
+                view.open(w, cx);
+                assert!(
+                    view.error
+                        .as_ref()
+                        .is_some_and(|message| message.starts_with("Checking devices"))
+                );
+            });
         });
         win.run_until_parked();
         let tree = crowbar_ui::assert_window_tree(win);
