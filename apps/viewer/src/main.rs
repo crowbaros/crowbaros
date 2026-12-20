@@ -312,6 +312,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reading_all_shortcuts_from_the_keyboard_leaves_the_picture_alone(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("a.png");
+        for name in ["a.png", "b.png"] {
+            image::RgbaImage::new(40, 30).save(dir.path().join(name)).unwrap();
+        }
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(first.clone()), w, cx));
+        win.simulate_resize(size(px(720.), px(480.)));
+        win.run_until_parked();
+        win.simulate_keystrokes("? pagedown");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.sheet && s.sheet_focus.is_focused(w));
+            assert_eq!(s.path.as_ref(), Some(&first));
+            assert!(s.sheet_scroll.offset().y < px(0.));
+        });
+        win.simulate_keystrokes("end");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let scroll = &view.read(cx).sheet_scroll;
+            assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        });
+        win.simulate_keystrokes("home");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).sheet_scroll.offset().y, px(0.)));
+        win.simulate_keystrokes("r ctrl-o");
+        win.run_until_parked();
+        assert!(!win.did_prompt_for_paths());
+        win.update(|_, cx| assert_eq!(view.read(cx).view.quarter_turns, 0));
+        win.simulate_keystrokes("escape pagedown");
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(view.read(cx).path, Some(dir.path().join("b.png"))));
+    }
+
+    #[gpui::test]
     fn wheel_zoom_keeps_an_off_center_stripe_under_the_pointer_in_the_window(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Landscape.png");

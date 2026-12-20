@@ -82,6 +82,8 @@ pub(crate) struct Viewer {
     pub(crate) busy: bool,
     pub(crate) chrome_hidden: bool,
     pub(crate) sheet: bool,
+    pub(crate) sheet_focus: FocusHandle,
+    pub(crate) sheet_scroll: ScrollHandle,
     pub(crate) fullscreen: bool,
     pub(crate) hud: quiet::Hud,
     pinch: quiet::Pinch,
@@ -154,6 +156,8 @@ impl Viewer {
             busy: false,
             chrome_hidden: false,
             sheet: false,
+            sheet_focus: cx.focus_handle(),
+            sheet_scroll: ScrollHandle::new(),
             fullscreen: w.is_fullscreen(),
             hud: quiet::Hud::default(),
             pinch: quiet::Pinch::default(),
@@ -1819,8 +1823,10 @@ impl Viewer {
         self.refresh_pdf_layout(cx);
     }
 
-    pub(crate) fn toggle_sheet(&mut self, cx: &mut Context<Self>) {
-        self.sheet = !self.sheet;
+    pub(crate) fn show_shortcuts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = true;
+        self.sheet_scroll = ScrollHandle::new();
+        self.sheet_focus.focus(w, cx);
         cx.notify();
     }
 

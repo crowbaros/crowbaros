@@ -4,6 +4,7 @@ use super::*;
 pub(crate) const CANVAS: &str = "ViewerCanvas";
 const ON_CANVAS: &str = "ViewerCanvas && !Input && !Signing && !ViewerMarkup";
 const ANYWHERE: &str = "Viewer";
+const WITH_SHEET: &str = "Viewer || ViewerShortcuts";
 const OUTSIDE_TEXT: &str = "Viewer && !Input";
 const NOT_SIGNING: &str = "Viewer && !Signing";
 const PLAIN: &str = "Viewer && !Input && !Signing";
@@ -106,7 +107,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "F",
         "Fullscreen (or double-click)",
     ),
-    key(&["escape"], ANYWHERE, Command::Dismiss, "Esc", "Close the top layer"),
+    key(&["escape"], WITH_SHEET, Command::Dismiss, "Esc", "Close the top layer"),
     key(&["?"], ON_CANVAS, Command::Shortcuts, "?", "Show these shortcuts"),
     key(&["+", "="], ON_CANVAS, Command::ZoomIn, "+ or = / Ctrl+=", "Zoom in"),
     key(&["-"], ON_CANVAS, Command::ZoomOut, "- / Ctrl+-", "Zoom out"),
@@ -276,7 +277,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     hidden(&["up"], "ViewerOutline", Command::PanUp),
     hidden(&["down"], "ViewerOutline", Command::PanDown),
     hidden(&["enter"], "ViewerOutline", Command::Confirm),
-    key(&["ctrl-q"], ANYWHERE, Command::Quit, "Ctrl+Q", "Quit"),
+    key(&["ctrl-q"], WITH_SHEET, Command::Quit, "Ctrl+Q", "Quit"),
 ];
 
 pub(crate) fn bindings() -> Vec<KeyBinding> {

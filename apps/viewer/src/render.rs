@@ -937,9 +937,15 @@ impl Render for Viewer {
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
             .relative()
-            .key_context(if self.fill.active { "Viewer Signing" } else { "Viewer" })
+            .key_context(if self.sheet {
+                "ViewerShortcuts"
+            } else if self.fill.active {
+                "Viewer Signing"
+            } else {
+                "Viewer"
+            })
             .on_action(cx.listener(Self::toggle_fill))
-            .capture_key_down(cx.listener(Self::fill_key))
+            .when(!self.sheet, |root| root.capture_key_down(cx.listener(Self::fill_key)))
             .on_mouse_move(cx.listener(Self::fill_move))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.end_fill_drag()))
@@ -1038,7 +1044,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &CreateTheme, _, cx| s.create_theme(cx)))
             .on_action(cx.listener(|s, _: &ToggleChrome, _, cx| s.toggle_chrome(cx)))
             .on_action(cx.listener(|s, _: &ToggleFullscreen, w, cx| s.toggle_fullscreen(w, cx)))
-            .on_action(cx.listener(|s, _: &Shortcuts, _, cx| s.toggle_sheet(cx)))
+            .on_action(cx.listener(|s, _: &Shortcuts, w, cx| s.show_shortcuts(w, cx)))
             .on_action(cx.listener(|s, _: &TogglePlayback, _, cx| s.toggle_playback(cx)))
             .on_action(cx.listener(|s, _: &NextFrame, _, cx| s.step_frame(true, cx)))
             .on_action(cx.listener(|s, _: &PreviousFrame, _, cx| s.step_frame(false, cx)))
@@ -1164,7 +1170,7 @@ impl Render for Viewer {
             String::new()
         };
         let hud = self.hud.text().map(str::to_owned);
-        let sheet = self.sheet.then(|| self.shortcut_sheet(cx));
+        let sheet = self.sheet.then(|| self.shortcut_sheet(w, cx));
         root.child(body)
             .when(chrome && (has || !footer_status.is_empty()), |root| {
                 root.child(
@@ -1315,11 +1321,34 @@ impl Viewer {
         cx.notify();
     }
 
-    fn shortcut_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn shortcut_key(&mut self, e: &gpui::KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        let scroll = &self.sheet_scroll;
+        let page = scroll.bounds().size.height * 0.85;
+        let y = scroll.offset().y;
+        let bottom = -scroll.max_offset().y;
+        let offset = match key.key.as_str() {
+            "home" => px(0.),
+            "end" => bottom,
+            "up" => y + px(32.),
+            "down" => y - px(32.),
+            "pageup" => y + page,
+            "pagedown" => y - page,
+            "?" => return self.dismiss(w, cx),
+            _ if key.key_char.as_deref() == Some("?") => return self.dismiss(w, cx),
+            _ => return,
+        };
+        scroll.set_offset(gpui::point(px(0.), offset.clamp(bottom, px(0.))));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn shortcut_sheet(&self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = self.palette;
         let rows = shortcuts::rows().map(|(keys, does)| {
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .justify_between()
                 .gap(px(16.))
@@ -1341,21 +1370,16 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.sheet = false;
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, cx| s.dismiss(w, cx)))
             .child(
                 div()
                     .id("shortcut-sheet")
+                    .track_focus(&self.sheet_focus)
+                    .on_key_down(cx.listener(Self::shortcut_key))
                     .role(Role::Dialog)
                     .aria_label("Keyboard shortcuts")
                     .w(px(460.))
                     .max_h(gpui::relative(0.9))
-                    .overflow_y_scroll()
                     .p(px(20.))
                     .rounded(px(8.))
                     .bg(rgb(p.canvas))
@@ -1367,18 +1391,37 @@ impl Viewer {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_between()
                             .pb_2()
                             .font_weight(p.interface.emphasis())
                             .text_size(p.interface.px(16.))
-                            .child("Keyboard shortcuts"),
+                            .child("Keyboard shortcuts")
+                            .child(
+                                self.button("close-shortcuts", "Close", Dismiss, true, w)
+                                    .aria_keyshortcuts("Escape"),
+                            ),
                     )
-                    .children(rows)
                     .child(
                         div()
+                            .id("shortcut-rows")
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sheet_scroll)
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
                             .pt_2()
                             .text_color(rgb(p.muted))
                             .text_size(p.interface.px(12.))
-                            .child("Esc closes · Single keys act while the picture has focus"),
+                            .child("Page Up and Page Down scroll · Esc closes"),
                     ),
             )
     }
