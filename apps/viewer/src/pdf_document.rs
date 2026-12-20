@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MIT
-//! PDF operations run on a worker, using the installed Poppler tools. Each
-//! document owns an immutable private snapshot; each invocation owns and reaps
-//! its child, with limits on memory, CPU time, wall time, and output bytes.
+mod renderer;
+mod source;
+
+pub(crate) use source::PdfSource;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tempfile::NamedTempFile;
-
-const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const PDF_INPUT: &str = "/proc/self/fd/0";
 const MAX_PAGES: usize = 2_000;
 const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_OUTLINE_JSON_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+const MAX_SPLASH_PAGE_PIXELS: u64 = 64_000_000;
 const MAX_EDGE: u32 = 4096;
 pub(crate) const MAX_SEARCH_HITS: usize = 1000;
 const SEARCH_BATCH_PAGES: usize = 32;
@@ -35,7 +35,7 @@ pub(crate) const MAX_CACHED_TILES: usize = 32;
 
 #[derive(Debug)]
 pub(crate) struct PdfDocument {
-    snapshot: NamedTempFile,
+    pub(crate) source: PdfSource,
     pages: usize,
     pub(crate) encrypted: bool,
     pub(crate) metadata: BTreeMap<String, String>,
@@ -111,6 +111,11 @@ pub(crate) fn needs_tiling(page_size_pts: (f32, f32), dpi: u32) -> bool {
     w > FULL_PAGE_MAX_EDGE
         || h > FULL_PAGE_MAX_EDGE
         || u64::from(w) * u64::from(h) > u64::from(FULL_PAGE_MAX_EDGE) * u64::from(FULL_PAGE_MAX_EDGE)
+}
+
+pub(crate) fn needs_viewport_tiles((width, height): (f32, f32), display_width: f32, scale_factor: f32) -> bool {
+    let pixels = f64::from(display_width) * f64::from(scale_factor.clamp(1., 4.));
+    pixels > f64::from(FULL_PAGE_MAX_EDGE) || pixels * f64::from(height) > f64::from(width) * f64::from(MAX_EDGE)
 }
 
 pub(crate) fn base_render_width(display_width_px: f32, scale_factor: f32) -> u32 {
@@ -232,26 +237,12 @@ pub(crate) fn has_pdf_header(path: &Path) -> bool {
 
 impl PdfDocument {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let (input, _) = crowbar_fs::open_regular_nonblock(path, Some(MAX_PDF_BYTES)).map_err(|e| match e {
-            crowbar_fs::ReadError::NotRegularFile | crowbar_fs::ReadError::TooLarge { .. } => {
-                "Choose a regular PDF file up to 64 MiB.".into()
-            }
-            crowbar_fs::ReadError::NotFound(err)
-            | crowbar_fs::ReadError::PermissionDenied(err)
-            | crowbar_fs::ReadError::Io(err) => io_error(err),
-        })?;
-        let mut snapshot = NamedTempFile::new().map_err(io_error)?;
-        let copied = std::io::copy(&mut input.take(MAX_PDF_BYTES + 1), &mut snapshot).map_err(io_error)?;
-        if copied > MAX_PDF_BYTES {
-            return Err("This PDF grew beyond the 64 MiB limit while opening.".into());
-        }
-        snapshot.seek(SeekFrom::Start(0)).map_err(io_error)?;
-        let mut header = [0; 1024];
-        let length = snapshot.read(&mut header).map_err(io_error)?;
-        if !header[..length].windows(5).any(|bytes| bytes == b"%PDF-") {
-            return Err("This file does not contain a PDF header.".into());
-        }
-        let info = run_pdf_tool("pdfinfo", &[snapshot.path().as_os_str().into()], 1024 * 1024)?;
+        Self::open_until(path, Arc::default())
+    }
+
+    pub(crate) fn open_until(path: &Path, cancelled: Arc<AtomicBool>) -> Result<Self, String> {
+        let source = PdfSource::open(path, cancelled)?;
+        let info = source.run_pdf_tool("pdfinfo", &[PDF_INPUT.into()], 1024 * 1024)?;
         let info = String::from_utf8_lossy(&info);
         let pages = parse_page_count(&info)?;
         let encrypted = info
@@ -260,7 +251,7 @@ impl PdfDocument {
             .find_map(|line| line.strip_prefix("Encrypted:"))
             .is_some_and(|value| value.split_whitespace().next() == Some("yes"));
         Ok(Self {
-            snapshot,
+            source,
             pages,
             encrypted,
             metadata: info
@@ -278,8 +269,13 @@ impl PdfDocument {
         })
     }
 
-    pub(crate) fn snapshot_path(&self) -> &Path {
-        self.snapshot.path()
+    pub(crate) fn into_session(mut self) -> Self {
+        self.source.cancelled = Arc::default();
+        self
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.source.cancelled.store(true, Ordering::Release);
     }
 
     pub(crate) fn page_count(&self) -> usize {
@@ -289,6 +285,7 @@ impl PdfDocument {
     /// Media-box size in PDF points, with the page's rotation applied.
     pub(crate) fn page_size(&self, index: usize) -> Result<(f32, f32), String> {
         let page = page_number(index, self.pages)?;
+        self.source.verify()?;
         if let Some(&cached) = self
             .page_sizes
             .lock()
@@ -297,7 +294,7 @@ impl PdfDocument {
         {
             return Ok(cached);
         }
-        let output = run_pdf_tool(
+        let output = self.source.run_pdf_tool(
             "pdfinfo",
             &[
                 "-box".into(),
@@ -305,7 +302,7 @@ impl PdfDocument {
                 page.clone().into(),
                 "-l".into(),
                 page.into(),
-                self.snapshot.path().as_os_str().into(),
+                PDF_INPUT.into(),
             ],
             1024 * 1024,
         )?;
@@ -325,7 +322,7 @@ impl PdfDocument {
         let (page_width, page_height) = self.page_size(index)?;
         let desired_edge = f64::from(width.clamp(1, MAX_EDGE)) * f64::from(page_width.max(page_height) / page_width);
         let edge = desired_edge.ceil().clamp(1.0, f64::from(MAX_EDGE)) as u32;
-        let bytes = run_pdf_tool(
+        self.render_pdf_raster(
             "pdftoppm",
             &[
                 "-f".into(),
@@ -336,11 +333,11 @@ impl PdfDocument {
                 "-png".into(),
                 "-scale-to".into(),
                 edge.to_string().into(),
-                self.snapshot.path().as_os_str().into(),
+                PDF_INPUT.into(),
             ],
-            MAX_PIXELS * 4 + 1024 * 1024,
-        )?;
-        decode_bounded_png(&bytes, MAX_EDGE, MAX_PIXELS)
+            MAX_EDGE,
+            MAX_PIXELS,
+        )
     }
 
     pub(crate) fn render_page_viewport(
@@ -368,7 +365,7 @@ impl PdfDocument {
         if w > MAX_EDGE || h > MAX_EDGE || u64::from(w) * u64::from(h) > MAX_PIXELS {
             return Err("This PDF page exceeds the whole-page DPI budget; use crop tiling.".into());
         }
-        let bytes = run_pdf_tool(
+        self.render_pdf_raster(
             "pdftoppm",
             &[
                 "-f".into(),
@@ -379,11 +376,11 @@ impl PdfDocument {
                 "-png".into(),
                 "-r".into(),
                 dpi.to_string().into(),
-                self.snapshot.path().as_os_str().into(),
+                PDF_INPUT.into(),
             ],
-            MAX_PIXELS * 4 + 1024 * 1024,
-        )?;
-        decode_bounded_png(&bytes, MAX_EDGE, MAX_PIXELS)
+            MAX_EDGE,
+            MAX_PIXELS,
+        )
     }
 
     pub(crate) fn render_tile(&self, tile: PdfTileSpec) -> Result<RenderedPage, String> {
@@ -431,31 +428,52 @@ impl PdfDocument {
         {
             return Err("Requested PDF tile falls outside the page bounds.".into());
         }
-        let tile_pixels = (u64::from(edge) * u64::from(edge)).min(MAX_PIXELS);
-        let bytes = run_pdf_tool(
-            "pdftoppm",
-            &[
-                "-f".into(),
-                page.clone().into(),
-                "-l".into(),
-                page.into(),
-                "-singlefile".into(),
-                "-png".into(),
-                "-r".into(),
-                tile.dpi.to_string().into(),
-                "-x".into(),
-                tile.x.to_string().into(),
-                "-y".into(),
-                tile.y.to_string().into(),
-                "-W".into(),
-                tile.width.to_string().into(),
-                "-H".into(),
-                tile.height.to_string().into(),
-                self.snapshot.path().as_os_str().into(),
-            ],
-            tile_pixels * 4 + 1024 * 1024,
-        )?;
-        decode_bounded_png(&bytes, edge, tile_pixels)
+        let mut args = vec![
+            "-f".into(),
+            page.clone().into(),
+            "-l".into(),
+            page.into(),
+            "-singlefile".into(),
+            "-png".into(),
+            "-r".into(),
+            tile.dpi.to_string().into(),
+            "-x".into(),
+            tile.x.to_string().into(),
+            "-y".into(),
+            tile.y.to_string().into(),
+            "-W".into(),
+            tile.width.to_string().into(),
+            "-H".into(),
+            tile.height.to_string().into(),
+            PDF_INPUT.into(),
+        ];
+        let renderer = if u64::from(full_w) * u64::from(full_h) > MAX_SPLASH_PAGE_PIXELS {
+            args.push("-".into());
+            "pdftocairo"
+        } else {
+            "pdftoppm"
+        };
+        let pixels = u64::from(tile.width) * u64::from(tile.height);
+        let rendered = self.render_pdf_raster(renderer, &args, edge, pixels)?;
+        if (rendered.width, rendered.height) != (tile.width, tile.height) {
+            return Err("The PDF renderer returned an incomplete region.".into());
+        }
+        Ok(rendered)
+    }
+
+    fn render_pdf_raster(
+        &self,
+        program: &str,
+        args: &[OsString],
+        max_edge: u32,
+        max_pixels: u64,
+    ) -> Result<RenderedPage, String> {
+        let permit = renderer::reserve(&self.source.cancelled)?;
+        let bytes = self.source.run_pdf_tool(program, args, max_pixels * 4 + 1024 * 1024)?;
+        drop(permit);
+        let raster = decode_bounded_png(&bytes, max_edge, max_pixels)?;
+        self.source.verify()?;
+        Ok(raster)
     }
 
     pub(crate) fn render_tiles(&self, tiles: &[PdfTileSpec]) -> Vec<(PdfTileSpec, Result<RenderedPage, String>)> {
@@ -470,7 +488,7 @@ impl PdfDocument {
 
     pub(crate) fn unpositioned_text(&self, index: usize) -> Result<String, String> {
         let page = page_number(index, self.pages)?;
-        let bytes = run_pdf_tool(
+        let bytes = self.source.run_pdf_tool(
             "pdftotext",
             &[
                 "-f".into(),
@@ -481,7 +499,7 @@ impl PdfDocument {
                 "UTF-8".into(),
                 "-layout".into(),
                 "-nopgbrk".into(),
-                self.snapshot.path().as_os_str().into(),
+                PDF_INPUT.into(),
                 "-".into(),
             ],
             MAX_TEXT_BYTES,
@@ -497,14 +515,14 @@ impl PdfDocument {
     }
 
     pub(crate) fn outline(&self) -> Result<Vec<crate::pdf_outline::OutlineItem>, String> {
-        let bytes = run_pdf_tool(
+        let bytes = self.source.run_pdf_tool(
             "qpdf",
             &[
                 "--json".into(),
                 "--json-key=outlines".into(),
                 "--warning-exit-0".into(),
                 "--no-warn".into(),
-                self.snapshot.path().as_os_str().into(),
+                PDF_INPUT.into(),
             ],
             MAX_OUTLINE_JSON_BYTES,
         )?;
@@ -530,6 +548,7 @@ impl PdfDocument {
 
     fn layout_xml(&self, pages: Range<usize>, limit: u64, timeout: Duration) -> Result<Option<String>, String> {
         let bytes = bounded_pdf_tool(
+            Some(&self.source),
             "pdftotext",
             &[
                 "-f".into(),
@@ -539,7 +558,7 @@ impl PdfDocument {
                 "-enc".into(),
                 "UTF-8".into(),
                 "-bbox-layout".into(),
-                self.snapshot.path().as_os_str().into(),
+                PDF_INPUT.into(),
                 "-".into(),
             ],
             limit,
@@ -554,12 +573,14 @@ impl PdfDocument {
     /// Returns up to 1000 hits in page order, counting pages whose layout is unreadable.
     pub(crate) fn search(&self, query: &str) -> Result<SearchResults, String> {
         let deadline = Instant::now() + SEARCH_TIMEOUT;
-        SearchResults::from_batches(self.pages, query, |pages| {
+        let results = SearchResults::from_batches(self.pages, query, |pages| {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("Searching this document took too long.")?;
             self.layout_xml(pages, MAX_TEXT_BYTES, remaining.min(TOOL_TIMEOUT))
-        })
+        });
+        self.source.verify()?;
+        results
     }
 }
 
@@ -745,25 +766,66 @@ impl SearchResults {
     }
 }
 
+impl PdfSource {
+    pub(crate) fn verify_copy(&self, file: &std::fs::File, pages: usize) -> Result<(), String> {
+        let copy = Self::snapshot(file.try_clone().map_err(io_error)?);
+        let info = copy.run_pdf_tool("pdfinfo", &[PDF_INPUT.into()], 1024 * 1024)?;
+        if parse_page_count(&String::from_utf8_lossy(&info))? != pages {
+            return Err("The signed copy does not contain every page.".into());
+        }
+        self.verify()
+    }
+
+    pub(crate) fn run_pdf_tool(&self, program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
+        bounded_pdf_tool(Some(self), program, args, output_limit, TOOL_TIMEOUT)?
+            .ok_or_else(|| "This PDF exceeds the output limit.".to_string())
+    }
+
+    pub(crate) fn write_pdf(&self, args: &[OsString], output: &std::fs::File, limit: u64) -> Result<(), String> {
+        let limits = pdf_limits(limit, TOOL_TIMEOUT);
+        let result = self.read(|input| {
+            crate::child::run_bounded_to_file("qpdf", args, limits, Some(input), output, &self.cancelled)
+        })?;
+        pdf_result("qpdf", result)?.ok_or_else(|| "The signed PDF exceeds the output limit.".into())
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn run_pdf_tool(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
-    bounded_pdf_tool(program, args, output_limit, TOOL_TIMEOUT)?
+    bounded_pdf_tool(None, program, args, output_limit, TOOL_TIMEOUT)?
         .ok_or_else(|| "This PDF exceeds the output limit.".to_string())
 }
 
+fn pdf_limits(output: u64, wall: Duration) -> crate::child::Limits {
+    crate::child::Limits {
+        memory: 1 << 30,
+        cpu_seconds: 10,
+        output,
+        wall,
+    }
+}
+
 fn bounded_pdf_tool(
+    source: Option<&PdfSource>,
     program: &str,
     args: &[OsString],
     output_limit: u64,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, String> {
-    use crate::child::{Failure, Limits, run_bounded};
-    let limits = Limits {
-        memory: 1024 * 1024 * 1024,
-        cpu_seconds: 10,
-        output: output_limit,
-        wall: timeout,
+    use crate::child::{run_bounded, run_bounded_with_input};
+    let limits = pdf_limits(output_limit, timeout);
+    let result = match source {
+        Some(source) => {
+            source.read(|file| run_bounded_with_input(program, args, limits, Some(file), &source.cancelled))?
+        }
+        None => run_bounded(program, args, limits),
     };
-    match run_bounded(program, args, limits) {
+    pdf_result(program, result)
+}
+
+fn pdf_result<T>(program: &str, result: Result<T, crate::child::Failure>) -> Result<Option<T>, String> {
+    use crate::child::Failure;
+    match result {
         Ok(bytes) => Ok(Some(bytes)),
         Err(Failure::TooLarge) => Ok(None),
         Err(Failure::Start(error)) => Err(format!("Cannot start {program}. Viewer needs the PDF tools. {error}")),
@@ -780,7 +842,8 @@ fn bounded_pdf_tool(
 pub(crate) mod tests {
     use super::*;
     use std::fs;
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
+    use tempfile::NamedTempFile;
 
     #[test]
     fn validates_page_count_and_page_navigation() {
@@ -976,7 +1039,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rejects_nonregular_oversized_and_non_pdf_inputs() {
+    fn rejects_special_files_and_invalid_pdfs_of_any_size() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!has_pdf_header(dir.path()));
         assert!(PdfDocument::open(dir.path()).is_err());
@@ -991,30 +1054,97 @@ pub(crate) mod tests {
         file.write_all(b"This is not PDF").unwrap();
         assert!(!has_pdf_header(file.path()));
         assert!(PdfDocument::open(file.path()).is_err());
-        file.as_file().set_len(MAX_PDF_BYTES + 1).unwrap();
-        assert!(PdfDocument::open(file.path()).is_err());
+        file.as_file().set_len((256 << 30) + 1).unwrap();
+        assert!(PdfDocument::open(file.path()).unwrap_err().contains("PDF header"));
     }
 
     fn fixture() -> NamedTempFile {
         fixture_with_sizes(&[300])
     }
 
-    pub(crate) fn fixture_with_sizes(sizes: &[u32]) -> NamedTempFile {
+    pub(crate) fn fixture_with_large_scan() -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
-        let stream = "BT /F1 20 Tf 40 240 Td (Hello Viewer) Tj ET";
-        let kids = (0..sizes.len())
+        let text = "BT /F1 18 Tf 40 240 Td (Original text) Tj ET";
+        let scan = "q 8192 0 0 8192 0 0 cm /Scan Do Q";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8192 8192] /Resources << /XObject << /Scan 10 0 R >> >> /Contents 7 0 R >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+            format!("<< /Length {} >>\nstream\n{scan}\nendstream", scan.len()),
+            "<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>".into(),
+            "<< /Title (Scan) /Parent 8 0 R /Dest [4 0 R /Fit] >>".into(),
+        ];
+        writeln!(file, "%PDF-1.4").unwrap();
+        let mut offsets = Vec::new();
+        for object in objects {
+            offsets.push(file.stream_position().unwrap());
+            writeln!(file, "{} 0 obj\n{object}\nendobj", offsets.len()).unwrap();
+        }
+        offsets.push(file.stream_position().unwrap());
+        writeln!(file, "10 0 obj\n<< /Type /XObject /Subtype /Image /Width 8192 /Height 8192 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 67108864 >>\nstream").unwrap();
+        file.seek(SeekFrom::Current(8192 * (8192 - 8))).unwrap();
+        file.write_all(&[255; 8192 * 8]).unwrap();
+        writeln!(file, "\nendstream\nendobj").unwrap();
+        let xref = file.stream_position().unwrap();
+        let size = offsets.len() + 1;
+        writeln!(file, "xref\n0 {size}\n0000000000 65535 f ").unwrap();
+        for offset in offsets {
+            writeln!(file, "{offset:010} 00000 n ").unwrap();
+        }
+        writeln!(
+            file,
+            "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+        )
+        .unwrap();
+        file
+    }
+
+    #[test]
+    fn large_pdf_opens_with_text_bookmarks_a_preview_and_native_detail() {
+        let file = fixture_with_large_scan();
+        assert!(file.as_file().metadata().unwrap().len() > 64 << 20);
+        let original = crate::handoff::Fingerprint::read(file.path());
+        let doc = PdfDocument::open(file.path()).unwrap();
+        assert_eq!(doc.page_count(), 2);
+        assert_eq!(doc.outline().unwrap()[0].page, Some(1));
+        assert_eq!(doc.search("Original").unwrap().hits[0].page, 0);
+        let preview = doc.render_page(1, 128).unwrap();
+        assert_eq!((preview.width, preview.height), (128, 128));
+        let detail = doc.region(1, 72, [8176, 8176, 16, 16]).unwrap();
+        assert_eq!((detail.width, detail.height), (16, 16));
+        for (index, &pixel) in detail.rgba.as_chunks::<4>().0.iter().enumerate() {
+            let gray = if index / 16 < 8 { 0 } else { 255 };
+            assert_eq!(pixel, [gray, gray, gray, 255], "pixel {index}");
+        }
+        assert_eq!(crate::handoff::Fingerprint::read(file.path()), original);
+    }
+
+    pub(crate) fn fixture_with_sizes(sizes: &[u32]) -> NamedTempFile {
+        let boxes = sizes
+            .iter()
+            .map(|edge| format!("/MediaBox [0 0 {edge} {edge}]"))
+            .collect::<Vec<_>>();
+        pages_with_boxes(&boxes, "BT /F1 20 Tf 40 240 Td (Hello Viewer) Tj ET")
+    }
+
+    fn pages_with_boxes(boxes: &[String], stream: &str) -> NamedTempFile {
+        let mut file = NamedTempFile::new().unwrap();
+        let kids = (0..boxes.len())
             .map(|i| format!("{} 0 R", i + 5))
             .collect::<Vec<_>>()
             .join(" ");
         let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", sizes.len()),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", boxes.len()),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
             format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
         ];
-        objects.extend(sizes.iter().map(|edge| format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {edge} {edge}] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>"
-        )));
+        objects.extend(boxes.iter().map(|layout| {
+            format!("<< /Type /Page /Parent 2 0 R {layout} /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>")
+        }));
         let mut bytes = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (index, object) in objects.iter().enumerate() {
@@ -1034,6 +1164,28 @@ pub(crate) mod tests {
         .unwrap();
         file.write_all(&bytes).unwrap();
         file
+    }
+
+    #[test]
+    fn both_crop_renderers_place_rotated_ink_relative_to_the_offset_media_box() {
+        let boxes = [0, 90, 180, 270]
+            .map(|rotation| format!("/MediaBox [10 20 610 420] /CropBox [25 50 600 400] /Rotate {rotation}"));
+        let file = pages_with_boxes(&boxes, "0 0 1 rg 50 90 10 20 re f");
+        let doc = PdfDocument::open(file.path()).unwrap();
+        for (page, (x, y)) in [(40, 310), (70, 40), (550, 70), (310, 550)].into_iter().enumerate() {
+            for dpi in [144, 1440] {
+                let scale = dpi / 72;
+                let crop = doc.region(page, dpi, [x * scale - 1, y * scale - 1, 4, 4]).unwrap();
+                for (index, &pixel) in crop.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    let ink = index >= 4 && index % 4 != 0;
+                    assert_eq!(
+                        pixel,
+                        if ink { [0, 0, 255, 255] } else { [255; 4] },
+                        "{page} {dpi} {index}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1059,6 +1211,15 @@ pub(crate) mod tests {
     fn subprocess_output_is_bounded() {
         let result = run_pdf_tool("printf", &["0123456789".into()], 5);
         assert!(result.is_err());
+        let file = fixture();
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let staged = tempfile::tempfile().unwrap();
+        let error = doc
+            .source
+            .write_pdf(&[PDF_INPUT.into(), "-".into()], &staged, 256)
+            .unwrap_err();
+        assert!(error.contains("output limit"), "{error}");
+        assert!(staged.metadata().unwrap().len() <= 256);
     }
 
     #[test]
@@ -1084,6 +1245,24 @@ pub(crate) mod tests {
                 assert!(w >= (width * scale) as u32, "zoom {zoom} scale {scale} got {w}px");
                 assert!(h <= MAX_VIRTUAL_EDGE);
             }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_preview_covers_the_viewport_until_either_pixel_dimension_outgrows_it(
+            width in 1..=MAX_VIRTUAL_EDGE,
+            height in 1..=MAX_VIRTUAL_EDGE,
+            display in 1..=MAX_VIRTUAL_EDGE,
+            scale in 1..=4u32,
+        ) {
+            let required_width = display * scale;
+            let required_height = (u64::from(required_width) * u64::from(height)).div_ceil(u64::from(width));
+            let covered = required_width <= FULL_PAGE_MAX_EDGE && required_height <= u64::from(MAX_EDGE);
+            proptest::prop_assert_eq!(
+                needs_viewport_tiles((width as f32, height as f32), display as f32, scale as f32),
+                !covered
+            );
         }
     }
 
@@ -1132,6 +1311,10 @@ pub(crate) mod tests {
         assert_eq!(base_render_width(800.0, 1.0), 896);
         assert_eq!(base_render_width(800.0, 2.0), 1664);
         assert_eq!(base_render_width(3200.0, 2.0), FULL_PAGE_MAX_EDGE);
+        assert!(!needs_viewport_tiles((8192., 8192.), 1024., 2.));
+        assert!(needs_viewport_tiles((8192., 8192.), 1025., 2.));
+        assert!(!needs_viewport_tiles((300., 1200.), 512., 2.));
+        assert!(needs_viewport_tiles((300., 1200.), 513., 2.));
         assert!(!needs_tiling(letter, 96));
         assert!(needs_tiling(letter, 288));
 
@@ -1181,6 +1364,67 @@ pub(crate) mod tests {
         let mut oversized = tiles[0];
         oversized.width = TILE_SIZE + 1;
         assert!(doc.render_tile(oversized).is_err());
+    }
+
+    #[gpui::test]
+    fn switching_away_from_a_zoomed_scan_and_closing_the_window_stop_pdf_readers(cx: &mut gpui::TestAppContext) {
+        let scan = fixture_with_large_scan();
+        let other = fixture();
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(None, w, cx));
+        win.simulate_resize(gpui::size(gpui::px(1080.), gpui::px(720.)));
+        win.run_until_parked();
+        view.update(win, |s, cx| {
+            s.open_at(vec![scan.path().into()], crate::Location::Page(1), cx);
+        });
+        win.run_until_parked();
+        let original = view.update(win, |s, cx| {
+            let Some(crate::app::Document::Pdf(doc)) = &s.document else {
+                panic!("{}", s.status)
+            };
+            let doc = doc.clone();
+            assert_eq!(s.page, 1);
+            assert!(s.tile_cache.entries().is_empty());
+            s.zoom_at(8192. / s.pdf_page_placement(1).page_w, None, cx);
+            doc
+        });
+        win.run_until_parked();
+        view.update(win, |s, cx| {
+            assert!(
+                s.tile_cache
+                    .entries()
+                    .keys()
+                    .any(|tile| tile.page == 1 && tile.dpi >= 72)
+            );
+            s.pdf_scroll_x = s.pdf_max_scroll_x();
+            s.fetch_tiles(cx);
+        });
+        win.run_until_parked();
+        view.update(win, |s, cx| {
+            let tiles = s.tile_cache.entries();
+            assert!(tiles.len() <= MAX_CACHED_TILES);
+            assert!(
+                tiles
+                    .keys()
+                    .any(|tile| tile.page == 1 && tile.x + tile.width == tile.full_width)
+            );
+            s.open_at(vec![other.path().into()], crate::Location::Start, cx);
+        });
+        win.run_until_parked();
+        assert!(original.source.verify().is_err());
+        let replacement = view.read_with(win, |s, _| {
+            assert!(s.tile_cache.entries().is_empty());
+            assert_eq!(s.path.as_deref(), Some(other.path()));
+            let Some(crate::app::Document::Pdf(doc)) = &s.document else {
+                panic!("{}", s.status)
+            };
+            doc.clone()
+        });
+        replacement.source.verify().unwrap();
+        drop(view);
+        win.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+        assert!(replacement.source.verify().is_err());
     }
 
     #[gpui::test]
@@ -1939,35 +2183,8 @@ pub(crate) mod tests {
     }
 
     fn fixture_rotated(media_w: u32, media_h: u32, rot: i32, crop: &str, stream: &str) -> NamedTempFile {
-        let mut file = NamedTempFile::new().unwrap();
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
-            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w} {media_h}] /Rotate {rot} {crop} /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>"
-            ),
-        ];
-        let mut bytes = b"%PDF-1.4\n".to_vec();
-        let mut offsets = Vec::new();
-        for (index, object) in objects.iter().enumerate() {
-            offsets.push(bytes.len());
-            write!(bytes, "{} 0 obj\n{object}\nendobj\n", index + 1).unwrap();
-        }
-        let xref = bytes.len();
-        write!(bytes, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
-        for offset in offsets {
-            writeln!(bytes, "{offset:010} 00000 n ").unwrap();
-        }
-        write!(
-            bytes,
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .unwrap();
-        file.write_all(&bytes).unwrap();
-        file
+        let layout = format!("/MediaBox [0 0 {media_w} {media_h}] /Rotate {rot} {crop}");
+        pages_with_boxes(&[layout], stream)
     }
 
     fn fixture_corner_outlines() -> NamedTempFile {

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::pdf_document::run_pdf_tool;
+use crate::pdf_document::{PDF_INPUT, PdfSource};
 use serde_json::{Value, json};
-use std::{ffi::OsString, io::Write};
+use std::{ffi::OsString, fs::Permissions, os::unix::fs::PermissionsExt};
 use tempfile::NamedTempFile;
 
 const INVALID: &str = "Cannot read the PDF page geometry.";
-const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
+const MAX_OUTPUT: u64 = 512 << 20;
 
 pub(super) struct Page {
     pub(super) width: f64,
@@ -16,8 +16,8 @@ pub(super) struct Page {
     unit: Option<f64>,
 }
 
-fn metadata(path: &Path) -> Result<Value, String> {
-    let bytes = run_pdf_tool(
+fn metadata(input: &PdfSource) -> Result<Value, String> {
+    let bytes = input.run_pdf_tool(
         "qpdf",
         &[
             "--warning-exit-0".into(),
@@ -27,7 +27,7 @@ fn metadata(path: &Path) -> Result<Value, String> {
             "--json-key=qpdf".into(),
             "--json-key=encrypt".into(),
             "--json-stream-data=none".into(),
-            path.into(),
+            PDF_INPUT.into(),
         ],
         8 * 1024 * 1024,
     )?;
@@ -108,8 +108,8 @@ impl Page {
     }
 }
 
-fn patch(path: &Path, pages: &mut BTreeMap<usize, Option<Page>>, restore: bool) -> Result<NamedTempFile, String> {
-    let data = metadata(path)?;
+fn patch(input: &PdfSource, pages: &mut BTreeMap<usize, Option<Page>>, restore: bool) -> Result<NamedTempFile, String> {
+    let data = metadata(input)?;
     let mut updates = json!({"qpdf":[{"jsonversion":2},{}]});
     for (&index, settings) in pages {
         let reference = &data["pages"][index]["object"];
@@ -150,6 +150,14 @@ fn update(file: &NamedTempFile) -> OsString {
     arg
 }
 
+fn compose(input: &PdfSource, dir: &Path, mut args: Vec<OsString>) -> Result<NamedTempFile, String> {
+    let output = NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    args.push("--stream-data=preserve".into());
+    args.push("-".into());
+    input.write_pdf(&args, output.as_file(), MAX_OUTPUT)?;
+    Ok(output)
+}
+
 pub(super) fn save(doc: &PdfDocument, source: &Path, dest: &Path, items: &[Item]) -> Result<(), String> {
     if !dest.is_absolute() || source == dest || !dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return Err("Choose a new PDF filename.".into());
@@ -165,43 +173,44 @@ pub(super) fn save(doc: &PdfDocument, source: &Path, dest: &Path, items: &[Item]
         return Err("Choose up to 256 items inside the PDF pages.".into());
     }
     let mut pages: BTreeMap<_, _> = items.iter().map(|i| (i.page, None)).collect();
-    let original = doc.snapshot_path();
-    let initial = patch(original, &mut pages, false)?;
+    let original = doc.source.for_export()?;
+    let initial = patch(&original, &mut pages, false)?;
     let overlay = overlay::build(&pages, items)?;
     let range = pages
         .keys()
         .map(|index| (index + 1).to_string())
         .collect::<Vec<_>>()
         .join(",");
-    let mut merged = NamedTempFile::new().map_err(|e| e.to_string())?;
-    let bytes = run_pdf_tool(
-        "qpdf",
-        &[
+    let dir = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(target.path().parent().ok_or("Choose a folder for the signed PDF.")?)
+        .map_err(|e| format!("Cannot create a signed copy. {e}"))?;
+    let merged = compose(
+        &original,
+        dir.path(),
+        vec![
             "--warning-exit-0".into(),
             "--no-warn".into(),
-            original.into(),
+            PDF_INPUT.into(),
             update(&initial),
             "--overlay".into(),
             overlay.path().into(),
             format!("--to={range}").into(),
             "--".into(),
-            "-".into(),
         ],
-        MAX_OUTPUT,
     )?;
-    merged.write_all(&bytes).map_err(|e| e.to_string())?;
-    drop(bytes);
-    let restored = patch(merged.path(), &mut pages, true)?;
-    let output = run_pdf_tool(
-        "qpdf",
-        &[merged.path().into(), update(&restored), "-".into()],
-        MAX_OUTPUT,
-    )?;
-    if !output.starts_with(b"%PDF-") {
-        return Err("Could not compose a valid PDF.".into());
-    }
-    target
-        .write(&output)
+    let merged = PdfSource::snapshot(merged.into_file());
+    let restored = patch(&merged, &mut pages, true)?;
+    let output = compose(&merged, dir.path(), vec![PDF_INPUT.into(), update(&restored)])?;
+    output
+        .as_file()
+        .sync_all()
         .map_err(|e| format!("Cannot save this copy. {e}"))?;
+    original.verify_copy(output.as_file(), doc.page_count())?;
+    target.verify().map_err(|e| format!("Cannot save this copy. {e}"))?;
+    output
+        .persist_noclobber(target.path())
+        .map_err(|e| format!("Cannot save this copy. {e}"))?;
+    let _ = crowbar_fs::sync_parent_dir(target.path());
     Ok(())
 }
