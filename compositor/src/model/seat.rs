@@ -56,6 +56,7 @@ pub(crate) struct Seat {
     /// The surface under the pointer, and where its corner is on the
     /// desktop.
     pointer_focus: Option<(SurfaceId, (f64, f64))>,
+    pointer_local: (f64, f64),
     /// Keys held, as evdev codes.
     keys: Vec<u32>,
     physical_modifiers: Vec<u32>,
@@ -95,6 +96,7 @@ impl Seat {
             desktop_keyboard_focus: None,
             keyboard_history: Vec::new(),
             pointer_focus: None,
+            pointer_local: (0.0, 0.0),
             keys: Vec::new(),
             physical_modifiers: Vec::new(),
             withheld: Vec::new(),
@@ -192,8 +194,13 @@ impl Seat {
         self.pointer_focus
     }
 
-    pub(crate) fn set_pointer_focus(&mut self, focus: Option<(SurfaceId, (f64, f64))>) {
-        self.pointer_focus = focus;
+    pub(crate) fn pointer_local(&self) -> (f64, f64) {
+        self.pointer_local
+    }
+
+    pub(crate) fn set_pointer_focus(&mut self, surface: SurfaceId, origin: (f64, f64), local: (f64, f64)) {
+        self.pointer_focus = Some((surface, origin));
+        self.pointer_local = local;
     }
 
     pub(crate) fn take_pointer_focus(&mut self) -> Option<(SurfaceId, (f64, f64))> {

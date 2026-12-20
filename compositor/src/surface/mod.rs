@@ -71,6 +71,7 @@ impl Pending {
             || (has_any_damage && mapping_changed);
         let discarded_presentation = if self.buffer.is_some() {
             older.buffer = self.buffer;
+            older.layer_resize = self.layer_resize;
             crate::explicit_sync::signal_release(older.release.take());
             older.acquire = None;
             std::mem::replace(&mut older.presentation, self.presentation)

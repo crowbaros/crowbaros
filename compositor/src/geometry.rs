@@ -75,6 +75,81 @@ impl Rect {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TreePlacement {
+    origin: (i32, i32),
+    offset: (i64, i64),
+    resize: Option<Resize>,
+}
+
+#[derive(Clone, Copy)]
+struct Resize {
+    source: (i32, i32),
+    target: (i32, i32),
+}
+
+impl TreePlacement {
+    pub(crate) fn new(origin: (i32, i32)) -> Self {
+        Self {
+            origin,
+            offset: (0, 0),
+            resize: None,
+        }
+    }
+
+    pub(crate) fn resized(mut self, source: (i32, i32), target: (i32, i32)) -> Self {
+        if source.0 > 0 && source.1 > 0 && source != target {
+            self.resize = Some(Resize { source, target });
+        }
+        self
+    }
+
+    pub(crate) fn child(self, position: (i32, i32)) -> Self {
+        Self {
+            offset: (
+                self.offset.0 + i64::from(position.0),
+                self.offset.1 + i64::from(position.1),
+            ),
+            ..self
+        }
+    }
+
+    pub(crate) fn rect(self, size: (i32, i32)) -> Rect {
+        let (x, y) = self.offset;
+        let Some(Resize { source, target }) = self.resize else {
+            return Rect::new(
+                (i64::from(self.origin.0) + x).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                (i64::from(self.origin.1) + y).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                size.0,
+                size.1,
+            );
+        };
+        let span = |origin: i32, start: i64, length: i32, from: i32, to: i32| {
+            let edge = |offset: i64| {
+                let pixel = (i128::from(offset) * i128::from(to)).div_euclid(i128::from(from));
+                (i128::from(origin) + pixel).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+            };
+            let left = edge(start);
+            (left, edge(start + i64::from(length)).saturating_sub(left))
+        };
+        let (left, width) = span(self.origin.0, x, size.0, source.0, target.0);
+        let (top, height) = span(self.origin.1, y, size.1, source.1, target.1);
+        Rect::new(left, top, width, height)
+    }
+}
+
+impl Rect {
+    pub(crate) fn source_point(self, size: (i32, i32), local: (f64, f64)) -> (f64, f64) {
+        if self.is_empty() || size == (self.width, self.height) {
+            return local;
+        }
+        (
+            local.0 * f64::from(size.0) / f64::from(self.width),
+            local.1 * f64::from(size.1) / f64::from(self.height),
+        )
+    }
+}
+
 /// The most rectangles one region may be built from.
 pub const MAX_REGION_OPERATIONS: usize = 256;
 
