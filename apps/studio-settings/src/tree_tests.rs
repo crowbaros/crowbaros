@@ -647,7 +647,11 @@ pub(crate) mod tests {
             assert!(maximize(floating, wide, small));
             assert!(maximize(floating, wide, size(px(1280.), px(720.))));
             assert!(!maximize(floating, wide, size(px(1219.), px(914.))));
-            assert!(!maximize(floating, wide, size(px(1024.), px(768.))));
+            assert!(maximize(floating, wide, size(px(1024.), px(768.))));
+            let large =
+                gpui::WindowBounds::Windowed(gpui::Bounds::new(gpui::Point::default(), size(px(1100.), px(870.))));
+            assert!(!maximize(large, wide, size(px(1219.), px(914.))));
+            assert!(maximize(large, wide, small));
             assert!(!maximize(floating, small, small));
             assert!(!maximize(floating, small, wide));
             for window in [

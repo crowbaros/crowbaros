@@ -976,6 +976,10 @@ fn display_size(window: &Window, cx: &App) -> Option<gpui::Size<gpui::Pixels>> {
     ))
 }
 
+fn has_opening_room(window: gpui::Size<gpui::Pixels>, display: gpui::Size<gpui::Pixels>) -> bool {
+    display.width >= window.width + px(96.) && display.height >= window.height + px(128.)
+}
+
 fn maximize_on_shrink(
     window: WindowBounds,
     decorations: gpui::Decorations,
@@ -988,8 +992,9 @@ fn maximize_on_shrink(
     if matches!(decorations, gpui::Decorations::Client { tiling } if tiling.is_tiled()) {
         return false;
     }
-    (after.width < before.width || after.height < before.height)
-        && (bounds.size.width >= after.width || bounds.size.height >= after.height)
+    let lost_room = has_opening_room(bounds.size, before) && !has_opening_room(bounds.size, after);
+    let too_large = bounds.size.width >= after.width || bounds.size.height >= after.height;
+    (after.width < before.width || after.height < before.height) && (lost_room || too_large)
 }
 
 fn opening_bounds(
@@ -1002,9 +1007,7 @@ fn opening_bounds(
         _ => None,
     });
     match screen {
-        Some(size) if size.width < bounds.size.width + px(96.) || size.height < bounds.size.height + px(128.) => {
-            WindowBounds::Maximized(bounds)
-        }
+        Some(size) if !has_opening_room(bounds.size, size) => WindowBounds::Maximized(bounds),
         _ => WindowBounds::Windowed(bounds),
     }
 }
