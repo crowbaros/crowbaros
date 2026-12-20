@@ -842,3 +842,24 @@ fn home_remembers_the_command_offline_and_does_not_store_calculations(cx: &mut g
         assert_eq!(entries[0].id, "crowbaros:screenshot");
     });
 }
+
+#[gpui::test]
+fn a_late_home_update_selects_the_best_result_until_the_person_moves(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    let select = |id: &str, cx: &mut gpui::TestAppContext| {
+        model.update(cx, |m, _| {
+            m.launcher_history.usage.record(id, None, super::usage::now()).unwrap();
+        });
+        handle.update(cx, |v, _, cx| v.history_loaded(cx)).unwrap();
+        handle
+            .read_with(cx, |v, _| v.selected_item().unwrap().id.clone())
+            .unwrap()
+    };
+    assert_eq!(select("4.desktop", cx), "4.desktop");
+    win.simulate_keystrokes("down up");
+    assert_eq!(select("5.desktop", cx), "4.desktop");
+    assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 1);
+    win.simulate_input("App");
+    win.simulate_keystrokes("ctrl-a backspace");
+    assert_eq!(select("2.desktop", cx), "2.desktop");
+}

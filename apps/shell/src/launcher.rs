@@ -56,6 +56,7 @@ pub(crate) struct Launcher {
     layout: view::Layout,
     query: String,
     selected: usize,
+    navigated: bool,
     scroll_rows: f32,
     results_revision: u64,
     pub(crate) error: Option<String>,
@@ -81,6 +82,7 @@ impl Launcher {
         self.query.clear();
         self.rank(cx);
         self.selected = 0;
+        self.navigated = false;
         self.scroll_rows = 0.;
         self.error = None;
         self.busy = false;
@@ -124,7 +126,10 @@ impl Launcher {
     }
 
     fn refresh_ranking(&mut self, items: Option<Vec<LauncherItem>>, cx: &mut Context<Self>) {
-        let selected = self.selected_item().map(|item| item.id.clone());
+        let selected = self
+            .selected_item()
+            .filter(|_| self.navigated || self.menu.is_some() || self.busy)
+            .map(|item| item.id.clone());
         if let Some(items) = items {
             self.items = items;
         }
@@ -165,6 +170,7 @@ impl Launcher {
         self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - self.layout.rows) as f32);
         let offset = self.offset();
         if offset != previous {
+            self.navigated = true;
             self.selected = offset + self.selected.saturating_sub(previous).min(self.layout.rows - 1);
             cx.notify();
         }
@@ -181,6 +187,7 @@ impl Launcher {
                 i.saturating_sub(self.layout.rows)
             }
         };
+        self.navigated = true;
         self.selected = move_by_page(self.selected);
         self.scroll_rows = move_by_page(self.offset()) as f32;
         self.reveal();
@@ -190,6 +197,7 @@ impl Launcher {
     fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
         let len = self.matches.len();
         if self.can_choose(cx) && len > 0 {
+            self.navigated = true;
             self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
             self.reveal();
             cx.notify();
@@ -206,6 +214,7 @@ impl Launcher {
                 name: app.name.clone(),
                 action: DockAction::for_app(app, self.model.read(cx)),
             });
+            self.navigated = true;
             w.focus(&self.menu_focus, cx);
             cx.notify();
         }
@@ -398,6 +407,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                         this.query = query;
                         this.rank(cx);
                         this.selected = 0;
+                        this.navigated = false;
                         this.scroll_rows = 0.;
                         this.error = None;
                         cx.notify();
@@ -412,6 +422,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     items,
                     query: String::new(),
                     selected: 0,
+                    navigated: false,
                     scroll_rows: 0.,
                     results_revision: 0,
                     error: None,

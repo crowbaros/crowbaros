@@ -79,6 +79,12 @@ def _in_theme(session, theme):
     home = session.region(f'launcher-entries-{theme}', 354, 112, 40, 64)
     if theme == 'light':
         session.record('Home remembers the chosen app across a shell restart', _magenta(home) > 60)
+        session.key('ret')
+        chosen = session.wait('Enter on Home opens the most recent app', lambda: _client(session), timeout=20)
+        session.wait('the recent app takes focus', lambda: session.snapshot()['active']['address'] == chosen['address'])
+        session.check('The first recent app has the initial keyboard selection', chosen['class'] == APP_ID)
+        _close_entry(session)
+        _open_launcher(session)
     session.type('smplvndr' if theme == 'dark' else 'sample')
     time.sleep(1)
     icon = session.region(f'launcher-entries-{theme}-filtered', *FIRST_ICON)
@@ -99,10 +105,14 @@ def _in_theme(session, theme):
         session.capture(f'launcher-entries-{theme}-started')
         if theme == 'dark':
             _calculation(session, client)
-        session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
-        session.wait('the entry\'s window closes', lambda: _client(session) is None)
+        _close_entry(session)
     else:
         session.key('esc')
+
+
+def _close_entry(session):
+    session.run(f'pkill -u 1003 -f -- {shlex.quote("--app-id=" + APP_ID)} || true')
+    session.wait('the entry\'s window closes', lambda: _client(session) is None)
 
 
 def _calculation(session, client):

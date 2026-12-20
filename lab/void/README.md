@@ -954,9 +954,9 @@ service against the build. It installs a sample entry and icon while the
 shell runs, types `smplvndr` in Dark and starts Sample Vendor App with
 Enter. Check the matched letters, the app's own icon, the calculator
 answer and the return to the app. After a shell restart in Light the
-chosen app should lead Home. At 640 × 400 and 300%, check the search
-field, the selected row and its menu. Captures are in the run's directory
-as `launcher-entries-*.png`.
+chosen app should lead Home and Enter should open it without typing.
+At 640 × 400 and 300%, check the search field, the selected row and its
+menu. Captures are in the run's directory as `launcher-entries-*.png`.
 
 `desktop_check.py --only lever-settings-install` unlocks the same way and
 installs Claude Code from Lever Settings (#632). It opens the window from the

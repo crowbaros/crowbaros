@@ -334,12 +334,14 @@ impl Launcher {
             })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if page.can_select(this, cx) && this.selected != i {
+                    this.navigated = true;
                     this.selected = i;
                     cx.notify();
                 }
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if page.can_select(this, cx) && event.click_count() == 1 {
+                    this.navigated = true;
                     this.selected = i;
                     this.open(w, cx);
                 }
@@ -347,6 +349,7 @@ impl Launcher {
             .when(dock, |d| {
                 d.on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                     if event.is_right_click() && page.can_select(this, cx) {
+                        this.navigated = true;
                         this.selected = i;
                         this.show_menu(w, cx);
                     }
