@@ -59,7 +59,7 @@ use crate::{
     },
     cursor::PointerImage,
     log,
-    model::{damage::DamageTracker, surface::GpuContent},
+    model::{damage::DamageTracker, output::TrialPhase, surface::GpuContent},
     state::{Backend, Drawn},
 };
 
@@ -419,7 +419,6 @@ impl Tty {
                         invalidate_gpu_damage(monitor);
                         monitor.flip_pending = false;
                         state.frame_cancelled(pending.output);
-                        state.queue_redraw(pending.output);
                     }
                 }
             }
@@ -503,7 +502,15 @@ impl Backend for Tty {
         let Some(index) = self.monitors.iter().position(|monitor| monitor.output == output) else {
             return Drawn::Nothing;
         };
-        if self.monitors[index].flip_pending {
+        if self.monitors[index].flip_pending
+            || (self.monitors[index].needs_modeset
+                && state
+                    .outputs()
+                    .iter()
+                    .find(|o| o.number == output)
+                    .and_then(|o| o.trial.as_ref())
+                    .is_some_and(|trial| trial.phase == TrialPhase::RestoreRefused))
+        {
             return Drawn::Nothing;
         }
         let back = 1 - self.monitors[index].front;

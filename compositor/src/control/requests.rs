@@ -585,12 +585,16 @@ fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, time::Duration};
+    use std::{
+        collections::BTreeMap,
+        time::{Duration, Instant},
+    };
 
     use crate::{
         State,
         backend::headless::Headless,
         control::ok_reply,
+        event_loop::TimerKey,
         json::{Value, parse_object},
         model::{redraw::monotonic_ns, seat::InputConfig},
     };
@@ -1099,12 +1103,14 @@ mod tests {
         let applied = state.outputs()[0].mode();
         let confirm = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
         assert!(state.control_request(0, &confirm).contains("error"));
-        for stale in [None, Some(deadline - 1)] {
+        let other = state.set_timer(Instant::now(), TimerKey::OutputTrial(number));
+        state.cancel_timer(other);
+        for stale in [None, Some(other)] {
             state.recover_failed_modeset(number, applied, stale, &[before]);
             assert_eq!(state.outputs()[0].mode(), applied);
             assert!(state.timer_is_set(timer));
         }
-        state.recover_failed_modeset(number, applied, Some(deadline), &[]);
+        state.recover_failed_modeset(number, applied, Some(timer), &[]);
         assert_eq!(state.outputs()[0].mode(), before);
         assert!(!state.timer_is_set(timer));
         let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
@@ -1161,11 +1167,21 @@ mod tests {
         let keep = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
         state.set_output_modes(number, vec![fallback, applied, before]);
         state.set_backend(DeferredDisplay);
+        let mut stale = state.outputs()[0].trial.as_ref().unwrap().timer;
         assert_eq!(state.control_request(0, &revert), ok_reply());
-        for _ in 0..3 {
+        for failures in 1..=3 {
             assert_eq!(state.outputs()[0].mode(), before);
-            state.recover_failed_modeset(number, before, Some(deadline), &[]);
             let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+            state.recover_failed_modeset(number, before, Some(stale), &[]);
+            assert_eq!(
+                state.outputs()[0].trial.as_ref().unwrap().restore_failures,
+                failures - 1
+            );
+            for _ in 0..6 {
+                state.recover_failed_modeset(number, before, Some(retry), &[]);
+                assert_eq!(state.outputs()[0].trial.as_ref().unwrap().restore_failures, failures);
+            }
+            stale = retry;
             state.cancel_timer(retry);
             state.output_trial_expired(number);
         }
@@ -1198,7 +1214,7 @@ mod tests {
                 .trial
                 .as_ref()
                 .expect("the restored frame is still pending");
-            assert!(trial.reverting);
+            assert!(trial.reverting());
             let retry = trial.timer;
             assert!(state.timer_is_set(retry));
             assert!(state.control_request(0, &keep).contains("error"));

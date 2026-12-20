@@ -656,15 +656,18 @@ enum CommitRecovery {
     WaitForSession,
     RecoverMode,
     DrawCursor,
+    WaitForRedraw,
 }
 
-fn commit_recovery(error: io::ErrorKind, needs_modeset: bool, can_switch: bool) -> CommitRecovery {
+fn commit_recovery(error: io::ErrorKind, needs_modeset: bool, can_switch: bool, has_cursor: bool) -> CommitRecovery {
     if error == io::ErrorKind::PermissionDenied {
         CommitRecovery::WaitForSession
     } else if needs_modeset && can_switch {
         CommitRecovery::RecoverMode
-    } else {
+    } else if has_cursor {
         CommitRecovery::DrawCursor
+    } else {
+        CommitRecovery::WaitForRedraw
     }
 }
 
@@ -678,22 +681,23 @@ impl Monitor {
             .find(|o| o.number == output)
             .and_then(|o| o.trial.as_ref());
         let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| {
-            !trial.reverting || self.cursor.is_none()
+            !trial.reverting() || self.cursor.is_none()
         });
-        match commit_recovery(error.kind(), self.needs_modeset, can_switch) {
-            CommitRecovery::WaitForSession => {}
+        match commit_recovery(error.kind(), self.needs_modeset, can_switch, self.cursor.is_some()) {
+            CommitRecovery::WaitForSession | CommitRecovery::WaitForRedraw => {}
             CommitRecovery::RecoverMode => {
-                let deadline = trial.map(|trial| trial.deadline_ns);
+                let attempt = trial.map(|trial| trial.timer);
                 let failed = mode_triple(&self.mode);
                 let fallbacks = self.initial_fallbacks.clone();
                 state.remote().send(Box::new(move |state| {
-                    state.recover_failed_modeset(output, failed, deadline, &fallbacks);
+                    state.recover_failed_modeset(output, failed, attempt, &fallbacks);
                 }));
             }
             CommitRecovery::DrawCursor => {
                 if let Some(cursor) = self.cursor.take() {
                     cursor.release(device);
                     log::warning!("the pointer is drawn with the frame on {}", self.name);
+                    state.remote().send(Box::new(move |state| state.queue_redraw(output)));
                 }
             }
         }
@@ -748,15 +752,19 @@ mod tests {
     fn a_recoverable_modeset_refusal_keeps_the_cursor_plane() {
         for needs_modeset in [false, true] {
             for can_switch in [false, true] {
-                assert_eq!(
-                    commit_recovery(io::ErrorKind::PermissionDenied, needs_modeset, can_switch),
-                    CommitRecovery::WaitForSession
-                );
-                let action = commit_recovery(io::ErrorKind::InvalidInput, needs_modeset, can_switch);
-                if needs_modeset && can_switch {
-                    assert_eq!(action, CommitRecovery::RecoverMode);
-                } else {
-                    assert_eq!(action, CommitRecovery::DrawCursor);
+                for has_cursor in [false, true] {
+                    assert_eq!(
+                        commit_recovery(io::ErrorKind::PermissionDenied, needs_modeset, can_switch, has_cursor),
+                        CommitRecovery::WaitForSession
+                    );
+                    let action = commit_recovery(io::ErrorKind::InvalidInput, needs_modeset, can_switch, has_cursor);
+                    if needs_modeset && can_switch {
+                        assert_eq!(action, CommitRecovery::RecoverMode);
+                    } else if has_cursor {
+                        assert_eq!(action, CommitRecovery::DrawCursor);
+                    } else {
+                        assert_eq!(action, CommitRecovery::WaitForRedraw);
+                    }
                 }
             }
         }

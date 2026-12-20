@@ -5,11 +5,11 @@ use std::{
 
 use crate::{
     State,
-    event_loop::TimerKey,
+    event_loop::{TimerId, TimerKey},
     json::{Value, quote},
     layout::Placement,
     model::{
-        output::{ModeTrial, Output, valid_scale_120},
+        output::{ModeTrial, Output, TrialPhase, valid_scale_120},
         redraw::monotonic_ns,
     },
 };
@@ -108,7 +108,7 @@ impl State {
             positions,
             deadline_ns,
             timer,
-            reverting: false,
+            phase: TrialPhase::Testing,
             restore_failures: 0,
         });
         Ok(format!(
@@ -140,7 +140,7 @@ impl State {
         if !keep {
             return self.revert_output_trial(number);
         }
-        if trial.reverting || monotonic_ns() >= deadline_ns || !self.timer_is_set(trial.timer) {
+        if trial.reverting() || monotonic_ns() >= deadline_ns || !self.timer_is_set(trial.timer) {
             return Err("this display trial has expired".into());
         }
         if !output.modes.contains(&output.mode()) {
@@ -182,16 +182,16 @@ impl State {
     }
 
     fn revert_output_trial(&mut self, number: u64) -> Result<(), String> {
-        let Some(output) = self.outputs.iter_mut().find(|o| o.number == number) else {
+        let Some(output) = self.outputs.iter().find(|o| o.number == number) else {
             return Ok(());
         };
         let current = output.mode();
-        let Some(trial) = output.trial.as_mut() else {
+        let Some(trial) = &output.trial else {
             return Ok(());
         };
-        trial.reverting = true;
         let preferred = self.backend.as_ref().and_then(|backend| backend.preferred_mode(number));
         let target = trial.restore_mode(&output.modes, preferred);
+        self.schedule_output_revert(number, Duration::from_secs(1));
         let result = if current == target {
             self.queue_redraw(number);
             Ok(())
@@ -205,7 +205,6 @@ impl State {
         if result.is_err() {
             self.restore_refused(number);
         }
-        self.schedule_output_revert(number, Duration::from_secs(1));
         result
     }
 
@@ -215,7 +214,9 @@ impl State {
             .iter_mut()
             .find(|o| o.number == number)
             .and_then(|o| o.trial.as_mut())
+            && trial.phase == TrialPhase::Restoring
         {
+            trial.phase = TrialPhase::RestoreRefused;
             trial.restore_failures = trial.restore_failures.saturating_add(1);
         }
     }
@@ -237,20 +238,20 @@ impl State {
         &mut self,
         number: u64,
         failed: (i32, i32, i32),
-        deadline: Option<u64>,
+        attempt: Option<TimerId>,
         fallbacks: &[(i32, i32, i32)],
     ) {
         let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
             return;
         };
         if output.mode() != failed
-            || output.trial.as_ref().map(|trial| trial.deadline_ns) != deadline
+            || output.trial.as_ref().map(|trial| trial.timer) != attempt
             || self.backend.as_ref().is_none_or(|backend| backend.mode_ready(number))
         {
             return;
         }
-        if deadline.is_some() {
-            if output.trial.as_ref().is_some_and(|trial| trial.reverting) {
+        if let Some(trial) = &output.trial {
+            if trial.reverting() {
                 self.restore_refused(number);
                 return;
             }

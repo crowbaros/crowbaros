@@ -26,7 +26,7 @@ use crate::{
     model::{
         globals::GlobalKind,
         ids::ClientId,
-        output::{Output, SCALE_ONE, valid_scale_120},
+        output::{Output, SCALE_ONE, TrialPhase, valid_scale_120},
     },
 };
 
@@ -241,7 +241,7 @@ impl State {
             .find(|o| o.number == number)
             .and_then(|o| o.trial.as_mut())
         {
-            trial.reverting = true;
+            trial.phase = TrialPhase::Restoring;
             let previous = std::mem::replace(&mut trial.timer, retry);
             self.cancel_timer(previous);
         } else {
@@ -252,7 +252,7 @@ impl State {
     pub(crate) fn output_mode_shown(&mut self, number: u64) {
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
             && let Some(trial) = &output.trial
-            && trial.reverting
+            && trial.reverting()
             && output.mode() != trial.applied
         {
             let restored = output.mode() == trial.previous;
@@ -291,7 +291,7 @@ impl State {
         if !output.modes.contains(&trial.previous) {
             output.mode_unconfirmed = true;
             self.finish_output_trial(number, false);
-        } else if !trial.reverting && !output.modes.contains(&output.mode()) {
+        } else if !trial.reverting() && !output.modes.contains(&output.mode()) {
             self.schedule_output_revert(number, Duration::ZERO);
         }
     }

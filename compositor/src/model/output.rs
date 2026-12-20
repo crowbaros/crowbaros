@@ -1,5 +1,12 @@
 use crate::{event_loop::TimerId, model::ids::ClientId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrialPhase {
+    Testing,
+    Restoring,
+    RestoreRefused,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ModeTrial {
     pub(crate) previous: (i32, i32, i32),
@@ -7,11 +14,15 @@ pub(crate) struct ModeTrial {
     pub(crate) positions: Vec<(u64, (i32, i32))>,
     pub(crate) deadline_ns: u64,
     pub(crate) timer: TimerId,
-    pub(crate) reverting: bool,
+    pub(crate) phase: TrialPhase,
     pub(crate) restore_failures: usize,
 }
 
 impl ModeTrial {
+    pub(crate) fn reverting(&self) -> bool {
+        self.phase != TrialPhase::Testing
+    }
+
     pub(crate) fn restore_mode(
         &self,
         offered: &[(i32, i32, i32)],
