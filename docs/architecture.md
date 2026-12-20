@@ -270,7 +270,9 @@ nanoseconds on `CLOCK_MONOTONIC`. Settings uses that deadline for its
 countdown and echoes both fields in `confirm_output` or `revert_output`.
 Fulcrum saves the new placement only on confirmation before the deadline.
 It restores the previous mode on Revert or expiry, even if the client
-exits. A disconnect ends the trial and the saved layout survives a restart.
+exits. If the driver repeatedly refuses that mode, Fulcrum tries other
+advertised defaults without saving them or retrying the unconfirmed mode.
+A disconnect ends the trial and the saved layout survives a restart.
 One trial at a time keeps other layout writes from saving a temporary
 placement.
 

@@ -233,13 +233,31 @@ impl State {
         self.outputs.iter().any(|output| output.trial.is_some())
     }
 
+    pub(crate) fn schedule_output_revert(&mut self, number: u64, after: Duration) {
+        let retry = self.set_timer(Instant::now() + after, TimerKey::OutputTrial(number));
+        if let Some(trial) = self
+            .outputs
+            .iter_mut()
+            .find(|o| o.number == number)
+            .and_then(|o| o.trial.as_mut())
+        {
+            trial.reverting = true;
+            let previous = std::mem::replace(&mut trial.timer, retry);
+            self.cancel_timer(previous);
+        } else {
+            self.cancel_timer(retry);
+        }
+    }
+
     pub(crate) fn output_mode_shown(&mut self, number: u64) {
-        if let Some(output) = self.outputs.iter().find(|output| output.number == number)
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
             && let Some(trial) = &output.trial
             && trial.reverting
-            && output.mode() == trial.previous
+            && output.mode() != trial.applied
         {
-            self.finish_output_trial(number, true);
+            let restored = output.mode() == trial.previous;
+            output.mode_unconfirmed |= !restored;
+            self.finish_output_trial(number, restored);
         }
     }
 

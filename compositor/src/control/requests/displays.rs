@@ -95,7 +95,7 @@ impl State {
         let positions = self.outputs.iter().map(|o| (o.number, o.position)).collect();
         self.flush_pending_layout_persist();
         self.switch_output_mode(number, mode, None)?;
-        self.seat.reset_scale_scroll();
+        self.reset_scale_scroll();
         let deadline_ns = monotonic_ns().saturating_add(duration.as_nanos() as u64);
         let timer = self.set_timer(Instant::now() + duration, TimerKey::OutputTrial(number));
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
@@ -104,10 +104,12 @@ impl State {
         };
         output.trial = Some(ModeTrial {
             previous,
+            applied: mode,
             positions,
             deadline_ns,
             timer,
             reverting: false,
+            restore_failures: 0,
         });
         Ok(format!(
             r#"{{"reply":"output_trial","name":{},"deadline_ns":{deadline_ns}}}"#,
@@ -180,42 +182,41 @@ impl State {
     }
 
     fn revert_output_trial(&mut self, number: u64) -> Result<(), String> {
-        let Some((output, trial)) = self
-            .outputs
-            .iter()
-            .find(|o| o.number == number)
-            .and_then(|o| o.trial.as_ref().map(|trial| (o, trial)))
-        else {
+        let Some(output) = self.outputs.iter_mut().find(|o| o.number == number) else {
             return Ok(());
         };
-        let previous = trial.previous;
-        let result = if output.mode() == previous {
+        let current = output.mode();
+        let Some(trial) = output.trial.as_mut() else {
+            return Ok(());
+        };
+        trial.reverting = true;
+        let preferred = self.backend.as_ref().and_then(|backend| backend.preferred_mode(number));
+        let target = trial.restore_mode(&output.modes, preferred);
+        let result = if current == target {
             self.queue_redraw(number);
             Ok(())
         } else {
-            self.switch_output_mode(number, previous, None)
+            self.switch_output_mode(number, target, None)
         };
         if result.is_ok() && self.backend.as_ref().is_some_and(|backend| backend.mode_ready(number)) {
-            self.finish_output_trial(number, true);
+            self.output_mode_shown(number);
             return Ok(());
+        }
+        if result.is_err() {
+            self.restore_refused(number);
         }
         self.schedule_output_revert(number, Duration::from_secs(1));
         result
     }
 
-    pub(crate) fn schedule_output_revert(&mut self, number: u64, after: Duration) {
-        let retry = self.set_timer(Instant::now() + after, TimerKey::OutputTrial(number));
+    fn restore_refused(&mut self, number: u64) {
         if let Some(trial) = self
             .outputs
             .iter_mut()
             .find(|o| o.number == number)
             .and_then(|o| o.trial.as_mut())
         {
-            trial.reverting = true;
-            let previous = std::mem::replace(&mut trial.timer, retry);
-            self.cancel_timer(previous);
-        } else {
-            self.cancel_timer(retry);
+            trial.restore_failures = trial.restore_failures.saturating_add(1);
         }
     }
 
@@ -250,6 +251,7 @@ impl State {
         }
         if deadline.is_some() {
             if output.trial.as_ref().is_some_and(|trial| trial.reverting) {
+                self.restore_refused(number);
                 return;
             }
             if let Err(error) = self.revert_output_trial(number) {

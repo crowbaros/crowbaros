@@ -11,6 +11,10 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn reset_scale_scroll(&mut self) {
+        self.seat.reset_scale_scroll();
+    }
+
     /// The window or layer the keyboard goes back to when a lock screen or
     /// an exclusive layer lets go of it.
     pub(crate) fn desktop_keyboard_focus(&self) -> Option<SurfaceId> {

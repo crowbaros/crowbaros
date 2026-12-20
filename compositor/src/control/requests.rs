@@ -1117,6 +1117,70 @@ mod tests {
     }
 
     #[test]
+    fn rollback_alternatives_exclude_the_trial_and_modes_the_monitor_has_withdrawn() {
+        let mut state = desk_with_two_displays();
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let mut trial = state.outputs()[0].trial.clone().unwrap();
+        let first = (1024, 768, 60_000);
+        let preferred = (1600, 900, 60_000);
+        let applied = trial.applied;
+        for (offered, choice, expected) in [
+            (
+                vec![first, before, applied, preferred],
+                Some(preferred),
+                vec![preferred, first],
+            ),
+            (vec![first, before, applied], Some(preferred), vec![first]),
+            (vec![first, before, applied], Some(applied), vec![first]),
+            (vec![first, before, applied], Some(first), vec![first]),
+            (vec![applied, before], Some(before), vec![]),
+            (vec![applied, before], None, vec![]),
+        ] {
+            let mut cycle = vec![before; 3];
+            cycle.extend(expected);
+            for (failures, target) in cycle.iter().cycle().take(12).enumerate() {
+                trial.restore_failures = failures;
+                assert_eq!(trial.restore_mode(&offered, choice), *target);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_rollback_refusals_try_a_safe_mode_without_accepting_the_trial() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        let fallback = (1280, 720, 60_000);
+        let save = r#"{"op":"configure_output","name":"DP-1","width":2560,"height":1440}"#;
+        assert_eq!(state.control_request(0, save), ok_reply());
+        state.control_request(0, fixture!("trial_output.request"));
+        let applied = state.outputs()[0].mode();
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns;
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline.to_string());
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
+        state.set_output_modes(number, vec![fallback, applied, before]);
+        state.set_backend(DeferredDisplay);
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        for _ in 0..3 {
+            assert_eq!(state.outputs()[0].mode(), before);
+            state.recover_failed_modeset(number, before, Some(deadline), &[]);
+            let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+            state.cancel_timer(retry);
+            state.output_trial_expired(number);
+        }
+        assert_eq!(state.outputs()[0].mode(), fallback);
+        assert_eq!(state.outputs()[1].position, (1280, 0));
+        assert!(state.control_request(0, &keep).contains("error"));
+        state.output_mode_shown(number);
+        assert!(!state.output_trial_active());
+        assert_eq!(state.outputs()[1].position, (1280, 0));
+        let scale = r#"{"op":"configure_output","name":"DP-1","scale":150}"#;
+        assert_eq!(state.control_request(0, scale), ok_reply());
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), Some(before));
+    }
+
+    #[test]
     fn reverting_retries_the_frame_until_the_display_commits_the_restored_mode() {
         let mut state = desk_with_two_displays();
         let number = state.outputs()[0].number;

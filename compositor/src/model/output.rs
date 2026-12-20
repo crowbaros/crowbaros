@@ -3,10 +3,32 @@ use crate::{event_loop::TimerId, model::ids::ClientId};
 #[derive(Clone, Debug)]
 pub(crate) struct ModeTrial {
     pub(crate) previous: (i32, i32, i32),
+    pub(crate) applied: (i32, i32, i32),
     pub(crate) positions: Vec<(u64, (i32, i32))>,
     pub(crate) deadline_ns: u64,
     pub(crate) timer: TimerId,
     pub(crate) reverting: bool,
+    pub(crate) restore_failures: usize,
+}
+
+impl ModeTrial {
+    pub(crate) fn restore_mode(
+        &self,
+        offered: &[(i32, i32, i32)],
+        preferred: Option<(i32, i32, i32)>,
+    ) -> (i32, i32, i32) {
+        const RESTORE_ATTEMPTS: usize = 3;
+        if self.restore_failures < RESTORE_ATTEMPTS {
+            return self.previous;
+        }
+        let mut attempts = vec![self.previous; RESTORE_ATTEMPTS];
+        for mode in [preferred, offered.first().copied()].into_iter().flatten() {
+            if mode != self.applied && offered.contains(&mode) && !attempts.contains(&mode) {
+                attempts.push(mode);
+            }
+        }
+        attempts[self.restore_failures % attempts.len()]
+    }
 }
 
 #[derive(Clone, Debug)]

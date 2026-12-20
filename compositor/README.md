@@ -298,14 +298,17 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   `revert_output` or expiry it restores the previous mode and placement
   even if the app has exited. Other layout changes wait for this trial
   to end. The monitor must offer the current mode when the trial starts
-  and the new mode when the person chooses Keep. If the monitor
-  disconnects or stops offering the previous mode, the trial ends
-  without saving. Of monitors connected at once
-  that report one identity, the first keeps it and
-  each further one is kept by the identity and its connector's name, so
-  each keeps a place of its own.
+  and the new mode when the person chooses Keep. If it withdraws the
+  trial mode, Fulcrum starts reverting at once. After three refusals of
+  the previous mode, Fulcrum tries the preferred and first offered
+  modes before retrying, skipping the trial mode. A disconnect or
+  withdrawal of the previous mode ends the trial without saving.
+  Later scale and position changes leave the saved mode alone.
+  Of monitors connected at once that report one identity, the first
+  keeps it. Each further one is kept by the identity and its connector's
+  name, so each keeps a place of its own.
   Once the person has set the place of one kept by its connector, each
-  keeps its place whichever connects first; until then, whichever connects
+  keeps its place whichever connects first. Until then, whichever connects
   first takes the place kept under the identity. A saved mode wins when
   the monitor offers it. Without one, Fulcrum checks the preferred mode
   against the panel's physical aspect ratio. If those disagree, it tries
@@ -313,10 +316,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   If the panel reports no reliable size, no mode matches or that mode
   fails to light, Fulcrum tries the preferred mode, then the first mode.
   A new monitor sits to the right of the others. Its scale comes from
-  its pixel density and the physical size its EDID reports. A scale of 1 suits about 110 pixels an inch on a
-  monitor, and about 135 on a panel under 20 inches, which is looked at
-  from closer. The scale is the
-  density over that, to the nearest quarter, from 1 to 3, so a 27-inch 4K
+  its pixel density and the physical size its EDID reports. A scale of 1
+  suits about 110 pixels an inch on a monitor, and about 135 on a panel
+  under 20 inches, which is looked at from closer. The scale is the density
+  over that, to the nearest quarter, from 1 to 3, so a 27-inch 4K
   monitor starts at 1.5 and a 1080p one at 1. A display that reports no
   size, or one that cannot be its own, starts at 1. Fulcrum recalculates
   that scale on a mode change. A scale the person sets stays in the layout

@@ -600,7 +600,7 @@ impl Tty {
 }
 
 /// A mode's width, height, and refresh in millihertz.
-fn mode_triple(mode: &ModeInfo) -> (i32, i32, i32) {
+pub(super) fn mode_triple(mode: &ModeInfo) -> (i32, i32, i32) {
     (
         i32::from(mode.hdisplay),
         i32::from(mode.vdisplay),
@@ -677,7 +677,9 @@ impl Monitor {
             .iter()
             .find(|o| o.number == output)
             .and_then(|o| o.trial.as_ref());
-        let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| !trial.reverting);
+        let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| {
+            !trial.reverting || self.cursor.is_none()
+        });
         match commit_recovery(error.kind(), self.needs_modeset, can_switch) {
             CommitRecovery::WaitForSession => {}
             CommitRecovery::RecoverMode => {

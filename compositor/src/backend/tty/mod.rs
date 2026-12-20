@@ -701,6 +701,16 @@ impl Backend for Tty {
             .any(|monitor| monitor.output == output && !monitor.needs_modeset)
     }
 
+    fn preferred_mode(&self, output: u64) -> Option<(i32, i32, i32)> {
+        self.monitors
+            .iter()
+            .find(|monitor| monitor.output == output)?
+            .modes
+            .iter()
+            .find(|mode| mode.preferred())
+            .map(drm::mode_triple)
+    }
+
     /// Shows a monitor in another of its modes: new buffers of its size,
     /// set with the next frame's commit. A mode the kernel would refuse is an
     /// error, and the monitor keeps the mode it shows.
