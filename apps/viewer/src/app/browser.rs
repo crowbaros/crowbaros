@@ -239,6 +239,33 @@ impl Collection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn deleting_and_restoring_repeated_playlist_entries_preserves_every_slot(
+            names in prop::collection::vec(0u8..8, 2..80), current in any::<usize>(), selected in any::<usize>()
+        ) {
+            let current = current % names.len();
+            let selected = selected % names.len();
+            let paths = names.iter().map(|name| PathBuf::from(format!("draft-{name}.png"))).collect();
+            let mut collection = Collection::open(paths).unwrap();
+            collection.advance(current);
+            let before = collection.paths.clone();
+            let deleted = &before[selected];
+            let remaining: Vec<_> = before.iter().filter(|path| *path != deleted).cloned().collect();
+            let next = (current..before.len()).chain((0..current).rev()).find(|&i| before[i] != *deleted);
+            let removed = collection.remove(selected);
+            prop_assert_eq!(collection.paths.as_ref(), &remaining);
+            prop_assert_eq!(collection.current.map(|i| &collection.paths[i]), next.map(|i| &before[i]));
+            prop_assert!(collection.selected < remaining.len().max(1));
+            collection.restore(&removed, deleted.clone());
+            prop_assert_eq!(collection.paths.as_ref(), before.as_ref());
+            prop_assert_eq!(collection.current, next);
+            prop_assert_eq!(collection.paths[collection.selected].as_path(), deleted.as_path());
+        }
+    }
+
     #[test]
     fn sibling_discovery_is_sorted_and_skips_directories_and_symlinks() {
         let dir = tempfile::tempdir().unwrap();
