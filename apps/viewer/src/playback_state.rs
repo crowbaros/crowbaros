@@ -38,7 +38,8 @@ struct StateFile {
 #[derive(Clone, Debug)]
 pub(crate) struct PlaybackState {
     key: String,
-    file: StateFile,
+    position_ms: Option<u64>,
+    preferences: Preferences,
     state_path: PathBuf,
 }
 
@@ -62,6 +63,7 @@ struct Snapshot {
 }
 
 pub(crate) struct Writer {
+    key: String,
     pending: async_channel::Sender<Snapshot>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -135,21 +137,32 @@ impl PlaybackState {
     fn open_at(path: &Path, state_path: PathBuf) -> Self {
         let file = read_state(&state_path);
         let key = media_key(path).unwrap_or_default();
-        Self { key, file, state_path }
+        let position_ms = file.positions.get(&key).map(|entry| entry.position_ms);
+        Self {
+            key,
+            position_ms,
+            preferences: file.preferences,
+            state_path,
+        }
     }
 
     pub(crate) fn resume_ms(&self, duration_ms: u64) -> Option<u64> {
-        (duration_ms > RESUME_THRESHOLD_MS)
-            .then(|| self.file.positions.get(&self.key).map(|entry| entry.position_ms))
-            .flatten()
-            .filter(|position| *position > 0 && *position < duration_ms.saturating_sub(1000))
+        self.position_ms.filter(|&position| resumable(duration_ms, position))
     }
 
     pub(crate) fn preferences(&self) -> &Preferences {
-        &self.file.preferences
+        &self.preferences
+    }
+
+    pub(crate) fn continuing(&mut self, writer: &Writer, position_ms: u64, preferences: &Preferences) {
+        if !self.key.is_empty() && self.key == writer.key {
+            self.position_ms = Some(position_ms);
+        }
+        self.preferences.clone_from(preferences);
     }
 
     pub(crate) fn writer(mut self) -> Writer {
+        let key = self.key.clone();
         let (pending, receiver) = async_channel::bounded::<Snapshot>(1);
         let worker = thread::Builder::new()
             .name("viewer-positions".into())
@@ -159,7 +172,7 @@ impl PlaybackState {
                 }
             })
             .ok();
-        Writer { pending, worker }
+        Writer { key, pending, worker }
     }
 
     fn save(&mut self, duration_ms: u64, position_ms: u64, mut preferences: Preferences) -> io::Result<()> {
@@ -168,29 +181,41 @@ impl PlaybackState {
         };
         crowbar_fs::ensure_dir(parent, 0o700)?;
         with_state_lock(fs::File::open(parent)?, || {
-            self.file = read_state(&self.state_path);
+            let mut file = read_state(&self.state_path);
             preferences.sanitize();
-            self.file.preferences = preferences;
-            if duration_ms > RESUME_THRESHOLD_MS && position_ms > 0 && position_ms < duration_ms.saturating_sub(1000) {
-                self.file.positions.insert(
+            if preferences.volume != self.preferences.volume {
+                file.preferences.volume = preferences.volume;
+            }
+            if preferences.audio_language != self.preferences.audio_language {
+                file.preferences.audio_language.clone_from(&preferences.audio_language);
+            }
+            if preferences.subtitle_language != self.preferences.subtitle_language {
+                file.preferences
+                    .subtitle_language
+                    .clone_from(&preferences.subtitle_language);
+            }
+            if resumable(duration_ms, position_ms) {
+                file.positions.insert(
                     self.key.clone(),
                     ResumeEntry {
                         position_ms,
                         touched_ms: now_ms(),
                     },
                 );
-                trim(&mut self.file.positions);
+                trim(&mut file.positions);
             } else {
-                self.file.positions.remove(&self.key);
+                file.positions.remove(&self.key);
             }
-            crowbar_fs::write_private_atomic(&self.state_path, &serde_json::to_vec(&self.file)?)
+            crowbar_fs::write_private_atomic(&self.state_path, &serde_json::to_vec(&file)?)?;
+            self.position_ms = file.positions.get(&self.key).map(|entry| entry.position_ms);
+            self.preferences = preferences;
+            Ok(())
         })
     }
+}
 
-    #[cfg(test)]
-    fn entries(&self) -> &BTreeMap<String, ResumeEntry> {
-        &self.file.positions
-    }
+fn resumable(duration_ms: u64, position_ms: u64) -> bool {
+    duration_ms > RESUME_THRESHOLD_MS && position_ms > 0 && position_ms < duration_ms.saturating_sub(1000)
 }
 
 fn with_state_lock(directory: fs::File, update: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
@@ -257,7 +282,7 @@ pub(crate) fn sibling_subtitles(path: &Path) -> Vec<SubtitleFile> {
             let language = if suffix.is_empty() {
                 None
             } else {
-                language_code(suffix.strip_prefix(['.', '_', '-'])?)
+                Some(language_code(suffix.strip_prefix(['.', '_', '-'])?)?)
             };
             Some((candidate, language, demuxer))
         })
@@ -384,7 +409,7 @@ mod tests {
         assert!(!raw.contains("my private movie.mp4"));
         assert_eq!(state.resume_ms(600_000), Some(123_000));
         state.save(600_000, 0, Preferences::default()).unwrap();
-        assert!(state.entries().is_empty());
+        assert!(read_state(&state.state_path).positions.is_empty());
     }
 
     #[test]
@@ -410,6 +435,44 @@ mod tests {
         drop(writer);
         assert_eq!(open("first").resume_ms(600_000), None);
         assert_eq!(open("second").resume_ms(600_000), Some(456_000));
+    }
+
+    #[test]
+    fn checkpoints_merge_only_the_preferences_changed_in_each_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("positions.json");
+        let open = |name| PlaybackState::open_at(&dir.path().join(name), file.clone());
+        for name in ["first", "second"] {
+            fs::write(dir.path().join(name), b"fixture").unwrap();
+        }
+        let mut first = open("first");
+        let mut second = open("second");
+        let mut a = Preferences {
+            volume: Some(40.),
+            subtitle_language: Some("fr".into()),
+            ..Default::default()
+        };
+        let mut b = second.preferences().clone();
+        first.save(600_000, 10_000, a.clone()).unwrap();
+        for at in [2_000, 7_000] {
+            second.save(600_000, at, b.clone()).unwrap();
+            assert_eq!(open("second").preferences(), &a);
+        }
+        b.audio_language = Some("it".into());
+        b.volume = Some(85.);
+        second.save(600_000, 12_000, b.clone()).unwrap();
+        first.save(600_000, 15_000, a.clone()).unwrap();
+        assert_eq!(
+            open("first").preferences(),
+            &Preferences {
+                subtitle_language: Some("fr".into()),
+                ..b.clone()
+            }
+        );
+        a.subtitle_language = None;
+        first.save(600_000, 0, a).unwrap();
+        second.save(600_000, 0, b.clone()).unwrap();
+        assert_eq!(open("second").preferences(), &b);
     }
 
     #[test]
@@ -462,7 +525,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let media = dir.path().join("clip.mkv");
         fs::write(&media, b"").unwrap();
-        for name in ["clip.en.srt", "clip.fr.vtt", "clip.en.ass", "clip.srt", "other.de.srt"] {
+        for name in [
+            "clip.en.srt",
+            "clip.fr.vtt",
+            "clip.en.ass",
+            "clip.srt",
+            "other.de.srt",
+            "clip-trailer.srt",
+            "clip_2.srt",
+            "clip..srt",
+        ] {
             fs::write(dir.path().join(name), b"").unwrap();
         }
         std::os::unix::fs::symlink(&media, dir.path().join("clip.link.srt")).unwrap();

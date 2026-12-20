@@ -267,7 +267,10 @@ mod tests {
     fn opening_and_grid_previews_agree_on_media_files() {
         for (formats, expected) in [
             ("mp4 mov mkv avi webm m4v mpeg mpg ogv 3gp mts m2ts wmv ts", Kind::Video),
-            ("mp3 flac wav ogg oga opus aac m4a aif aiff wma mka weba", Kind::Audio),
+            (
+                "mp3 flac wav ogg oga opus aac m4a aif aiff wma mka weba spx",
+                Kind::Audio,
+            ),
         ] {
             for ext in formats.split_whitespace() {
                 let path = PathBuf::from(format!("movie.{}", ext.to_ascii_uppercase()));

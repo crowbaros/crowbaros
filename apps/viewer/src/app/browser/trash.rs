@@ -165,6 +165,9 @@ mod tests {
 
     #[gpui::test]
     fn a_broken_first_clip_keeps_the_rest_of_the_playlist_reachable(cx: &mut gpui::TestAppContext) {
+        if !crate::media_view::tests::in_player_session() {
+            return;
+        }
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let broken = dir.path().join("broken.mp4");

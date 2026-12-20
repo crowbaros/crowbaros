@@ -19,8 +19,7 @@ pub(crate) struct Media {
     sibling_subtitles: Vec<SubtitleFile>,
     last_saved: u64,
     loop_enabled: bool,
-    audio_language: Option<String>,
-    subtitle_language: Option<String>,
+    preferences: Preferences,
     subtitle_index: usize,
     audio_index: usize,
     title: String,
@@ -95,18 +94,12 @@ impl Media {
     fn duration(&self) -> u64 {
         self.latest.source.info.duration().unwrap_or_default()
     }
-    fn preferences(&self) -> Preferences {
-        Preferences {
-            volume: Some(self.latest.state.volume),
-            audio_language: self.audio_language.clone(),
-            subtitle_language: self.subtitle_language.clone(),
-        }
-    }
     fn persist(&mut self, force: bool) {
         let position = self.position();
         if force || position.abs_diff(self.last_saved) >= 5_000 || self.latest.state.ended {
             let checkpoint = if self.ended() { 0 } else { position };
-            self.state_store.save(self.duration(), checkpoint, self.preferences());
+            self.state_store
+                .save(self.duration(), checkpoint, self.preferences.clone());
             self.last_saved = position;
         }
     }
@@ -139,10 +132,13 @@ impl Media {
     }
 
     pub(crate) fn control(&mut self, command: Control) -> Result<(), String> {
-        if let Control::SetLoop(enabled) = command {
-            self.loop_enabled = enabled;
+        self.playback.send(command.clone())?;
+        match command {
+            Control::SetLoop(enabled) => self.loop_enabled = enabled,
+            Control::SetVolume(volume) => self.preferences.volume = Some(volume),
+            _ => {}
         }
-        self.playback.send(command)
+        Ok(())
     }
     pub(crate) fn frame_step(&self, forward: bool) -> Control {
         Control::FrameStep(forward)
@@ -196,7 +192,7 @@ impl Media {
         let info = &self.latest.source.info;
         self.audio_index = playback_state::choose_language(
             info.audio_tracks().map(media_worker::Info::stream_language),
-            self.audio_language.as_deref(),
+            self.preferences.audio_language.as_deref(),
         )
         .unwrap_or_else(|| info.default_audio());
         if info.audio_tracks().nth(self.audio_index).is_some() {
@@ -217,7 +213,7 @@ impl Media {
             .and_then(media_worker::Info::stream_language)
             .and_then(playback_state::language_code);
         let automatic = desktop.filter(|lang| audio.as_deref().is_some_and(|actual| actual != *lang));
-        let wanted = [self.subtitle_language.as_deref(), automatic]
+        let wanted = [self.preferences.subtitle_language.as_deref(), automatic]
             .into_iter()
             .find_map(|language| playback_state::choose_language(self.subtitles().map(|(_, tag)| tag), language));
         let selection = wanted.and_then(|index| self.subtitles().nth(index).map(|(ctrl, _)| (index, ctrl)));
@@ -304,17 +300,18 @@ pub(crate) fn open(
             view.busy = false;
             let playback = view.opening_media.take()?;
             cx.notify();
-            let (latest, media_path, state_store, sibling_subtitles) = match first {
+            let (latest, media_path, mut state_store, sibling_subtitles) = match first {
                 Err(error) => {
                     finish(view, Err(error), cx);
                     return None;
                 }
                 Ok(update) => update,
             };
-            let preferences = match &view.document {
-                Some(Document::Media(current)) => current.preferences(),
-                _ => state_store.preferences().clone(),
-            };
+            if let Some(Document::Media(current)) = &view.document {
+                let checkpoint = if current.ended() { 0 } else { current.position() };
+                state_store.continuing(&current.state_store, checkpoint, &current.preferences);
+            }
+            let preferences = state_store.preferences().clone();
             view.replace_document(media_path.clone(), latest.source.target.clone());
             finish(view, Ok(()), cx);
             let resume = latest
@@ -330,8 +327,7 @@ pub(crate) fn open(
                 sibling_subtitles,
                 last_saved: 0,
                 loop_enabled: false,
-                audio_language: preferences.audio_language.clone(),
-                subtitle_language: preferences.subtitle_language.clone(),
+                preferences,
                 subtitle_index: 0,
                 audio_index: 0,
                 title: media_path
@@ -353,7 +349,7 @@ pub(crate) fn open(
                 media.latest.state.ended,
                 media.latest.state.volume,
             );
-            if let Some(volume) = preferences.volume {
+            if let Some(volume) = media.preferences.volume {
                 let _ = media.control(Control::SetVolume(volume));
             }
             if let Some(position) = resume {
@@ -525,13 +521,17 @@ pub(crate) fn cycle_subtitle(view: &mut Viewer, cx: &mut Context<Viewer>) {
         match media.control(command) {
             Ok(()) => {
                 media.subtitle_index = index;
-                media.subtitle_language = language;
+                media.preferences.subtitle_language = language;
                 view.status = if index == 0 {
                     "Subtitles off.".into()
                 } else {
                     format!(
                         "Subtitles {index} · {}",
-                        media.subtitle_language.as_deref().unwrap_or("Unknown language")
+                        media
+                            .preferences
+                            .subtitle_language
+                            .as_deref()
+                            .unwrap_or("Unknown language")
                     )
                 };
             }
@@ -551,7 +551,7 @@ pub(crate) fn cycle_audio(view: &mut Viewer, cx: &mut Context<Viewer>) {
         match media.control(Control::AudioTrack(Some(index as u32 + 1))) {
             Ok(()) => {
                 media.audio_index = index;
-                media.audio_language = media
+                media.preferences.audio_language = media
                     .latest
                     .source
                     .info
@@ -563,7 +563,11 @@ pub(crate) fn cycle_audio(view: &mut Viewer, cx: &mut Context<Viewer>) {
                 view.status = format!(
                     "Audio {} · {}",
                     index + 1,
-                    media.audio_language.as_deref().unwrap_or("Unknown language")
+                    media
+                        .preferences
+                        .audio_language
+                        .as_deref()
+                        .unwrap_or("Unknown language")
                 );
             }
             Err(error) => view.status = error,

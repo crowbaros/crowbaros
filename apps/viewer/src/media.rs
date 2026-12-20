@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 pub(crate) enum Control {
     Pause(bool),
     Seek(u64),

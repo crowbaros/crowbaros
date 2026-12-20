@@ -26,7 +26,8 @@ pub(crate) fn kind(path: &Path) -> Kind {
             | "wmv",
         ) => Kind::Video,
         Some(
-            "mp3" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "m4a" | "aif" | "aiff" | "wma" | "mka" | "weba",
+            "mp3" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "m4a" | "aif" | "aiff" | "wma" | "mka" | "weba"
+            | "spx",
         ) => Kind::Audio,
         Some("pdf") => Kind::Pdf,
         _ => Kind::Other,
