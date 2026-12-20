@@ -233,6 +233,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refused_project_revision_is_reported_without_retrying_the_action() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let service = std::thread::spawn(move || {
+            let mut peer = connect(&listener);
+            assert!(matches!(request(&mut peer), ClientRequest::ListProjects(_)));
+            peer.write_all(&encode_frame(&page("one", None))).unwrap();
+            let mut peer = connect(&listener);
+            let ClientRequest::RunProjectScript(run) = request(&mut peer) else {
+                panic!()
+            };
+            assert_eq!(run.project, "one");
+            assert_eq!(run.script_id, "make");
+            assert_eq!(run.expected_revision.as_deref(), Some("current"));
+            peer.write_all(&encode_frame(&Reply::Error {
+                code: crowbar_protocol::lever::ErrorCode::ProjectError,
+                message: "Project changed. Review the saved command.".into(),
+                request: None,
+                thread: None,
+            }))
+            .unwrap();
+            listener
+        });
+        let client = ProjectActions::new(&path);
+        let actions = client.list(1).unwrap();
+        assert_eq!(
+            client.run(&actions[0]).unwrap_err(),
+            "Project changed. Review the saved command."
+        );
+        let listener = service.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
     fn an_invalid_cursor_never_exposes_part_of_a_changed_catalog() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("lever");

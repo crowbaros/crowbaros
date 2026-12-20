@@ -759,6 +759,22 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
         model.read_with(cx, |m, _| m.agent.project().panel.clone()),
         ProjectPanel::Inspect("two".into())
     );
+
+    cx.update(|cx| toggle(model.clone(), cx));
+    win.simulate_input("@notes");
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(gpui::Role::MenuItem, "New thread in work/Books").is_some());
+    win.simulate_keystrokes("down enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.popover::<Launcher>().is_none());
+        assert!(m.agent_window.is_some());
+        assert_eq!(m.agent.state().draft_project().unwrap().id, "one");
+        assert_eq!(m.agent.current_draft(), "");
+        assert!(!m.agent.state().sending());
+    });
 }
 
 #[gpui::test]

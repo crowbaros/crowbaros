@@ -244,6 +244,51 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     }
     win.simulate_keystrokes("escape");
     assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    let original = model.read_with(cx, |m, _| m.scripts.saved[1].clone());
+    let command = format!("make {} --title 'résumé 第三版'", "long-target".repeat(20));
+    model.update(cx, |m, _| {
+        std::sync::Arc::make_mut(&mut m.scripts.saved[1]).command = command.clone();
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    win.simulate_resize(gpui::size(gpui::px(213.), gpui::px(133.)));
+    win.run_until_parked();
+    let lines = handle
+        .read_with(cx, |v, _| {
+            let menu = v.menu.as_ref().unwrap();
+            assert_eq!(menu.selected, 0);
+            (0..menu.matches.len())
+                .map(|i| menu.action(i).unwrap().label().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    let (run, details) = lines.split_last().unwrap();
+    assert_eq!(run, "Run action");
+    assert!(details.len() > 4);
+    assert_eq!(
+        details.concat(),
+        format!("Project · BookFolder · /work/artCommand · {command}")
+    );
+    for label in details {
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::MenuItem, label).is_some(), "{label}");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    }
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItem, run).is_some());
+    model.update(cx, |m, _| m.scripts.saved[1] = original);
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Action unavailable").is_some());
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    win.simulate_keystrokes("escape");
+    win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
     win.simulate_keystrokes("tab");
     win.run_until_parked();
     win.simulate_keystrokes("down down down enter");
