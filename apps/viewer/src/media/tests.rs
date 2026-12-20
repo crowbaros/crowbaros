@@ -395,6 +395,34 @@ pub(crate) fn captioned_movie(root: &Path, video: &Path) -> PathBuf {
 }
 
 #[test]
+fn the_player_keeps_the_open_subtitle_until_teardown() {
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path(), "mp4");
+    let subtitle = path.with_extension("en.srt");
+    fs::write(
+        &subtitle,
+        b"1
+00:00:00,000 --> 00:00:02,999
+Captions
+",
+    )
+    .unwrap();
+    let file = crate::playback_state::sibling_subtitles(&path).pop().unwrap();
+    let descriptor = Arc::downgrade(&file.file);
+    fs::remove_file(subtitle).unwrap();
+    let (player, rx) = Playback::start(path).unwrap();
+    until(&rx, |u| u.state.paused);
+    player.send(Control::AddSubtitle(file)).unwrap();
+    until(&rx, |u| {
+        assert_eq!(u.state.subtitle_failures, 0);
+        u.state.subtitle == Some(1)
+    });
+    assert!(descriptor.upgrade().is_some());
+    drop(player);
+    assert!(descriptor.upgrade().is_none());
+}
+
+#[test]
 fn each_unreadable_subtitle_reports_a_failure() {
     let root = tempfile::tempdir().unwrap();
     let (player, rx) = Playback::start(fixture(root.path(), "mp4")).unwrap();

@@ -200,6 +200,8 @@ impl Info {
             let time = |s: &str| s.parse().ok().and_then(milliseconds);
             matches!((time(&c.start_time),time(&c.end_time)),(Some(start),Some(end)) if end >= start)
         });
+        info.chapters
+            .sort_by_key(|c| c.start_time.parse().ok().and_then(milliseconds));
         Ok(info)
     }
 }
@@ -411,6 +413,26 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
 #[cfg(test)]
 mod tests {
     use super::Info;
+
+    #[test]
+    fn chapter_navigation_follows_time_even_when_the_container_is_unordered() {
+        let info = Info::parse(
+            br#"{
+                "streams":[{"index":0,"codec_type":"audio"}],
+                "format":{"format_name":"matroska","duration":"25"},
+                "chapters":[
+                    {"start_time":"10.5","end_time":"25"},
+                    {"start_time":"0","end_time":"2"},
+                    {"start_time":"2","end_time":"10.5"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            info.chapters.iter().map(|c| c.start_time.as_str()).collect::<Vec<_>>(),
+            ["0", "2", "10.5"]
+        );
+    }
 
     #[test]
     fn skipping_bitmap_subtitles_preserves_player_ids_and_default_audio() {

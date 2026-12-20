@@ -243,7 +243,7 @@ fn play(
                 Control::SetLoop(enabled) => player.loop_file(enabled)?,
                 Control::AudioTrack(track) => player.select_audio(track)?,
                 Control::SubtitleTrack(track) => player.select_subtitle(track)?,
-                Control::AddSubtitle(subtitle) => player.add_subtitle(&subtitle.file, subtitle.demuxer)?,
+                Control::AddSubtitle(subtitle) => player.add_subtitle(subtitle.file, subtitle.demuxer)?,
             }
         }
         let previous = state;

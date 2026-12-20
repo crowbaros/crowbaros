@@ -176,9 +176,6 @@ impl Media {
         }
         Ok(())
     }
-    pub(crate) fn frame_step(&self, forward: bool) -> Control {
-        Control::FrameStep(forward)
-    }
     pub(crate) fn chapter(&self, forward: bool) -> Control {
         let position = self.position();
         let chapters = &self.latest.source.info.chapters;
@@ -490,41 +487,36 @@ pub(crate) fn seek_tenth(view: &mut Viewer, tenth: u8, cx: &mut Context<Viewer>)
 }
 
 pub(crate) fn seek_relative(view: &mut Viewer, ms: i64, cx: &mut Context<Viewer>) {
-    if let Some(Document::Media(media)) = &mut view.document {
-        let _ = media.control(Control::Relative(ms));
-        cx.notify();
+    control(view, Control::Relative(ms), cx);
+}
+
+fn adjust(view: &mut Viewer, cx: &mut Context<Viewer>, command: impl FnOnce(&Media) -> Control) {
+    if let Some(Document::Media(media)) = &view.document {
+        let request = command(media);
+        control(view, request, cx);
     }
 }
+
 pub(crate) fn frame(view: &mut Viewer, forward: bool, cx: &mut Context<Viewer>) {
-    if let Some(Document::Media(media)) = &mut view.document {
-        let _ = media.control(media.frame_step(forward));
-        cx.notify();
-    }
+    control(view, Control::FrameStep(forward), cx);
 }
+
 pub(crate) fn chapter(view: &mut Viewer, forward: bool, cx: &mut Context<Viewer>) {
-    if let Some(Document::Media(media)) = &mut view.document {
-        let _ = media.control(media.chapter(forward));
-        cx.notify();
-    }
+    adjust(view, cx, |media| media.chapter(forward));
 }
+
 pub(crate) fn volume(view: &mut Viewer, increase: bool, cx: &mut Context<Viewer>) {
-    if let Some(Document::Media(media)) = &mut view.document {
-        let _ = media.control(media.volume(increase));
-        cx.notify();
-    }
+    adjust(view, cx, |media| media.volume(increase));
 }
+
 pub(crate) fn speed(view: &mut Viewer, change: i8, cx: &mut Context<Viewer>) {
-    if let Some(Document::Media(media)) = &mut view.document {
-        let _ = media.control(media.speed(change));
-        cx.notify();
-    }
+    adjust(view, cx, |media| media.speed(change));
 }
+
 pub(crate) fn mute(view: &mut Viewer, cx: &mut Context<Viewer>) {
-    if let Some(Document::Media(media)) = &mut view.document {
-        let _ = media.control(Control::ToggleMute);
-        cx.notify();
-    }
+    control(view, Control::ToggleMute, cx);
 }
+
 pub(crate) fn loop_playback(view: &mut Viewer, cx: &mut Context<Viewer>) {
     if let Some(Document::Media(media)) = &mut view.document {
         let enabled = !media.loop_enabled;
@@ -539,6 +531,11 @@ pub(crate) fn loop_playback(view: &mut Viewer, cx: &mut Context<Viewer>) {
 }
 pub(crate) fn cycle_subtitle(view: &mut Viewer, cx: &mut Context<Viewer>) {
     if let Some(Document::Media(media)) = &mut view.document {
+        if media.subtitles().next().is_none() {
+            view.report("No subtitles available.", cx);
+            cx.notify();
+            return;
+        }
         let next = media
             .subtitles()
             .nth(media.subtitle_index)
@@ -869,7 +866,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 .left(relative(preview_progress))
                 .ml(px(-144. * preview_progress))
                 .w(px(144.))
-                .h(px(112.))
+                .min_h(px(112.))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -935,7 +932,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 && let Some(Document::Media(media)) = &mut viewer.document
             {
                 let value = media.latest.state.volume + f64::from(vertical.clamp(-40., 40.)) / 8.;
-                let _ = media.control(Control::SetVolume(value.clamp(0., 150.)));
+                control(viewer, Control::SetVolume(value.clamp(0., 150.)), cx);
                 cx.stop_propagation();
             }
         }))
@@ -1429,6 +1426,24 @@ pub(crate) mod tests {
             }
         };
         wait(win, |m| m.latest.image.is_some());
+        win.update(|_, cx| {
+            viewer.update(cx, |s, _| {
+                let Some(Document::Media(media)) = &mut s.document else {
+                    panic!()
+                };
+                media.preferences.subtitle_language = Some("fr".into());
+            });
+        });
+        win.simulate_keystrokes("c");
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let s = viewer.read(cx);
+            let Some(Document::Media(media)) = &s.document else {
+                panic!()
+            };
+            assert_eq!(media.preferences.subtitle_language.as_deref(), Some("fr"));
+            assert_eq!(s.status, "No subtitles available.");
+        });
         for height in [12., 32.] {
             win.run_until_parked();
             let line = win.debug_bounds("Playback timeline").unwrap();

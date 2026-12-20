@@ -6,8 +6,10 @@
 use crate::media_worker::Source;
 use libloading::Library;
 use std::{
+    collections::BTreeMap,
     ffi::{CStr, CString, c_char, c_int, c_void},
-    os::fd::AsRawFd,
+    fs::File,
+    os::fd::{AsRawFd, RawFd},
     ptr::{self, null_mut},
     sync::{Arc, OnceLock},
     thread::{self, Thread},
@@ -105,6 +107,7 @@ pub(crate) struct Player {
     size: Option<(u32, u32)>,
     owner: Arc<Thread>,
     requested_volume: Option<f64>,
+    subtitles: BTreeMap<RawFd, Arc<File>>,
 }
 
 extern "C" fn wake(owner: Handle) {
@@ -166,6 +169,7 @@ impl Player {
             size: source.info.render_size(),
             owner: Arc::new(thread::current()),
             requested_volume: None,
+            subtitles: BTreeMap::new(),
         };
         let option = |key: &CStr, value: &CStr| checked(unsafe { (api.option)(handle, key.as_ptr(), value.as_ptr()) });
         for (key, value) in [
@@ -297,10 +301,12 @@ impl Player {
     pub(crate) fn select_subtitle(&self, track: Option<u32>) -> Result<(), String> {
         self.command(&["set", "sid", &track.map_or_else(|| "no".into(), |n| n.to_string())])
     }
-    pub(crate) fn add_subtitle(&self, file: &std::fs::File, demuxer: &str) -> Result<(), String> {
+    pub(crate) fn add_subtitle(&mut self, file: Arc<File>, demuxer: &str) -> Result<(), String> {
         self.command(&["set", "demuxer-lavf-format", demuxer])?;
         let descriptor = format!("/proc/self/fd/{}", file.as_raw_fd());
-        self.command_with_reply(&["sub-add", &descriptor, "cached"], ADD_SUBTITLE)
+        self.command_with_reply(&["sub-add", &descriptor, "cached"], ADD_SUBTITLE)?;
+        self.subtitles.insert(file.as_raw_fd(), file);
+        Ok(())
     }
 
     pub(crate) fn events(&self, state: &mut State) -> Result<(), String> {
