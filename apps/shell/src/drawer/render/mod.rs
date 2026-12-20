@@ -40,6 +40,7 @@ fn disclosure_icon(expanded: bool, color: u32) -> Svg {
 }
 
 mod asks;
+mod attachments;
 mod beside;
 mod changes;
 mod chrome;
@@ -57,6 +58,7 @@ mod side;
 mod subagent_pane;
 #[cfg(test)]
 mod tests;
+mod tray;
 mod turn;
 mod viewer;
 
@@ -135,10 +137,15 @@ impl AgentSurface {
     /// Tab or Shift+Tab: to the request chooser first, then an open menu or
     /// quote, then the header menu, and otherwise along the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.request_key(if forward { "down" } else { "up" }, window, cx)
-            || self.thread_menu_open()
-            || self.has_quote_popover()
-        {
+        if self.request_key(if forward { "down" } else { "up" }, window, cx) || self.thread_menu_open() {
+            return;
+        }
+        if self.has_quote_popover() {
+            self.step_quote_focus(forward, window, cx);
+            return;
+        }
+        if forward && self.focus.is_focused(window) && self.control_anchor("selection-copy").is_some() {
+            window.focus(&self.quote_selection().controls.copy, cx);
             return;
         }
         if let Some(keys) = self.header_keys()
@@ -171,7 +178,24 @@ impl Render for AgentSurface {
         self.clear_selection_frame_for_render();
         let previous = self.frame.take();
         self.prepare_shimmer_frame(cx);
-        if !self.model.read(cx).agent.drawer_up() {
+        let model = self.model.read(cx);
+        let active = &model.snapshot.active;
+        let behind_picker = model.agent.file_picker_open()
+            && !self.popped
+            && !active.address.is_empty()
+            && active.class == "com.crowbaros.Files"
+            && active.output == self.output;
+        if previous.behind_file_picker != behind_picker {
+            window.set_input_region(if behind_picker { Some(&[]) } else { None });
+        }
+        if behind_picker {
+            self.frame.borrow_mut().behind_file_picker = true;
+            if let Ok(mut view) = model.agent_view.lock() {
+                view.controls.clear();
+                view.list = None;
+            }
+        }
+        if behind_picker || !model.agent.drawer_up() {
             return div().size_full();
         }
         let header_keys = self
@@ -403,8 +427,8 @@ impl Render for AgentSurface {
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
             focus.show_choices(visible, window);
         }
-        let compact_decision = chrome::short_display(window) && decision.is_some_and(|ask| !ask.collapsed);
-        let bottom_padding = if compact_decision {
+        let compact_thread = in_thread && chrome::short_display(window);
+        let bottom_padding = if compact_thread {
             4.
         } else if self.picker_open {
             8.
@@ -936,7 +960,7 @@ impl Render for AgentSurface {
                     .when(fade_top, |area| {
                         area.child(
                             top_fade(p)
-                                .when(compact_decision, |fade| fade.h(px(4.)))
+                                .when(compact_thread, |fade| fade.h(px(4.)))
                                 .when(view == View::List && !split, |fade| fade.h(px(style::LIST_EDGE - 1.))),
                         )
                     })
@@ -1031,6 +1055,9 @@ impl Render for AgentSurface {
             .flex()
             .key_context("AgentSurface")
             .track_focus(&self.focus)
+            .when(!self.attachment_tips_ready(), |d| {
+                d.on_mouse_move(cx.listener(Self::resume_attachment_tips))
+            })
             .on_action(cx.listener(|this, _: &Next, w, cx| this.tab_step(true, w, cx)))
             .on_action(cx.listener(|this, _: &Previous, w, cx| this.tab_step(false, w, cx)))
             .on_action(cx.listener(|this, _: &composer::Up, w, cx| {
@@ -1050,7 +1077,9 @@ impl Render for AgentSurface {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
-                if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
+                if this.has_quote_popover() {
+                    this.step_quote_focus(true, w, cx);
+                } else if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
             }))
@@ -1059,7 +1088,9 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 if this.navigation().choosing_request() || this.thread_menu.is_some() {
                     cx.propagate();
-                } else if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
+                } else if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox())
+                    && this.quote_comment_focused(w, cx)
+                {
                     this.confirm_quote_popover(w, cx);
                 } else if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);
@@ -1084,6 +1115,7 @@ impl Render for AgentSurface {
                     this.cancel_quote_popover(w, cx);
                 } else if this.has_selection() {
                     this.clear_text_selection(cx);
+                    this.focus_composer(w, cx);
                 } else {
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
@@ -1449,6 +1481,7 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.has_selection() {
                     cx.stop_propagation();
                     this.clear_text_selection(cx);
+                    this.focus_composer(w, cx);
                 } else if !event.is_held
                     && !list_view
                     && !confirm_delete

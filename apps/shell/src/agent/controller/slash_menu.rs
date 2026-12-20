@@ -2,6 +2,7 @@
 use crate::agent::slash::{self, Menu, MenuKind};
 use crate::agent::state::AgentState;
 use crate::agent::types::ListSnapshot;
+use std::collections::HashMap;
 
 #[derive(Debug)]
 struct ListedStop {
@@ -18,33 +19,54 @@ impl ListedStop {
 }
 
 #[derive(Debug)]
-struct ListedModes {
+struct ListedChoices {
     draft: String,
     thread: Option<String>,
     instance: Option<String>,
+    provider: Option<String>,
+    displayed_provider: Option<String>,
     rows: Vec<slash::Item>,
 }
 
-impl ListedModes {
-    fn applies(&self, draft: &str, state: &AgentState) -> bool {
+impl ListedChoices {
+    fn applies(&self, draft: &str, state: &AgentState, provider: Option<&str>) -> bool {
         self.draft == draft
             && self.thread.as_deref() == state.thread()
             && self.instance.as_deref() == state.active_instance()
+            && self.provider.as_deref() == provider
     }
 
     fn keep_order(&self, menu: &mut Menu) {
-        let reason = menu.note.take();
-        for (at, row) in self.rows.iter().enumerate() {
-            if let Some(offset) = menu.items[at..].iter().position(|item| item.id == row.id) {
-                menu.items[at..=at + offset].rotate_right(1);
+        if self.rows.len() <= menu.items.len() && self.rows.iter().zip(&menu.items).all(|(old, new)| old.id == new.id) {
+            return;
+        }
+        let mut slots: HashMap<_, _> = self.rows.iter().map(|row| (row.id.as_str(), None)).collect();
+        let mut additions = Vec::new();
+        for item in menu.items.drain(..) {
+            if let Some(slot) = slots.get_mut(item.id.as_str()) {
+                *slot = Some(item);
             } else {
-                let mut unavailable = row.clone();
-                unavailable.current = false;
-                unavailable.refusal = Some(reason.as_deref().unwrap_or("No longer available").into());
-                unavailable.take = slash::Take::Unavailable;
-                menu.items.insert(at, unavailable);
+                additions.push(item);
             }
         }
+        let reason = match menu.kind {
+            MenuKind::Targets => None,
+            MenuKind::Commands => {
+                menu.note = None;
+                None
+            }
+            _ => menu.note.take(),
+        };
+        for row in &self.rows {
+            let current = slots.remove(row.id.as_str()).flatten();
+            menu.items.push(current.unwrap_or_else(|| slash::Item {
+                current: false,
+                refusal: Some(reason.as_deref().unwrap_or("No longer available").into()),
+                take: slash::Take::Unavailable,
+                ..row.clone()
+            }));
+        }
+        menu.items.extend(additions);
     }
 }
 
@@ -55,7 +77,7 @@ pub(super) struct SlashMenu {
     list_for: String,
     dismissed: Option<String>,
     stop: Option<ListedStop>,
-    modes: Option<ListedModes>,
+    choices: Option<ListedChoices>,
     pub(super) inserted_prefix: bool,
     pub(super) provider: Option<String>,
     pub(super) effort_after: Option<String>,
@@ -70,7 +92,7 @@ impl SlashMenu {
             list_for: String::new(),
             dismissed: None,
             stop: None,
-            modes: None,
+            choices: None,
             inserted_prefix: false,
             provider: None,
             effort_after: None,
@@ -84,7 +106,7 @@ impl SlashMenu {
         self.list_for.clear();
         self.dismissed = None;
         self.stop = None;
-        self.modes = None;
+        self.choices = None;
         self.inserted_prefix = false;
         self.provider = None;
         self.effort_after = None;
@@ -109,7 +131,8 @@ impl SlashMenu {
         if self.dismissed.as_deref() == Some(draft) {
             return None;
         }
-        if let Some(stop) = self.stop.as_ref().filter(|stop| stop.applies(draft, state))
+        let choices = self.listed_choices(draft, state);
+        let mut menu = if let Some(stop) = self.stop.as_ref().filter(|stop| stop.applies(draft, state))
             && let slash::Typed::Name(query) = slash::typed(draft)
         {
             let stale = if !state.connected() {
@@ -121,13 +144,24 @@ impl SlashMenu {
             } else {
                 None
             };
-            return Some(slash::commands(query, state, stale));
-        }
-        let mut menu = slash::menu(draft, state, self.provider.as_deref())?;
-        if let Some(modes) = self.modes.as_ref().filter(|m| m.applies(draft, state)) {
-            modes.keep_order(&mut menu);
+            slash::commands(query, state, stale)
+        } else {
+            let provider = self
+                .provider
+                .as_deref()
+                .or_else(|| choices.and_then(|list| list.displayed_provider.as_deref()));
+            slash::menu_for_draft(draft, state, provider, choices.is_some())?
+        };
+        if let Some(choices) = choices {
+            choices.keep_order(&mut menu);
         }
         Some(menu)
+    }
+
+    fn listed_choices(&self, draft: &str, state: &AgentState) -> Option<&ListedChoices> {
+        self.choices
+            .as_ref()
+            .filter(|choices| choices.applies(draft, state, self.provider.as_deref()))
     }
 
     pub(super) fn forget_dismissal_unless_for(&mut self, draft: &str) {
@@ -145,13 +179,13 @@ impl SlashMenu {
         self.dismissed = Some(draft);
     }
 
-    pub(super) fn reconcile(&mut self, menu: Option<&Menu>, draft: &str, state: &AgentState) {
+    pub(super) fn reconcile(&mut self, menu: Option<Menu>, draft: &str, state: &AgentState) {
         if menu.is_none() || self.stop.as_ref().is_some_and(|stop| !stop.applies(draft, state)) {
             self.stop = None;
         }
         if self.stop.is_none()
             && let Some(thread) = state.thread()
-            && menu.is_some_and(|m| {
+            && menu.as_ref().is_some_and(|m| {
                 m.items
                     .iter()
                     .any(|item| item.take == slash::Take::Run(slash::Run::Stop))
@@ -164,20 +198,22 @@ impl SlashMenu {
                 attached: state.attached_work(),
             });
         }
-        self.modes = menu
-            .filter(|m| matches!(m.kind, MenuKind::Modes | MenuKind::DefaultModes) && !m.items.is_empty())
-            .map(|m| ListedModes {
-                draft: draft.into(),
-                thread: state.thread().map(str::to_owned),
-                instance: state.active_instance().map(str::to_owned),
-                rows: m.items.clone(),
-            });
-        let list_for = menu.map_or_default(|menu| list_for_key(menu, draft));
+        let list_for = menu.as_ref().map_or_default(|menu| list_for_key(menu, draft));
         if list_for != self.list_for {
-            self.highlight = menu.map_or(0, Menu::start);
-            self.navigated = false;
+            if menu.is_none() || self.listed_choices(draft, state).is_none() {
+                self.highlight = menu.as_ref().map_or(0, Menu::start);
+                self.navigated = false;
+            }
             self.list_for = list_for;
         }
+        self.choices = menu.filter(|m| !m.items.is_empty()).map(|m| ListedChoices {
+            draft: draft.into(),
+            thread: state.thread().map(str::to_owned),
+            instance: state.active_instance().map(str::to_owned),
+            provider: self.provider.clone(),
+            displayed_provider: m.provider,
+            rows: m.items,
+        });
     }
 }
 
@@ -186,7 +222,9 @@ pub(crate) fn list_for_key(menu: &Menu, draft: &str) -> String {
     let named = match slash::typed(draft) {
         slash::Typed::Name(query) => query.to_string(),
         slash::Typed::Command { arg, .. } => arg.to_string(),
-        slash::Typed::Words => slash::mention(draft).map_or_else(String::new, |(_, q)| q.to_string()),
+        slash::Typed::Words => slash::mention(draft)
+            .or_else(|| slash::skill_query(draft))
+            .map_or_else(String::new, |(_, q)| q.to_string()),
     };
     format!("{:?}|{named}|{:?}|{}", menu.kind, menu.provider, menu.items.is_empty())
 }

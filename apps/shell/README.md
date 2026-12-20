@@ -697,9 +697,19 @@ historical behavior evidence, not a current Fedora workflow.
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
   `/delete`. An unavailable command shows why. If the turn finishes while
   the list is open, `/stop` stays in place and cannot stop a later turn.
-  The choices under `/mode` and `/default-mode` keep their positions when
-  the harness refreshes them. A withdrawn choice stays disabled. Edit
-  the command or reopen the list to see the current order.
+  Commands, Models and permission choices keep their positions while
+  the list updates. New choices appear at the end. A withdrawn choice
+  stays disabled. Edit the command, switch providers or reopen the list
+  to see the current order.
+- Type `@` to reference files or name a delegate. **Reference files**
+  stays beside the message box while the delegates load. Down moves
+  from it to the first delegate. Each choice shows its effort. If two
+  harnesses have the same name, the drawer shows their instance IDs.
+  Enter on an unavailable delegate explains why. Removing a delegate
+  returns the keyboard to the draft. Type `$` to look for a skill. Both lists
+  keep the highlighted choice as results arrive. If it disappears or
+  the list is empty, Enter leaves the draft alone. Press Escape to close
+  the list, then Enter to send what you typed.
 - The message box (and the quote comment fields that share it) keeps plain
   Markdown in its buffer while assisting with multi-line prompts:
   - `Shift+Enter` continues ordered (`1. `, `1) `), bullet (`- `, `* `, `+ `),
@@ -766,10 +776,31 @@ historical behavior evidence, not a current Fedora workflow.
   is.
 - When the harness offers skills, type `$` at the start of a word to
   search for one. Pick a skill to insert its name into the message. The
-  `@` button inserts quoted file paths. The paperclip attaches file
-  contents. Tab to either button and press Enter or Space to choose
-  files. Canceling returns to the draft. A path alone leaves it to the
-  harness to request or read the file under the thread's access rules.
+  `@` button opens **Insert path** to put quoted file paths in the
+  message. The paperclip opens **Attach** to include file contents.
+  Tab to either button and press Enter or Space to choose files.
+  The docked drawer steps aside while the picker is active. Canceling
+  returns to the draft. A path alone leaves it to the harness to request
+  or read the file under the thread's access rules.
+- Send waits for that draft's file choices and pastes to finish.
+  Pressing Enter early leaves the draft unsent. If a file paste takes
+  longer than 30 seconds, the drawer asks you to try attaching it again.
+  When a selection exceeds a limit, the notice names the first file
+  left out and counts any others over that limit.
+- Quotes, attached files and the selected delegate scroll together above
+  the message. Tab or Shift+Tab to a file to open it or to its remove
+  button to leave it out. Enter and Space activate the focused button.
+  Focus a quote to edit its comment with Enter. In the comment, press
+  Enter to save or Escape to cancel. Tab and Shift+Tab move between
+  the comment and its actions. Leaving the card saves the edit.
+  Adding a quote from a reply returns the keyboard to the message.
+  **Clear quotes** removes all the quotes.
+  After removing one or more quotes, Shift+Tab from the message reaches
+  **Undo** for six seconds. It stays available while focused.
+  **Clear files** removes the images and documents. The text, quotes
+  and delegate stay in the draft. Removing a file or quote returns the
+  keyboard to the message. You can dismiss a skipped file notice.
+  A separate warning about saving drafts stays until storage recovers.
 - For Codex, type `/` to see available controls and usage. `/context` shows
   the thread's last reported token use, and `/limits` shows account limits
   and reset times for the instance. `/compact` summarizes the context while
@@ -928,8 +959,10 @@ historical behavior evidence, not a current Fedora workflow.
   the thread its own row and lets it keep working when the parent stops.
   It stays read-only and follows the ordinary project history rules.
   See the [scripted drawer check](../../lab/void/README.md#review-side).
-- A thread link in an answer or a bare `crowbar-thread://` link in an answer
-  or person message shows the thread's current title and status. Deep message
+- A thread link in an answer or a quoted passage from a thread shows the
+  thread's current title and status. So does a bare `crowbar-thread://`
+  address in a message. Links inside code and excerpts from other apps
+  stay literal. Copy Markdown keeps the original link. Deep message
   links (`crowbar-thread://t-<id>#turn-<N>`, `#turn-<N>-steer-<K>`, or
   `#turn-<N>-reply`) also name the message and scroll straight to it, including
   inside the current thread. Click it or use Tab or Shift+Tab and press Enter
@@ -942,6 +975,15 @@ historical behavior evidence, not a current Fedora workflow.
   tables as rows of cells. The drawer keeps line breaks in paragraphs,
   list items and quotes while wrapping long lines to fit. It reads the
   answer again as each piece arrives.
+  Select words in a reply and press Tab to reach **Copy**. Tab moves
+  through **Copy Markdown** when the selection has formatting, **Quote**
+  and any available Side action. Enter or Space uses the focused action.
+  **Ctrl+C** copies the text, **Ctrl+Shift+C** copies the Markdown and
+  **Super+Q** opens the quote. A long comment scrolls inside its field.
+  Clicking outside closes an empty comment. Once you type, the comment
+  stays open even if you click outside or the linked thread changes name.
+  Escape cancels the comment. Escape on a selection clears it and puts
+  the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies
   the whole URL to the clipboard.
   A block of fenced code says the language its fence named and is coloured
@@ -1585,10 +1627,11 @@ historical behavior evidence, not a current Fedora workflow.
   thread. Waiting requests take precedence over working threads; working
   takes precedence when another thread finishes. Stop also withdraws requests
   that remain after a turn ends, before the thread can be deleted.
-- Streamed answers follow the bottom only while the person is already near it.
-  Scrolled up, the thread holds its place and shows **Newest**, which goes
-  back to its newest line. What an act gave shows its first lines, and all
-  of it when asked. On-demand `desktop_context` MCP calls show as readable
+- At the end of a thread, the drawer follows the answer as it arrives and
+  keeps following when the draft grows or a quote or file joins it. Scroll
+  up to keep reading the same passage. **Jump to live reply** or **Jump
+  to latest** returns to the end. What an act gave shows its first lines,
+  and all of it when asked. On-demand `desktop_context` MCP calls show as readable
   acts in the work list. A turn
   with more than eight acts shows its newest six, and the earlier ones when
   asked. An act on a file keeps the file's name where its path is too long for

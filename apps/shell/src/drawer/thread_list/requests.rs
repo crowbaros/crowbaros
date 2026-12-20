@@ -223,7 +223,7 @@ impl AgentSurface {
             || self.renaming.is_some()
             || self.has_quote_popover()
             || self.has_lightbox()
-            || self.is_file_picker_open()
+            || agent.file_picker_open()
     }
 
     pub(in crate::drawer) fn visit_activity(

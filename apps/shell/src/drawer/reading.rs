@@ -188,11 +188,20 @@ impl Reading {
     }
 
     pub(super) fn align(&self) -> Option<Canvas<()>> {
-        let target = self.align.clone()?;
+        let target = self.align.clone();
+        if target.is_none() && (self.thread.is_none() || self.is_list() || !self.near_bottom()) {
+            return None;
+        }
         let handle = self.handle.clone();
         Some(
             canvas(
                 move |area, window, _| {
+                    let Some(target) = &target else {
+                        if area.size.height < handle.bounds().size.height {
+                            handle.scroll_to_bottom();
+                        }
+                        return;
+                    };
                     if let Some(layout) = target.layout.get() {
                         let bounds = window.layout_bounds(layout);
                         let top = match target.top {

@@ -33,6 +33,12 @@ pub(crate) enum Link {
     },
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(super) enum Copied {
+    Text,
+    Markdown,
+}
+
 /// Snapshot needed to render the floating selection pill.
 #[derive(Clone, Debug)]
 pub(crate) struct SelectionPillSnapshot {
@@ -40,7 +46,7 @@ pub(crate) struct SelectionPillSnapshot {
     pub(crate) extracted: ExtractedSelection,
     pub(crate) anchor: Bounds<Pixels>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
-    pub(crate) copied: bool,
+    pub(super) copied: Option<Copied>,
 }
 
 /// Open state of the floating Quote comment popover.
@@ -201,6 +207,26 @@ pub(crate) fn decode_png_thumbnail_shaped(data_base64: &str, shape: f32) -> Opti
     decode_png_base64_bounded(data_base64, THUMBNAIL_MAX_EDGE, Some(shape)).map(|(_, _, render)| render)
 }
 
+pub(super) struct QuoteControls {
+    pub(super) copy: FocusHandle,
+    pub(super) card: FocusHandle,
+    pub(super) remove: FocusHandle,
+    pub(super) cancel: FocusHandle,
+    pub(super) confirm: FocusHandle,
+}
+
+impl QuoteControls {
+    fn new(cx: &App) -> Self {
+        Self {
+            copy: cx.focus_handle().tab_stop(true),
+            card: cx.focus_handle(),
+            remove: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            confirm: cx.focus_handle(),
+        }
+    }
+}
+
 /// View-local state for thread text selection, the floating Quote comment popover,
 /// thumbnail image decoding cache, and full-size image lightbox, owned by
 /// `AgentSurface` through one encapsulated field.
@@ -211,9 +237,10 @@ pub(crate) struct QuoteSelection {
     pub(crate) selecting: bool,
     pub(crate) drag_origin: Option<Point<Pixels>>,
     pub(crate) pending_link: Option<(Link, Point<Pixels>)>,
-    pub(crate) copied: bool,
+    pub(super) copied: Option<(Copied, Task<()>)>,
     pub(crate) popover: Option<QuotePopoverState>,
     pub(crate) comment_input: Entity<Composer>,
+    pub(super) controls: QuoteControls,
     /// The person asked to see every staged quote, not the newest few.
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
@@ -222,11 +249,13 @@ pub(crate) struct QuoteSelection {
     pub(crate) details_shown: std::collections::HashSet<String>,
     /// Ends the offer to put removed quotes back.
     pub(crate) undo_lapse: Option<Task<()>>,
+    pub(crate) undo_focus: FocusHandle,
+    pub(crate) undo_blur: Option<Subscription>,
     /// Counts removals, so each one's offer runs its own time.
     pub(crate) removals: u64,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
-    pub(crate) file_picker_open: bool,
+    pub(crate) picker_pointer: Option<Point<Pixels>>,
     _comment_sub: Subscription,
 }
 
@@ -246,18 +275,21 @@ impl QuoteSelection {
             selecting: false,
             drag_origin: None,
             pending_link: None,
-            copied: false,
+            copied: None,
             popover: None,
             comment_input,
+            controls: QuoteControls::new(cx),
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
             details_shown: std::collections::HashSet::new(),
             undo_lapse: None,
+            undo_focus: cx.focus_handle().tab_stop(true),
+            undo_blur: None,
             removals: 0,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
-            file_picker_open: false,
+            picker_pointer: None,
             _comment_sub: comment_sub,
         }
     }
@@ -267,7 +299,7 @@ impl QuoteSelection {
         self.selecting = false;
         self.drag_origin = None;
         self.pending_link = None;
-        self.copied = false;
+        self.copied = None;
         self.popover = None;
         self.tray_unfolded = false;
         self.details_shown.clear();

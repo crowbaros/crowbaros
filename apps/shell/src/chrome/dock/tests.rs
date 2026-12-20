@@ -17,6 +17,38 @@ fn minimized(address: &str) -> compositor::Client {
 }
 
 #[gpui::test]
+fn the_dock_waits_for_motion_when_a_drawer_picker_exposes_it_under_the_pointer(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let pending = model.update(cx, |m, _| {
+        let (key, _) = m.agent.attachment_intake_context();
+        m.agent.track_files(&key, crate::agent::FileIntake::Reference)
+    });
+    let (_, win) = cx.add_window_view(|_, _| Dock {
+        drawn: true,
+        ..Dock::new(model.clone(), DOCK_WIDTH)
+    });
+    win.run_until_parked();
+    let center = win.update(|w, _| {
+        let size = w.viewport_size();
+        point(
+            size.width / 2. + px(DockFit::new(0, 0, None).app_offset(0)),
+            size.height - px(24.),
+        )
+    });
+    let move_to = |win: &mut gpui::VisualTestContext, position| {
+        win.simulate_mouse_move(position, None, Default::default());
+        win.run_until_parked();
+        win.debug_bounds("dock-tip").is_some()
+    };
+    assert!(!move_to(win, center));
+    assert!(!move_to(win, center));
+    assert!(move_to(win, center + point(px(4.), px(0.))));
+    assert!(!move_to(win, point(px(1.), px(1.))));
+    drop(pending);
+    assert!(move_to(win, center));
+}
+
+#[gpui::test]
 fn a_restored_window_loses_its_dock_label_without_another_mouse_event(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| m.snapshot.clients.push(minimized("studio")));

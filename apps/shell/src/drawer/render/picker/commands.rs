@@ -42,6 +42,10 @@ impl Choices {
         let item = &self.menu.items[at];
         let detail = item.refusal.as_ref().unwrap_or(&item.detail);
         let refused = item.refusal.is_some();
+        let label = match &item.take {
+            agent::slash::Take::Run(Run::PickDelegate { delegate, .. }) => delegate.label(),
+            _ => item.label.clone(),
+        };
         let explanation = match &item.take {
             agent::slash::Take::Refuse(why) => why,
             _ => detail,
@@ -53,7 +57,7 @@ impl Choices {
         div()
             .id(SharedString::from(item.id.clone()))
             .role(Role::Button)
-            .aria_label(item.label.clone())
+            .aria_label(label)
             .aria_description(explanation.clone())
             .aria_disabled(refused)
             .relative()
@@ -264,6 +268,12 @@ impl AgentSurface {
             .map(|item| (item.id.clone(), requested.clone()));
         let providers = providers.clone();
         let scroll = items.0.borrow().base_handle.clone();
+        let files = menu
+            .items
+            .first()
+            .is_some_and(|item| matches!(&item.take, agent::slash::Take::Run(Run::ReferenceFiles { .. })));
+        let first_scrollable = usize::from(files);
+        let file_row = files.then(|| choices.row(0, self, cx));
         let rows = if modes {
             let rows = div()
                 .id("command-modes")
@@ -279,14 +289,16 @@ impl AgentSurface {
                 }));
             scroll_column(rows, scroll, p)
         } else {
-            if reveal {
-                items.scroll_to_item(highlight, ScrollStrategy::Nearest);
+            if reveal && highlight >= first_scrollable {
+                items.scroll_to_item(highlight - first_scrollable, ScrollStrategy::Nearest);
             }
             let rows = uniform_list(
                 "command-choices",
-                menu.items.len(),
+                menu.items.len() - first_scrollable,
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|at| choices.row(at, this, cx)).collect::<Vec<_>>()
+                    range
+                        .map(|at| choices.row(at + first_scrollable, this, cx))
+                        .collect::<Vec<_>>()
                 }),
             )
             .with_sizing_behavior(ListSizingBehavior::Infer)
@@ -351,10 +363,13 @@ impl AgentSurface {
         }
 
         body = body.child(rows.flex_1());
-        let keys = if menu.rail.is_empty() {
-            "↑↓ move  Enter pick  Esc close"
-        } else {
-            "↑↓ move  ←→ provider  Enter pick  Esc close"
+        let keys = match menu.items.get(highlight).map(|item| &item.take) {
+            None if menu.empty_completion(&controller.draft) => "Esc close and keep text",
+            Some(agent::slash::Take::Refuse(_)) => "↑↓ move  Enter details  Esc close",
+            Some(agent::slash::Take::Unavailable) if menu.rail.is_empty() => "↑↓ move  Esc close",
+            Some(agent::slash::Take::Unavailable) => "↑↓ move  ←→ provider  Esc close",
+            _ if menu.rail.is_empty() => "↑↓ move  Enter pick  Esc close",
+            _ => "↑↓ move  ←→ provider  Enter pick  Esc close",
         };
         div()
             .w_full()
@@ -393,6 +408,7 @@ impl AgentSurface {
                         .child(note),
                 )
             })
+            .children(file_row)
             .when(summarize, |d| {
                 d.when_some(menu.items.get(highlight), |d, item| {
                     d.child(mode_explanation(
@@ -439,7 +455,15 @@ impl AgentSurface {
                         .flex()
                         .justify_between()
                         .gap(px(4.))
-                        .child(div().min_w_0().truncate().child(keys))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id("command-keys")
+                                .role(Role::Label)
+                                .aria_label(keys)
+                                .truncate()
+                                .child(keys),
+                        )
                         .when(menu.items.len() > LIST_ROWS, |d| {
                             let count = count(menu);
                             d.child(

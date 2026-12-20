@@ -37,6 +37,7 @@ actions!(
         SelectLast,
         OpenSelected,
         AcceptPicker,
+        SelectAllForPicker,
         QuickPreview,
         GoUp,
         GoBack,
@@ -160,6 +161,7 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
     if picking {
         keys.extend([
             KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-a", SelectAllForPicker, Some("FilesBrowser")),
             KeyBinding::new("tab", SwitchPane, Some("FilesNaming")),
             KeyBinding::new("ctrl-l", FocusPath, Some("FilesNaming")),
             KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesNaming")),
@@ -247,12 +249,12 @@ fn main() -> std::process::ExitCode {
             size(px(1160.), px(740.))
         };
         let bounds = Bounds::centered(None, dimensions, cx);
-        let saving = picker.as_ref().is_some_and(|spec| spec.save_name.is_some());
+        let picking = picker.is_some();
         let display = cx.primary_display().or_else(|| match cx.displays().as_slice() {
             [only] => Some(only.clone()),
             _ => None,
         });
-        let placement = match display.filter(|_| saving).map(|d| d.visible_bounds().size) {
+        let placement = match display.filter(|_| picking).map(|d| d.visible_bounds().size) {
             Some(room) if room.height < px(300.) => WindowBounds::Fullscreen(bounds),
             Some(room) if room.width < dimensions.width || room.height < dimensions.height + px(96.) => {
                 WindowBounds::Maximized(bounds)
@@ -268,7 +270,7 @@ fn main() -> std::process::ExitCode {
                 } else {
                     WindowKind::Normal
                 },
-                window_min_size: Some(if saving {
+                window_min_size: Some(if picking {
                     size(px(210.), px(128.))
                 } else {
                     size(px(780.), px(520.))

@@ -1400,6 +1400,13 @@ impl FilesApp {
             .on_action(cx.listener(Self::on_select_first))
             .on_action(cx.listener(Self::on_select_last))
             .on_action(cx.listener(Self::on_open_selected))
+            .on_action(cx.listener(|this, _: &crate::SelectAllForPicker, _, cx| {
+                if this.select_all_for_picker() {
+                    this.sync_selection_caches(cx);
+                    this.scroll_selected_into_view();
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::AcceptPicker, _, cx| {
                 if this.save_form.is_some() {
                     this.check_destination(true, cx);

@@ -9,6 +9,7 @@ use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, T
 use crate::drawer::style::Layout;
 
 mod asks;
+mod attachments;
 mod changes;
 mod forks;
 mod generated_image;
@@ -927,6 +928,20 @@ fn quote_overlay_placement_and_preview_clamp_cleanly() {
     let below_viewport = Bounds::new(point(px(300.), px(710.)), size(px(80.), px(20.)));
     assert!(!anchor_visible_in_area(below_viewport, split_thread));
     assert!(anchor_visible_in_area(left_edge, split_thread));
+
+    let short = Bounds::from_corners(point(px(0.), px(68.)), point(px(342.), px(192.)));
+    for y in 47..192 {
+        for height in [34., 62., 90.] {
+            let link = Bounds::new(point(px(45.), px(y as f32)), size(px(160.), px(22.)));
+            let (left, top) = super::quotes::place_selection_actions(link, (326., height), short, px(320.));
+            assert_eq!(left, 8.);
+            assert!(top >= 8. && top + height <= 312.);
+            assert!(
+                px(top + height) <= link.top() || px(top) >= link.bottom(),
+                "{y} {height} {top}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2415,6 +2430,9 @@ fn a_finishing_turn_cannot_switch_stop_to_archive_under_a_command_gesture(cx: &m
                     && node.is_disabled()),
             "{input}"
         );
+        win.simulate_resize(size(px(427.), px(760.)));
+        win.run_until_parked();
+        assert!(projects::has(win, gpui::Role::Label, "↑↓ move  Esc close"));
     }
 }
 
@@ -10756,5 +10774,62 @@ fn inline_commands_stand_out_from_the_line_and_remain_readable_in_each_theme() {
                 assert!(contrast_ratio(fill, p.canvas) >= 1.25, "{} background", theme.id);
             }
         }
+    }
+}
+
+#[gpui::test]
+fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::TestAppContext) {
+    use crate::agent::AgentEvent;
+    use crowbar_protocol::lever::{ReviewModel, ReviewStatus, ReviewTarget};
+    use gpui::{Focusable, px, size};
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (width, height, count) in [(427., 960., 2), (360., 480., 18), (360., 320., 4)] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Review @");
+        win.run_until_parked();
+        let before = projects::control_bounds(&view, win, "target:files").unwrap();
+        model.update(win, |m, _| {
+            m.agent.handle_event(AgentEvent::ReviewTargets {
+                key: m.agent.state().review_targets_key(),
+                targets: vec![ReviewTarget {
+                    instance: "other".into(),
+                    name: "Other".into(),
+                    status: ReviewStatus::Available,
+                    models: (0..count)
+                        .map(|i| ReviewModel {
+                            id: format!("lamp-{i}"),
+                            efforts: Some(vec!["high".into()]),
+                        })
+                        .collect(),
+                }],
+            });
+        });
+        win.update(|w, _| w.refresh());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(
+            projects::control_bounds(&view, win, "target:files"),
+            Some(before),
+            "{height}"
+        );
+        win.simulate_keystrokes("down");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(
+            projects::control_bounds(&view, win, "target:other:lamp-0:high").is_some(),
+            "{height}"
+        );
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.render_snapshot().staged_delegate.unwrap().model, "lamp-0");
+            assert_eq!(m.agent.current_draft(), "Review ");
+        });
     }
 }

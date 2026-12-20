@@ -901,8 +901,9 @@ impl AgentSurface {
             .use_keyed_state(key.clone(), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
-        let compact = window.viewport_size().height < px(620.);
-        let tight = chrome::short_display(window);
+        let available = attachments::decision_height(controller, window);
+        let compact = available < px(620.);
+        let tight = available < px(448.);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
             (4., 4., 2.)
         } else if compact {

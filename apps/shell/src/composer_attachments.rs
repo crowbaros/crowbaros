@@ -11,7 +11,7 @@ use crowbar_fs::ReadError;
 use crowbar_protocol::launcher::{AttachmentInspected, AttachmentKind};
 use crowbar_protocol::lever::{MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES};
 
-use crate::agent::{IntakeContext, StagedDocument, StagedImage};
+use crate::agent::{IntakeContext, SkippedAtLimit, StagedDocument, StagedImage};
 
 pub(crate) const PASTE_URI_MIME: &str = "text/uri-list";
 pub(crate) const PASTE_IMAGE_MIMES: &[(&str, image::ImageFormat)] = &[
@@ -265,8 +265,8 @@ struct SkipCounts {
     oversized_doc: usize,
     oversized_image: usize,
     oversized_raw_image: usize,
-    image_cap: usize,
-    document_cap: usize,
+    image_cap: SkippedAtLimit,
+    document_cap: SkippedAtLimit,
     unreadable: usize,
     unsupported_uri: usize,
 }
@@ -302,12 +302,8 @@ impl SkipCounts {
                 format!("Skipped {} images over 2 MiB", self.oversized_image)
             });
         }
-        if self.image_cap > 0 {
-            parts.push(format!("Image limit reached (max {MAX_SEND_IMAGES})"));
-        }
-        if self.document_cap > 0 {
-            parts.push(format!("Document limit reached (max {MAX_SEND_DOCUMENTS})"));
-        }
+        parts.extend(self.image_cap.notice("Image", MAX_SEND_IMAGES));
+        parts.extend(self.document_cap.notice("Document", MAX_SEND_DOCUMENTS));
         if self.duplicate > 0 {
             parts.push(if self.duplicate == 1 {
                 "Skipped 1 duplicate file".to_string()
@@ -372,7 +368,7 @@ where
                 continue;
             }
             if img_count >= MAX_SEND_IMAGES {
-                skips.image_cap += 1;
+                skips.image_cap.record(&name);
                 continue;
             }
             match crowbar_fs::read_regular_bounded(path, MAX_CLIPBOARD_IMAGE_BYTES as u64) {
@@ -429,7 +425,7 @@ where
             continue;
         }
         if doc_count >= MAX_SEND_DOCUMENTS {
-            skips.document_cap += 1;
+            skips.document_cap.record(&name);
             continue;
         }
         match fs::metadata(path) {
@@ -654,6 +650,9 @@ mod tests {
         let cap_notice = capped.notice.unwrap();
         assert!(cap_notice.contains("Image limit"), "{cap_notice}");
         assert!(cap_notice.contains("Document limit"), "{cap_notice}");
+        for skipped in ["diagram.png", "notes.customext"] {
+            assert!(cap_notice.contains(skipped), "{cap_notice}");
+        }
 
         capped_ctx.existing_image_count = MAX_SEND_IMAGES;
         let clip_capped = intake_clipboard_image(&sample_png_bytes(8, 8), image::ImageFormat::Png, &capped_ctx);
