@@ -429,7 +429,10 @@ pub enum Request {
     },
     /// Run a standard `[Desktop Action]` from a desktop entry through Base's
     /// launcher service. Replies with [`Done`].
-    LaunchAction { desktop: String, action: String },
+    LaunchAction {
+        desktop: String,
+        action: String,
+    },
     /// Start the person's default terminal: the app their `mimeapps.list`
     /// names for `x-scheme-handler/terminal`, or `foot.desktop` when it names
     /// none that is installed. Replies with [`Done`].
