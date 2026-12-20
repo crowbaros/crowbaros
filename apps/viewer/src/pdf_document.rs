@@ -723,9 +723,9 @@ fn bounded_pdf_tool(
         Ok(bytes) => Ok(Some(bytes)),
         Err(Failure::TooLarge) => Ok(None),
         Err(Failure::Start(error)) => Err(format!("Cannot start {program}. Viewer needs the PDF tools. {error}")),
-        Err(Failure::Exit) => Err(
-            "Cannot read this PDF. It may be damaged, password protected, or exceed a rendering limit.".into(),
-        ),
+        Err(Failure::Exit) => {
+            Err("Cannot read this PDF. It may be damaged, password protected, or exceed a rendering limit.".into())
+        }
         Err(Failure::Timeout) => Err("Reading this PDF took too long. Try a simpler document.".into()),
         Err(Failure::Wait(error)) => Err(format!("Cannot finish reading this PDF: {error}")),
         Err(Failure::Io(error)) => Err(io_error(error)),
