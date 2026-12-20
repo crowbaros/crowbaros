@@ -10,8 +10,12 @@ open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
 to browse images in the same folder. **Image tools** groups Actual size,
 Copy image, wallpaper actions, **Create theme in Theme Studio** and image
-metadata. Theme Studio receives the picture only while the file on disk is
-still the one Viewer opened. PDF pages use Poppler's
+metadata. Theme Studio receives the original picture only while the file
+on disk is still the one Viewer opened. For a rotated picture, animation
+frame or format Theme Studio cannot import directly, Viewer asks where to
+save a PNG of the visible picture. In Markup, **Create theme…**
+(`Ctrl+Shift+P`) saves the edit as a new PNG and opens that copy in Theme
+Studio. Cancelling the save keeps the edit open. PDF pages use Poppler's
 `pdfinfo`, `pdftoppm`, and `pdftotext` utilities and `qpdf` for outlines
 and signed copies. Void supplies these in the `poppler` and `qpdf` packages.
 Rendering and file reads run away from the UI thread. PDFs offer viewport-DPI

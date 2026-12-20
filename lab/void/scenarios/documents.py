@@ -141,8 +141,19 @@ def viewer_quotes(session, directory):
         session.wait('Redact obscures the center of the picture',
                      lambda: session.region(name + '-12-redact', 505, 425, 32, 32) == bytes(32 * 32 * 3))
         visual_quote.review_capture(session, name + '-13-marked', lambda: session.key('ctrl', 'shift', 'a'))
-        session.key('ctrl', 'z')
-        session.key('esc')
+        if theme == 'light':
+            original = 'sha256sum ' + shlex.quote(directory + '/' + filename)
+            digest = session.run(original)
+            session.key('ctrl', 'shift', 'p')
+            session.wait('Files offers to save the edited picture',
+                         lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Files')
+            session.capture(name + '-13-save-edit')
+            session.tap('ret')
+            review_theme(session, name + '-13-theme', redacted_preview)
+            session.check('Creating a theme preserves the original picture', session.run(original) == digest)
+        else:
+            session.key('ctrl', 'z')
+            session.key('esc')
         session.wait('Quote returns focus to the original Viewer window', lambda: focused(session, 'Viewer', filename) == window)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
@@ -444,6 +455,21 @@ def landscape_preview(pixels):
     return pixels.count(bytes((221, 163, 74))) > 300 and pixels.count(bytes((74, 163, 221))) > 1500
 
 
+def redacted_preview(pixels):
+    return pixels.count(bytes((221, 163, 74))) > 1200 and pixels.count(bytes(3)) > 170
+
+
+def review_theme(session, name, preview):
+    session.wait('Viewer opens the picture in Theme Studio',
+                 lambda: (active := session.snapshot()['active']).get('class') == 'com.crowbaros.ThemeStudio'
+                 and active.get('title') == 'Untitled — Theme Studio')
+    session.wait('The new theme includes the chosen picture',
+                 lambda: preview(session.region(name, 330, 575, 146, 75)))
+    session.key('ctrl', 'q')
+    session.tap('tab')
+    session.tap('ret')
+
+
 def viewer_quiet(session, directory):
     person, _ = session.person()
     path = directory + '/landscape.png'
@@ -502,14 +528,7 @@ Path({path!r}).write_bytes(bytes.fromhex('89504e470d0a1a0a') + chunk(b'IHDR', he
         session.wait('Viewer returns to the theme wallpaper',
                      lambda: (session.preferences() or {}).get('custom_wallpaper') is False)
         session.key('ctrl', 'shift', 'p')
-        session.wait('Viewer opens the picture in Theme Studio',
-                     lambda: (active := session.snapshot()['active']).get('class') == 'com.crowbaros.ThemeStudio'
-                     and active.get('title') == 'Untitled — Theme Studio')
-        session.wait('The new theme includes the striped wallpaper', lambda: landscape_preview(
-            session.region('viewer-' + theme + '-quiet-10-design', 295, 472, 310, 150)))
-        session.key('ctrl', 'q')
-        session.tap('tab')
-        session.tap('ret')
+        review_theme(session, 'viewer-' + theme + '-quiet-10-design', landscape_preview)
         session.wait('Discarding the new theme returns to Viewer',
                      lambda: focused(session, 'Viewer', 'landscape.png') == window)
     close_document(session, 'Viewer', 'q')

@@ -101,7 +101,7 @@ impl Markup {
     }
 }
 
-fn save_copy(path: &Path, pixels: &RgbaImage) -> Result<(), String> {
+fn save_copy(path: &Path, pixels: &RgbaImage) -> Result<crowbar_fs::FileTarget, String> {
     if !path.is_absolute() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
         return Err("Choose a new name ending in .png.".into());
     }
@@ -118,8 +118,7 @@ fn save_copy(path: &Path, pixels: &RgbaImage) -> Result<(), String> {
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|e| e.to_string())?;
-    target.write(&bytes).map_err(|e| e.to_string())?;
-    Ok(())
+    target.write(&bytes).map_err(|e| e.to_string())
 }
 
 fn visual_quote(mut request: QuoteRequest, picture: Picture) -> Result<QuoteRequest, String> {
@@ -302,6 +301,10 @@ impl Viewer {
     }
 
     pub(crate) fn save_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.save_picture(false, w, cx);
+    }
+
+    pub(crate) fn save_picture(&mut self, theme: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.prompt.is_some() {
             return;
         }
@@ -338,7 +341,11 @@ impl Viewer {
                                 Some(picture) => picture.render().map_err(|e| e.to_string())?,
                                 None => Arc::new(raster.pixels()?),
                             };
-                            save_copy(&path, &pixels)?;
+                            let saved = save_copy(&path, &pixels)?;
+                            if theme {
+                                handoff::open_saved_picture(&saved)
+                                    .map_err(|error| format!("Copy saved. Could not open Theme Studio. {error}"))?;
+                            }
                             Ok(Some(path))
                         })
                         .await
@@ -352,10 +359,10 @@ impl Viewer {
                 match result {
                     Ok(Some(path)) => {
                         s.close_markup(w, cx);
-                        s.status = format!("Saved a copy to {}", path.display());
+                        s.report(format!("Saved a copy to {}", path.display()), cx);
                     }
                     Ok(None) => {}
-                    Err(error) => s.status = error,
+                    Err(error) => s.report(error, cx),
                 }
                 cx.notify();
             });

@@ -297,6 +297,7 @@ impl Viewer {
             match key {
                 "a" if mods.shift => self.ask_markup(cx),
                 "l" if mods.shift => self.pick_tool(None, cx),
+                "p" if mods.shift => self.save_picture(true, w, cx),
                 "s" => self.save_copy(w, cx),
                 "z" | "y" => {
                     m.editor.history(key == "y" || mods.shift);

@@ -61,6 +61,13 @@ pub(crate) fn theme_studio_args(
     })
 }
 
+pub(crate) fn open_saved_picture(saved: &crowbar_fs::FileTarget) -> Result<(), String> {
+    let path = saved.path();
+    let opened = Fingerprint::read(path);
+    saved.verify().map_err(|error| error.to_string())?;
+    open_in_theme_studio(path, opened)
+}
+
 pub(crate) fn open_in_theme_studio(path: &Path, opened: Option<Fingerprint>) -> Result<(), String> {
     let args = theme_studio_args(path, opened)?;
     crowbar_actions::apps::start(&args)

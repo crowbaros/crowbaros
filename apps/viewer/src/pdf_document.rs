@@ -1462,16 +1462,17 @@ mod tests {
             assert_eq!(metadata.page, Some(1));
         });
 
-        win.simulate_keystrokes("ctrl-c");
+        win.simulate_keystrokes("tab ctrl-c");
         win.run_until_parked();
         win.update(|_, cx| {
+            assert_eq!(view.read(cx).hud.text(), Some("Selection copied."));
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
                 Some("Hello Viewer".into())
             );
         });
 
-        win.simulate_keystrokes("escape");
+        win.simulate_keystrokes("tab escape");
         win.run_until_parked();
         win.update(|_, cx| assert!(view.read(cx).selected_page_text().is_none()));
 

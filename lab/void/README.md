@@ -579,7 +579,9 @@ In each theme, check frames 08–13. Ask Agent shows the path. Ctrl+I
 attaches the gold-banded picture, then removes it. Ctrl+Shift+L, Right,
 Shift+Down and Enter quote a cropped area. Escape returns to Markup.
 A black redaction must appear in the picture and in the next Quote preview.
-Dismiss each preview without staging it. In frames 14–16, drag across the
+Dismiss each preview without staging it. In Light, press Ctrl+Shift+P
+and save a copy. Check for both the black mark and the gold band in the
+Theme Studio wallpaper thumbnail. In frames 14–16, drag across the
 PDF heading. Check the cropped preview, page number and region in Quote.
 
 In frames 17–18, drag across “A quiet place” on the page and copy it.

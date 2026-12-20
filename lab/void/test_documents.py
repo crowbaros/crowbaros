@@ -150,6 +150,13 @@ class DocumentChecks(unittest.TestCase):
         quiet.assert_called_once_with(self.session, '/tmp/with space')
         return checks
 
+    def test_the_marked_wallpaper_needs_the_redaction_and_the_original_band(self):
+        stripe = bytes((221, 163, 74)) * 1800
+        mark = bytes(20 * 17 * 3)
+        self.assertTrue(documents.redacted_preview(stripe + mark))
+        for incomplete in (b'', stripe, mark, stripe + bytes(12)):
+            self.assertFalse(documents.redacted_preview(incomplete))
+
     def test_the_theme_preview_needs_both_bands_of_the_wallpaper(self):
         stripe = bytes((221, 163, 74)) * 416
         sky = bytes((74, 163, 221)) * 2274

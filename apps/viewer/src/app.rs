@@ -1334,7 +1334,7 @@ impl Viewer {
         if matches!(self.document, Some(Document::Pdf(_))) {
             if let Some(selected) = self.selected_page_text() {
                 cx.write_to_clipboard(ClipboardItem::new_string(selected));
-                self.status = "Selection copied.".into();
+                self.report("Selection copied.", cx);
                 cx.notify();
             }
             return;
@@ -1846,16 +1846,19 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn theme_studio_ready(&self) -> bool {
-        matches!(&self.document, Some(Document::Image(_, _, Some(_))))
-            && self.path.as_deref().is_some_and(handoff::theme_studio_accepts)
-    }
-
-    pub(crate) fn create_theme(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn create_theme(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let (Some(path), Some(Document::Image(_, _, opened))) = (self.path.clone(), &self.document) else {
             return;
         };
         if self.busy || self.prompt.is_some() {
+            return;
+        }
+        if self.view.quarter_turns != 0
+            || self.playback.is_some()
+            || opened.is_none()
+            || !handoff::theme_studio_accepts(&path)
+        {
+            self.save_picture(true, w, cx);
             return;
         }
         let opened = *opened;

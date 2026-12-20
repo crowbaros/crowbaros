@@ -891,7 +891,7 @@ impl Render for Viewer {
                                     "create-theme",
                                     "Create theme in Theme Studio",
                                     CreateTheme,
-                                    !self.busy && self.theme_studio_ready(),
+                                    !self.busy && self.raster.is_some(),
                                     w,
                                 )
                                 .aria_keyshortcuts("Control+Shift+P"),
@@ -1041,7 +1041,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SelectDown, _, cx| s.extend_page_selection(0, 1, cx)))
             .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
             .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
-            .on_action(cx.listener(|s, _: &CreateTheme, _, cx| s.create_theme(cx)))
+            .on_action(cx.listener(|s, _: &CreateTheme, w, cx| s.create_theme(w, cx)))
             .on_action(cx.listener(|s, _: &ToggleChrome, _, cx| s.toggle_chrome(cx)))
             .on_action(cx.listener(|s, _: &ToggleFullscreen, w, cx| s.toggle_fullscreen(w, cx)))
             .on_action(cx.listener(|s, _: &Shortcuts, w, cx| s.show_shortcuts(w, cx)))
