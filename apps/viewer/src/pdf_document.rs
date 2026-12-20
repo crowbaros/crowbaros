@@ -24,7 +24,7 @@ const MAX_SEARCH_HITS: usize = 1000;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(crate) const MIN_RENDER_DPI: u32 = 36;
-pub(crate) const MAX_RENDER_DPI: u32 = 432;
+pub(crate) const MAX_RENDER_DPI: u32 = 1440;
 pub(crate) const DPI_STEP: u32 = 12;
 pub(crate) const FULL_PAGE_MAX_EDGE: u32 = 2048;
 pub(crate) const TILE_SIZE: u32 = 1024;
@@ -99,10 +99,8 @@ pub(crate) fn page_pixel_size(page_size_pts: (f32, f32), dpi: u32) -> (u32, u32)
     if !pw.is_finite() || !ph.is_finite() || pw <= 0.0 || ph <= 0.0 || dpi == 0 {
         return (1, 1);
     }
-    let scale = f64::from(dpi) / 72.0;
-    let w = (f64::from(pw) * scale).round().clamp(1.0, f64::from(MAX_VIRTUAL_EDGE)) as u32;
-    let h = (f64::from(ph) * scale).round().clamp(1.0, f64::from(MAX_VIRTUAL_EDGE)) as u32;
-    (w, h)
+    let pixels = |points| (f64::from(points) * f64::from(dpi) / 72.).ceil().max(1.) as u32;
+    (pixels(pw), pixels(ph))
 }
 
 pub(crate) fn needs_tiling(page_size_pts: (f32, f32), dpi: u32) -> bool {
@@ -142,6 +140,9 @@ pub(crate) fn visible_pdf_tiles(
         return Vec::new();
     }
     let (full_width, full_height) = page_pixel_size(page_size_pts, dpi);
+    if full_width > MAX_VIRTUAL_EDGE || full_height > MAX_VIRTUAL_EDGE {
+        return Vec::new();
+    }
     let px0 = (x0 * full_width as f32).floor() as u32;
     let py0 = (y0 * full_height as f32).floor() as u32;
     let px1 = ((x1 * full_width as f32).ceil() as u32).clamp(px0.saturating_add(1), full_width);
@@ -268,6 +269,7 @@ impl PdfDocument {
         let output = run_poppler(
             "pdfinfo",
             &[
+                "-box".into(),
                 "-f".into(),
                 page.clone().into(),
                 "-l".into(),
@@ -363,7 +365,9 @@ impl PdfDocument {
         }
         let size = self.page_size(tile.page)?;
         let (full_w, full_h) = page_pixel_size(size, tile.dpi);
-        if tile.full_width != full_w
+        if full_w > MAX_VIRTUAL_EDGE
+            || full_h > MAX_VIRTUAL_EDGE
+            || tile.full_width != full_w
             || tile.full_height != full_h
             || tile.x.saturating_add(tile.width) > full_w
             || tile.y.saturating_add(tile.height) > full_h
@@ -559,6 +563,23 @@ fn parse_page_size(info: &str) -> Result<(f32, f32), String> {
         let height = values.next()?.parse::<f32>().ok()?;
         Some((width, height))
     });
+    let media = info
+        .lines()
+        .filter(|line| line.starts_with("Page"))
+        .find_map(|line| line.split_once("MediaBox:"));
+    let dimensions = if let Some((_, rect)) = media {
+        let values = rect
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "Invalid PDF media box.")?;
+        let [l, b, r, t] = values.as_slice() else {
+            return Err("Invalid PDF media box.".into());
+        };
+        Some(((r - l).abs() as f32, (t - b).abs() as f32))
+    } else {
+        dimensions
+    };
     let Some((width, height)) = dimensions else {
         return Err("This PDF has no readable page dimensions.".into());
     };
@@ -839,6 +860,50 @@ mod tests {
         assert!(pages[1].1.is_err());
         assert!(pages[2].1.is_ok());
         assert!(doc.page_text(2).unwrap().contains("Hello Viewer"));
+    }
+
+    #[test]
+    fn hidpi_letter_tiles_cover_the_display_pixels_at_each_reading_zoom() {
+        let size = (612., 792.);
+        for scale in [1., 1.5, 2.] {
+            for zoom in [2., 3., 4.] {
+                let width = 1200. * zoom;
+                let dpi = viewport_dpi(size, width, scale);
+                let (w, h) = page_pixel_size(size, dpi);
+                assert!(w >= (width * scale) as u32, "zoom {zoom} scale {scale} got {w}px");
+                assert!(h <= MAX_VIRTUAL_EDGE);
+            }
+        }
+    }
+
+    #[test]
+    fn tile_coordinates_match_poppler_even_at_fractional_pixel_boundaries() {
+        let file = fixture_with_sizes(&[601]);
+        let document = PdfDocument::open(file.path()).unwrap();
+        for dpi in [96, 120, 144] {
+            let raster = document.render_page_at_dpi(0, dpi).unwrap();
+            assert_eq!(page_pixel_size((601., 601.), dpi), (raster.width, raster.height));
+        }
+    }
+
+    #[test]
+    fn large_page_tiles_keep_the_true_aspect_ratio_or_fall_back_to_the_page() {
+        for size in [(1600., 4200.), (22_000., 28_000.), (450_000., 650_000.)] {
+            let dpi = viewport_dpi(size, 7200., 2.);
+            let tiles = visible_pdf_tiles(0, size, dpi, (0.9, 0.9, 1., 1.));
+            if size.1 * MIN_RENDER_DPI as f32 > MAX_VIRTUAL_EDGE as f32 * 72. {
+                assert!(tiles.is_empty());
+            } else {
+                assert!(!tiles.is_empty());
+                for tile in tiles {
+                    assert_eq!(
+                        tile.full_height,
+                        (f64::from(size.1) * f64::from(dpi) / 72.).ceil() as u32
+                    );
+                    assert!(tile.full_height <= MAX_VIRTUAL_EDGE);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1221,7 +1286,7 @@ mod tests {
         win.update(|_, cx| assert!(!view.read(cx).outline_open));
     }
 
-    fn fixture_rotated(media_w: u32, media_h: u32, rot: i32, stream: &str) -> NamedTempFile {
+    fn fixture_rotated(media_w: u32, media_h: u32, rot: i32, crop: &str, stream: &str) -> NamedTempFile {
         let mut file = NamedTempFile::new().unwrap();
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -1229,7 +1294,7 @@ mod tests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
             format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w} {media_h}] /Rotate {rot} /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>"
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w} {media_h}] /Rotate {rot} {crop} /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>"
             ),
         ];
         let mut bytes = b"%PDF-1.4\n".to_vec();
@@ -1318,8 +1383,12 @@ mod tests {
     fn poppler_rotated_portrait_and_landscape_pages_align_text_and_300_percent_tiles_with_ink() {
         for (media_w, media_h) in [(612u32, 792u32), (792u32, 612u32)] {
             let stream = format!("BT /F1 18 Tf 50 {} Td (Rotated Ink) Tj ET", media_h - 90);
-            for rot in [0, 90, 180, 270] {
-                let file = fixture_rotated(media_w, media_h, rot, &stream);
+            for (rot, crop) in [0, 90, 180, 270].into_iter().flat_map(|rot| {
+                ["", "/CropBox [25 15 600 600]"]
+                    .into_iter()
+                    .map(move |crop| (rot, crop))
+            }) {
+                let file = fixture_rotated(media_w, media_h, rot, crop, &stream);
                 let doc = PdfDocument::open(file.path()).unwrap();
                 let expected = if rot % 180 == 90 {
                     (media_h as f32, media_w as f32)
