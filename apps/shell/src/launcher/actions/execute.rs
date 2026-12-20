@@ -2,6 +2,7 @@
 
 use super::Sheet;
 use crate::{
+    agent::ThreadAction,
     compositor::Kind,
     events::Event,
     launcher::{ActivePopover, Choice, Command, ItemKind, Launcher, Popover, Query, SearchLaunch},
@@ -95,10 +96,8 @@ impl Launcher {
                     return;
                 }
                 let id = id.clone();
-                let output = m.displays.first().cloned().unwrap_or_default();
-                let width = window.viewport_size().width.into();
                 self.close(window, cx);
-                crate::drawer::open_to_target(&self.model, Some(id), output, width, cx);
+                crate::drawer::open_from_launcher(&self.model, ThreadAction::Open(id), window, cx);
             }
             ItemKind::Project { id, primary, .. } => {
                 if !m.agent.project().get(id).is_some_and(|p| p.primary == *primary) {
@@ -112,11 +111,9 @@ impl Launcher {
                     return;
                 }
                 let id = id.clone();
-                let output = m.displays.first().cloned().unwrap_or_default();
-                let width = window.viewport_size().width.into();
                 self.model.update(cx, |m, _| m.launcher_history.record(choice()));
                 self.close(window, cx);
-                crate::drawer::open_project(&self.model, id, output, width, cx);
+                crate::drawer::open_from_launcher(&self.model, ThreadAction::InspectProject(id), window, cx);
             }
             ItemKind::Window { address, .. } => {
                 let address = address.clone();

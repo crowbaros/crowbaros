@@ -460,10 +460,8 @@ impl Launcher {
             cx.notify();
             return;
         }
-        let output = m.displays.first().cloned().unwrap_or_default();
-        let width = window.viewport_size().width.into();
         self.close(window, cx);
-        drawer::open_with_action(&self.model, action, output, width, cx);
+        drawer::open_from_launcher(&self.model, action, window, cx);
     }
 
     fn launch_new(&mut self, cx: &mut Context<Self>) {

@@ -27,7 +27,7 @@ pub(crate) use render::TRAY_ROWS;
 pub(crate) use render::quote_preview;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_project, open_to_target, open_with_action, put_agent_surface_away, put_drawer_away,
+    handle_agent_event, open_from_launcher, open_to_target, put_agent_surface_away, put_drawer_away,
     reconcile_drawer_window, spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 

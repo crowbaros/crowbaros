@@ -83,6 +83,33 @@ fn enter_sends_the_question_while_shortcuts_draft_even_when_an_app_matches(cx: &
 }
 
 #[gpui::test]
+fn an_agent_handoff_uses_the_launchers_display_when_it_is_not_first(cx: &mut TestAppContext) {
+    use crate::quick_status::OutputScale;
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.displays = vec!["Left".into(), "Here".into()];
+        m.quick_status.display_scale.outputs = [("Left", -1920), ("Here", 0)]
+            .map(|(name, x)| OutputScale {
+                name: name.into(),
+                x,
+                y: 0,
+                width: 3840,
+                height: 2160,
+                scale_120: 240,
+            })
+            .into();
+    });
+    win.simulate_input("what time is it");
+    win.simulate_keystrokes("ctrl-shift-enter");
+    win.run_until_parked();
+    let drawer = model.read_with(cx, |m, _| crate::drawer::agent_window(m)).unwrap();
+    drawer
+        .read_with(cx, |surface, _| assert_eq!(surface.output, "Here"))
+        .unwrap();
+}
+
+#[gpui::test]
 fn about_an_item_only_prefills_an_unsent_draft(cx: &mut TestAppContext) {
     for (query, title) in [
         ("App 04", "App 04"),
