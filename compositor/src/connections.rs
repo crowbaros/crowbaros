@@ -203,6 +203,13 @@ impl State {
     }
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {
+        if self
+            .active_pinch
+            .as_ref()
+            .is_some_and(|(_, objects)| objects.iter().any(|(client, _, _)| *client == id))
+        {
+            self.cancel_pointer_gesture();
+        }
         self.agent_input_client_disconnected(id);
         self.forget_client_agent_ops(id);
         self.forget_client_captures(id);

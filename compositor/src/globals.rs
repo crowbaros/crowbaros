@@ -99,6 +99,11 @@ impl State {
             GlobalKind::PrimarySelection,
         );
         self.add_global(
+            &fulcrum_wire::protocol::pointer_gestures_unstable_v1::zwp_pointer_gestures_v1::INFO,
+            1,
+            GlobalKind::PointerGestures,
+        );
+        self.add_global(
             &zwp_idle_inhibit_manager_v1::INFO,
             crate::idle_inhibit::IDLE_INHIBIT_VERSION,
             GlobalKind::IdleInhibitManager,

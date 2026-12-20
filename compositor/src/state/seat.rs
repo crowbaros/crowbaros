@@ -20,6 +20,7 @@ impl State {
 
     /// The pointer is over nothing.
     pub(crate) fn forget_pointer_focus(&mut self) {
+        self.cancel_pointer_gesture();
         self.seat.set_pointer_focus(None);
     }
 

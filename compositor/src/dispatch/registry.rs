@@ -73,6 +73,7 @@ impl State {
             GlobalKind::Presentation => ObjectKind::Presentation,
             GlobalKind::ExplicitSync => ObjectKind::ExplicitSync,
             GlobalKind::PrimarySelection => ObjectKind::PrimaryManager,
+            GlobalKind::PointerGestures => ObjectKind::PointerGestures,
             GlobalKind::IdleInhibitManager => ObjectKind::IdleInhibitManager,
             GlobalKind::CursorShapeManager => ObjectKind::CursorShapeManager,
             GlobalKind::Exporter => ObjectKind::Exporter,

@@ -62,6 +62,7 @@ mod minimize;
 mod model;
 mod modes;
 mod output;
+mod pointer_gestures;
 pub mod policy;
 mod presentation;
 mod primary_selection;

@@ -164,6 +164,7 @@ pub struct State {
     pub(crate) thread_sockets: crate::model::thread_sockets::ThreadSockets,
     pub(crate) captures: crate::model::capture::Captures,
     pub(crate) virtual_input: crate::model::virtual_input::VirtualInput,
+    pub(crate) active_pinch: Option<crate::pointer_gestures::ActivePinch>,
     pub(crate) wlr_toplevels: crate::model::wlr_toplevels::WlrToplevels,
     /// Each watched window's tree of controls, its readers, and Lever's bridge (#530).
     pub(crate) trees: crate::model::trees::Trees,
@@ -249,6 +250,7 @@ impl State {
             thread_sockets: Default::default(),
             captures: Default::default(),
             virtual_input: Default::default(),
+            active_pinch: None,
             wlr_toplevels: Default::default(),
             trees: Default::default(),
             data: crate::model::data_device::DataDevices::default(),

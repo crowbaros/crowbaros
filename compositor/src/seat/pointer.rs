@@ -52,6 +52,7 @@ impl State {
     /// Replaces the implicit pointer grab while keeping its held buttons
     /// until they are physically released.
     pub(crate) fn leave_pointer_focus(&mut self) {
+        self.cancel_pointer_gesture();
         if let Some((surface, _)) = self.seat.take_pointer_focus()
             && let Some(client_id) = self.surface(surface).map(|s| s.client)
             && self.agent_input.client_has_human_pointer_focus(client_id, surface)
@@ -98,6 +99,7 @@ impl State {
     /// told, and the cursor it chose goes with it.
     pub(crate) fn forget_pointer_focus_on(&mut self, surface: SurfaceId) {
         if self.seat.pointer_focus().is_some_and(|(focus, _)| focus == surface) {
+            self.cancel_pointer_gesture();
             self.seat.clear_pointer_focus_if(surface);
             self.reset_cursor();
         }
@@ -184,6 +186,9 @@ impl State {
         old: Option<(SurfaceId, (f64, f64))>,
         under: Option<(SurfaceId, (f64, f64))>,
     ) {
+        if old.is_some() {
+            self.cancel_pointer_gesture();
+        }
         self.reset_cursor();
         if let Some((old_surface, _)) = old
             && let Some(client_id) = self.surface(old_surface).map(|s| s.client)
@@ -304,6 +309,9 @@ impl State {
         };
         let old = self.seat.pointer_focus();
         if old.map(|(surface, _)| surface) != under.map(|(surface, _)| surface) {
+            if old.is_some() {
+                self.cancel_pointer_gesture();
+            }
             // A client's image is its own: the next client sets its own.
             self.reset_cursor();
             if let Some((old_surface, _)) = old

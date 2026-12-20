@@ -36,6 +36,7 @@ unsafe extern "C" {
     fn libinput_event_get_device(event: *mut c_void) -> *mut c_void;
     fn libinput_event_get_keyboard_event(event: *mut c_void) -> *mut c_void;
     fn libinput_event_get_pointer_event(event: *mut c_void) -> *mut c_void;
+    fn libinput_event_get_gesture_event(event: *mut c_void) -> *mut c_void;
     fn libinput_event_keyboard_get_time(event: *mut c_void) -> u32;
     fn libinput_event_keyboard_get_key(event: *mut c_void) -> u32;
     fn libinput_event_keyboard_get_key_state(event: *mut c_void) -> c_int;
@@ -48,6 +49,13 @@ unsafe extern "C" {
     fn libinput_event_pointer_get_button_state(event: *mut c_void) -> c_int;
     fn libinput_event_pointer_has_axis(event: *mut c_void, axis: c_int) -> c_int;
     fn libinput_event_pointer_get_scroll_value(event: *mut c_void, axis: c_int) -> f64;
+    fn libinput_event_gesture_get_time(event: *mut c_void) -> u32;
+    fn libinput_event_gesture_get_finger_count(event: *mut c_void) -> u32;
+    fn libinput_event_gesture_get_cancelled(event: *mut c_void) -> c_int;
+    fn libinput_event_gesture_get_dx(event: *mut c_void) -> f64;
+    fn libinput_event_gesture_get_dy(event: *mut c_void) -> f64;
+    fn libinput_event_gesture_get_scale(event: *mut c_void) -> f64;
+    fn libinput_event_gesture_get_angle_delta(event: *mut c_void) -> f64;
     fn libinput_device_get_sysname(device: *mut c_void) -> *const c_char;
     fn libinput_device_get_name(device: *mut c_void) -> *const c_char;
     fn libinput_device_has_capability(device: *mut c_void, capability: c_int) -> c_int;
@@ -62,6 +70,9 @@ const EVENT_POINTER_BUTTON: c_int = 402;
 const EVENT_POINTER_SCROLL_WHEEL: c_int = 404;
 const EVENT_POINTER_SCROLL_FINGER: c_int = 405;
 const EVENT_POINTER_SCROLL_CONTINUOUS: c_int = 406;
+const EVENT_GESTURE_PINCH_BEGIN: c_int = 803;
+const EVENT_GESTURE_PINCH_UPDATE: c_int = 804;
+const EVENT_GESTURE_PINCH_END: c_int = 805;
 const CAP_KEYBOARD: c_int = 0;
 const CAP_POINTER: c_int = 1;
 const AXIS_VERTICAL: c_int = 0;
@@ -118,6 +129,21 @@ pub enum InputEvent {
         time: u32,
         horizontal: f64,
         vertical: f64,
+    },
+    PinchBegin {
+        time: u32,
+        fingers: u32,
+    },
+    PinchUpdate {
+        time: u32,
+        dx: f64,
+        dy: f64,
+        scale: f64,
+        rotation: f64,
+    },
+    PinchEnd {
+        time: u32,
+        cancelled: bool,
     },
 }
 
@@ -353,6 +379,30 @@ impl Input {
                         time: libinput_event_pointer_get_time(pointer),
                         horizontal: value(AXIS_HORIZONTAL),
                         vertical: value(AXIS_VERTICAL),
+                    }
+                }
+                EVENT_GESTURE_PINCH_BEGIN => {
+                    let gesture = libinput_event_get_gesture_event(event);
+                    InputEvent::PinchBegin {
+                        time: libinput_event_gesture_get_time(gesture),
+                        fingers: libinput_event_gesture_get_finger_count(gesture),
+                    }
+                }
+                EVENT_GESTURE_PINCH_UPDATE => {
+                    let gesture = libinput_event_get_gesture_event(event);
+                    InputEvent::PinchUpdate {
+                        time: libinput_event_gesture_get_time(gesture),
+                        dx: libinput_event_gesture_get_dx(gesture),
+                        dy: libinput_event_gesture_get_dy(gesture),
+                        scale: libinput_event_gesture_get_scale(gesture),
+                        rotation: libinput_event_gesture_get_angle_delta(gesture),
+                    }
+                }
+                EVENT_GESTURE_PINCH_END => {
+                    let gesture = libinput_event_get_gesture_event(event);
+                    InputEvent::PinchEnd {
+                        time: libinput_event_gesture_get_time(gesture),
+                        cancelled: libinput_event_gesture_get_cancelled(gesture) != 0,
                     }
                 }
                 _ => return None,

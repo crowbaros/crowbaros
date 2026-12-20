@@ -27,6 +27,7 @@ use fulcrum_wire::{
         linux_drm_syncobj_v1::{
             wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
         },
+        pointer_gestures_unstable_v1::{zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1},
         presentation_time::{wp_presentation, wp_presentation_feedback},
         primary_selection_unstable_v1::{
             zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1, zwp_primary_selection_offer_v1,
@@ -207,6 +208,12 @@ impl State {
                 }
                 ObjectKind::PrimaryOffer(offer) => zwp_primary_selection_offer_v1::Request::decode(opcode, &mut args)
                     .map(|request| Request::PrimaryOffer(*offer, request)),
+                ObjectKind::PointerGestures => {
+                    zwp_pointer_gestures_v1::Request::decode(opcode, &mut args).map(Request::PointerGestures)
+                }
+                ObjectKind::PointerGesturePinch { .. } => {
+                    zwp_pointer_gesture_pinch_v1::Request::decode(opcode, &mut args).map(Request::PointerGesturePinch)
+                }
                 ObjectKind::DataDevice => wl_data_device::Request::decode(opcode, &mut args).map(Request::DataDevice),
                 ObjectKind::Viewporter => wp_viewporter::Request::decode(opcode, &mut args).map(Request::Viewporter),
                 ObjectKind::Dmabuf => zwp_linux_dmabuf_v1::Request::decode(opcode, &mut args).map(Request::Dmabuf),
@@ -401,6 +408,10 @@ impl State {
             Request::PrimaryDevice(request) => self.primary_device_request(client_id, request),
             Request::PrimarySource(source, request) => self.primary_source_request(client_id, source, request)?,
             Request::PrimaryOffer(offer, request) => self.primary_offer_request(offer, request)?,
+            Request::PointerGestures(request) => {
+                self.pointer_gestures_request(client_id, id, version, request)?;
+            }
+            Request::PointerGesturePinch(zwp_pointer_gesture_pinch_v1::Request::Destroy) => {}
             Request::DataDevice(request) => self.data_device_request(client_id, id, request)?,
             Request::Viewporter(request) => self.viewporter_request(client_id, id, request)?,
             Request::Viewport(surface, request) => self.viewport_request(id, surface, request)?,
@@ -486,8 +497,20 @@ impl State {
                 self.copy_capture_cursor_session_request(client_id, id, cursor_id, request)?;
             }
         }
+        let cancel_gesture = destructor
+            && self.client(client_id).is_some_and(|client| {
+                client.objects.get(&id).is_some_and(|object| {
+                    matches!(
+                        object.kind,
+                        ObjectKind::Pointer | ObjectKind::PointerGesturePinch { .. }
+                    )
+                })
+            });
         if destructor && let Some(client) = self.client_mut(client_id) {
             client.destroy(id);
+        }
+        if cancel_gesture {
+            self.cancel_pointer_gesture();
         }
         Ok(())
     }
@@ -568,6 +591,8 @@ enum Request {
         crate::model::ids::PrimaryOfferId,
         zwp_primary_selection_offer_v1::Request,
     ),
+    PointerGestures(zwp_pointer_gestures_v1::Request),
+    PointerGesturePinch(zwp_pointer_gesture_pinch_v1::Request),
     DataDevice(wl_data_device::Request),
     Viewporter(wp_viewporter::Request),
     Viewport(SurfaceId, wp_viewport::Request),
