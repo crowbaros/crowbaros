@@ -499,7 +499,9 @@ impl AgentSurface {
         let top = top.min(within.1 - POPOVER_EST_HEIGHT - PILL_MARGIN).max(PILL_MARGIN);
         let available = within.1 - top - PILL_MARGIN;
         let preview_lines = if available < 288. { 2 } else { 4 };
-        let comment_height = (available - 120. - 18. * preview_lines as f32).max(40.);
+        let padding = if available < 288. { 4. } else { 7. };
+        let insets = 2. * (padding + 1.);
+        let comment_height = composer::whole_line_height(available - 120. - 18. * preview_lines as f32 - insets);
         let preview = preview_snippet(&popover.preview, 220);
         let lang = popover.code_language.clone();
 
@@ -593,10 +595,11 @@ impl AgentSurface {
             .child(
                 div()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .px(px(10.))
-                    .py(px(7.))
-                    .min_h(px(40.))
-                    .max_h(px(comment_height))
+                    .py(px(padding))
+                    .max_h(px(comment_height + insets))
                     .rounded(px(style::RADIUS_M))
                     .bg(rgb(field_fill(p)))
                     .border_1()

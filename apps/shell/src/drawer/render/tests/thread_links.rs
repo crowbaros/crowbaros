@@ -745,8 +745,14 @@ fn a_long_link_and_comment_leave_the_quote_actions_inside_the_drawer(cx: &mut Te
         win.run_until_parked();
         let tree = crowbar_ui::assert_window_tree(win);
         let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let field = tree
+            .find(Role::MultilineTextInput, "Quote comment")
+            .unwrap()
+            .bounds
+            .unwrap();
         for label in ["Add", "Cancel"] {
             let bounds = tree.find(Role::Button, label).unwrap().bounds.unwrap();
+            assert!(field.y1 < bounds.y0, "{height} {field:?} overlaps {label} {bounds:?}");
             assert!(bounds.x0 >= 0. && bounds.x1 <= f64::from(width) * scale);
             assert!(
                 bounds.y0 >= 0. && bounds.y1 <= f64::from(height) * scale,

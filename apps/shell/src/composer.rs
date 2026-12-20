@@ -70,6 +70,12 @@ pub(crate) const TWO_LINE_HEIGHT: f32 = 2. * LINE_HEIGHT + 6.;
 /// The most lines the box grows to before it scrolls.
 pub(crate) const MAX_LINES: usize = 8;
 const MAX_PASTE_TEXT_BYTES: usize = 256 * 1024;
+
+pub(crate) fn whole_line_height(available: f32) -> f32 {
+    let more = ((available - ONE_LINE_HEIGHT) / LINE_HEIGHT).floor();
+    ONE_LINE_HEIGHT + more.clamp(0., (MAX_LINES - 1) as f32) * LINE_HEIGHT
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ComposerEvent {
     AcceptSuggestion(String),
@@ -1338,6 +1344,21 @@ mod tests {
     use crowbar_ui::TextBuffer;
     use crowbar_ui::spelling::Editing as ContextMenuItems;
     use crowbar_ui::text_input::ime;
+
+    #[test]
+    fn the_field_fits_as_many_complete_lines_as_the_space_allows() {
+        use super::{LINE_HEIGHT, MAX_LINES, ONE_LINE_HEIGHT, whole_line_height};
+
+        let mut last = ONE_LINE_HEIGHT;
+        for n in 1..=MAX_LINES {
+            let height = ONE_LINE_HEIGHT + (n - 1) as f32 * LINE_HEIGHT;
+            assert_eq!(whole_line_height(height.next_down()), last);
+            assert_eq!(whole_line_height(height), height);
+            assert_eq!(whole_line_height(height.next_up()), height);
+            last = height;
+        }
+        assert_eq!(whole_line_height(last * 2.), last);
+    }
 
     #[gpui::test]
     fn composer_fits_the_current_draft_on_its_first_frame(cx: &mut gpui::TestAppContext) {
