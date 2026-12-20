@@ -30,6 +30,7 @@ pub(crate) struct ListedWindow {
     pub display: Option<String>,
     pub focused: bool,
     pub minimized: bool,
+    pub owned: bool,
 }
 
 /// What a list answered.
@@ -145,7 +146,11 @@ impl WindowsClient {
                     display,
                     focused: focused != 0,
                     minimized: false,
+                    owned: false,
                 }),
+                crowbar_windows_list_v1::Event::WindowOwned { id } => {
+                    windows.iter_mut().find(|w| w.id == id).unwrap().owned = true;
+                }
                 crowbar_windows_list_v1::Event::WindowMinimized { id, minimized } => {
                     if let Some(window) = windows.iter_mut().find(|w| w.id == id) {
                         window.minimized = minimized != 0;
