@@ -697,19 +697,14 @@ impl Viewer {
         self.match_index = index;
         self.page_selection = None;
         self.text_focus_pending = self.text;
-        self.status = if self.search_skipped_pages > 0 {
-            format!(
-                "Match {} / {} · Some pages could not be searched",
-                index + 1,
-                self.matches.len()
-            )
-        } else {
-            format!(
-                "Match {} / {} · F3 next · Shift+F3 previous",
-                index + 1,
-                self.matches.len()
-            )
+        let total = self.matches.len();
+        let hint = match (self.search_skipped_pages > 0, total == pdf_document::MAX_SEARCH_HITS) {
+            (true, true) => "Some pages skipped · Limit reached",
+            (true, false) => "Some pages skipped · F3 next",
+            (false, true) => "Limit reached · F3 next",
+            (false, false) => "F3 next · Shift+F3 previous",
         };
+        self.status = format!("Match {} / {total} · {hint}", index + 1);
         eprintln!(
             "VIEWER search match={} page={} offset={}",
             index + 1,
@@ -823,26 +818,7 @@ impl Viewer {
                         }
                         s.busy = false;
                         match result {
-                            Ok(results) => {
-                                eprintln!("VIEWER search matches={}", results.hits.len());
-                                s.search_query = query;
-                                s.matches = results.hits.into();
-                                s.search_skipped_pages = results.skipped_pages;
-                                s.match_index = 0;
-                                if s.matches.is_empty() {
-                                    s.status = if s.search_skipped_pages > 0 {
-                                        "No matches found. Some pages could not be searched."
-                                    } else {
-                                        "No matches in this document."
-                                    }
-                                    .into();
-                                } else {
-                                    s.show_match(0, cx);
-                                    if s.text_page == Some(s.page) {
-                                        s.update_text_field(cx);
-                                    }
-                                }
-                            }
+                            Ok(results) => s.apply_search(query, results, cx),
                             Err(e) => s.status = e,
                         }
                         cx.notify();
@@ -853,6 +829,27 @@ impl Viewer {
         }
         cx.notify();
     }
+    pub(crate) fn apply_search(&mut self, query: String, results: pdf_document::SearchResults, cx: &mut Context<Self>) {
+        eprintln!("VIEWER search matches={}", results.hits.len());
+        self.search_query = query;
+        self.matches = results.hits.into();
+        self.search_skipped_pages = results.skipped_pages;
+        self.match_index = 0;
+        if self.matches.is_empty() {
+            self.status = if self.search_skipped_pages > 0 {
+                "No matches found · Some pages skipped"
+            } else {
+                "No matches in this document."
+            }
+            .into();
+        } else {
+            self.show_match(0, cx);
+            if self.text_page == Some(self.page) {
+                self.update_text_field(cx);
+            }
+        }
+    }
+
     fn first_visible_page(&self, count: usize) -> usize {
         let offset = f32::from(self.scroll.0.borrow().base_handle.offset().y);
         view_model::page_from_scroll(offset, self.pdf_layout().1, count)

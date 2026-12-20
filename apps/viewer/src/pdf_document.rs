@@ -21,7 +21,7 @@ const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_OUTLINE_JSON_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
-const MAX_SEARCH_HITS: usize = 1000;
+pub(crate) const MAX_SEARCH_HITS: usize = 1000;
 const SEARCH_BATCH_PAGES: usize = 32;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(12);
@@ -500,39 +500,13 @@ impl PdfDocument {
 
     /// Returns up to 1000 hits in page order, counting pages whose layout is unreadable.
     pub(crate) fn search(&self, query: &str) -> Result<SearchResults, String> {
-        self.search_batches(query, MAX_TEXT_BYTES)
-    }
-
-    fn search_batches(&self, query: &str, output_limit: u64) -> Result<SearchResults, String> {
-        let mut results = SearchResults::default();
-        if query.trim().is_empty() {
-            return Ok(results);
-        }
-        if query.len() > 4096 {
-            return Err("Use a search phrase shorter than 4096 bytes.".into());
-        }
         let deadline = Instant::now() + SEARCH_TIMEOUT;
-        let mut first = 0;
-        let mut batch = SEARCH_BATCH_PAGES;
-        while first < self.pages && results.hits.len() < MAX_SEARCH_HITS {
+        SearchResults::from_batches(self.pages, query, |pages| {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or("Searching this document took too long.")?;
-            let pages = first..(first + batch).min(self.pages);
-            match self.layout_xml(pages.clone(), output_limit, remaining.min(TOOL_TIMEOUT))? {
-                Some(xml) => {
-                    first = pages.end;
-                    results.append_pages(&xml, query, pages)?;
-                    batch = (batch * 2).min(SEARCH_BATCH_PAGES);
-                }
-                None if pages.len() > 1 => batch = pages.len() / 2,
-                None => {
-                    results.skipped_pages += 1;
-                    first += 1;
-                }
-            }
-        }
-        Ok(results)
+            self.layout_xml(pages, MAX_TEXT_BYTES, remaining.min(TOOL_TIMEOUT))
+        })
     }
 }
 
@@ -646,13 +620,51 @@ fn parse_page_size(info: &str) -> Result<(f32, f32), String> {
 }
 
 impl SearchResults {
-    fn append_pages(&mut self, xml: &str, query: &str, pages: Range<usize>) -> Result<(), String> {
+    fn from_batches(
+        count: usize,
+        query: &str,
+        mut load: impl FnMut(Range<usize>) -> Result<Option<String>, String>,
+    ) -> Result<Self, String> {
+        let mut results = Self::default();
+        if query.trim().is_empty() {
+            return Ok(results);
+        }
+        if query.len() > 4096 {
+            return Err("Use a search phrase shorter than 4096 bytes.".into());
+        }
+        let mut first = 0;
+        let mut batch = SEARCH_BATCH_PAGES;
+        while first < count && results.hits.len() < MAX_SEARCH_HITS {
+            let pages = first..(first + batch).min(count);
+            match load(pages.clone()) {
+                Ok(Some(xml)) => {
+                    first = pages.end;
+                    results.append_pages(&xml, query, pages);
+                    batch = (batch * 2).min(SEARCH_BATCH_PAGES);
+                }
+                Ok(None) if pages.len() > 1 => batch = pages.len() / 2,
+                Ok(None) => {
+                    results.skipped_pages += 1;
+                    first += 1;
+                }
+                Err(error) if first == 0 => return Err(error),
+                Err(_) => {
+                    results.skipped_pages += count - first;
+                    break;
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    fn append_pages(&mut self, xml: &str, query: &str, pages: Range<usize>) {
         let mut sections = xml.split_inclusive("</page>");
+        let end_page = pages.end;
         for page in pages {
-            let section = sections
-                .next()
-                .filter(|s| s.ends_with("</page>"))
-                .ok_or_else(|| "Incomplete PDF text layout.".to_owned())?;
+            let Some(section) = sections.next().filter(|s| s.ends_with("</page>")) else {
+                self.skipped_pages += end_page - page;
+                return;
+            };
             let Ok(layout) = crate::pdf_layout::parse_bbox_layout(section) else {
                 self.skipped_pages += 1;
                 continue;
@@ -672,11 +684,10 @@ impl SearchResults {
                     excerpt,
                 });
                 if self.hits.len() == MAX_SEARCH_HITS {
-                    return Ok(());
+                    return;
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -709,6 +720,7 @@ fn bounded_pdf_tool(
     unsafe {
         command.pre_exec(move || {
             for (resource, value) in [
+                (libc::RLIMIT_CORE, 0),
                 (libc::RLIMIT_AS, 1024 * 1024 * 1024),
                 (libc::RLIMIT_CPU, 10),
                 (libc::RLIMIT_FSIZE, output_limit),
@@ -810,11 +822,10 @@ mod tests {
             )
         };
         let search_pages = |xml: &str, query: &str, count| {
-            let mut results = SearchResults::default();
-            results.append_pages(xml, query, 0..count).map(|()| results.hits)
+            SearchResults::from_batches(count, query, |_| Ok(Some(xml.to_string()))).unwrap()
         };
         let xml = page("Été: HELLO") + &page("İstanbul says hello");
-        let hits = search_pages(&xml, "hello", 2).unwrap();
+        let hits = search_pages(&xml, "hello", 2).hits;
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[0].page, hits[0].highlight.byte_start), (0, "Été: ".len()));
         assert_eq!(
@@ -823,34 +834,69 @@ mod tests {
         );
         assert!(hits[1].excerpt.contains("İstanbul"));
         assert_eq!(
-            search_pages(&page(&"a ".repeat(2_000)), "a", 1).unwrap().len(),
+            search_pages(&page(&"a ".repeat(2_000)), "a", 1).hits.len(),
             MAX_SEARCH_HITS
         );
-        assert!(search_pages(&xml, "", 1).unwrap().is_empty());
-        assert!(search_pages(&xml, "İstanbul", 1).unwrap().is_empty());
-        assert!(search_pages(&xml, "Hello İstanbul", 2).unwrap().is_empty());
-        assert!(search_pages(&xml, "hello", 3).is_err());
+        assert!(search_pages(&xml, "", 1).hits.is_empty());
+        assert!(search_pages(&xml, "İstanbul", 1).hits.is_empty());
+        assert!(search_pages(&xml, "Hello İstanbul", 2).hits.is_empty());
+        let partial = search_pages(&xml, "hello", 3);
+        assert_eq!(partial.hits, hits);
+        assert_eq!(partial.skipped_pages, 1);
         let mut results = SearchResults::default();
         let damaged = page("hello") + "<page></page>" + &page("hello");
-        results.append_pages(&damaged, "hello", 7..10).unwrap();
+        results.append_pages(&damaged, "hello", 7..10);
         assert_eq!(results.skipped_pages, 1);
         assert_eq!(results.hits.iter().map(|hit| hit.page).collect::<Vec<_>>(), [7, 9]);
     }
 
     #[test]
     fn find_keeps_the_last_hit_when_the_document_layout_exceeds_one_call() {
-        let dense = format!(
-            "BT /F1 4 Tf 6 295 Td 6 TL {} ET",
-            format!("({}) Tj T* ", "word ".repeat(24)).repeat(45)
-        );
         let marker = "BT /F1 12 Tf 40 200 Td (Needle) Tj ET";
-        let mut streams = vec![dense.as_str(); 216];
+        let mut streams = vec!["BT /F1 12 Tf 40 200 Td (Haystack) Tj ET"; 216];
         streams[0] = marker;
         streams[215] = marker;
         let file = fixture_with_streams(&streams);
         let doc = PdfDocument::open(file.path()).unwrap();
-        let matches = doc.search("needle").unwrap().hits;
-        assert_eq!(matches.iter().map(|hit| hit.page).collect::<Vec<_>>(), [0, 215]);
+        let limit = 32 * 1024;
+        assert!(doc.layout_xml(0..streams.len(), limit, TOOL_TIMEOUT).unwrap().is_none());
+        let results = SearchResults::from_batches(doc.page_count(), "needle", |pages| {
+            doc.layout_xml(pages, limit, TOOL_TIMEOUT)
+        })
+        .unwrap();
+        assert_eq!(results.skipped_pages, 0);
+        assert_eq!(results.hits.iter().map(|hit| hit.page).collect::<Vec<_>>(), [0, 215]);
+    }
+
+    #[gpui::test]
+    fn a_failed_later_batch_preserves_hits_and_warns_the_reader(cx: &mut gpui::TestAppContext) {
+        let count = SEARCH_BATCH_PAGES + 4;
+        let file = fixture_with_streams(&vec!["BT /F1 12 Tf 40 200 Td (Needle) Tj ET"; count]);
+        let doc = PdfDocument::open(file.path()).unwrap();
+        let mut load = |pages: Range<usize>| {
+            if pages.start == 0 {
+                doc.layout_xml(pages, MAX_TEXT_BYTES, TOOL_TIMEOUT)
+            } else {
+                Err("Search timed out.".to_string())
+            }
+        };
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.run_until_parked();
+        for (query, expected) in [("Needle", SEARCH_BATCH_PAGES), ("Absent", 0)] {
+            let results = SearchResults::from_batches(count, query, &mut load).unwrap();
+            assert_eq!(results.skipped_pages, 4);
+            assert_eq!(results.hits.len(), expected);
+            win.update(|_, cx| view.update(cx, |s, cx| s.apply_search(query.into(), results, cx)));
+            win.run_until_parked();
+            if expected > 0 {
+                win.simulate_keystrokes("f3");
+                win.run_until_parked();
+                win.update(|_, cx| assert_eq!(view.read(cx).page, 1));
+            }
+            win.update(|_, cx| assert!(view.read(cx).status.contains("skipped")));
+        }
+        assert!(SearchResults::from_batches(count, "Needle", |_| Err("No reader".into())).is_err());
     }
 
     #[test]
@@ -860,7 +906,10 @@ mod tests {
         let file = fixture_with_streams(&[marker, marker, &dense, marker, marker]);
         let doc = PdfDocument::open(file.path()).unwrap();
         let one = doc.layout_xml(0..1, MAX_TEXT_BYTES, TOOL_TIMEOUT).unwrap().unwrap();
-        let results = doc.search_batches("needle", one.len() as u64 + 8).unwrap();
+        let results = SearchResults::from_batches(doc.page_count(), "needle", |pages| {
+            doc.layout_xml(pages, one.len() as u64 + 8, TOOL_TIMEOUT)
+        })
+        .unwrap();
         assert_eq!(results.skipped_pages, 1);
         assert_eq!(results.hits.iter().map(|h| h.page).collect::<Vec<_>>(), [0, 1, 3, 4]);
     }
