@@ -64,17 +64,7 @@ pub(super) struct LauncherItem {
 
 impl LauncherItem {
     pub(super) fn new(id: String, title: String, subtitle: String, aliases: &str, kind: ItemKind) -> Self {
-        let mut metadata = subtitle.to_lowercase();
-        if matches!(kind, ItemKind::Project { .. }) {
-            metadata.push(' ');
-            metadata.push_str(&aliases.to_lowercase());
-        }
-        if let ItemKind::App(app) = &kind {
-            metadata.push(' ');
-            metadata.push_str(&app.keywords.to_lowercase());
-            metadata.push(' ');
-            metadata.push_str(&id.to_lowercase());
-        }
+        let metadata = subtitle.to_lowercase();
         Self {
             id,
             folded: title.to_lowercase(),
@@ -86,6 +76,12 @@ impl LauncherItem {
         }
     }
 
+    fn with_metadata(mut self, text: &str) -> Self {
+        self.metadata.push(' ');
+        self.metadata.push_str(&text.to_lowercase());
+        self
+    }
+
     pub(super) fn app(&self) -> Option<&AppEntry> {
         match &self.kind {
             ItemKind::App(app) => Some(app),
@@ -93,7 +89,7 @@ impl LauncherItem {
         }
     }
 
-    fn desktop(app: AppEntry) -> Self {
+    pub(super) fn desktop(app: AppEntry) -> Self {
         let aliases = match app.id.as_str() {
             "foot.desktop" | "footclient.desktop" => "terminal shell console",
             "chromium.desktop" => "web browser internet",
@@ -103,6 +99,7 @@ impl LauncherItem {
             "com.crowbaros.Viewer.desktop" => "photos images pdf",
             _ => "",
         };
+        let metadata = format!("{} {}", app.keywords, app.id);
         Self::new(
             app.id.clone(),
             app.name.clone(),
@@ -110,6 +107,7 @@ impl LauncherItem {
             aliases,
             ItemKind::App(Box::new(app)),
         )
+        .with_metadata(&metadata)
     }
 }
 
@@ -131,13 +129,14 @@ fn projects(model: &Model, items: &mut Vec<LauncherItem>) {
             format!("crowbaros:project/{}", project.id),
             crate::drawer::rows::project_name(project, projects),
             format!("Project · {}", project.primary),
-            &project.folders.join(" "),
+            "project",
             ItemKind::Project {
                 id: project.id.clone(),
                 primary: project.primary.clone(),
                 icon: catalog::project_icon(&project.icon),
             },
         )
+        .with_metadata(&project.folders.join(" "))
     }));
 }
 

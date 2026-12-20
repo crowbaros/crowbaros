@@ -55,7 +55,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         let boost = if entry.query.is_none() {
             (weight * 5.).min(24.)
         } else if entry.query == token {
-            (weight * 80.).min(360.)
+            (weight * 80.).min(560.)
         } else {
             continue;
         };
@@ -63,6 +63,8 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     }
     let text = query.text.to_lowercase();
     let terms: Vec<_> = text.split_whitespace().collect();
+    let normalized = (terms.len() > 1).then(|| terms.join(" "));
+    let phrase = normalized.as_deref().unwrap_or(&text);
     let mut matches = Vec::new();
     let mut spans = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -70,7 +72,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             continue;
         }
         spans.clear();
-        if let Some(score) = score(item, &text, &terms, &mut spans) {
+        if let Some(score) = score(item, phrase, &terms, &mut spans) {
             let boost = boosts.get(item.id.as_str()).copied().unwrap_or_default();
             let score = if score == EXACT {
                 EXACT + boost
@@ -317,6 +319,56 @@ mod tests {
                 );
             }
             assert_eq!(Query::parse(&format!("a{prefix}b")).domain, None);
+        }
+    }
+
+    #[test]
+    fn whitespace_between_words_preserves_a_whole_title_match() {
+        let items = [
+            command("partial", "My Studio Settings", "", ""),
+            command("whole", "Studio Settings", "", ""),
+            command("prefix", "Studio Settings Extra", "", ""),
+        ];
+        let rank = |query| ranked(&items, &Query::parse(query), &LauncherUsage::default(), 0);
+        for query in ["studio   settings", "studio\tsettings", "studio\u{2002}settings"] {
+            assert_eq!(rank(query), rank("studio settings"));
+            assert_eq!(rank(query)[0].index, 1);
+        }
+    }
+
+    #[test]
+    fn repeated_partial_aliases_and_keywords_beat_a_prefix_only_for_the_learned_term() {
+        let foot = super::super::tests::app_entry("foot.desktop", "Foot");
+        let mut other = super::super::tests::app_entry("other.desktop", "Other");
+        other.keywords = "terminal".into();
+        for app in [foot, other] {
+            let id = app.id.clone();
+            let items = [command("one", "Terminal", "", ""), LauncherItem::desktop(app)];
+            let mut history = LauncherUsage::default();
+            for _ in 0..8 {
+                history.record(&id, Some("term"), 100).unwrap();
+            }
+            for (query, expected) in [("term", 1), ("ter", 0), ("terminal", 0)] {
+                let order = ranked(&items, &Query::parse(query), &history, 100);
+                assert_eq!(order[0].index, expected, "{id} with {query}");
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn all_highlights_are_stable_disjoint_utf8_ranges(title in ".{1,72}", query in ".{0,40}") {
+            let items = [command("one", &title, "", "")];
+            for input in [query.as_str(), title.as_str()] {
+                let q = Query::parse(input);
+                let rank = || ranked(&items,&q,&LauncherUsage::default(),0);
+                let hits = rank();
+                proptest::prop_assert_eq!(&hits, &rank());
+                for hit in hits {
+                    proptest::prop_assert!(hit.spans.windows(2).all(|p| p[0].end < p[1].start));
+                    proptest::prop_assert!(hit.spans.into_iter().all(|r| !r.is_empty() && title.get(r).is_some()));
+                }
+            }
         }
     }
 

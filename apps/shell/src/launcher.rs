@@ -313,7 +313,6 @@ impl Launcher {
                 let id = id.clone();
                 let output = m.displays.first().cloned().unwrap_or_default();
                 let width = window.viewport_size().width.into();
-                self.model.update(cx, |m, _| m.launcher_history.record(choice));
                 self.close(window, cx);
                 crate::drawer::open_to_target(&self.model, Some(id), output, width, cx);
             }
@@ -387,7 +386,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
             let layout = view::Layout::fit(w.viewport_size(), 0);
             let input = cx.new(|cx| {
                 TextInput::new(layout.placeholder(), 1024, cx)
-                    .with_aria_label("Search apps and projects")
+                    .with_aria_label("Search apps, commands and projects")
                     .with_style(TextInputStyle::Bare)
                     .with_text_size(15.)
                     .with_line_height(22.)

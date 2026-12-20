@@ -134,8 +134,8 @@ def encode_recording(frames, destination, pattern='frame-%03d.png'):
     )
 
 
-def config_backup_script(home, backup_dir, rel_paths, restore=False):
-    """Guest Python snippet that backs up or restores files/directories under `~/.config`.
+def config_backup_script(home, backup_dir, rel_paths, restore=False, *, under=".config"):
+    """Guest Python snippet that backs up or restores files and directories in the person's home.
 
     Preserves exact permissions for files and directory trees, and deletes
     newly created entries that did not exist before backup.
@@ -144,7 +144,7 @@ def config_backup_script(home, backup_dir, rel_paths, restore=False):
 from pathlib import Path
 import json, shutil
 
-root = Path({home!r}) / '.config'
+root = Path({home!r}) / {under!r}
 backup = Path({backup_dir!r}) / 'original-config'
 paths = {list(rel_paths)!r}
 if {restore!r}:
@@ -258,8 +258,8 @@ class DesktopSession:
         return json.loads(out) if parse_json else out
 
     @contextmanager
-    def backup_config(self, rel_paths, prefix='crowbar-cfg-'):
-        """Back up `~/.config/<rel>` paths as the person and restore them on exit.
+    def backup_config(self, rel_paths, prefix='crowbar-cfg-', *, under='.config'):
+        """Back up paths under the person's config or state directory and restore them on exit.
 
         Yields the temporary directory inside the guest so callers that also
         need a scratch folder can reuse it. Only deletes the backup once
@@ -273,7 +273,7 @@ class DesktopSession:
             person,
         ).strip()
         try:
-            self.python(config_backup_script(home, directory, rel_paths, restore=False), person)
+            self.python(config_backup_script(home, directory, rel_paths, restore=False, under=under), person)
         except BaseException:
             try:
                 self.python(f'import shutil; shutil.rmtree({directory!r}, ignore_errors=True)', person)
@@ -284,7 +284,7 @@ class DesktopSession:
             yield directory
         finally:
             try:
-                self.python(config_backup_script(home, directory, rel_paths, restore=True), person)
+                self.python(config_backup_script(home, directory, rel_paths, restore=True, under=under), person)
             except BaseException:
                 self.log(f'config restore failed; backup preserved at {directory}')
                 raise

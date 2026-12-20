@@ -52,10 +52,15 @@ impl History {
         }
         let (writer, choices) = sync_channel::<Choice>(QUEUE);
         std::thread::spawn(move || {
-            let saved = client.launcher_usage().unwrap_or_default();
+            let saved = client.launcher_usage().unwrap_or_else(|_| {
+                log::warn!("SHELL could not load launcher history");
+                LauncherUsage::default()
+            });
             let _ = loaded.send(saved);
             for choice in choices {
-                let _ = client.record_launcher_use(choice.id, choice.token);
+                if client.record_launcher_use(choice.id, choice.token).is_err() {
+                    log::warn!("SHELL could not save launcher history");
+                }
             }
         });
         Self {

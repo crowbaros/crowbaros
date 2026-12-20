@@ -44,7 +44,7 @@ fn test_model(apps: Vec<AppEntry>, cx: &mut gpui::TestAppContext) -> Entity<Mode
     })
 }
 
-fn app_entry(id: &str, name: &str) -> AppEntry {
+pub(super) fn app_entry(id: &str, name: &str) -> AppEntry {
     AppEntry {
         id: id.into(),
         name: name.into(),
@@ -818,6 +818,7 @@ fn home_puts_each_waiting_thread_before_recent_apps_and_opens_the_chosen_thread(
         assert!(m.popover::<Launcher>().is_none());
         assert!(m.agent_window.is_some());
         assert_eq!(m.agent.state().thread(), Some("b"));
+        assert!(m.launcher_history.usage.entries().is_empty());
     });
 }
 

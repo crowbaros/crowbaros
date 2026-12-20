@@ -71,8 +71,10 @@ impl Layout {
     pub(super) fn placeholder(self) -> &'static str {
         if self.width < 286. {
             "Search…"
+        } else if self.width < 385. {
+            "Search the launcher…"
         } else {
-            "Search apps and projects…"
+            "Search apps, commands and projects…"
         }
     }
 

@@ -1896,6 +1896,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "log",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",

@@ -152,7 +152,8 @@ def _compact(session):
 
 
 def launcher_entries(session):
-    with session.backup_config(APPEARANCE_CONFIG):
+    with (session.backup_config(APPEARANCE_CONFIG),
+          session.backup_config(('crowbaros/launcher.json',), under='.local/state')):
         portal._save_dark(session)
         session.wait('the shell follows Dark', lambda: 'SHELL appearance theme=Dark' in session.shell_log())
         _write_entry(session)
