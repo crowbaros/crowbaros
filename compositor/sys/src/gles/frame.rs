@@ -129,8 +129,9 @@ impl Frame<'_> {
     /// Reads a rectangle back as premultiplied ARGB, rows from the top.
     pub fn read(&self, rect: Rect) -> Vec<u32> {
         let (x, y, width, height) = rect;
-        let mut bytes = vec![0u8; (width.max(0) as usize) * (height.max(0) as usize) * 4];
-        // Safety: the context is current, and `bytes` holds the rectangle.
+        let count = (width.max(0) as usize) * (height.max(0) as usize);
+        let mut pixels = vec![0u32; count];
+        // Safety: the context is current, and `pixels` holds `width * height * 4` bytes.
         unsafe {
             (self.inner.gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
             (self.inner.gl.glReadPixels)(
@@ -140,15 +141,14 @@ impl Frame<'_> {
                 height,
                 GL_RGBA,
                 GL_UNSIGNED_BYTE,
-                bytes.as_mut_ptr().cast(),
+                pixels.as_mut_ptr().cast(),
             );
         }
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|[red, green, blue, alpha]| u32::from_be_bytes([*alpha, *red, *green, *blue]))
-            .collect()
+        for pixel in &mut pixels {
+            let [red, green, blue, alpha] = pixel.to_ne_bytes();
+            *pixel = u32::from_be_bytes([alpha, red, green, blue]);
+        }
+        pixels
     }
 
     /// Waits until the GPU has drawn everything, so the display may show it.

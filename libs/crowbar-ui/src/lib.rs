@@ -128,6 +128,24 @@ pub fn load_fonts(cx: &mut gpui::App) {
     FontBook::load(cx);
 }
 
+/// Wrap BGRA8 pixel bytes directly into a GPUI [`gpui::RenderImage`].
+pub fn render_image_from_bgra(width: u32, height: u32, bgra: Vec<u8>) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let expected_len = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|px| px.checked_mul(4))?;
+    if bgra.len() != expected_len {
+        return None;
+    }
+    let image = image::RgbaImage::from_raw(width, height, bgra)?;
+    Some(std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        image,
+    )])))
+}
+
 /// Convert RGBA8 pixel bytes into a GPUI [`gpui::RenderImage`] (BGRA pixel order).
 pub fn render_image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<std::sync::Arc<gpui::RenderImage>> {
     if width == 0 || height == 0 {
@@ -143,10 +161,7 @@ pub fn render_image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Opt
     for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    let image = image::RgbaImage::from_raw(width, height, rgba)?;
-    Some(std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-        image,
-    )])))
+    render_image_from_bgra(width, height, rgba)
 }
 
 /// Quit the GPUI application automatically once its last window closes.
@@ -178,10 +193,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_image_from_rgba_rejects_empty_or_mismatched_buffers_and_accepts_valid_rgba() {
+    fn render_image_from_rgba_and_bgra_reject_invalid_buffers_and_preserve_order() {
         assert!(render_image_from_rgba(0, 1, vec![]).is_none());
         assert!(render_image_from_rgba(2, 2, vec![0; 12]).is_none());
-        let img = render_image_from_rgba(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 200]).unwrap();
-        assert_eq!(img.size(0), gpui::size(gpui::DevicePixels(2), gpui::DevicePixels(1)));
+        assert!(render_image_from_bgra(0, 1, vec![]).is_none());
+        assert!(render_image_from_bgra(2, 2, vec![0; 12]).is_none());
+        let from_rgba = render_image_from_rgba(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 200]).unwrap();
+        let from_bgra = render_image_from_bgra(2, 1, vec![30, 20, 10, 255, 60, 50, 40, 200]).unwrap();
+        assert_eq!(
+            from_rgba.size(0),
+            gpui::size(gpui::DevicePixels(2), gpui::DevicePixels(1))
+        );
+        assert_eq!(from_bgra.size(0), from_rgba.size(0));
+        assert_eq!(from_bgra.as_bytes(0), from_rgba.as_bytes(0));
     }
 }

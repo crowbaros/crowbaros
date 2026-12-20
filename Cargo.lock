@@ -1482,6 +1482,7 @@ dependencies = [
  "fulcrum-wire",
  "image",
  "libc",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",

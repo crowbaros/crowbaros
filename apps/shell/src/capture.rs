@@ -3,7 +3,10 @@
 
 pub(crate) use crowbar_markup::PixelRect;
 use crowbar_markup::Region;
-use image::{ExtendedColorType, GenericImageView, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
+use gpui::RenderImage;
+#[cfg(test)]
+use image::GenericImageView;
+use image::{ExtendedColorType, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
 use std::sync::Arc;
 
 /// Positions are in logical pixels relative to this output's top-left corner.
@@ -26,27 +29,64 @@ pub(crate) struct LastRegion {
     pub(crate) selection: Selection,
 }
 
+enum FrozenPixels {
+    #[cfg(test)]
+    Rgba(Arc<RgbaImage>),
+    Bgra {
+        preview: Arc<RenderImage>,
+        width: u32,
+        height: u32,
+    },
+}
+
 /// A single capture in display orientation, taken before opening the overlay.
 pub(crate) struct FrozenOutput {
-    frame: Arc<RgbaImage>,
+    frame: FrozenPixels,
     logical_size: (f64, f64),
 }
 
 impl FrozenOutput {
+    #[cfg(test)]
     pub(crate) fn new(frame: RgbaImage, logical_size: (f64, f64)) -> Option<Self> {
         let (w, h) = logical_size;
         (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && frame.width() > 0 && frame.height() > 0).then_some(
             Self {
-                frame: Arc::new(frame),
+                frame: FrozenPixels::Rgba(Arc::new(frame)),
                 logical_size,
             },
         )
     }
 
+    pub(crate) fn from_bgra(preview: Arc<RenderImage>, logical_size: (f64, f64)) -> Option<Self> {
+        let (w, h) = logical_size;
+        let size = preview.size(0);
+        let width = u32::try_from(size.width.0).ok()?;
+        let height = u32::try_from(size.height.0).ok()?;
+        let expected_len = usize::try_from(width)
+            .ok()
+            .and_then(|pw| usize::try_from(height).ok().and_then(|ph| pw.checked_mul(ph)))
+            .and_then(|px| px.checked_mul(4))?;
+        let valid_bytes = preview.as_bytes(0).is_some_and(|bytes| bytes.len() == expected_len);
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && width > 0 && height > 0 && valid_bytes).then_some(
+            Self {
+                frame: FrozenPixels::Bgra { preview, width, height },
+                logical_size,
+            },
+        )
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        match &self.frame {
+            #[cfg(test)]
+            FrozenPixels::Rgba(frame) => frame.dimensions(),
+            FrozenPixels::Bgra { width, height, .. } => (*width, *height),
+        }
+    }
+
     /// Shared by the live dimension label and final crop. Include partially
     /// selected edge pixels, but a click alone selects no region.
     pub(crate) fn pixel_rect(&self, selection: Selection) -> Option<PixelRect> {
-        let (w, h) = self.frame.dimensions();
+        let (w, h) = self.dimensions();
         let (start, end) = match selection {
             Selection::Region { start, end } => (start, end),
             Selection::Window { top_left, bottom_right } => (top_left, bottom_right),
@@ -64,12 +104,32 @@ impl FrozenOutput {
 
     pub(crate) fn pixels(&self, selection: Selection) -> Option<Arc<RgbaImage>> {
         let rect = self.pixel_rect(selection)?;
-        if (rect.width, rect.height) == self.frame.dimensions() {
-            Some(self.frame.clone())
-        } else {
-            Some(Arc::new(
-                self.frame.view(rect.x, rect.y, rect.width, rect.height).to_image(),
-            ))
+        match &self.frame {
+            #[cfg(test)]
+            FrozenPixels::Rgba(frame) => {
+                if (rect.width, rect.height) == frame.dimensions() {
+                    Some(frame.clone())
+                } else {
+                    Some(Arc::new(frame.view(rect.x, rect.y, rect.width, rect.height).to_image()))
+                }
+            }
+            FrozenPixels::Bgra { preview, width, .. } => {
+                let bgra = preview.as_bytes(0)?;
+                let full_w = *width as usize;
+                let crop_x = rect.x as usize;
+                let crop_y = rect.y as usize;
+                let crop_w = rect.width as usize;
+                let crop_h = rect.height as usize;
+                let mut rgba = Vec::with_capacity(crop_w * crop_h * 4);
+                for row in crop_y..crop_y + crop_h {
+                    let start = (row * full_w + crop_x) * 4;
+                    let end = start + crop_w * 4;
+                    for &[b, g, r, a] in bgra[start..end].as_chunks::<4>().0 {
+                        rgba.extend_from_slice(&[r, g, b, a]);
+                    }
+                }
+                RgbaImage::from_raw(rect.width, rect.height, rgba).map(Arc::new)
+            }
         }
     }
 }
@@ -130,7 +190,30 @@ mod tests {
 
     #[test]
     fn display_preserves_every_pixel() {
-        assert_eq!(decoded(Selection::Display), *output().frame);
+        let expected = RgbaImage::from_fn(12, 8, |x, y| Rgba([x as u8, y as u8, 42, 255]));
+        assert_eq!(decoded(Selection::Display), expected);
+    }
+
+    #[test]
+    fn bgra_backed_output_crops_identically_to_rgba() {
+        let rgba = RgbaImage::from_fn(12, 8, |x, y| Rgba([x as u8, y as u8, 42, 255]));
+        let preview = crowbar_ui::render_image_from_rgba(12, 8, rgba.as_raw().clone()).unwrap();
+        let from_rgba = FrozenOutput::new(rgba, (8.0, 4.0)).unwrap();
+        let from_bgra = FrozenOutput::from_bgra(preview, (8.0, 4.0)).unwrap();
+        for selection in [
+            Selection::Display,
+            Selection::Region {
+                start: (4.25, 3.1),
+                end: (-2.0, 1.25),
+            },
+            Selection::Window {
+                top_left: (6.0, -1.0),
+                bottom_right: (12.0, 2.0),
+            },
+        ] {
+            assert_eq!(from_bgra.pixel_rect(selection), from_rgba.pixel_rect(selection));
+            assert_eq!(from_bgra.pixels(selection), from_rgba.pixels(selection));
+        }
     }
 
     #[test]

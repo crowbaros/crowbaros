@@ -23,6 +23,7 @@ pub mod meminfo;
 pub mod power;
 pub mod pw_mon;
 pub mod root_helper;
+pub mod screencopy;
 pub mod services;
 pub(crate) mod settings_model;
 pub(crate) mod settings_store;

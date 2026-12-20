@@ -27,6 +27,13 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawCompletion {
+    Finish,
+    Fence,
+    Readback,
+}
+
 fn layers_for_clip(elements: &[Element], clip: Rect, opaque: impl Fn(SurfaceId) -> bool) -> &[Element] {
     let first = elements.iter().rposition(|element| match element {
         Element::Solid { rect, .. } => rect.intersection(&clip) == clip,
@@ -269,7 +276,7 @@ impl Renderer {
     /// Draws a scene into a target, only inside `damage`, then waits until
     /// the GPU is done. Outside it, the target keeps what it held.
     pub(crate) fn draw(&mut self, state: &State, scene: &Scene, target: &Target, damage: &[Rect]) {
-        let _ = self.draw_inner(state, scene, target, damage, false);
+        let _ = self.draw_inner(state, scene, target, damage, DrawCompletion::Finish);
     }
 
     /// Draws a primary display frame, flushing with a native EGL fence when supported.
@@ -280,7 +287,7 @@ impl Renderer {
         target: &Target,
         damage: &[Rect],
     ) -> (Option<OwnedFd>, Vec<Rc<GpuContent>>) {
-        self.draw_inner(state, scene, target, damage, true)
+        self.draw_inner(state, scene, target, damage, DrawCompletion::Fence)
     }
 
     fn opaque(&self, state: &State, id: SurfaceId) -> bool {
@@ -312,8 +319,9 @@ impl Renderer {
         scene: &Scene,
         target: &Target,
         damage: &[Rect],
-        async_frame: bool,
+        completion: DrawCompletion,
     ) -> (Option<OwnedFd>, Vec<Rc<GpuContent>>) {
+        let async_frame = completion == DrawCompletion::Fence;
         let draw_start = async_frame.then(crate::timing::start).flatten();
         let mut sampled: Vec<Rc<GpuContent>> = Vec::new();
         self.prepare(state, scene);
@@ -489,21 +497,25 @@ impl Renderer {
                 }
             }
         }
-        if async_frame {
-            let finish_start = crate::timing::start();
-            let fence = frame.flush_fence();
-            if fence.is_none() {
-                crate::timing::record_gl_finish(finish_start);
-                for gpu in &sampled {
-                    debug_assert!(Rc::strong_count(gpu) > 1);
+        match completion {
+            DrawCompletion::Fence => {
+                let finish_start = crate::timing::start();
+                let fence = frame.flush_fence();
+                if fence.is_none() {
+                    crate::timing::record_gl_finish(finish_start);
+                    for gpu in &sampled {
+                        debug_assert!(Rc::strong_count(gpu) > 1);
+                    }
+                    sampled.clear();
                 }
-                sampled.clear();
+                crate::timing::record_gpu_draw(draw_start);
+                (fence, sampled)
             }
-            crate::timing::record_gpu_draw(draw_start);
-            (fence, sampled)
-        } else {
-            frame.finish();
-            (None, Vec::new())
+            DrawCompletion::Finish => {
+                frame.finish();
+                (None, Vec::new())
+            }
+            DrawCompletion::Readback => (None, Vec::new()),
         }
     }
 
@@ -511,14 +523,19 @@ impl Renderer {
     /// a display the GPU cannot draw into.
     pub(crate) fn draw_to_image(&mut self, state: &State, scene: &Scene) -> io::Result<Image> {
         let target = self.gles.offscreen(scene.size.0, scene.size.1)?;
-        self.draw(state, scene, &target, &[Rect::new(0, 0, scene.size.0, scene.size.1)]);
+        let _ = self.draw_inner(
+            state,
+            scene,
+            &target,
+            &[Rect::new(0, 0, scene.size.0, scene.size.1)],
+            DrawCompletion::Readback,
+        );
         Ok(self.read(&target))
     }
 
     fn read(&self, target: &Target) -> Image {
         let frame = self.gles.frame(target);
         let pixels = frame.read((0, 0, target.width, target.height));
-        frame.finish();
         Image {
             width: target.width,
             height: target.height,
