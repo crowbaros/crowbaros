@@ -42,6 +42,10 @@ impl Choices {
         let item = &self.menu.items[at];
         let detail = item.refusal.as_ref().unwrap_or(&item.detail);
         let refused = item.refusal.is_some();
+        let label = match &item.take {
+            agent::slash::Take::Run(Run::PickDelegate { delegate, .. }) => delegate.label(),
+            _ => item.label.clone(),
+        };
         let explanation = match &item.take {
             agent::slash::Take::Refuse(why) => why,
             _ => detail,
@@ -53,7 +57,7 @@ impl Choices {
         div()
             .id(SharedString::from(item.id.clone()))
             .role(Role::Button)
-            .aria_label(item.label.clone())
+            .aria_label(label)
             .aria_description(explanation.clone())
             .aria_disabled(refused)
             .relative()
@@ -359,12 +363,13 @@ impl AgentSurface {
         }
 
         body = body.child(rows.flex_1());
-        let keys = if menu.empty_completion(&controller.draft) {
-            "Esc close and keep text"
-        } else if menu.rail.is_empty() {
-            "↑↓ move  Enter pick  Esc close"
-        } else {
-            "↑↓ move  ←→ provider  Enter pick  Esc close"
+        let keys = match menu.items.get(highlight).map(|item| &item.take) {
+            None if menu.empty_completion(&controller.draft) => "Esc close and keep text",
+            Some(agent::slash::Take::Refuse(_)) => "↑↓ move  Enter details  Esc close",
+            Some(agent::slash::Take::Unavailable) if menu.rail.is_empty() => "↑↓ move  Esc close",
+            Some(agent::slash::Take::Unavailable) => "↑↓ move  ←→ provider  Esc close",
+            _ if menu.rail.is_empty() => "↑↓ move  Enter pick  Esc close",
+            _ => "↑↓ move  ←→ provider  Enter pick  Esc close",
         };
         div()
             .w_full()
@@ -450,7 +455,15 @@ impl AgentSurface {
                         .flex()
                         .justify_between()
                         .gap(px(4.))
-                        .child(div().min_w_0().truncate().child(keys))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id("command-keys")
+                                .role(Role::Label)
+                                .aria_label(keys)
+                                .truncate()
+                                .child(keys),
+                        )
                         .when(menu.items.len() > LIST_ROWS, |d| {
                             let count = count(menu);
                             d.child(

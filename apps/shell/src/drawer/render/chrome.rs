@@ -2853,8 +2853,9 @@ impl AgentSurface {
         if total > 0 || controller.staged_delegate.is_some() {
             let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
             if let Some(delegate) = &controller.staged_delegate {
-                let label = delegate.label();
-                let aria = format!("Delegation target: {label}");
+                let label = format!("{} · {}", delegate.harness_label(), delegate.model);
+                let full = delegate.label();
+                let aria = format!("Delegation target: {full}");
                 let bg = style::mix(p.surface, p.focus, 0.12);
                 let border = style::mix(p.line, p.focus, 0.45);
                 row = row.child(
@@ -2863,9 +2864,11 @@ impl AgentSurface {
                         .role(Role::Group)
                         .aria_label(aria)
                         .relative()
-                        .h(px(26.))
+                        .max_w_full()
+                        .min_w_0()
+                        .h(px(30.))
                         .pl(px(8.))
-                        .pr(px(4.))
+                        .pr(px(2.))
                         .rounded(px(style::RADIUS_S))
                         .bg(rgb(bg))
                         .border_1()
@@ -2884,11 +2887,24 @@ impl AgentSurface {
                         )
                         .child(
                             div()
-                                .max_w(px(260.))
-                                .text_ellipsis()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(style::SMALL))
                                 .text_color(rgb(p.text))
-                                .child(label),
+                                .child(style::clipped_text(label.into(), full.into(), p)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(relative(0.23))
+                                .truncate()
+                                .id("delegate-effort")
+                                .role(Role::Label)
+                                .aria_label(delegate.effort.clone())
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(delegate.effort.clone()),
                         )
                         .child(
                             div()
@@ -2896,8 +2912,14 @@ impl AgentSurface {
                                 .role(Role::Button)
                                 .aria_label("Remove delegate target")
                                 .relative()
-                                .size(px(18.))
+                                .flex_none()
+                                .size(px(24.))
                                 .rounded(px(4.))
+                                .border_1()
+                                .border_color(transparent_black())
+                                .tab_index(0)
+                                .focus(style::button_focus(p))
+                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Remove delegate target", p)).into())
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -2905,10 +2927,16 @@ impl AgentSurface {
                                 .hover(move |s| s.bg(rgb(p.canvas)))
                                 .child(icon("close", p.muted, 11.))
                                 .child(tracked(&self.frame, "remove-staged-delegate".into(), false))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.dispatch_intent(AgentIntent::RemoveStagedDelegate, w, cx);
-                                })),
+                                .map(|b| {
+                                    activate_once(
+                                        b,
+                                        |this, w, cx| {
+                                            this.dispatch_intent(AgentIntent::RemoveStagedDelegate, w, cx);
+                                            this.focus_composer(w, cx);
+                                        },
+                                        cx,
+                                    )
+                                }),
                         ),
                 );
             }

@@ -703,7 +703,10 @@ historical behavior evidence, not a current Fedora workflow.
   to see the current order.
 - Type `@` to reference files or name a delegate. **Reference files**
   stays beside the message box while the delegates load. Down moves
-  from it to the first delegate. Type `$` to look for a skill. Both lists
+  from it to the first delegate. Each choice shows its effort. If two
+  harnesses have the same name, the drawer shows their instance IDs.
+  Enter on an unavailable delegate explains why. Removing a delegate
+  returns the keyboard to the draft. Type `$` to look for a skill. Both lists
   keep the highlighted choice as results arrive. If it disappears or
   the list is empty, Enter leaves the draft alone. Press Escape to close
   the list, then Enter to send what you typed.

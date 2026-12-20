@@ -432,16 +432,38 @@ pub(super) fn menu_for_draft(
     }
 }
 
-fn target_status_refusal(name: &str, status: &ReviewStatus) -> String {
+fn target_status_refusal(name: &str, status: ReviewStatus) -> (&'static str, String) {
     match status {
-        ReviewStatus::Available => String::new(),
-        ReviewStatus::Off => format!("{name} is turned off."),
-        ReviewStatus::DelegationOff => format!("{name} is disabled for delegation in Lever Settings."),
-        ReviewStatus::ProjectRestricted => format!("{name} is blocked by this folder's delegation limit."),
-        ReviewStatus::IncompatibleAccess => {
-            format!("{name} needs broader parent access before it can run a read-only assignment.")
+        ReviewStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
+        ReviewStatus::DelegationOff => (
+            "Delegation disabled",
+            format!("Delegation to {name} is disabled in Lever Settings."),
+        ),
+        ReviewStatus::ProjectRestricted => (
+            "Blocked by project",
+            format!("This project does not allow delegation to {name}."),
+        ),
+        ReviewStatus::IncompatibleAccess => (
+            "Check thread access",
+            format!(
+                "Lever can’t verify that {name} can work within this thread’s permissions. Check the mode and folder access."
+            ),
+        ),
+        ReviewStatus::NoModels => (
+            "No eligible Models",
+            format!("No Models from {name} are available for delegation in this folder."),
+        ),
+        _ => {
+            let short = match status {
+                ReviewStatus::ProjectUnavailable => "Check project folders",
+                ReviewStatus::SettingsError => "Check Lever Settings",
+                ReviewStatus::CatalogUnknown => "Models not checked",
+                ReviewStatus::NoModelSelection => "Cannot list Models",
+                ReviewStatus::Unverified => "Access unverified",
+                _ => status.label(),
+            };
+            (short, format!("{name} is unavailable ({}).", status.label()))
         }
-        _ => format!("{name} is unavailable ({}).", status.label()),
     }
 }
 
@@ -484,30 +506,35 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
 
     let mut available: Vec<(Item, String)> = Vec::new();
     let mut unavailable: Vec<(Item, String)> = Vec::new();
-    for target in state.review_targets() {
-        let display = if target.name.trim().is_empty() {
-            target.instance.as_str()
+    let targets = state.review_targets();
+    for target in targets {
+        let name = target.name.trim();
+        let display = if name.is_empty() {
+            target.instance.clone()
+        } else if targets
+            .iter()
+            .any(|other| other.instance != target.instance && other.name.trim() == name)
+        {
+            format!("{name} ({})", target.instance)
         } else {
-            target.name.as_str()
+            name.to_owned()
         };
         if target.status == ReviewStatus::Available {
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
                         instance: target.instance.clone(),
-                        name: display.to_owned(),
+                        name: display.clone(),
                         model: model.id.clone(),
                         effort: effort.clone(),
                     };
-                    let label = delegate.label();
-                    let detail = target.instance.clone();
-                    let search = format!("{} {} {} {}", target.instance, display, model.id, effort);
+                    let search = format!("{display} {} {} {effort}", target.instance, model.id);
                     available.push((
                         Item {
                             id: format!("target:{}:{}:{}", target.instance, model.id, effort),
-                            label,
-                            detail,
-                            tag: Some("Delegate".into()),
+                            label: format!("{display} · {}", model.id),
+                            detail: String::new(),
+                            tag: Some(effort.clone()),
                             current: false,
                             refusal: None,
                             take: Take::Run(Run::PickDelegate {
@@ -520,16 +547,16 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                 }
             }
         } else {
-            let reason = target_status_refusal(display, &target.status);
-            let search = format!("{} {} {}", target.instance, display, target.status.label());
+            let (hint, reason) = target_status_refusal(&display, target.status);
+            let search = format!("{display} {} {}", target.instance, target.status.label());
             unavailable.push((
                 Item {
                     id: format!("target-unavailable:{}", target.instance),
-                    label: display.to_owned(),
+                    label: display,
                     detail: target.status.label().to_owned(),
                     tag: Some("Unavailable".into()),
                     current: false,
-                    refusal: Some(reason.clone()),
+                    refusal: Some(hint.into()),
                     take: Take::Refuse(reason),
                 },
                 search,
