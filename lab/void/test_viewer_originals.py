@@ -54,4 +54,9 @@ class ViewerOriginals(unittest.TestCase):
     def test_a_blurred_scan_does_not_count_as_visible_detail(self):
         blurred = bytes((134,) * 3) * 800
         self.assertFalse(viewer_originals.scan_detail([blurred] * 200))
-        self.assertTrue(viewer_originals.scan_detail([bytes((38,) * 3 + (229,) * 3) * 400] * 200))
+        stripes = bytes((38,) * 3 + (229,) * 3) * 400
+        self.assertFalse(viewer_originals.scan_detail([stripes] * 200))
+        for dark, light in [(38, 229), (110, 157)]:
+            even = bytes((dark,) * 3 + (light,) * 3) * 400
+            odd = bytes((light,) * 3 + (dark,) * 3) * 400
+            self.assertTrue(viewer_originals.scan_detail([even, odd] * 100))

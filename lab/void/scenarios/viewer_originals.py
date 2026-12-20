@@ -108,11 +108,11 @@ def pictures(session, root, phase):
 
 
 def scan_detail(rows):
-    changes = 0
-    for row in rows:
-        gray = row[0::3]
-        changes += sum(abs(left - right) > 72 for left, right in pairwise(gray))
-    return changes >= 10000
+    gray = [row[200 * 3::3] for row in rows[30:-40]]
+    corners = sum(abs(here - right) > 32 and abs(here - below) > 32
+                  for row, following in pairwise(gray)
+                  for here, right, below in zip(row, row[1:], following))
+    return corners >= 10000
 
 
 def scan(session, root, phase):
