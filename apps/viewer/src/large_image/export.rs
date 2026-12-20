@@ -2,7 +2,7 @@
 use super::{Original, Reader, geometry, project};
 use crate::vips;
 use crowbar_markup::{Picture, PixelRect};
-use image::{Pixel, RgbaImage};
+use image::{Pixel, RgbaImage, metadata::Orientation};
 use std::{
     fs::File,
     io::{self, Write},
@@ -202,9 +202,6 @@ impl Plan {
         let [column] = self.columns.runs.as_slice() else {
             return None;
         };
-        if original.orientation() != image::metadata::Orientation::NoTransforms {
-            return None;
-        }
         let width = self.columns.length;
         let rect = PixelRect {
             x: column.source?,
@@ -212,6 +209,9 @@ impl Plan {
             width,
             height: (row.end - y).min((vips::STREAM_PIXELS / u64::from(width)) as u32),
         };
+        if original.orientation() != Orientation::NoTransforms && rect != super::full(original.dimensions()) {
+            return None;
+        }
         Some((file, rect))
     }
 
@@ -234,16 +234,24 @@ impl Plan {
                 if row.end - y > lines
                     && let Some((file, rect)) = self.contiguous(original, row, y)
                 {
-                    if !rect.fits_inside(original.source.raw.0, original.source.raw.1) {
+                    let (w, h) = original.dimensions();
+                    if !rect.fits_inside(w, h) {
                         return Err(LIMIT.into());
                     }
-                    vips::read_bands(file, rect, lines, cancelled, |offset, mut band| {
-                        if Instant::now() >= until {
-                            return Err(LIMIT.into());
-                        }
-                        self.overlay(&mut band, row, y + offset);
-                        accept(y + offset, band)
-                    })?;
+                    vips::read_bands(
+                        file,
+                        rect,
+                        original.orientation(),
+                        lines,
+                        cancelled,
+                        |offset, mut band| {
+                            if Instant::now() >= until {
+                                return Err(LIMIT.into());
+                            }
+                            self.overlay(&mut band, row, y + offset);
+                            accept(y + offset, band)
+                        },
+                    )?;
                     y += rect.height;
                     continue;
                 }
@@ -325,13 +333,15 @@ impl Original {
         if let Reader::Picture { file, bitmap: None, .. } = &self.source.reader
             && picture.layers.is_empty()
             && picture.source_grid().is_none()
+            && self.orientation() == Orientation::NoTransforms
         {
-            let orientation = self.orientation();
             let selection = native
                 .or_else(|| project(picture.crop, picture.source.dimensions(), self.dimensions()))
                 .ok_or(LIMIT)?;
-            let rect = geometry::original(selection, self.source.raw, orientation).ok_or(LIMIT)?;
-            vips::save(file, rect, orientation, out, cancelled)?;
+            if !selection.fits_inside(self.source.raw.0, self.source.raw.1) {
+                return Err(LIMIT.into());
+            }
+            vips::save(file, selection, out, cancelled)?;
         } else {
             self.write_png(picture, native, out, cancelled)?;
         }

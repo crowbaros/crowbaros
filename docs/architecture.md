@@ -885,12 +885,13 @@ a private output and a fixed set of options. A per-process queue limits
 concurrent libvips and Poppler rendering. The child runner enforces
 address space, CPU, output and elapsed time limits. Native bitmap rows,
 SVG drawing regions and animated frames can also supply one region at
-a time. For a large unrotated crop with contiguous rows and columns,
-Viewer reads the decoder's PNG output through a private socket in strips
+a time. For a large unrotated crop with contiguous rows and columns
+or a whole rotation that fits in one stream, Viewer reads the decoder's
+PNG output through a private socket in strips
 of at most four million pixels. It applies the marks to each strip before
 writing a full-resolution copy or reducing the pixels for Quote. A single
 stream has 512 MiB for the encoded rows. Larger crops use successive
-streams. Rotated or spliced regions can request strips separately.
+streams. Rotated crops and spliced regions can request strips separately.
 The clipboard sink refuses any write beyond 128 MiB. Disk exports
 can use libvips directly with a 512 MiB output limit.
 

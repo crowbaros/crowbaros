@@ -1,26 +1,57 @@
 // SPDX-License-Identifier: MIT
 use super::{EXPORT, child, crop, failure, reserve};
 use crowbar_markup::PixelRect;
-use image::RgbaImage;
+use image::{RgbaImage, metadata::Orientation};
 use std::{
+    ffi::OsString,
     fs::File,
     io::{BufReader, Read, Seek},
     sync::atomic::{AtomicBool, Ordering},
 };
 
+const ROTATION_BUFFER: u64 = 480 << 20;
 const STREAM: &str = ".png[strip,compression=0,bitdepth=8]";
 const INVALID: &str = "The decoder returned an incomplete picture.";
+
+fn stream_args(rect: PixelRect, orientation: Orientation) -> Vec<OsString> {
+    use Orientation::*;
+    let (operation, direction) = match orientation {
+        NoTransforms => return crop(rect, STREAM),
+        Rotate90 | Rotate90FlipH => ("rot", "d90"),
+        Rotate180 => ("rot", "d180"),
+        Rotate270 | Rotate270FlipH => ("rot", "d270"),
+        FlipHorizontal => ("flip", "horizontal"),
+        FlipVertical => ("flip", "vertical"),
+    };
+    let mut args = super::OPTIONS.map(OsString::from).to_vec();
+    args.push(format!("--vips-disc-threshold={ROTATION_BUFFER}").into());
+    args.extend([operation, "/proc/self/fd/0[fail-on=error]", STREAM, direction].map(OsString::from));
+    args
+}
 
 pub(crate) fn read_bands(
     file: &File,
     rect: PixelRect,
+    orientation: Orientation,
     lines: u32,
     cancelled: &AtomicBool,
-    accept: impl FnMut(u32, RgbaImage) -> Result<(), String>,
+    mut accept: impl FnMut(u32, RgbaImage) -> Result<(), String>,
 ) -> Result<(), String> {
     let _permit = reserve(cancelled)?;
-    child::stream_bounded("vips", &crop(rect, STREAM), EXPORT, file, cancelled, |reader| {
-        decode(reader, (rect.width, rect.height), lines, cancelled, accept)
+    let args = stream_args(rect, orientation);
+    child::stream_bounded("vips", &args, EXPORT, file, cancelled, |reader| {
+        decode(
+            reader,
+            (rect.width, rect.height),
+            lines,
+            cancelled,
+            |offset, mut band| {
+                if matches!(orientation, Orientation::Rotate90FlipH | Orientation::Rotate270FlipH) {
+                    image::imageops::flip_horizontal_in_place(&mut band);
+                }
+                accept(offset, band)
+            },
+        )
     })
     .map_err(failure)?
 }
@@ -101,7 +132,7 @@ mod tests {
         };
         let stop = AtomicBool::new(false);
         let mut pixels = Vec::new();
-        read_bands(&file, crop, 6, &stop, |offset, band| {
+        read_bands(&file, crop, Orientation::NoTransforms, 6, &stop, |offset, band| {
             assert_eq!(pixels.len(), (offset * crop.width * 4) as usize);
             pixels.extend(band.into_raw());
             Ok(())
@@ -110,13 +141,41 @@ mod tests {
         let expected = image::imageops::crop_imm(&source, 9, 7, 31, 17).to_image();
         assert_eq!(pixels, expected.into_raw());
         assert!(
-            read_bands(&file, crop, 6, &stop, |offset, _| {
+            read_bands(&file, crop, Orientation::NoTransforms, 6, &stop, |offset, _| {
                 assert_eq!(offset, 0);
                 stop.store(true, Ordering::Release);
                 Ok(())
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn each_whole_image_transform_matches_the_presented_pixels_across_strip_boundaries() {
+        let source = RgbaImage::from_fn(43, 29, |x, y| Rgba([x as u8, 128, y as u8, (x * y) as u8]));
+        let mut file = tempfile::tempfile().unwrap();
+        source.write_to(&mut file, ImageFormat::Png).unwrap();
+        for exif in 1..=8 {
+            let orientation = Orientation::from_exif(exif).unwrap();
+            let mut expected = DynamicImage::ImageRgba8(source.clone());
+            expected.apply_orientation(orientation);
+            let rect = crate::large_image::full((expected.width(), expected.height()));
+            let mut rows = Vec::new();
+            read_bands(
+                &file,
+                rect,
+                orientation,
+                7,
+                &AtomicBool::new(false),
+                |offset, pixels| {
+                    assert_eq!(rows.len(), (offset * rect.width * 4) as usize);
+                    rows.extend(pixels.into_raw());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(rows == expected.into_rgba8().into_raw(), "orientation {exif}");
+        }
     }
 
     #[test]

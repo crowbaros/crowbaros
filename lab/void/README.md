@@ -671,9 +671,10 @@ Open `viewer-originals-*.png` in order.
 | 17–21 | Select the far end. Only gold appears in Quote and in the sent thumbnail. The location is in source pixels. Check the thread and confirm before Send. |
 | 22–24 | Attach the full poster and dismiss its preview without sending it. |
 | 25–30 | Redact the pattern in Markup. The black rectangle lies between blue and gold in Quote. Dismiss the preview and undo the mark. |
+| 31–33 | Rotate the poster clockwise and save a copy. Blue appears above gold. The copy keeps all 100 megapixels and the fine pattern. |
 
 Check `desktop.log` for peak memory in KiB for opening, zooming, panning,
-switching, the scan, animation, seeking, sharing and marking.
+switching, the scan, animation, seeking, sharing, marking and rotating.
 The lab budget is 1 GiB in each phase. Each sample adds the resident
 memory of Viewer and its descendants to any increase in the space used
 on the guest’s memory-backed `/tmp` since sampling began. The log also

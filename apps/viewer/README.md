@@ -424,10 +424,10 @@ buffer that stops at 128 MiB. It streams original rows, including for
 rotated pictures. If the operation cannot finish safely, select a
 smaller area or save a copy to disk.
 
-Base mounts `/tmp` in memory. A resized detail or a rotated disk export
-can use an intermediate PNG of up to 512 MiB. A mirrored rotation can
-use two during the transform. The final file for Save copy is prepared
-in the chosen folder. Closing the temporary files releases their space.
+Base mounts `/tmp` in memory. Resizing part of an image can use an
+intermediate PNG of up to 512 MiB. Whole-picture rotations and cropped
+Quote attachments stream rows to the encoder. Save copy prepares its
+file in the chosen folder. Closing temporary files releases their space.
 The [large originals check](../../lab/void/README.md#review-large-originals)
 exercises these reads and measures memory in the Void guest.
 

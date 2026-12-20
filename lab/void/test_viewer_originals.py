@@ -31,7 +31,7 @@ class ViewerOriginals(unittest.TestCase):
         })
 
     def test_a_missing_phase_or_a_single_peak_over_budget_fails_the_check(self):
-        names = ['opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing', 'marking']
+        names = ['opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing', 'marking', 'rotating']
         peaks = dict.fromkeys(names, viewer_originals.PEAK_KIB)
         self.assertTrue(viewer_originals.within_budget(peaks))
         for phase in names:

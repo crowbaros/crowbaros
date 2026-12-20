@@ -139,38 +139,7 @@ pub(crate) fn read_region(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn save(
-    file: &File,
-    rect: PixelRect,
-    orientation: Orientation,
-    out: &File,
-    cancelled: &AtomicBool,
-) -> Result<(), String> {
+pub(crate) fn save(file: &File, rect: PixelRect, out: &File, cancelled: &AtomicBool) -> Result<(), String> {
     let _permit = reserve(cancelled)?;
-    let (operation, argument) = match orientation {
-        Orientation::NoTransforms => return write(file, &crop(rect, OUTPUT), out, cancelled),
-        Orientation::Rotate90 => ("rot", "d90"),
-        Orientation::Rotate180 => ("rot", "d180"),
-        Orientation::Rotate270 => ("rot", "d270"),
-        Orientation::FlipHorizontal => ("flip", "horizontal"),
-        Orientation::FlipVertical => ("flip", "vertical"),
-        Orientation::Rotate90FlipH => ("rot", "d90"),
-        Orientation::Rotate270FlipH => ("rot", "d270"),
-    };
-    let temp = tempfile::tempfile().map_err(|e| e.to_string())?;
-    write(file, &crop(rect, OUTPUT), &temp, cancelled)?;
-    let transform = |operation: &str, argument: &str| {
-        let mut args = OPTIONS.map(OsString::from).to_vec();
-        args.extend([operation, INPUT, OUTPUT, argument].map(OsString::from));
-        args
-    };
-    let args = transform(operation, argument);
-    if matches!(orientation, Orientation::Rotate90FlipH | Orientation::Rotate270FlipH) {
-        let rotated = tempfile::tempfile().map_err(|e| e.to_string())?;
-        write(&temp, &args, &rotated, cancelled)?;
-        drop(temp);
-        write(&rotated, &transform("flip", "horizontal"), out, cancelled)
-    } else {
-        write(&temp, &args, out, cancelled)
-    }
+    write(file, &crop(rect, OUTPUT), out, cancelled)
 }

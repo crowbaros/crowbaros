@@ -59,7 +59,7 @@ def run(session):
 
 
 def within_budget(peaks):
-    expected = {'opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing', 'marking'}
+    expected = {'opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing', 'marking', 'rotating'}
     return peaks.keys() == expected and all(0 < p <= PEAK_KIB for p in peaks.values())
 
 
@@ -320,4 +320,34 @@ def markup(session, root, phase):
     session.wait('Undo restores the original pixels', lambda: session.region(
         'viewer-originals-30-undo', 466, 386, 91, 91).count(BLUE) > 3000)
     session.tap('esc')
+    phase('rotating')
+    rotate_copy(session, root, address)
     documents.close_document(session, 'Viewer', 'q')
+
+
+def rotate_copy(session, root, address):
+    def clockwise(rows):
+        top = b''.join(rows[:180])
+        return top.count(BLUE) > 6000 and top.count(GOLD) < 100 and b''.join(rows[-120:]).count(GOLD) > 6000
+
+    session.key('ctrl', 'r')
+    documents.frame(session, 'Viewer', 'poster.png', address, 'originals-31-rotated', clockwise)
+    session.key('ctrl', 's')
+    session.wait('Files offers to save a copy', lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Files')
+    session.capture('viewer-originals-32-save')
+    session.tap('ret')
+    session.wait('Viewer returns to the poster', lambda: documents.focused(session, 'Viewer', 'poster.png') == address)
+    copy = root + '/Photos/poster-edited.png'
+    session.wait('Viewer saves the rotated copy', lambda: session.run('test -s ' + shlex.quote(copy) + ' && echo saved'),
+                 timeout=100)
+    session.capture('viewer-originals-33-saved')
+    info = viewer_actions.act(session, 'viewer', 'info', copy)
+    session.check('The rotated copy has all 100 megapixels', (info['width'], info['height']) == (10000, 10000))
+
+    def pixel(x, y):
+        command = ['chpst', '-u', session.person()[0], 'vips', 'getpoint', copy + '[access=sequential]', str(x), str(y)]
+        return bytes(int(channel) for channel in session.run(shlex.join(command)).split()[:3])
+
+    session.check('The saved copy has blue above gold', pixel(1000, 1000) == BLUE and pixel(1000, 9000) == GOLD)
+    session.check('The rotated copy preserves adjacent red and green pixels',
+                  pixel(5199, 4800) == bytes((230, 15, 50)) and pixel(5199, 4801) == bytes((10, 200, 85)))
