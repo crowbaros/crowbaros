@@ -105,8 +105,9 @@ conventions:
        through Base's launcher (`crowbar_actions::power::run_act`).
    - Idle-art actions:
      - `idle-art get` (`mutates: false`, `needs_root: false`) — reads the saved
-       Fjord playback choices from `$XDG_CONFIG_HOME/murmuration/idle.json`,
-       defaulting to `$HOME/.config/murmuration/idle.json`. The answer separates
+       Fjord playback choices from `$HOME/.config/murmuration/idle.json`.
+       The launcher starts before the person's shell, so `XDG_CONFIG_HOME`
+       does not redirect these actions or Studio's watcher. The answer separates
        the person's opt-in (`enabled`) from a verified player and pack
        (`installed`). Both must be true before playback.
      - `idle-art set` (`mutates: true`, `needs_root: false`) — enables idle art

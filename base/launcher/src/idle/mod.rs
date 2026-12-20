@@ -47,7 +47,7 @@ impl Host {
 
     pub(super) fn serve(self, person: sys::Account) {
         let worker = std::thread::Builder::new().name("idle-art".into()).spawn(move || {
-            let paths = IdleArtPaths::for_home(&person.dir);
+            let paths = IdleArtPaths::in_home(&person.dir);
             for stream in self.listener.incoming() {
                 let permission = match stream {
                     Ok(stream) => stream,

@@ -261,7 +261,7 @@ pub(crate) struct PowerPage {
     choices: Choices,
     lock: Field,
     suspend: Field,
-    idle_paths: IdleArtPaths,
+    idle_paths: Result<IdleArtPaths, ActionError>,
     idle_art: IdleArtState,
     idle_profile: Field,
     idle_enabled_focus: FocusHandle,
@@ -274,7 +274,7 @@ pub(crate) struct PowerPage {
 impl PowerPage {
     pub(crate) fn new(
         paths: PowerPaths,
-        idle_paths: IdleArtPaths,
+        idle_paths: Result<IdleArtPaths, ActionError>,
         bridge: Arc<dyn FulcrumBridge>,
         cx: &mut Context<Settings>,
     ) -> Self {
@@ -338,7 +338,7 @@ impl PowerPage {
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { idle_art::save_if_unchanged(&paths, &expected, next.as_ref()) });
+            .spawn(async move { idle_art::save_if_unchanged(&paths?, &expected, next.as_ref()) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -358,9 +358,11 @@ impl PowerPage {
         }
         let paths = self.idle_paths.clone();
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { idle_art::get(&paths).map_err(|error| error.message) });
+        let task = cx.background_executor().spawn(async move {
+            paths
+                .and_then(|paths| idle_art::get(&paths))
+                .map_err(|error| error.message)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {

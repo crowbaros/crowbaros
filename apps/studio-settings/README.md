@@ -55,8 +55,10 @@ otherwise. Eco caps playback at 30 fps and Balanced at 60 fps. **Fixed
 camera** holds the view still. **Gentle motion** reduces movement, **Dim
 scene** lowers brightness and **Natural flight** omits spectacles. Turning
 Fjord off removes these saved choices. The page follows changes made with
-`crowbar idle-art` or by the Agent. If another save arrives first, review
-the updated choices before trying again.
+`crowbar idle-art` or by the Agent. Studio and the launcher share
+`~/.config/murmuration/idle.json` even when a terminal sets
+`XDG_CONFIG_HOME`. If another save arrives first, review the updated
+choices before trying again.
 
 ## Small windows
 

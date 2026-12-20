@@ -51,10 +51,10 @@ Settings under **Power** or runs `crowbar idle-art set --profile automatic`.
 pair verifies. `crowbar idle-art disable` removes the preference.
 
 The launcher reads `~/.config/murmuration/idle.json` before launch and
-again after the player greets it. An absolute `XDG_CONFIG_HOME` in the
-launcher's service environment replaces `~/.config`. Setting it only
-in a terminal directs the CLI to a separate file and leaves the running
-service and Studio Settings on their usual path.
+again after the player greets it. The launcher starts before the person's
+shell. It uses the home directory in the account record. Studio Settings
+and `crowbar idle-art` use the same file under `$HOME`, even when a terminal
+sets `XDG_CONFIG_HOME`.
 
 The record contains the five choices below and an optional
 `schema_version` of 1, in at most 1,024 bytes. A missing, malformed or

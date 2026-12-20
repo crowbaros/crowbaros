@@ -520,6 +520,9 @@ on an unlocked desktop with a locally installed player and world. Fulcrum
 owns the idle clock, the waking input and the decision to show a picture.
 The [launcher](../base/launcher/README.md#idle-art) checks the person's
 preference and the installed pair and runs the player as the person.
+The launcher starts before the person's shell. Studio Settings and
+`crowbar idle-art` share its account file at `~/.config/murmuration/idle.json`
+regardless of a terminal's `XDG_CONFIG_HOME`.
 
 For one idle period Fulcrum can send the launcher a
 [private invitation](../compositor/tests/fixtures/idle-art/README.md).
@@ -531,8 +534,9 @@ the person's ordinary file permissions.
 
 Input, a protected ask, a screenshot or stream, a visible idle inhibitor,
 lock, switching away, the suspend deadline or unplugging the last display
-showing the art ends the visit. Fulcrum consumes waking input and hides the pointer while
-showing a picture. Each output drives its own picture's frame callbacks.
+showing the art ends the visit. Fulcrum consumes waking input and hides
+the pointer while showing a picture. Each output drives its own picture's
+frame callbacks.
 Temporary blockers defer another offer by the art delay. A failed launch
 waits for new activity. Fulcrum removes the picture and closes the
 invitation without waiting for the player. The launcher closes the player's

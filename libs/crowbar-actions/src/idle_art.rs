@@ -128,25 +128,14 @@ pub struct IdleArtPaths {
 
 impl IdleArtPaths {
     pub fn for_user() -> Result<Self, ActionError> {
-        crowbar_fs::xdg_config_dir()
-            .map(|dir| Self::in_xdg_config(&dir))
-            .map_err(|error| ActionError::unavailable(error.to_string()))
-    }
-
-    pub fn in_xdg_config(config: &Path) -> Self {
-        Self::in_dir(config.join("murmuration"))
+        let home = std::env::var_os("HOME")
+            .filter(|value| Path::new(value).is_absolute())
+            .ok_or_else(|| ActionError::unavailable("Cannot find your home directory."))?;
+        Ok(Self::in_home(Path::new(&home)))
     }
 
     pub fn in_home(home: &Path) -> Self {
-        Self::in_xdg_config(&home.join(".config"))
-    }
-
-    pub fn for_home(home: &Path) -> Self {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| home.join(".config"));
-        Self::in_xdg_config(&config)
+        Self::in_dir(home.join(".config/murmuration"))
     }
 
     pub fn in_dir(config_dir: PathBuf) -> Self {

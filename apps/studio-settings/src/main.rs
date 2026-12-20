@@ -18,6 +18,7 @@ mod theme;
 mod tree_tests;
 
 use crowbar_actions::appearance::{self, AppearancePaths};
+use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::watch::{AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, WatchHandle};
@@ -159,7 +160,11 @@ impl Settings {
             (
                 Self::watch_input(&paths, cx),
                 Self::watch_power(&paths, cx),
-                Self::watch_idle_art(&paths, cx),
+                backends
+                    .idle_paths
+                    .as_ref()
+                    .ok()
+                    .and_then(|paths| Self::watch_idle_art(paths.clone(), cx)),
             )
         } else {
             (None, None, None)
@@ -342,8 +347,7 @@ impl Settings {
         }
     }
 
-    fn watch_idle_art(paths: &AppearancePaths, cx: &mut Context<Self>) -> Option<WatchHandle> {
-        let idle_paths = crowbar_actions::idle_art::IdleArtPaths::in_xdg_config(paths.xdg_config_dir());
+    fn watch_idle_art(idle_paths: IdleArtPaths, cx: &mut Context<Self>) -> Option<WatchHandle> {
         let (tx, rx) = async_channel::bounded(1);
         match IdleArtWatcher::spawn_with(idle_paths, move |_| tx.force_send(()).is_ok()) {
             Ok(handle) => {
