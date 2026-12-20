@@ -1068,7 +1068,7 @@ A caller that is not the shell has the actions on windows and workspaces:
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`,
 `windows minimize`, `windows unminimize`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 5. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 6. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -95,14 +95,29 @@ impl Drop for IdleInhibitor {
     }
 }
 
-impl WindowsPort for SocketWindows {
-    fn list(&self) -> Result<Answer<WindowList>, ActionError> {
+impl SocketWindows {
+
+    pub(crate) fn own_window(&self, app_id: &str) -> Result<Option<WindowInfo>, ActionError> {
+        let (answer, owned) = self.list_with_owners()?;
+        let mut matches = super::settle(answer)?
+            .windows
+            .into_iter()
+            .filter(|w| w.app_id == app_id && owned.contains(&w.id));
+        let window = matches.next();
+        if matches.next().is_some() {
+            return Err(ActionError::conflict("More than one window belongs to this process."));
+        }
+        Ok(window)
+    }
+
+    fn list_with_owners(&self) -> Result<(Answer<WindowList>, HashSet<String>), ActionError> {
         let door = self.door()?;
         let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
         let windows = client.bind_windows()?;
         let list_id = client.session.alloc_id();
         client.send(windows, crowbar_windows_v1::Request::List { id: NewId(list_id) })?;
         let mut out = Vec::new();
+        let mut owned = HashSet::new();
         let mut minimized_by_id: HashMap<String, bool> = HashMap::new();
         let answer = loop {
             let msg = client.next_for(list_id)?;
@@ -135,6 +150,11 @@ impl WindowsPort for SocketWindows {
                         minimized,
                     });
                 }
+                crowbar_windows_list_v1::Event::WindowOwned { id } => {
+                    if client.windows_version >= 5 && owned.len() < MAX_LISTED_WINDOWS {
+                        owned.insert(id);
+                    }
+                }
                 crowbar_windows_list_v1::Event::WindowMinimized { id, minimized } => {
                     let minimized = minimized != 0;
                     if let Some(window) = out.iter_mut().find(|w| w.id == id) {
@@ -155,7 +175,13 @@ impl WindowsPort for SocketWindows {
             }
         };
         client.finish(list_id, crowbar_windows_list_v1::Request::Destroy, windows);
-        Ok(answer)
+        Ok((answer, owned))
+    }
+}
+
+impl WindowsPort for SocketWindows {
+    fn list(&self) -> Result<Answer<WindowList>, ActionError> {
+        self.list_with_owners().map(|(answer, _)| answer)
     }
 
     fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError> {

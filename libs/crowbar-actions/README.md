@@ -687,7 +687,11 @@ time. Compare takes two files in `side-by-side` (the default), `swipe` or
 `onion` mode. Use `grid` for two or more. The `--thread` quote destination
 defaults to the calling thread and a thread may name only itself. Jump
 takes a Viewer ID from `crowbar windows list` and a time or page. A page
-can carry a highlight query or a rectangle in PDF points.
+can carry a highlight query or `x,y,width,height` in PDF points from the
+displayed top left. A query highlights matching words on that page. A
+rectangle also works on a scan. A missing match or out-of-bounds rectangle
+leaves the page alone. A media jump pauses at the requested time. Jump
+preserves keyboard focus, window placement and minimized state.
 
 A person's command goes through Base's launcher. Inside a thread, open
 and compare default to `--for agent`. Use `--for person` to offer inspection.
@@ -706,12 +710,15 @@ and an acknowledged jump reports `jumped`.
 private Wayland protocol
 [`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
 with a small blocking client on `fulcrum-wire` that connects, reads the
-registry, binds `crowbar_windows_v1` at the highest version both speak (4
+registry, binds `crowbar_windows_v1` at the highest version both speak (5
 today; `starting_app`, which [`apps start`](#apps) sends, needs 2;
 `windows close` answers need 3; `windows minimize` and `windows unminimize`
 need 4, while `windows list` also works on versions 1 to 3 and reads
 `window_minimized` from version 4), sends the request, and reads Fulcrum's
-answer, all within 4 seconds. A socket that does not offer the protocol is
+answer, all within 4 seconds. Version 5 identifies the caller's own windows
+by peer process and thread. Viewer uses this to address jumps without
+guessing by title or focus. The public window list remains unchanged.
+A socket that does not offer the protocol is
 `unavailable`.
 
 **The door.** Who calls decides which socket the call goes to:

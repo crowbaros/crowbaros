@@ -231,7 +231,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-apps/wayland-0` | Fulcrum, for the person's account | Apps, as `wayland-0` in the person's runtime directory | Wayland. `policy.rs` says what an app is refused |
 | `/run/crowbar-trusted/agent/wayland` | Fulcrum, for the person's account, one connection at a time | Lever | The Agent's Wayland wire, `crowbar_agent_v1`: `fulcrum-wire`, generated from [`compositor/protocols/`](../compositor/protocols/README.md) |
 | A socket for each thread, under `/run/crowbar-trusted/agent/threads/` | Fulcrum, at Lever's request, for the person's account | That thread's harness and what it starts | Wayland with the Agent's globals: `fulcrum-wire`, whose client side is `fulcrum_wire::client` |
-| `/run/crowbar-apps/actions` | Fulcrum, for the person's account | The `crowbar` command and Transfer, through `crowbar_actions::windows` | `crowbar_windows_v1`: `fulcrum-wire` |
+| `/run/crowbar-apps/actions` | Fulcrum, for the person's account | The `crowbar` command, Transfer and Viewer through `crowbar_actions::windows` | `crowbar_windows_v1`: `fulcrum-wire` |
 | `/run/crowbar-trusted/root-helper/compositor` | Fulcrum, for root alone | The root helper | The ask channel: `crowbar_ipc::root_helper` on the helper's side, held by the fixtures [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) |
 | `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock` and `unlock`, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
 | `/run/crowbar-ctrl-alt-del/socket` | `crowbar-ctrl-alt-del`, for Fulcrum's account | Fulcrum | One line, held by the fixture [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) |
@@ -842,12 +842,26 @@ Lever records the offered presentation as a completed act in the calling
 turn. The drawer renders the act without moving focus. Arguments cannot
 assert that the person approved a launch.
 
-Jump looks up the Viewer window in Fulcrum. The request goes to
+Viewer opens one top-level window per process. Version 6 of
+`crowbar_windows_v1` marks windows whose kernel peer PID and thread match
+the listing connection. Viewer binds only when exactly one of those
+windows has its app ID. The stable ID survives title and focus changes.
+The event carries only a window ID. The command checks the workspace before
+routing a jump. The request goes to
 `viewer-person-<window>.sock` or `viewer-thread-<id>-<window>.sock` under
 the runtime directory. `crowbar_actions::viewer::jump_socket` checks the
 names. Each connection carries one JSON line of `JumpArgs` and one line
-of `Result<(), ActionError>`. A missing response fails the action. There
-is no fallback to a new window or another workspace.
+of `Result<(), ActionError>`, each bounded to 4096 bytes. A missing response
+fails the action. There is no fallback to a new window or another workspace.
+
+A per-window listener checks the peer UID and control group. A thread
+window listens for both scopes so the person can bring it to a numbered
+workspace. Only the owning thread can jump directly while it is in the
+Agent's workspace. Only a peer outside Lever's subtree can use the person
+socket on workspaces 1 to 9. Viewer verifies the current window and workspace
+with Fulcrum for each jump and again after a PDF lookup. The listener
+delivers the typed location to the window without requesting focus. Closing
+the window stops the listener and removes its own socket entries.
 
 ### Viewer media
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
+mod jump;
 mod surface;
 use crate::ActionError;
 pub use crowbar_protocol::viewer::*;
+pub use jump::{Highlight, JumpLocation, JumpRequest, JumpServer};
 use std::{
     io::{Read as _, Write},
     path::Path,

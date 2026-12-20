@@ -4,7 +4,7 @@ use crate::{
     apps::{self, Caller},
     windows::{self, WindowsPort},
 };
-use crowbar_ipc::{cgroup::is_valid_thread_cgroup_name, line::line_exchange_with_timeouts};
+use crowbar_ipc::{cgroup::is_valid_thread_cgroup_name, frames::FramedStream, line::line_exchange_stream};
 use crowbar_protocol::launcher::PersonRequest;
 use std::{env, os::unix::process::CommandExt, path::PathBuf, time::Duration};
 
@@ -36,25 +36,7 @@ pub fn validate_presentation(presentation: &Presentation) -> Result<(), ActionEr
             }
             &a.paths
         }
-        Presentation::Jump(a) => {
-            windows::validate_window_id(&a.window)?;
-            if a.page.is_none() && (a.at.is_none() || a.highlight.is_some()) {
-                return Err(invalid("Choose a PDF page for highlights, or a media time."));
-            }
-            if let Some(q) = &a.highlight {
-                query(q)?;
-                if let Ok(parts) = q
-                    .split(',')
-                    .map(|s| s.trim().parse::<f32>())
-                    .collect::<Result<Vec<_>, _>>()
-                    && let [x, y, w, h] = parts.as_slice()
-                    && (parts.iter().any(|v| !v.is_finite()) || *x < 0. || *y < 0. || *w <= 0. || *h <= 0.)
-                {
-                    return Err(invalid("Invalid highlight rectangle."));
-                }
-            }
-            return location(a.page, a.at.as_deref());
-        }
+        Presentation::Jump(a) => return JumpLocation::parse(a).map(drop),
     };
     if paths.is_empty() || paths.len() > apps::MAX_START_ARGS {
         return Err(invalid("Choose 1 to 64 local paths."));
@@ -124,10 +106,16 @@ pub fn jump_socket(runtime: &Path, thread: Option<&str>, window: &str) -> Result
     Ok(runtime.join(format!("viewer-{scope}-{window}.sock")))
 }
 
-fn jump(args: &JumpArgs, runtime: &Path, thread: Option<&str>) -> Result<(), ActionError> {
+pub(super) fn jump(args: &JumpArgs, runtime: &Path, thread: Option<&str>) -> Result<(), ActionError> {
     let socket = jump_socket(runtime, thread, &args.window)?;
-    line_exchange_with_timeouts::<_, Result<(), ActionError>>(
-        &socket,
+    let mut stream = FramedStream::connect_before(&socket, 4096, std::time::Instant::now() + Duration::from_secs(1))
+        .map_err(|_| ActionError::unavailable("Cannot reach this Viewer window."))?
+        .into_inner();
+    if crowbar_ipc::peer_uid(&stream).ok() != Some(crowbar_ipc::current_euid()) {
+        return Err(ActionError::permission_denied("Viewer belongs to another account."));
+    }
+    line_exchange_stream::<_, Result<(), ActionError>>(
+        &mut stream,
         args,
         4096,
         Duration::from_secs(6),
