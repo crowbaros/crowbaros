@@ -24,6 +24,7 @@ struct ListedChoices {
     thread: Option<String>,
     instance: Option<String>,
     provider: Option<String>,
+    displayed_provider: Option<String>,
     rows: Vec<slash::Item>,
 }
 
@@ -145,7 +146,11 @@ impl SlashMenu {
             };
             slash::commands(query, state, stale)
         } else {
-            slash::menu_for_draft(draft, state, self.provider.as_deref(), choices.is_some())?
+            let provider = self
+                .provider
+                .as_deref()
+                .or_else(|| choices.and_then(|list| list.displayed_provider.as_deref()));
+            slash::menu_for_draft(draft, state, provider, choices.is_some())?
         };
         if let Some(choices) = choices {
             choices.keep_order(&mut menu);
@@ -206,6 +211,7 @@ impl SlashMenu {
             thread: state.thread().map(str::to_owned),
             instance: state.active_instance().map(str::to_owned),
             provider: self.provider.clone(),
+            displayed_provider: m.provider,
             rows: m.items,
         });
     }

@@ -350,6 +350,44 @@ fn incoming_models_cannot_replace_the_selected_model() {
 }
 
 #[test]
+fn an_implicit_provider_stays_selected_when_the_catalog_changes_its_default() {
+    for (mut ctrl, instance) in [
+        (controller_with_two_threads(), None),
+        (cold_composer(), Some("opencode")),
+    ] {
+        for initially_single in [true, false] {
+            let mut initial = sample_offer();
+            initial.instance = instance.map(str::to_owned);
+            if initially_single {
+                initial.models.retain(|m| m.provider.as_deref() == Some("acme"));
+            }
+            ctrl.handle_event(AgentEvent::Offer(initial));
+            ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+            assert_eq!(ctrl.menu().unwrap().rail.is_empty(), initially_single);
+            ctrl.handle_intent(AgentIntent::HoverMenuRow(1));
+            assert_eq!(ctrl.menu().unwrap().items[1].id, "choice:acme/large");
+            let mut refresh = sample_offer();
+            refresh.instance = instance.map(str::to_owned);
+            refresh.models.reverse();
+            refresh.default_model = Some("beta/pro".into());
+            ctrl.handle_event(AgentEvent::Offer(refresh));
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.provider.as_deref(), Some("acme"));
+            assert_eq!(menu.items.len(), 2);
+            assert_eq!(menu.items[1].id, "choice:acme/large");
+            assert!(menu.items[1].refusal.is_none());
+            assert_eq!(ctrl.render_snapshot().highlight, 1);
+            ctrl.handle_intent(AgentIntent::StepProvider(1));
+            let beta = ctrl.menu().unwrap();
+            assert_eq!(beta.provider.as_deref(), Some("beta"));
+            assert_eq!(beta.items.len(), 1);
+            assert_eq!(beta.items[0].id, "choice:beta/pro");
+            ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+        }
+    }
+}
+
+#[test]
 fn losing_a_provider_keeps_its_model_disabled_until_another_is_chosen() {
     let mut ctrl = controller_with_two_threads();
     let mut offer = sample_offer();

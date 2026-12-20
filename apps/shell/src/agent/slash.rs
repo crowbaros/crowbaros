@@ -886,9 +886,11 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         if menu.items.is_empty() {
             menu.note = Some("No Model by that name.".into());
         }
-        if !searching && rail.len() > 1 {
-            menu.rail = rail;
+        if !searching {
             menu.provider = picked;
+            if rail.len() > 1 {
+                menu.rail = rail;
+            }
         }
         return menu;
     }
@@ -985,9 +987,11 @@ fn models_single_legacy(query: &str, state: &AgentState, provider: Option<&str>,
     if menu.items.is_empty() {
         menu.note = Some("No Model by that name.".into());
     }
-    if !searching && rail.len() > 1 {
-        menu.rail = rail;
+    if !searching {
         menu.provider = picked;
+        if rail.len() > 1 {
+            menu.rail = rail;
+        }
     }
     menu
 }
