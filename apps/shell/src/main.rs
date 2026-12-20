@@ -406,6 +406,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 launcher::refresh_entries(model, cx);
                 refresh = true;
             }
+            Event::ProjectActionFinished(result) => {
+                model.update(cx, |m, _| m.scripts.finish(result));
+                launcher::refresh_entries(model, cx);
+            }
             Event::LauncherUsage(usage) => {
                 model.update(cx, |m, _| m.launcher_history.restore(usage));
                 if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {

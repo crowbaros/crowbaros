@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::agent::transport::SavedAction;
+use crowbar_protocol::lever::ProjectScriptStatus;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -32,6 +33,20 @@ impl Scripts {
         }
         self.saved = actions.unwrap_or_default();
         true
+    }
+
+    pub(crate) fn finish(&mut self, result: Result<ProjectScriptStatus, String>) {
+        self.running = false;
+        if let Some((_, status)) = &mut self.last {
+            *status = match result {
+                Ok(ProjectScriptStatus::Succeeded) => "Succeeded".to_owned(),
+                Ok(ProjectScriptStatus::Failed) => "Failed".to_owned(),
+                Ok(ProjectScriptStatus::TimedOut) => "Timed out".to_owned(),
+                Ok(ProjectScriptStatus::Stopped) => "Stopped".to_owned(),
+                Ok(_) => "Check the project for the result".to_owned(),
+                Err(error) => error,
+            };
+        }
     }
 
     pub(crate) fn status(&self, action: &SavedAction) -> Option<&str> {

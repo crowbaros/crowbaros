@@ -307,7 +307,9 @@ historical behavior evidence, not a current Fedora workflow.
 - When a plain search or an `@` search has no strong match, **Ask Agent**
   comes first. Enter on it, or Ctrl+Enter with any query, sends the
   text in a new thread with your usual starting choices. A leading
-  scope character stays in the launcher. Typing makes no Model calls.
+  scope character stays in the launcher. In **Themes**, Ctrl+Enter sends
+  the filter text and closes the preview without saving it. Typing makes
+  no Model calls.
 - To edit before sending, press Shift+Ctrl+Enter. On **Ask Agent** you
   can also press Shift+Enter or choose **Draft in Agent…** from Tab.
   If Lever is offline or a harness needs setup, the text stays unsent.
@@ -339,7 +341,8 @@ historical behavior evidence, not a current Fedora workflow.
   thread in it, show its primary folder in Files, or open the project's
   page in Lever Settings. Search for a named project action like
   **Build PDF**, review the project, folder and command, then choose
-  **Run action**. Apps can offer extra actions such as
+  **Run action**. On a small display, page through the entire command
+  to reach **Run action**. Apps can offer extra actions such as
   **New Incognito Window**. Search for these by name or choose them
   from the app's actions. Base reads the declared action from the app's
   desktop entry and runs it through GIO.

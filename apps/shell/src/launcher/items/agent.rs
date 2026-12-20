@@ -124,7 +124,7 @@ pub(super) fn ask(m: &Model) -> LauncherItem {
     } else if state.no_harness() {
         "No harness is on · Open the Agent’s surface for setup"
     } else if state.needs_first_run_card() {
-        "Set up a harness in Lever Settings to send"
+        "Finish Model setup in Lever Settings to send"
     } else {
         "Start a new thread in the Agent’s surface · Ctrl+Enter"
     };
