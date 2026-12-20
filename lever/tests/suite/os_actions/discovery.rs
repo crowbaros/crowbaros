@@ -140,3 +140,84 @@ fn a_large_catalog_keeps_the_first_and_last_actions_callable_with_their_own_perm
     assert_eq!(acts[1]["title"], "crowbar_services_restart");
     assert_eq!(acts[1]["state"], "failed");
 }
+
+#[test]
+fn viewer_mcp_offer_is_saved_once_in_the_calling_thread() {
+    use crate::common::write_frame;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let bin = dir.0.join("crowbar");
+    let input = dir.0.join("book.pdf");
+    fs::write(&input, b"sample").unwrap();
+    let descriptor = json!({
+        "schema_version": 1,
+        "actions": [{
+            "thing": "viewer", "act": "open", "summary": "Open files in Viewer.",
+            "description": "Open files.", "mutates": true, "needs_root": false,
+            "input_schema": {"type":"object","properties":{
+                "paths":{"type":"array","items":{"type":"string"}},
+                "for":{"type":"string"}, "page":{"type":"integer"}
+            }},
+            "output_schema": {"type":"object"}
+        }]
+    });
+    fs::write(
+        &bin,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1] == "describe":
+    print('{descriptor}')
+else:
+    assert sys.argv[1:] == ["viewer", "open", "--json", "--input", "-"]
+    assert os.environ["CROWBAR_THREAD_ID"]
+    args = json.load(sys.stdin)
+    assert args["for"] == "person"
+    print(json.dumps({{"status":"offered", "inspect":{{"open":args}}}}))
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({"modes":true,"turns":[
+            {"match":"start","steps":[{"kind":"text","text":"Ready"}]},
+            {"match":"inspect","steps":[{
+                "kind":"mcp_call","id":"offer","tool":"viewer_open",
+                "arguments":{"paths":[input],"for":"person","page":3},"reply":"{mcp_result}"
+            }]}
+        ]}),
+    );
+    let lever = Stub::new(&script).start_with_env(&dir.0, my_uid(), &[("CROWBAR_BIN", bin.to_str().unwrap())]);
+    let mut peer = handshake(&lever.person);
+    peer.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let (thread, turn) = send(&mut peer, None, "start");
+    turn_events(&mut peer, &thread, turn);
+    write_frame(
+        &mut peer,
+        &json!({"op":"set-mode","thread":thread,"mode":"full-access"}),
+    )
+    .unwrap();
+    read_until(&mut peer, |e| e["reply"] == "mode-set");
+    let (_, turn) = send(&mut peer, Some(&thread), "inspect");
+    let events = turn_events(&mut peer, &thread, turn);
+    let answer = text_of(&events);
+    assert!(answer.contains("offered"), "{answer}");
+    let cards = |items: &[Value]| {
+        items
+            .iter()
+            .filter(|e| e["kind"] == crowbar_protocol::viewer::INSPECT)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let live = cards(&events);
+    assert_eq!(live.len(), 1);
+    let saved = resume(&mut peer, &thread);
+    let stored = cards(saved["turns"][1]["acts"].as_array().unwrap());
+    assert_eq!(stored.len(), 1);
+    assert_eq!(live[0]["detail"], stored[0]["detail"]);
+    let request: Value = serde_json::from_str(stored[0]["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(request["open"]["paths"], json!([input]));
+    assert_eq!(request["open"]["page"], 3);
+}

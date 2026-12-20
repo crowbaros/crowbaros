@@ -37,3 +37,4 @@ pub mod service_report;
 pub mod settings;
 pub mod settings_bridge;
 pub mod transfer;
+pub mod viewer;

@@ -33,9 +33,8 @@ type ScriptedWindow = (
 /// What the scripted Fulcrum answers.
 #[derive(Clone)]
 enum Script {
-    /// Offers the global at v4 and answers every request done, listing these
-    /// windows on workspace 2.
     Done(Vec<ScriptedWindow>),
+    Owned(u32, Vec<ScriptedWindow>, Vec<&'static str>),
     /// Offers the global at v3 (legacy, no `window_minimized` or minimize ops)
     /// and answers list/close/etc. done.
     DoneV3(Vec<ScriptedWindow>),
@@ -105,6 +104,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
     let mut windows = 0;
     let offered_version = match script {
         Script::DoneV3(_) => 3,
+        Script::Owned(version, ..) => version,
         _ => crowbar_windows_v1::VERSION,
     };
     while Instant::now() < deadline {
@@ -188,7 +188,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
             };
             seen.push(line);
             match (&script, is_list) {
-                (Script::Done(list) | Script::DoneV3(list), true) => {
+                (Script::Done(list) | Script::DoneV3(list) | Script::Owned(_, list, _), true) => {
                     for (id, app_id, title, workspace, display, focused, minimized) in list {
                         send(
                             &mut conn,
@@ -202,6 +202,15 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                                 focused: u32::from(*focused),
                             },
                         );
+                        if let Script::Owned(_, _, owned) = &script
+                            && owned.contains(id)
+                        {
+                            send(
+                                &mut conn,
+                                answer_id,
+                                crowbar_windows_list_v1::Event::WindowOwned { id: id.to_string() },
+                            );
+                        }
                         if offered_version >= 4 {
                             send(
                                 &mut conn,
@@ -219,10 +228,10 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                         crowbar_windows_list_v1::Event::Done { workspace: 2 },
                     );
                 }
-                (Script::Done(_) | Script::DoneV3(_), false) if is_close => {
+                (Script::Done(_) | Script::DoneV3(_) | Script::Owned(..), false) if is_close => {
                     send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Closed);
                 }
-                (Script::Done(_) | Script::DoneV3(_), false) => {
+                (Script::Done(_) | Script::DoneV3(_) | Script::Owned(..), false) => {
                     send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Done);
                 }
                 (Script::Refuse(reason, message), true) => send(
@@ -906,4 +915,171 @@ fn only_an_explicit_person_launch_reaches_the_persons_socket_from_a_thread() {
         assert!(!failed.status.success());
     }
     assert_eq!(desktop.launches().len(), 2);
+}
+
+#[test]
+fn viewer_launches_follow_the_caller_and_a_person_offer_never_reaches_either_display() {
+    let desktop = AppsDesktop::new("viewer");
+    let bin = desktop.dir.0.join("bin");
+    fs::copy(bin.join("gio"), bin.join(crowbar_protocol::viewer::VIEWER_PROGRAM)).unwrap();
+    let input = desktop.dir.0.join("a draft.png");
+    fs::write(&input, b"draft").unwrap();
+    let path = input.to_str().unwrap();
+    let socket = desktop.dir.0.join("thread");
+    let _viewer =
+        UnixListener::bind(crowbar_actions::viewer::jump_socket(&desktop.dir.0, None, "0x77").unwrap()).unwrap();
+    let command = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowbar"));
+        cmd.arg("viewer")
+            .args(args)
+            .arg("--json")
+            .env_clear()
+            .env("PATH", &bin)
+            .env("XDG_RUNTIME_DIR", &desktop.dir.0)
+            .env("CROWBAR_LAUNCH_SOCKET", &desktop.launcher);
+        cmd
+    };
+    let agent = |args: &[&str]| {
+        command(args)
+            .env("CROWBAR_THREAD_ID", "t-7")
+            .env("WAYLAND_DISPLAY", &socket)
+            .output()
+            .unwrap()
+    };
+    let result = |o: Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    let offer = result(agent(&["compare", path, path, "--mode=swipe", "--for", "person"]));
+    assert_eq!(
+        offer,
+        json!({"status":"offered","inspect":{"compare":{"paths":[input,input],"mode":"swipe","thread":"t-7","for":"person"}}})
+    );
+    assert_eq!(
+        json_error(&agent(&["compare", path, path, "--thread", "t-8"])).0,
+        "permission-denied"
+    );
+    assert_eq!(
+        json_error(&agent(&[
+            "open",
+            "--input",
+            &json!({"paths":[input],"requested":true}).to_string()
+        ]))
+        .0,
+        "invalid-input"
+    );
+    assert!(!desktop.gio_out.exists());
+    assert!(desktop.launches().is_empty());
+    let peer = Peer::start(&socket, Script::Done(Vec::new()));
+    assert_eq!(
+        result(agent(&["compare", path, path, "--mode", "onion"]))["target"],
+        "agent"
+    );
+    assert_eq!(peer.requests(), ["starting_app", "destroy"]);
+    let ran = desktop.gio_run().unwrap();
+    assert_eq!(line(&ran, "display"), socket.to_str().unwrap());
+    assert_eq!(line(&ran, "thread"), "t-7");
+    assert_eq!(
+        line(&ran, "args"),
+        format!("compare {path} {path} --mode onion --thread t-7")
+    );
+    assert!(desktop.launches().is_empty());
+    assert_eq!(
+        result(command(&["open", path, "--page", "2"]).output().unwrap())["target"],
+        "person"
+    );
+    assert_eq!(desktop.launches()[0]["presentation"]["open"]["page"], 2);
+    let peer = Peer::start(
+        &socket,
+        Script::Done(vec![("0x77", "com.crowbaros.Viewer", "", 2, None, false, false)]),
+    );
+    let jump = result(agent(&["jump", "0x77", "--page", "4", "--highlight", "text"]));
+    assert_eq!(jump["status"], "offered");
+    assert_eq!(jump["inspect"]["jump"]["citation"]["highlight"], "text");
+    assert_eq!(jump["inspect"]["jump"]["instance"].as_array().unwrap().len(), 32);
+    assert_eq!(desktop.launches().len(), 1);
+    assert!(!peer.requests().iter().any(|op| op.contains("focus")));
+}
+
+#[test]
+fn viewer_help_and_bad_inputs_are_available_without_a_display_or_reader() {
+    for name in ["info", "page", "text", "frame", "open", "compare", "jump"] {
+        let help = crowbar(&["viewer", name, "--help"], &[], None);
+        assert!(help.status.success());
+        assert!(
+            String::from_utf8(help.stdout)
+                .unwrap()
+                .contains(&format!("crowbar viewer {name}"))
+        );
+    }
+    for input in [
+        vec!["page", "a", "--page", "0", "-o", "out.png"],
+        vec!["page", "a", "--page", "1", "--region", "1,1,2", "-o", "out.png"],
+        vec!["page", "a", "--page", "1", "--page", "2", "-o", "out.png"],
+        vec!["text", "a", "--page", "1", "--search", "word"],
+        vec!["frame", "a", "--at", "NaN", "-o", "out.png"],
+        vec!["frame", "a", "--at", "1", "-o", "out.jpg"],
+        vec!["jump", "0x2", "--highlight", "1,1,2,2"],
+        vec!["open", "a", "--at", "1", "--page", "1"],
+        vec!["compare", "a", "b", "--mode", "bad"],
+        vec!["info", "--input", r#"{"path":"relative"}"#],
+    ] {
+        let mut args = vec!["viewer", "--json"];
+        args.extend(input);
+        assert_eq!(json_error(&crowbar(&args, &[], None)).0, "invalid-input", "{args:?}");
+    }
+}
+
+#[test]
+fn viewer_binds_only_the_fulcrum_id_of_its_own_window() {
+    use crowbar_actions::viewer::{JumpServer, jump_socket};
+    if let Some(mode) = std::env::var_os("VIEWER_WINDOW_TEST") {
+        let root = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+        let server = JumpServer::from_env(|_| panic!());
+        match mode.to_str().unwrap() {
+            "own" => {
+                let _server = server.unwrap().unwrap();
+                assert!(jump_socket(&root, None, "0x2").unwrap().exists());
+                assert!(!jump_socket(&root, None, "0x1").unwrap().exists());
+            }
+            "missing" | "locked" => assert!(server.unwrap().is_none()),
+            "legacy" => assert_eq!(server.err().unwrap().kind, crowbar_actions::ErrorKind::Unavailable),
+            "ambiguous" => assert_eq!(server.err().unwrap().kind, crowbar_actions::ErrorKind::Conflict),
+            _ => panic!(),
+        }
+        return;
+    }
+    let root = TempDir::new("jump");
+    let socket = root.0.join("actions");
+    let windows = vec![
+        ("0x1", "com.crowbaros.Viewer", "same", 1, None, true, false),
+        ("0x2", "com.crowbaros.Viewer", "same", 2, None, false, true),
+    ];
+    for (mode, script) in [
+        ("own", Script::Owned(6, windows.clone(), vec!["0x2"])),
+        ("missing", Script::Owned(6, windows.clone(), vec![])),
+        ("ambiguous", Script::Owned(6, windows.clone(), vec!["0x1", "0x2"])),
+        ("legacy", Script::Owned(5, windows, vec!["0x2"])),
+        (
+            "locked",
+            Script::Refuse(crowbar_windows_op_v1::reason::LOCKED, "Locked"),
+        ),
+    ] {
+        let peer = Peer::start(&socket, script);
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "windows::viewer_binds_only_the_fulcrum_id_of_its_own_window"])
+            .env_remove("CROWBAR_THREAD_ID")
+            .env("CROWBAR_ACTIONS_SOCKET", &socket)
+            .env("XDG_RUNTIME_DIR", &root.0)
+            .env("VIEWER_WINDOW_TEST", mode)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+        if mode == "legacy" {
+            assert!(peer.requests().is_empty());
+        } else {
+            assert_eq!(peer.requests(), ["list", "destroy"]);
+        }
+        assert!(!jump_socket(&root.0, None, "0x2").unwrap().exists());
+    }
 }

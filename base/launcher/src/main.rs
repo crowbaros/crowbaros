@@ -217,6 +217,24 @@ fn run_launch_request(
     Ok(done())
 }
 
+fn run_viewer_request(
+    presentation: &crowbar_protocol::viewer::Presentation,
+    person: &Account,
+) -> Result<Value, String> {
+    let command = app::app_command(
+        crowbar_protocol::viewer::VIEWER_PROGRAM,
+        person,
+        &app::system_locale(Path::new(app::LOCALE)),
+    );
+    crowbar_actions::viewer::launch_person(
+        presentation,
+        command,
+        &Path::new("/run/user").join(person.uid.to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(done())
+}
+
 fn run_folder_request(
     folder: &crowbar_protocol::launcher::FolderLaunch,
     person: &Account,
@@ -355,6 +373,7 @@ fn dispatch(
             &entries::Places::for_person(person),
             &app::app_path(person),
         )),
+        Request::InspectViewer { presentation } => run_viewer_request(&presentation, person),
         Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
         Request::OpenFolder { folder } => run_folder_request(&folder, person, runner),
         Request::OpenTerminal {} => {
@@ -512,6 +531,7 @@ fn dispatch_person(
         PersonRequest::ThemeTrial { .. } | PersonRequest::WatchThemeTrial {} => {
             Err("A theme trial needs a connection".into())
         }
+        PersonRequest::InspectViewer { presentation } => run_viewer_request(&presentation, person),
         PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
         PersonRequest::OpenFolder { folder } => run_folder_request(&folder, person, runner),
         PersonRequest::SaveDrawerPlace { fraction, popped } => {
@@ -758,13 +778,29 @@ struct PersonServer {
     in_flight: Arc<InFlight>,
 }
 
+fn authorize_viewer(caller: io::Result<crowbar_ipc::cgroup::CgroupCaller>) -> Result<(), String> {
+    match caller {
+        Ok(crowbar_ipc::cgroup::CgroupCaller::Other) => Ok(()),
+        _ => Err("Only the person can inspect a Viewer offer. Use the card in the thread.".into()),
+    }
+}
+
 impl PersonServer {
     fn serve_person_connection(&self, mut connection: UnixStream, runner: &mut dyn CommandRunner) {
         let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
         let parsed = sys::peer_uid(&connection)
             .map_err(|error| error.to_string())
-            .and_then(|peer| read_person_request(peer, &mut connection, &self.person));
+            .and_then(|peer| read_person_request(peer, &mut connection, &self.person))
+            .and_then(|request| {
+                if matches!(request, PersonRequest::InspectViewer { .. }) {
+                    use crowbar_ipc::{cgroup, peer};
+                    authorize_viewer(peer::peer_cred(&connection).and_then(|cred| {
+                        cgroup::caller_for_peer_under(&connection, cred.pid, cgroup::DEFAULT_LEVER_CGROUP_PATH)
+                    }))?;
+                }
+                Ok(request)
+            });
         let reply = match parsed {
             Ok(PersonRequest::ThemeTrial { command }) => {
                 self.writes.trials.serve(connection, &self.person, command, false);
@@ -1038,6 +1074,20 @@ mod tests {
         fn power(&mut self, act: PowerAct) -> Result<(), String> {
             self.powered.push(act);
             Ok(())
+        }
+    }
+
+    #[test]
+    fn viewer_person_socket_refuses_every_lever_peer_even_without_a_thread_environment() {
+        use crowbar_ipc::cgroup::CgroupCaller;
+        assert!(authorize_viewer(Ok(CgroupCaller::Other)).is_ok());
+        for caller in [
+            Ok(CgroupCaller::Thread("t-example".into())),
+            Ok(CgroupCaller::Lever),
+            Ok(CgroupCaller::UnderLever),
+            Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        ] {
+            assert!(authorize_viewer(caller).is_err());
         }
     }
 

@@ -44,6 +44,9 @@ use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort,
     VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
+use crate::viewer::{
+    self, CompareArgs, FrameArgs, InfoArgs, JumpArgs, OpenArgs, PageArgs, Presentation, Read, TextArgs,
+};
 #[cfg(test)]
 use crate::windows::SocketWindows;
 use crate::windows::{
@@ -134,7 +137,14 @@ pub fn run_json_streaming_in(
     };
     let requires_object = matches!(
         id,
-        ActionId::GitClone
+        ActionId::ViewerInfo
+            | ActionId::ViewerFrame
+            | ActionId::ViewerPage
+            | ActionId::ViewerText
+            | ActionId::ViewerOpen
+            | ActionId::ViewerCompare
+            | ActionId::ViewerJump
+            | ActionId::GitClone
             | ActionId::SpellingGet
             | ActionId::SpellingSet
             | ActionId::SpellingAdd
@@ -185,6 +195,41 @@ pub fn run_json_streaming_in(
             .ok_or_else(|| ActionError::unavailable("Spelling settings are unavailable."))
     };
     let value = match id {
+        ActionId::ViewerInfo => {
+            let input: InfoArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer info: {e}")))?;
+            serde_json::json!(viewer::read(Read::Info(input))?)
+        }
+        ActionId::ViewerFrame => {
+            let input: FrameArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer frame: {e}")))?;
+            serde_json::json!(viewer::read(Read::Frame(input))?)
+        }
+        ActionId::ViewerPage => {
+            let input: PageArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer page: {e}")))?;
+            serde_json::json!(viewer::read(Read::Page(input))?)
+        }
+        ActionId::ViewerText => {
+            let input: TextArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer text: {e}")))?;
+            serde_json::json!(viewer::read(Read::Text(input))?)
+        }
+        ActionId::ViewerOpen => {
+            let input: OpenArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer open: {e}")))?;
+            serde_json::json!(viewer::present(Presentation::Open(input), ctx.windows)?)
+        }
+        ActionId::ViewerCompare => {
+            let input: CompareArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer compare: {e}")))?;
+            serde_json::json!(viewer::present(Presentation::Compare(input), ctx.windows)?)
+        }
+        ActionId::ViewerJump => {
+            let input: JumpArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for viewer jump: {e}")))?;
+            serde_json::json!(viewer::present_jump(input, ctx.windows)?)
+        }
         ActionId::GitClone => {
             let parsed: GitCloneArgs = serde_json::from_value(args)
                 .map_err(|_| ActionError::invalid_input("Provide a remote and a destination folder."))?;

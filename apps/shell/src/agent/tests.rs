@@ -8875,6 +8875,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
 
                         for item in &items {
                             match item {
+                                TimelineItem::InspectViewer(id, _) => seen_acts.push(*id),
                                 TimelineItem::GeneratedImage(card) => seen_acts.push(card.image.id.as_str()),
                                 TimelineItem::Compaction(_) => seen_compactions += 1,
                                 TimelineItem::LegacyCompaction(_) => seen_legacy += 1,

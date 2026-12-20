@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
-from scenarios import drafts, forks, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes
+from scenarios import drafts, forks, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions
 
 void_base = guest.void_base
 
@@ -164,6 +164,14 @@ def run_viewer(session, built):
     documents.viewer(session)
 
 
+def run_viewer_actions(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-viewer', 'crowbaros-shell', 'crowbar-compositor',
+                                    'crowbar-lever', 'crowbar-launcher', 'crowbar'),
+                   'Viewer, shell, Fulcrum, Lever, launcher and crowbar match the build')
+    viewer_actions.run(session)
+
+
 def run_notifications(session, built, *, profile=None, case=None):
     unlock_desktop(session)
     programs = ('crowbaros-shell', 'crowbar-compositor', 'crowbar-notify', 'crowbar-probe')
@@ -217,7 +225,7 @@ ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer'
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'project-preferences': run_project_preferences,
         'notifications': run_notifications, 'screenshot': run_screenshot, 'side': run_side, 'thread-links': run_thread_links,
-        'turn-changes': run_turn_changes, 'viewer': run_viewer}
+        'turn-changes': run_turn_changes, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions}
 
 
 def terminate(signum, _frame):

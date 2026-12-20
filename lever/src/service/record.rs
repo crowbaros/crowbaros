@@ -2536,6 +2536,9 @@ impl<'a> Recorder<'a> {
     /// the event for who watches the thread. A turn the harness began is
     /// not quiet while the act works. None when the store does not take it.
     pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(String, Broadcast)> {
+        if patch.kind == Some(crowbar_protocol::viewer::INSPECT) {
+            return None;
+        }
         match self.store.upsert_act(patch, unix_now()) {
             Ok((turn, act)) => {
                 if crate::mcp::private_tool_detail(&act.kind, &act.title) {

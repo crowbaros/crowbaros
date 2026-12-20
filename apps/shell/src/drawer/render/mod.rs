@@ -58,6 +58,7 @@ mod subagent_pane;
 #[cfg(test)]
 mod tests;
 mod turn;
+mod viewer;
 
 use super::{focus::HeaderMenuFocus, reading::NEWEST_HEIGHT};
 use chrome::{HeaderContext, View, project_items, wait_came_line};

@@ -65,6 +65,7 @@ pub(crate) const WINDOWS_VERSION: u32 = crowbar_windows_v1::VERSION;
 /// window.
 const CLOSE_ANSWER_VERSION: u32 = 3;
 const MINIMIZE_VERSION: u32 = 4;
+const OWNED_VERSION: u32 = 6;
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
@@ -521,6 +522,11 @@ impl State {
             return Ok(());
         }
         let keyboard = self.keyboard_window();
+        let caller = self
+            .client(client_id)
+            .and_then(|client| client.pid)
+            .filter(|pid| *pid != 0);
+        let thread = self.window_actions_thread(client_id);
         let mut events = Vec::new();
         for window in self
             .window_stack()
@@ -541,6 +547,17 @@ impl State {
                 display,
                 focused: u32::from(keyboard == Some(window.surface)),
             });
+            if version >= OWNED_VERSION
+                && caller.is_some()
+                && thread == window.thread
+                && self
+                    .surface(window.surface)
+                    .and_then(|s| self.client(s.client))
+                    .and_then(|c| c.pid)
+                    == caller
+            {
+                events.push(crowbar_windows_list_v1::Event::WindowOwned { id: win_id.clone() });
+            }
             if version >= MINIMIZE_VERSION {
                 events.push(crowbar_windows_list_v1::Event::WindowMinimized {
                     id: win_id,

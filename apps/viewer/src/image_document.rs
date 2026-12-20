@@ -184,6 +184,15 @@ fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, St
         ("File size".into(), format!("{} bytes", bytes.len())),
         ("Color".into(), format!("{:?}", decoder.color_type())),
     ];
+    let animated = match format {
+        ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(&bytes))
+            .and_then(|decoder| decoder.is_apng())
+            .unwrap_or(false),
+        _ => false,
+    };
+    if animated {
+        metadata.push(("Animation".into(), "Yes".into()));
+    }
     if let Ok(Some(exif_bytes)) = decoder.exif_metadata() {
         append_exif(&exif_bytes, &mut metadata);
     }

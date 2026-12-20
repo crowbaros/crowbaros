@@ -1107,6 +1107,16 @@ class Desktop(BuildFixture):
         self.assertIn('delegation target', entry)
         self.assertIn('Hone', entry)
 
+    def test_installed_viewer_guide_pairs_every_tool_with_its_command_and_explains_offers(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
+        section = guide.read_text().split('## Inspect files in Viewer\n', 1)[1].split('\n## ', 1)[0]
+        actions = {'info', 'page', 'frame', 'text', 'open', 'compare', 'jump'}
+        self.assertEqual(set(re.findall(r'^crowbar viewer (\w+)', section, re.M)), actions)
+        self.assertEqual(set(re.findall(r'`viewer_(\w+)`', section)), actions)
+        for phrase in ('Inspect in Viewer', '"for":"person"', 'offered', 'focus alone'):
+            self.assertIn(phrase, ' '.join(section.split()))
+
     def test_wallpaper_guide_uses_the_threads_generator_and_returns_one_result_for_review(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'

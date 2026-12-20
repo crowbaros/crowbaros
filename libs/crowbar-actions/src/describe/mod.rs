@@ -18,9 +18,11 @@ mod theme;
 mod transfer;
 mod typography;
 mod vendor_apps;
+mod viewer;
 
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
+pub use viewer::viewer_usage;
 
 fn theme_id_schema() -> Value {
     json!({
@@ -112,11 +114,18 @@ pub enum ActionId {
     TransferSet,
     TransferDevices,
     TransferSend,
+    ViewerInfo,
+    ViewerFrame,
+    ViewerPage,
+    ViewerText,
+    ViewerOpen,
+    ViewerCompare,
+    ViewerJump,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 76;
+    pub const COUNT: usize = 83;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -196,6 +205,13 @@ impl ActionId {
         Self::TransferDevices,
         Self::TransferSend,
         Self::VendorAppsCheck,
+        Self::ViewerInfo,
+        Self::ViewerFrame,
+        Self::ViewerPage,
+        Self::ViewerText,
+        Self::ViewerOpen,
+        Self::ViewerCompare,
+        Self::ViewerJump,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -277,6 +293,13 @@ impl ActionId {
             Self::TransferDevices => 73,
             Self::TransferSend => 74,
             Self::VendorAppsCheck => 75,
+            Self::ViewerInfo => 76,
+            Self::ViewerFrame => 77,
+            Self::ViewerPage => 78,
+            Self::ViewerText => 79,
+            Self::ViewerOpen => 80,
+            Self::ViewerCompare => 81,
+            Self::ViewerJump => 82,
         }
     }
 
@@ -291,6 +314,13 @@ impl ActionId {
             | Self::AppearanceRestore
             | Self::AppearanceRemove => "appearance",
             Self::AppsList | Self::AppsStart | Self::AppsOpenFolder => "apps",
+            Self::ViewerInfo
+            | Self::ViewerFrame
+            | Self::ViewerPage
+            | Self::ViewerText
+            | Self::ViewerOpen
+            | Self::ViewerCompare
+            | Self::ViewerJump => "viewer",
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
@@ -374,6 +404,13 @@ impl ActionId {
             Self::VendorAppsSave | Self::ThemeSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
             Self::SpellingAdd => "add",
+            Self::ViewerInfo => "info",
+            Self::ViewerFrame => "frame",
+            Self::ViewerPage => "page",
+            Self::ViewerText => "text",
+            Self::ViewerOpen => "open",
+            Self::ViewerCompare => "compare",
+            Self::ViewerJump => "jump",
             Self::GitClone => "clone",
             Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
@@ -431,6 +468,13 @@ pub(super) fn empty_input_schema() -> Value {
 /// Returns the descriptor for a single [`ActionId`].
 pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
     match id {
+        ActionId::ViewerInfo
+        | ActionId::ViewerFrame
+        | ActionId::ViewerPage
+        | ActionId::ViewerText
+        | ActionId::ViewerOpen
+        | ActionId::ViewerCompare
+        | ActionId::ViewerJump => viewer::describe(id),
         ActionId::GitClone => ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),

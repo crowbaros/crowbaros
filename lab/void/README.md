@@ -31,6 +31,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
+| [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, fuzzy search, inline math, app launch and compact actions |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
@@ -648,6 +649,24 @@ two pictures and page 2 of the PDF.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
+
+## Review Viewer actions
+
+Run `lab/void/desktop_check.py --only viewer-actions`. The guest runs
+`crowbar viewer` without a display to inspect pictures, documents and
+movies, render a PDF crop, extract a movie frame and find a citation.
+The Agent uses the lab's scripted local Model.
+
+Open `viewer-actions-*.png` in order.
+
+| Frames | What to look for |
+| --- | --- |
+| 01–03 | The same window moves from page 2 to the highlighted title on page 12 and a rectangle below the heading on page 3. |
+| 04 | A jump during playback pauses on the blue frame at five seconds. |
+| 04a–04b | The drawer offers a citation while page 2 remains visible. Activating the card highlights the title on page 12 without taking focus. |
+| 05–06 | The thread offers **Inspect in Viewer**. Only a click opens the three drafts in Grid. |
+| 07–09 | With a different draft active, Quote addresses the pick to Visual review. The decision stays in the composer until Send. |
+| 10–11 | The person's workspace stays put while the thread opens the PDF. Visit the Agent workspace to see page 3. |
 
 ## Lab tools
 

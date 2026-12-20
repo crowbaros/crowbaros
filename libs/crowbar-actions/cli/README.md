@@ -23,6 +23,10 @@ returns the new folder. Leave credentials out of the address. Ctrl+C
 cancels a running clone. Use **Add project** in the drawer to open a
 checkout as a project.
 
+[Viewer commands](../README.md#viewer) read images, PDFs and media without
+a display, save pages or frames to new PNGs, open or compare files and
+jump to a cited page or time.
+
 [Spelling commands](../README.md#spelling) read and set the preference
 or add and remove a single learned word. For a private word, pass JSON
 on standard input with `--input -`.

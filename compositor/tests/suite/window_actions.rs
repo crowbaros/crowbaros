@@ -103,6 +103,42 @@ fn the_persons_actions_socket_takes_the_persons_user_id_alone() {
 }
 
 #[test]
+fn only_windows_with_the_same_peer_process_and_thread_are_marked_owned_from_version_six() {
+    let compositor = Compositor::start();
+    let mut other = compositor.app();
+    let _first = other.open_toplevel("same", "viewer", (200, 120), 0xff20_4080).unwrap();
+    other.roundtrip().unwrap();
+    let mut client = person(&compositor);
+    let first = id_of(&mut client, "same");
+    compositor.with(|state| state.set_peer_pid_of_window("same", std::process::id() + 1));
+    let mut own = compositor.app();
+    let _second = own.open_toplevel("same", "viewer", (200, 120), 0xff20_4080).unwrap();
+    own.roundtrip().unwrap();
+    let (_, windows) = listed(&mut client);
+    assert_eq!(windows.len(), 2);
+    for window in windows {
+        assert_eq!(window.owned, window.id != first);
+    }
+    let mut old = WindowsClient::connect_at(&compositor.person_actions_socket(), 5).unwrap();
+    assert!(listed(&mut old).1.iter().all(|w| !w.owned));
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-one").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+    assert!(listed(&mut thread).1.iter().all(|w| !w.owned));
+    let mut agent = crate::common::connect(&socket.path).unwrap();
+    let _agent = agent.open_toplevel("agent", "viewer", (200, 120), 0xff20_4080).unwrap();
+    agent.roundtrip().unwrap();
+    let owned = window(&mut thread, "agent");
+    assert!(owned.owned);
+    assert_eq!(owned.workspace, 0);
+    assert!(!window(&mut client, "agent").owned);
+    assert_eq!(client.move_window(&owned.id, 3).unwrap(), Answer::Done);
+    let moved = window(&mut thread, "agent");
+    assert_eq!(moved.workspace, 3);
+    assert!(moved.owned);
+}
+
+#[test]
 fn the_person_lists_every_window_but_the_shells() {
     let compositor = Compositor::start();
     let mut shell = compositor.shell();

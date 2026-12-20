@@ -72,6 +72,7 @@ pub(crate) struct Viewer {
     pub(crate) page_render_widths: BTreeMap<usize, u32>,
     pub(crate) page_layouts: BTreeMap<usize, Arc<pdf_layout::PageTextLayout>>,
     pub(crate) page_layout_failures: BTreeSet<usize>,
+    pub(crate) citation: Option<jump::Citation>,
     pub(crate) page_selection: Option<pdf_layout::PageSelection>,
     pub(crate) page_failures: BTreeMap<usize, String>,
     pub(crate) tile_cache: view_model::TileCache<pdf_document::PdfTileSpec, Raster>,
@@ -161,6 +162,7 @@ impl Viewer {
             page_render_widths: BTreeMap::new(),
             page_layouts: BTreeMap::new(),
             page_layout_failures: BTreeSet::new(),
+            citation: None,
             page_selection: None,
             page_failures: BTreeMap::new(),
             tile_cache: view_model::TileCache::new(pdf_document::MAX_CACHED_TILES),
@@ -312,7 +314,11 @@ impl Viewer {
     }
 
     fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.load(Request::Open(paths), cx);
+        self.open_at(paths, Location::Start, cx);
+    }
+
+    pub(crate) fn open_at(&mut self, paths: Vec<PathBuf>, location: Location, cx: &mut Context<Self>) {
+        self.load(Request::Open(paths, location), cx);
     }
 
     pub(crate) fn can_step_file(&self, forward: bool) -> bool {
@@ -367,13 +373,17 @@ impl Viewer {
     }
 
     fn load(&mut self, request: Request, cx: &mut Context<Self>) {
-        if self.busy || (!matches!(request, Request::Open(_)) && !self.can_change_file()) {
+        if self.busy || (!matches!(request, Request::Open(..)) && !self.can_change_file()) {
             return;
         }
         self.busy = true;
         let reload = matches!(request, Request::Reload(..));
         let requested_page = self.page;
-        let fresh = matches!(request, Request::Open(_));
+        let start = match &request {
+            Request::Open(_, Location::Time(ms)) => Some(*ms),
+            _ => None,
+        };
+        let fresh = matches!(request, Request::Open(..));
         if !reload {
             self.status = "Opening…".into();
         }
@@ -417,6 +427,7 @@ impl Viewer {
                             s,
                             path,
                             autoplay,
+                            start,
                             move |s, result, cx| {
                                 if let Err(error) = result {
                                     s.open_failed(collection, error, &status, reload, fresh, cx);
@@ -561,6 +572,12 @@ impl Viewer {
             self.reset_tiles();
         }
         self.fit_image();
+        if pdf && !reload && self.page > 0 {
+            self.scroll_pdf_to_page();
+            self.thumbnail_top = self.page;
+            self.thumbnail_scroll
+                .scroll_to_item_strict(self.page, ScrollStrategy::Top);
+        }
         self.page_text = loaded.text;
         self.text_page = Some(self.page);
         self.update_text_field(cx);
@@ -590,6 +607,7 @@ impl Viewer {
     }
 
     fn clear_document(&mut self) {
+        self.citation = None;
         self.generation += 1;
         self.pending_reload = false;
         self.fill.clear(&mut self.retired);
@@ -1223,6 +1241,7 @@ impl Viewer {
 
     fn set_current_page(&mut self, page: usize) {
         if self.page != page {
+            self.citation = None;
             self.fill.leave_page();
             self.dismiss_previous();
             self.page = page;
@@ -1241,6 +1260,7 @@ impl Viewer {
     fn navigate_to_page(&mut self, page: usize, reveal_match: bool, cx: &mut Context<Self>) {
         if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
+            self.citation = None;
             self.set_current_page(page.min(count - 1));
             self.scroll_pdf_to_page();
             self.reveal_match = reveal_match;
