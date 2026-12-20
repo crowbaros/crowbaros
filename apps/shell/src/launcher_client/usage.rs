@@ -2,11 +2,8 @@
 
 use super::LauncherClient;
 use crate::channel::Sender;
-use crowbar_protocol::launcher::{LauncherUsage, usage_token};
-use std::{
-    sync::mpsc::{SyncSender, sync_channel},
-    time::SystemTime,
-};
+use crowbar_protocol::launcher::{LauncherUsage, Reply, usage_token};
+use std::time::{Duration, SystemTime};
 
 const QUEUE: usize = 32;
 
@@ -41,7 +38,7 @@ impl Choice {
 #[derive(Default)]
 pub(crate) struct History {
     pub(crate) usage: LauncherUsage,
-    writer: Option<SyncSender<Choice>>,
+    writer: Option<async_channel::Sender<Choice>>,
     loading: bool,
 }
 
@@ -50,14 +47,28 @@ impl History {
         if !client.is_configured() {
             return Self::default();
         }
-        let (writer, choices) = sync_channel::<Choice>(QUEUE);
+        let (writer, choices) = async_channel::bounded::<Choice>(QUEUE);
         std::thread::spawn(move || {
-            let saved = client.launcher_usage().unwrap_or_else(|_| {
-                log::warn!("SHELL could not load launcher history");
-                LauncherUsage::default()
-            });
+            let mut delay = Duration::from_millis(100);
+            let saved = loop {
+                match client.launcher_usage() {
+                    Ok(Reply::Accepted(usage)) => break usage,
+                    Ok(Reply::Refused(_)) => {
+                        log::warn!("SHELL launcher history is unavailable");
+                        break LauncherUsage::default();
+                    }
+                    Err(_) if choices.is_closed() => return,
+                    Err(_) => {
+                        if delay == Duration::from_millis(100) {
+                            log::warn!("SHELL retrying launcher history after a connection failure");
+                        }
+                        std::thread::sleep(delay);
+                        delay = (delay * 2).min(Duration::from_secs(5));
+                    }
+                }
+            };
             let _ = loaded.send(saved);
-            for choice in choices {
+            while let Ok(choice) = choices.recv_blocking() {
                 if client.record_launcher_use(choice.id, choice.token).is_err() {
                     log::warn!("SHELL could not save launcher history");
                 }
@@ -95,7 +106,7 @@ mod tests {
         let mut saved = LauncherUsage::default();
         saved.record("earlier", None, 100).unwrap();
         saved.record("repeat", Some("term"), 100).unwrap();
-        let (writer, _choices) = sync_channel(QUEUE);
+        let (writer, _choices) = async_channel::bounded(QUEUE);
         let mut history = History {
             writer: Some(writer),
             loading: true,

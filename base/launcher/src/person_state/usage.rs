@@ -16,20 +16,24 @@ const STATE: &str = ".local/state/crowbaros";
 const HISTORY: &str = "launcher.json";
 
 pub(crate) fn read(person: &Account) -> Result<LauncherUsage, String> {
+    load(person)?.ok_or_else(|| "Invalid launcher history".into())
+}
+
+fn load(person: &Account) -> Result<Option<LauncherUsage>, String> {
     let path = Path::new(STATE).join(HISTORY);
     let limit = MAX_REPLY_BYTES as u64;
-    let Some(file) = person_file_with(person.uid, || {
-        open_regular_beneath_nofollow(&person.dir, &path, Some(limit))
-    })?
-    else {
-        return Ok(LauncherUsage::default());
+    let Some(file) = person_file_with(person.uid, || open_regular_beneath_nofollow(&person.dir, &path, None))? else {
+        return Ok(Some(LauncherUsage::default()));
     };
+    if file.metadata().map_err(|e| e.to_string())?.len() >= limit {
+        return Ok(None);
+    }
     let mut data = Vec::new();
     file.take(limit).read_to_end(&mut data).map_err(|e| e.to_string())?;
     if data.len() >= MAX_REPLY_BYTES {
-        return Err("Launcher history exceeds the size limit".into());
+        return Ok(None);
     }
-    serde_json::from_slice(&data).map_err(|_| "Invalid launcher history".into())
+    Ok(serde_json::from_slice(&data).ok())
 }
 
 fn directory(person: &Account) -> io::Result<File> {
@@ -53,7 +57,7 @@ pub(crate) fn record(person: &Account, id: &str, query: Option<&str>) -> Result<
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
-    let mut usage = read(person)?;
+    let mut usage = load(person)?.unwrap_or_default();
     usage.record(id, query, now.as_secs())?;
     let body = serde_json::to_vec(&usage).map_err(|e| e.to_string())?;
     let folder = directory(person).map_err(|e| e.to_string())?;

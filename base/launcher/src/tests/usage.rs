@@ -85,9 +85,27 @@ fn history_never_follows_a_link_or_reads_a_large_or_invalid_file() {
     }
     assert_eq!(fs::read(&target).unwrap(), b"untouched");
     fs::remove_file(&path).unwrap();
-    for bytes in [vec![b' '; MAX_REPLY_BYTES + 1], b"{}".to_vec()] {
+    fs::hard_link(&target, &path).unwrap();
+    for body in [&read, &record] {
+        assert_eq!(request(&home, SHELL_UID, body)["ok"], false);
+    }
+    fs::remove_file(&path).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+    let entries = (0..97)
+        .map(|i| json!({"id":i.to_string(),"last_used":1,"millionths":1_000_000}))
+        .collect::<Vec<_>>();
+    for bytes in [
+        vec![b' '; MAX_REPLY_BYTES + 1],
+        b"{}".to_vec(),
+        serde_json::to_vec(&json!({"entries":entries})).unwrap(),
+    ] {
         fs::write(&path, &bytes).unwrap();
         assert_eq!(request(&home, SHELL_UID, &read)["ok"], false);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(request(&home, SHELL_UID, &record), json!({"ok":true}));
+        let restored: LauncherUsage = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(restored.entries().len(), 1);
+        assert_eq!(restored.entries()[0].id, "one");
     }
 }
 

@@ -676,24 +676,45 @@ impl Render for Launcher {
             body = body
                 .role(Role::ListBox)
                 .aria_label(if sections > 0 { "Home" } else { "Search results" });
+            let mut group = None;
             for i in (page.offset..self.matches.len()).take(layout.rows) {
                 if self.section_start(i) {
+                    if let Some(rows) = group.take() {
+                        body = body.child(rows);
+                    }
                     let label = if self.waiting(i) { "Waiting for you" } else { "Recent" };
-                    body = body.child(
+                    group = Some(
                         div()
                             .id(label)
-                            .role(Role::Heading)
+                            .role(Role::Group)
                             .aria_label(label)
-                            .h(px(layout.heading - ROW_GAP))
-                            .pl(px(layout.row_start()))
-                            .text_color(rgb(p.muted))
-                            .text_size(p.interface.px(12.))
-                            .line_height(px(18.))
-                            .font_weight(p.interface.emphasis())
-                            .child(label),
+                            .flex()
+                            .flex_col()
+                            .gap(px(ROW_GAP))
+                            .child(
+                                div()
+                                    .id(("launcher-heading", i))
+                                    .role(Role::Heading)
+                                    .aria_label(label)
+                                    .h(px(layout.heading - ROW_GAP))
+                                    .pl(px(layout.row_start()))
+                                    .text_color(rgb(p.muted))
+                                    .text_size(p.interface.px(12.))
+                                    .line_height(px(18.))
+                                    .font_weight(p.interface.emphasis())
+                                    .child(label),
+                            ),
                     );
                 }
-                body = body.child(self.row(i, page, p, cx));
+                let row = self.row(i, page, p, cx);
+                if let Some(rows) = group.take() {
+                    group = Some(rows.child(row));
+                } else {
+                    body = body.child(row);
+                }
+            }
+            if let Some(rows) = group {
+                body = body.child(rows);
             }
         }
         let panel = div()

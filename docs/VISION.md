@@ -82,6 +82,8 @@ The [Appearance plan](appearance/README.md) describes the work in stages.
 
 Nothing else is installed.
 
+## The Command Launcher
+
 The launcher brings pending Agent requests and recent choices together.
 It searches installed apps, projects, waiting threads and shell commands
 locally. The person can type a calculation and copy its answer. The

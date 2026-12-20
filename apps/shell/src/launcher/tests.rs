@@ -758,7 +758,10 @@ fn choosing_a_project_in_the_launcher_cannot_cancel_a_running_clone(cx: &mut gpu
     assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
     assert!(
         crowbar_ui::assert_window_tree(&mut win)
-            .find(gpui::Role::Alert, "Projects are unavailable. Check the Agent drawer.")
+            .find(
+                gpui::Role::Alert,
+                "Projects are unavailable. Check the Agent’s surface."
+            )
             .is_some()
     );
 }

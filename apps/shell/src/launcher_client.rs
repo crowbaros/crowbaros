@@ -314,8 +314,8 @@ impl LauncherClient {
             .map(person_entries)
     }
 
-    pub(crate) fn launcher_usage(&self) -> Result<wire::LauncherUsage> {
-        self.request(&Request::LauncherUsage {})
+    fn launcher_usage(&self) -> Result<Reply<wire::LauncherUsage>> {
+        self.exchange(&Request::LauncherUsage {}, MAX_REPLY_BYTES)
     }
 
     pub(crate) fn record_launcher_use(&self, id: String, query: Option<String>) -> Result<()> {
@@ -1011,6 +1011,45 @@ mod tests {
 
     fn told<T>(result: Result<T>) -> std::result::Result<T, String> {
         result.map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn launcher_history_retries_a_dropped_connection_before_flushing_startup_choices() {
+        let (client, asked) = answering(vec![
+            vec![],
+            line(json!({"ok":true,"entries":[{"id":"earlier","last_used":1,"millionths":1_000_000}]})),
+            line(json!({"ok":true})),
+        ]);
+        let (loaded, received) = crate::channel::channel();
+        let mut history = usage::History::start(client, loaded);
+        history.record(usage::Choice::new("foot.desktop", ""));
+        history.restore(received.recv_blocking().unwrap());
+        let entries = history.usage.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "foot.desktop");
+        assert_eq!(entries[0].weight(entries[0].last_used).to_bits(), 1_f64.to_bits());
+        assert_eq!(entries[1].id, "earlier");
+        drop(history);
+        let asked = asked.join().unwrap();
+        assert_eq!(asked[0].0, json!({"op":"launcher_usage"}));
+        assert_eq!(asked[1].0, asked[0].0);
+        assert_eq!(asked[2].0, json!({"op":"record_launcher_use","id":"foot.desktop"}));
+    }
+
+    #[test]
+    fn a_refused_read_allows_the_next_choice_to_repair_saved_history() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok":false,"error":"Invalid launcher history"})),
+            line(json!({"ok":true})),
+        ]);
+        let (loaded, received) = crate::channel::channel();
+        let mut history = usage::History::start(client, loaded);
+        history.restore(received.recv_blocking().unwrap());
+        assert!(history.usage.entries().is_empty());
+        history.record(usage::Choice::new("foot.desktop", ""));
+        drop(history);
+        let asked = asked.join().unwrap();
+        assert_eq!(asked[1].0, json!({"op":"record_launcher_use","id":"foot.desktop"}));
     }
 
     #[test]

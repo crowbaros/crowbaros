@@ -29,8 +29,11 @@ _Avoid_: Desktop environment
 A program the person runs on the desktop. Every app runs as the person's account, at the compositor's one socket for apps, and may do what a program may on any desktop: share the clipboard, take the keyboard when it opens, use the GPU.
 _Avoid_: Compartment, principal, Tool
 
+**Command Launcher**:
+The shell's search menu. Super+Space opens it to pending Agent requests and recent choices. The person can search for apps, commands and projects, or type a calculation.
+
 **Launcher service**:
-The Base service that starts the apps the shell asks for, as the person. The shell's launcher is the menu the person picks an app from; the launcher service is what starts it.
+The Base service that starts apps as the person and handles requests from the shell that need access to the person's account.
 
 **Default apps**:
 The handful of apps CrowbarOS installs. Studio Settings is the first, and Files, the file manager, the second.

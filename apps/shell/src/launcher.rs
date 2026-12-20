@@ -306,7 +306,7 @@ impl Launcher {
             }
             ItemKind::WaitingThread(id) => {
                 if !m.agent.can_open_desktop_target() || !m.agent.state().connected() {
-                    self.error = Some("Threads are unavailable. Check the Agent drawer.".into());
+                    self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
                     cx.notify();
                     return;
                 }
@@ -323,7 +323,7 @@ impl Launcher {
                     return;
                 }
                 if !m.agent.can_open_project_panel() || !m.agent.can_open_desktop_target() {
-                    self.error = Some("Projects are unavailable. Check the Agent drawer.".into());
+                    self.error = Some("Projects are unavailable. Check the Agent’s surface.".into());
                     cx.notify();
                     return;
                 }
