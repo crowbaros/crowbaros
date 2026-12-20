@@ -30,7 +30,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
-| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Image transforms, visual Quote, selection, search, zoom tiles and bookmarks |
+| [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Personal launcher entry | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, icon and launched window |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
@@ -596,6 +596,14 @@ Two Left presses change the paper threshold. The stroke, text box and date
 sit above the heading in Dark and Light. Files suggests `sample-signed.pdf`.
 The copied PDF reopens with all three items in place. Check the source
 hash, the private library permissions and the extracted text in the log.
+
+For the quiet controls, compare frames 01–10 in Dark and Light.
+A wheel zoom should keep the gold stripe under the pointer. Press 0 and I
+to see the whole picture and the camera model. Tab hides the controls and
+F fills the display. Press ? to read the shortcuts. Each press of Esc
+closes one layer, leaving Image tools open. Pin the wallpaper and return
+to the theme wallpaper. Check the picture and the palette in Theme Studio
+before discarding the draft.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.

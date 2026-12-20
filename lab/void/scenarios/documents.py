@@ -113,6 +113,7 @@ def viewer(session):
         viewer_quotes(session, directory)
         viewer_reading(session, directory)
         viewer_signing(session, directory)
+        viewer_quiet(session, directory)
 
 
 def viewer_quotes(session, directory):
@@ -427,5 +428,82 @@ def viewer_signing(session, directory):
     close_document(session, 'Viewer', 'q')
     signed = open_document(session, 'Viewer', destination, '/tmp/viewer-signed.log')
     frame(session, 'Viewer', 'sample-signed.pdf', signed, '30-reopened', filled_page)
+    close_document(session, 'Viewer', 'q')
+    notifications.use_theme(session, 'dark')
+
+
+def gold_band(body):
+    row = body[300]
+    match = re.search(b'(?:' + bytes((221, 163, 74)) + b'){12,}', row)
+    if not match or match.start() % 3:
+        return None
+    return (64 + match.start() // 3, len(match.group()) // 3)
+
+
+def viewer_quiet(session, directory):
+    person, _ = session.person()
+    path = directory + '/landscape.png'
+    session.python(f"""
+from pathlib import Path
+import struct, zlib
+
+def chunk(name, data):
+    return struct.pack('!I', len(data)) + name + data + struct.pack('!I', zlib.crc32(name + data))
+
+rows = bytearray()
+for y in range(1800):
+    sky = bytes((42 + y // 30, 68 + y // 18, 130))
+    rows.append(0)
+    rows.extend(sky * 1950 + bytes((221, 163, 74)) * 180 + bytes((74, 163, 221)) * 870)
+header = struct.pack('!2I5B', 3000, 1800, 8, 2, 0, 0, 0)
+camera = b'Lab Camera' + bytes(1)
+exif = struct.pack('<2sHIHHHIII', b'II', 42, 8, 1, 0x110, 2, len(camera), 26, 0) + camera
+Path({path!r}).write_bytes(bytes.fromhex('89504e470d0a1a0a') + chunk(b'IHDR', header) + chunk(b'eXIf', exif)
+                          + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+""", person)
+    log = '/tmp/viewer-quiet.log'
+    window = open_document(session, 'Viewer', path, log)
+    for theme in ('dark', 'light'):
+        notifications.use_theme(session, theme)
+
+        def capture(step, check, previous=None):
+            return frame(session, 'Viewer', 'landscape.png', window, theme + '-quiet-' + step, check, previous)
+
+        picture = capture('01-fit', lambda body: gold_band(body) and gold_band(body)[1] > 36)
+        x, width = gold_band(picture)
+        session.scroll(x, 380, direction='up', count=3, delay=0.15)
+        zoomed = capture('02-wheel', lambda body: gold_band(body) and gold_band(body)[1] > width * 1.4, picture)
+        session.check('The off-center gold stripe stays under the pointer', abs(gold_band(zoomed)[0] - x) < 8)
+        session.tap('0')
+        session.tap('i')
+        tools = capture('03-tools', lambda body: gold_band(body) and gold_band(body)[1] < width - 5, zoomed)
+        session.tap('tab')
+        quiet = capture('04-hidden', lambda body: gold_band(body) and gold_band(body)[1] >= width, tools)
+        session.tap('f')
+        full = capture('05-full', lambda body: gold_band(body) and gold_band(body)[1] > width * 1.15, quiet)
+        session.key('shift', 'slash')
+        help_view = capture('06-keys', lambda body: not gold_band(body), full)
+        session.tap('esc')
+        capture('07-no-sheet', lambda body: gold_band(body) and gold_band(body)[1] > width * 1.15, help_view)
+        session.tap('esc')
+        capture('08-window', lambda body: gold_band(body) and abs(gold_band(body)[1] - width) <= 4)
+        session.tap('esc')
+        capture('09-restored', lambda body: gold_band(body) and gold_band(body)[1] < width - 5)
+        session.tap('i')
+        session.key('ctrl', 'shift', 'w')
+        session.wait('Pinning the picture sets the wallpaper', lambda: (session.preferences() or {}).get('custom_wallpaper'))
+        session.key('ctrl', 'alt', 'w')
+        session.wait('Viewer returns to the theme wallpaper',
+                     lambda: (session.preferences() or {}).get('custom_wallpaper') is False)
+        session.key('ctrl', 'shift', 'p')
+        session.wait('Viewer opens the picture in Theme Studio',
+                     lambda: (active := session.snapshot()['active']).get('class') == 'com.crowbaros.ThemeStudio'
+                     and active.get('title') == 'Untitled — Theme Studio')
+        session.capture('viewer-' + theme + '-quiet-10-design')
+        session.key('ctrl', 'q')
+        session.tap('tab')
+        session.tap('ret')
+        session.wait('Discarding the new theme returns to Viewer',
+                     lambda: focused(session, 'Viewer', 'landscape.png') == window)
     close_document(session, 'Viewer', 'q')
     notifications.use_theme(session, 'dark')
