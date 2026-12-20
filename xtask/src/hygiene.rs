@@ -436,6 +436,11 @@ const OUTSIDE_NAMES_STILL_SPELLED: &[(&str, &str)] = &[];
 /// an entry whose function starts nothing so must leave the list.
 const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
     (
+        "apps/viewer/src/media_worker.rs",
+        "run_command",
+        "the media backend chooses the named ffmpeg or ffprobe worker for each bounded operation",
+    ),
+    (
         "apps/software/src/transactions.rs",
         "preview",
         "the program of the dry run `crowbar_actions::software` builds",
