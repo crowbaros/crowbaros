@@ -600,8 +600,9 @@ historical behavior evidence, not a current Fedora workflow.
     header with a counter for multiple questions (`1/2`) and **Decline to
     answer** when the request accepts `no`. The choices use
     radio buttons or checkboxes with optional monospace previews.
-    If a question arrives while you have a draft, quote or attachment,
-    the question appears above your draft. You can keep typing. Enter
+    If a question arrives while you write a message or a quote, choose
+    files, paste attachments or have a delegate selected, it appears above
+    your draft. You can keep typing. Enter in the message
     moves focus to **Answer** without sending anything. Activate
     **Answer** to set the draft aside and open the choices. A question
     arriving at an empty composer opens right away.

@@ -42,6 +42,7 @@ pub(super) struct Composer {
     /// they were staged on and the place each held, so they can be put back.
     removed_quotes: Option<(String, Vec<(usize, StagedQuote)>)>,
     next_quote_id: u64,
+    pending_quote: Option<Weak<str>>,
     pending_files: Vec<(Weak<str>, FileIntake)>,
     pub(super) file_picker: Option<Weak<str>>,
     next_image_id: u64,
@@ -76,6 +77,7 @@ impl Composer {
             sticky_quote_target: None,
             removed_quotes: None,
             next_quote_id: 1,
+            pending_quote: None,
             pending_files: Vec::new(),
             file_picker: None,
             next_image_id: 1,
@@ -85,6 +87,23 @@ impl Composer {
             retired_unsent: HashSet::new(),
             sent_unsent_threads: HashMap::new(),
         }
+    }
+
+    pub(super) fn track_quote(&mut self, state: &AgentState) -> Arc<str> {
+        let target = Arc::<str>::from(self.active_key(state));
+        self.pending_quote = Some(Arc::downgrade(&target));
+        target
+    }
+
+    pub(super) fn writing_follow_up(&self, state: &AgentState) -> bool {
+        !self.current_draft.is_empty()
+            || self.has_current_content(state)
+            || self.file_progress(state).is_some()
+            || self
+                .pending_quote
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|target| self.matches_draft_target(state, &target))
     }
 
     pub(super) fn track_files(&mut self, key: &str, source: FileIntake) -> Arc<str> {
@@ -105,7 +124,7 @@ impl Composer {
 
     pub(super) fn file_progress(&self, state: &AgentState) -> Option<&'static str> {
         self.pending_files.iter().find_map(|(target, source)| {
-            self.matches_paste_target(state, &target.upgrade()?)
+            self.matches_draft_target(state, &target.upgrade()?)
                 .then_some(match source {
                     FileIntake::Reference => "Inserting paths…",
                     FileIntake::Paste | FileIntake::Attach => "Preparing files…",
@@ -127,7 +146,7 @@ impl Composer {
         self.sent_unsent_threads.get(id).map(String::as_str)
     }
 
-    pub(super) fn matches_paste_target(&self, state: &AgentState, target_key: &str) -> bool {
+    pub(super) fn matches_draft_target(&self, state: &AgentState, target_key: &str) -> bool {
         let active = self.active_key(state);
         active == target_key
             || (target_key.is_empty() && state.thread().is_none())

@@ -68,10 +68,11 @@ impl AgentController {
                 request: req.id.clone(),
                 share: false,
             };
-            let writing = !self.composer.current_draft.is_empty()
-                || self.composer.has_current_quotes(&self.state)
-                || self.composer.has_current_attachments(&self.state);
-            if !had_pending && self.asks.keep_draft_in_front(&link, writing) {
+            if !had_pending
+                && self
+                    .asks
+                    .keep_draft_in_front(&link, self.composer.writing_follow_up(&self.state))
+            {
                 self.sync_placeholder(effects);
                 return;
             }

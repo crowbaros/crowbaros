@@ -7638,7 +7638,7 @@ fn blank_new_thread_rapid_pastes_and_typing_during_intake_share_one_unsent_draft
     };
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("please inspect these".into()));
-    assert!(ctrl.matches_paste_target(&key_before));
+    assert!(ctrl.matches_draft_target(&key_before));
 
     let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
         target_key: key_before.clone(),
@@ -7714,7 +7714,7 @@ fn pending_intake_from_sent_draft_lands_on_resulting_thread() {
         turn: 1,
     });
     assert_eq!(ctrl.state().thread(), Some("t-3"));
-    assert!(ctrl.matches_paste_target(&draft_key));
+    assert!(ctrl.matches_draft_target(&draft_key));
 
     let img = StagedImage {
         id: 0,

@@ -340,9 +340,12 @@ impl AgentController {
         self.shares.current_use_share(&self.state)
     }
 
-    /// Whether an async plain-text paste started for `target_key` still targets the active composer.
-    pub(crate) fn matches_paste_target(&self, target_key: &str) -> bool {
-        self.composer.matches_paste_target(&self.state, target_key)
+    pub(crate) fn track_quote(&mut self) -> std::sync::Arc<str> {
+        self.composer.track_quote(&self.state)
+    }
+
+    pub(crate) fn matches_draft_target(&self, target_key: &str) -> bool {
+        self.composer.matches_draft_target(&self.state, target_key)
     }
 
     pub(crate) fn track_files(&mut self, target_key: &str, source: FileIntake) -> std::sync::Arc<str> {

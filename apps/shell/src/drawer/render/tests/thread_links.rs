@@ -763,6 +763,11 @@ fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<Ag
     );
     win.simulate_resize(size(px(width), px(height)));
     win.run_until_parked();
+    select_schedule(&view, win);
+    (view, win)
+}
+
+fn select_schedule(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
     let bounds = view.read_with(win, |v, _| {
         v.frame
             .borrow()
@@ -779,7 +784,6 @@ fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<Ag
     win.simulate_mouse_up(end, MouseButton::Left, Default::default());
     win.run_until_parked();
     assert!(view.read_with(win, |v, _| v.has_non_empty_selection()));
-    (view, win)
 }
 
 fn start_comment(win: &mut VisualTestContext) {
@@ -787,6 +791,53 @@ fn start_comment(win: &mut VisualTestContext) {
         win.simulate_keystrokes(key);
         win.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn a_question_during_a_quote_never_turns_the_follow_up_into_an_answer(cx: &mut TestAppContext) {
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({
+            "turn":1,"message":"Where are the dates?","state":"working","started":1,
+            "answer":"See [Schedule](crowbar-thread://t-abc)."
+        }),
+    );
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.current_draft().is_empty()));
+    select_schedule(&view, win);
+    start_comment(win);
+    win.simulate_input("Check");
+    super::projects::deliver(
+        &view,
+        win,
+        json!({
+            "event":"request","thread":"parent","turn":1,"request":"day","kind":"question",
+            "questions":[{"id":"day","prompt":"Which day?","options":[{"id":"today","label":"Today"}]}],
+            "state":"waiting"
+        }),
+    );
+    win.simulate_input(" this");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    win.simulate_input("Keep my note");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        let snap = agent.render_snapshot();
+        assert_eq!(snap.staged_quotes[0].comment, "Check this");
+        assert!(agent.pending_ask().unwrap().collapsed);
+        assert!(agent.pending_question().is_none());
+        assert_eq!(agent.draft_for("parent"), Some("Keep my note"));
+    });
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(agent.state().turns()[0].requests[0].sending.is_none());
+        assert_eq!(agent.current_draft(), "Keep my note");
+    });
 }
 
 #[gpui::test]

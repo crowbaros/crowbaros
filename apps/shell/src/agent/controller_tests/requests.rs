@@ -410,6 +410,61 @@ fn a_late_decision_cannot_grant_access_while_its_thread_is_stopping() {
     }
 }
 
+fn question_for_first_thread() -> AgentEvent {
+    parse_agent_event(&json!({
+        "reply":"resumed","thread":"t-1","working":true,"turns":[
+            {"turn":1,"message":"Title","state":"working","requests":[
+                {"request":"same","kind":"question","questions":[{"id":"name","prompt":"Which title?"}]}
+            ]}
+        ]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_question_waits_for_an_active_paste_or_file_choice_only_on_its_own_draft() {
+    use crate::agent::FileIntake;
+    for source in [FileIntake::Paste, FileIntake::Attach, FileIntake::Reference] {
+        for (target, active) in [("t-1", true), ("t-2", true), ("t-1", false)] {
+            let mut ctrl = controller_with_two_threads();
+            let file = ctrl.track_files(target, source);
+            let pending = active.then_some(file);
+            ctrl.handle_event(question_for_first_thread());
+            let protects = target == "t-1" && active;
+            assert_eq!(ctrl.pending_ask().unwrap().collapsed, protects, "{source:?} {target}");
+            assert_eq!(ctrl.pending_question().is_none(), protects);
+            drop(pending);
+            if protects {
+                ctrl.handle_intent(AgentIntent::DraftChanged("Notes for Friday".into()));
+                ctrl.handle_event(question_for_first_thread());
+                assert_eq!(ctrl.draft_for("t-1"), Some("Notes for Friday"));
+                assert!(ctrl.pending_question().is_none());
+                assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |_| true));
+            }
+        }
+    }
+}
+
+#[test]
+fn selecting_a_delegate_without_words_starts_a_draft_before_a_question_arrives() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickDelegate {
+        prefix: String::new(),
+        delegate: crowbar_protocol::lever::TurnDelegate {
+            instance: "codex".into(),
+            name: "Codex".into(),
+            model: "test-model".into(),
+            effort: "high".into(),
+        },
+    }));
+    assert!(ctrl.render_snapshot().staged_delegate.is_some());
+    assert!(ctrl.current_draft().is_empty());
+    ctrl.handle_event(question_for_first_thread());
+    assert!(ctrl.pending_ask().unwrap().collapsed);
+    assert!(ctrl.pending_question().is_none());
+    assert!(ctrl.render_snapshot().staged_delegate.is_some());
+}
+
 #[test]
 fn a_question_arriving_at_any_point_in_a_draft_keeps_the_rest_of_the_draft_out_of_the_answer() {
     let draft = "Keep the lantern lit.\nÜber den Hafen 灯台";

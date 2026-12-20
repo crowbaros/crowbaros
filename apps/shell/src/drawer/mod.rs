@@ -1889,6 +1889,7 @@ impl AgentSurface {
         };
         self.close_picker(false, window, cx);
         self.quotes.popover = Some(selection::QuotePopoverState {
+            target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: None,
             preview: extracted.plain,
             markdown: extracted.markdown,
@@ -1917,6 +1918,7 @@ impl AgentSurface {
         }
         self.close_picker(false, window, cx);
         self.quotes.popover = Some(selection::QuotePopoverState {
+            target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: Some(quote.id),
             preview: quote.preview.clone(),
             markdown: quote.markdown.clone(),
@@ -2041,6 +2043,10 @@ impl AgentSurface {
         let Some((popover, comment)) = self.take_comment(cx) else {
             return;
         };
+        if !self.model.read(cx).agent.matches_draft_target(&popover.target) {
+            cx.notify();
+            return;
+        }
         let intent = match popover.editing_id {
             Some(id) => AgentIntent::UpdateQuote { id, comment },
             None => AgentIntent::AddQuote {
@@ -2278,7 +2284,7 @@ impl AgentSurface {
                             if let Some(text) = task.await {
                                 let _ = this.update(cx, |this, cx| {
                                     let agent = &this.model.read(cx).agent;
-                                    if agent.composer_visible() && agent.matches_paste_target(&target_key) {
+                                    if agent.composer_visible() && agent.matches_draft_target(&target_key) {
                                         this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
                                     }
                                 });
@@ -2405,7 +2411,7 @@ impl AgentSurface {
                 this.model.update(cx, |m, _| m.agent.file_picker_closed());
                 this.quotes.picker_pointer = Some(pointer);
                 let agent = &this.model.read(cx).agent;
-                if agent.composer_visible() && agent.matches_paste_target(&target_key) {
+                if agent.composer_visible() && agent.matches_draft_target(&target_key) {
                     window.focus(&this.input.focus_handle(cx), cx);
                     this.model.read(cx).compositor.agent_keyboard(true);
                 }
@@ -2453,7 +2459,7 @@ impl AgentSurface {
                 let agent = &this.model.read(cx).agent;
                 if let Some(text) = paths
                     && agent.composer_visible()
-                    && agent.matches_paste_target(&target_key)
+                    && agent.matches_draft_target(&target_key)
                 {
                     this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
                 }
