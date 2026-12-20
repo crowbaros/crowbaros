@@ -240,9 +240,11 @@ links none of what is here (`xtask` checks it,
 (`timestamp_ms`) or an ordered span ending at `timestamp_end_ms`. Milliseconds
 must fit exactly in a JSON safe integer. A `region` identifies a nonempty
 rectangle in source pixels before thumbnail scaling, with zero-based `x`
-and `y` measured from the top left. Both far edges are at most 16,384
-pixels and the area is at most 40 million pixels. A PDF uses the rendered
-page raster in Viewer. A screenshot uses the frozen frame of a single
+and `y` measured from the top left. The exclusive right and bottom
+edges each fit in a `u32`. These coordinates describe the source and
+do not determine the allocation for an attachment. A PDF uses the rendered
+page raster at the zoom where Markup opened in Viewer. A screenshot
+uses the frozen frame of a single
 display, without a display identifier. After a cut, the bounds enclose the
 retained source pixels. A selection entirely within inserted space has no
 source region.

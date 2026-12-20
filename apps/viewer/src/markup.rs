@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod input;
+mod output;
+pub(crate) use output::save_copy;
 mod view;
 
 #[cfg(test)]
@@ -12,7 +14,8 @@ use crowbar_ui::{
     TextInput,
     quote::{self, QuoteOffer, QuoteRegion, QuoteRequest},
 };
-use image::{ImageEncoder, RgbaImage};
+#[cfg(test)]
+use image::RgbaImage;
 
 const FONT: Font = Font {
     family: crowbar_ui::FONT_UI,
@@ -49,6 +52,8 @@ enum Discard {
 type Snapshot = Box<dyn FnOnce() -> Result<quote::QuoteImage, String> + Send>;
 
 pub(crate) struct Markup {
+    original: Option<large_image::Original>,
+    turns: u8,
     editor: Editor<Entity<TextInput>>,
     pub(crate) preview: Arc<RenderImage>,
     lasso: bool,
@@ -60,17 +65,6 @@ pub(crate) struct Markup {
     pub(crate) request: QuoteRequest,
 }
 
-impl Raster {
-    pub(crate) fn pixels(&self) -> Result<RgbaImage, String> {
-        image_document::check_dimensions(self.width, self.height)?;
-        let mut rgba = self.image.as_bytes(0).ok_or("No image is visible.")?.to_vec();
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        RgbaImage::from_raw(self.width, self.height, rgba).ok_or_else(|| "Incomplete image.".into())
-    }
-}
-
 impl Markup {
     fn new(raster: Raster, request: QuoteRequest, lasso: bool) -> Result<Self, String> {
         let source = Arc::new(raster.pixels()?);
@@ -78,6 +72,8 @@ impl Markup {
         Ok(Self {
             editor: Editor::new(document),
             preview: raster.image,
+            original: raster.original,
+            turns: raster.turns,
             lasso,
             region: None,
             selecting: false,
@@ -93,6 +89,28 @@ impl Markup {
         *picture != Picture::new(picture.source.clone(), FONT)
     }
 
+    fn native_selection(&self) -> Option<PixelRect> {
+        let original = self.original.as_ref()?;
+        let picture = self.editor.picture();
+        if picture.source_grid().is_some() {
+            return None;
+        }
+        let region = self.region?;
+        let crop = picture.crop;
+        let absolute = |(x, y): (f64, f64)| {
+            (
+                f64::from(crop.x) + x.clamp(0., f64::from(crop.width)),
+                f64::from(crop.y) + y.clamp(0., f64::from(crop.height)),
+            )
+        };
+        let extent = (f64::from(picture.source.width()), f64::from(picture.source.height()));
+        Region {
+            start: absolute(region.start),
+            end: absolute(region.end),
+        }
+        .pixels(extent, original.dimensions())
+    }
+
     fn selection(&self) -> Option<PixelRect> {
         let crop = self.editor.picture().crop;
         let extent = (f64::from(crop.width), f64::from(crop.height));
@@ -103,48 +121,7 @@ impl Markup {
     }
 }
 
-pub(crate) fn save_copy(path: &Path, pixels: &RgbaImage) -> Result<crowbar_fs::FileTarget, String> {
-    if !path.is_absolute() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-        return Err("Choose a new name ending in .png.".into());
-    }
-    let target = crowbar_fs::FileTarget::inspect(path).map_err(|e| e.to_string())?;
-    if target.exists() {
-        return Err("That file already exists. Choose a new name for your copy.".into());
-    }
-    let mut bytes = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut bytes)
-        .write_image(
-            pixels.as_raw(),
-            pixels.width(),
-            pixels.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(|e| e.to_string())?;
-    target.write(&bytes).map_err(|e| e.to_string())
-}
-
-fn visual_quote(mut request: QuoteRequest, picture: Picture) -> Result<QuoteRequest, String> {
-    let QuoteRequest::Submit { metadata, images, .. } = &mut request;
-    let pixels = picture.render().map_err(|e| e.to_string())?;
-    metadata.region = picture
-        .source_bounds()
-        .map(|PixelRect { x, y, width, height }| QuoteRegion { x, y, width, height });
-    images.push(quote::png(&pixels, "Viewer selection")?);
-    Ok(request)
-}
-
 impl Viewer {
-    pub(crate) fn visible_raster(&self) -> Option<&Raster> {
-        if let Some(session) = &self.lightbox {
-            return Some(&session.selected().raster);
-        }
-        match self.document.as_ref()? {
-            Document::Pdf(_) => self.pages.get(&self.page),
-            Document::Image(..) => self.raster.as_ref(),
-            Document::Media(_) => None,
-        }
-    }
-
     fn visual_source(&self) -> Result<QuoteRequest, String> {
         if let Some(session) = &self.lightbox {
             return session.request();
@@ -164,21 +141,22 @@ impl Viewer {
     }
 
     fn quote_offer(&self, cx: &gpui::App) -> Option<(QuoteOffer, Snapshot)> {
+        let cancelled = self.output_job.token();
         if let Some(markup) = &self.markup {
-            let source = markup.editor.document.picture.source.clone();
+            let output = markup.output();
             let QuoteRequest::Submit { metadata, .. } = &markup.request;
             let (kind, label) = if metadata.timestamp_ms.is_some() {
                 (QuoteOffer::Frame, "Video frame")
             } else {
                 (QuoteOffer::VisibleImage, "Visible image")
             };
-            return Some((kind, Box::new(move || quote::png(&source, label))));
+            return Some((kind, Box::new(move || output.attachment(label, &cancelled))));
         }
         if let Some(session) = &self.lightbox {
             let raster = session.selected().raster.clone();
             return Some((
                 session.offer_kind(),
-                Box::new(move || quote::png(&raster.pixels()?, "Compared image")),
+                Box::new(move || raster.output()?.attachment("Compared image", &cancelled)),
             ));
         }
         if let Some(Document::Media(media)) = &self.document {
@@ -194,7 +172,7 @@ impl Viewer {
         let raster = self.visible_raster()?.clone();
         Some((
             QuoteOffer::VisibleImage,
-            Box::new(move || quote::png(&raster.pixels()?, "Visible image")),
+            Box::new(move || raster.output()?.attachment("Visible image", &cancelled)),
         ))
     }
 
@@ -227,7 +205,7 @@ impl Viewer {
         } else {
             None
         };
-        let raster = self.visible_raster().cloned();
+        let raster = self.output_raster();
         if raster.is_none() && frame.is_none() {
             self.status = "Wait for the picture or page to load.".into();
             cx.notify();
@@ -320,22 +298,21 @@ impl Viewer {
         if self.busy || m.selecting || m.editor.dragging() || m.editor.label.is_some() {
             return;
         }
-        let mut picture = m.editor.picture().clone();
-        if let Some(crop) = m.selection() {
-            picture.crop = crop;
-        } else if m.lasso {
+        if m.lasso && m.selection().is_none() {
             self.status = "Drag across the image to select a region.".into();
             cx.notify();
             return;
-        } else if !m.edited() {
+        } else if m.selection().is_none() && !m.edited() {
             self.quote_visible(cx);
             return;
         }
         let request = m.request.clone();
+        let picture = m.output();
+        let cancelled = self.output_job.token();
         self.busy = true;
         let task = cx
             .background_executor()
-            .spawn(async move { visual_quote(request, picture) });
+            .spawn(async move { picture.submit(request, &cancelled) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -408,7 +385,7 @@ impl Viewer {
             return;
         };
         let Some(dir) = path.parent() else { return };
-        let raster = self.visible_raster().cloned();
+        let raster = self.output_raster();
         let frame = match &self.document {
             Some(Document::Media(media)) if self.lightbox.is_none() => media.frame(),
             _ => None,
@@ -420,13 +397,8 @@ impl Viewer {
         {
             return;
         }
-        let picture = self.markup.as_ref().map(|m| {
-            let mut picture = m.editor.picture().clone();
-            if let Some(crop) = m.selection() {
-                picture.crop = crop;
-            }
-            picture
-        });
+        let picture = self.markup.as_ref().map(Markup::output);
+        let cancelled = self.output_job.token();
         if picture.is_none() && raster.is_none() && frame.is_none() {
             return;
         }
@@ -444,15 +416,13 @@ impl Viewer {
                 Ok(Ok(Some(path))) => {
                     cx.background_executor()
                         .spawn(async move {
-                            let pixels = match picture {
-                                Some(picture) => picture.render().map_err(|e| e.to_string())?,
-                                None => Arc::new(if let Some(frame) = frame {
-                                    frame.pixels()?
-                                } else {
-                                    raster.ok_or("No picture.")?.pixels()?
-                                }),
+                            let saved = if let Some(picture) = picture {
+                                picture.save(&path, &cancelled)?
+                            } else if let Some(frame) = frame {
+                                save_copy(&path, &frame.pixels()?)?
+                            } else {
+                                raster.ok_or("No picture.")?.output()?.save(&path, &cancelled)?
                             };
-                            let saved = save_copy(&path, &pixels)?;
                             if theme {
                                 handoff::open_saved_picture(&saved)
                                     .map_err(|error| format!("Copy saved. Could not open Theme Studio. {error}"))?;

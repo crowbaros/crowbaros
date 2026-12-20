@@ -3,6 +3,7 @@
 use super::*;
 use browser::Collection;
 use crowbar_fs::FileTarget;
+use std::sync::atomic::AtomicBool;
 
 pub(super) struct InitialPage {
     pub(super) size: (f32, f32),
@@ -26,15 +27,15 @@ impl Loaded {
         path: &Path,
         page: usize,
         turns: u8,
-        width: f32,
-        scale_factor: f32,
+        (width, scale_factor): (f32, f32),
         motion: fn() -> bool,
         reload: bool,
+        cancelled: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let watch = watch::Subscription::new(path).ok();
         let target = FileTarget::inspect(path).ok();
         let (document, raster, page, text, pdf, playback) = if is_pdf(path) {
-            let doc = Arc::new(PdfDocument::open(path)?);
+            let doc = PdfDocument::open_until(path, cancelled)?;
             let page = if reload { page.min(doc.page_count() - 1) } else { page };
             let rendered = doc.render_page_viewport(page, width, scale_factor)?;
             let initial = InitialPage {
@@ -47,7 +48,7 @@ impl Loaded {
                 |layout| layout.plain_text.clone(),
             );
             (
-                Document::Pdf(doc),
+                Document::Pdf(Arc::new(doc.into_session())),
                 Raster::new(rendered.width, rendered.height, rendered.rgba),
                 page,
                 text,
@@ -55,17 +56,17 @@ impl Loaded {
                 None,
             )
         } else {
-            let before = handoff::Fingerprint::read(path);
-            let loaded = Arc::new(image_document::load_image(path)?);
-            let opened = before.filter(|before| handoff::Fingerprint::read(path) == Some(*before));
+            let before = fingerprint::Fingerprint::read(path);
+            let loaded = Arc::new(image_document::load_image_until(path, cancelled)?);
+            let opened = before.filter(|before| fingerprint::Fingerprint::read(path) == Some(*before));
             let playback = loaded
                 .animation
                 .as_ref()
-                .map(|a| animation::Playback::new(a.frames.len(), motion(), a.repeats));
-            let data = rotated_pixels(&loaded, 0, turns).ok_or("Invalid image dimensions.")?;
+                .map(|a| animation::Playback::start(a.summary, motion()));
+            let raster = Raster::photo(&loaded, 0, turns);
             (
                 Document::Image(loaded, opened),
-                Raster::new(data.width(), data.height(), data.into_raw()),
+                raster,
                 0,
                 String::new(),
                 None,
@@ -101,7 +102,18 @@ pub(super) enum Outcome {
 }
 
 impl Request {
+    #[cfg(test)]
     pub(super) fn run(self, width: f32, scale_factor: f32, motion: fn() -> bool) -> Result<Outcome, String> {
+        self.run_until(width, scale_factor, motion, Arc::default())
+    }
+
+    pub(super) fn run_until(
+        self,
+        width: f32,
+        scale_factor: f32,
+        motion: fn() -> bool,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Outcome, String> {
         let reload = matches!(self, Self::Reload(..));
         let (collection, page, turns, status) = match self {
             Request::Open(paths, location) => {
@@ -128,7 +140,65 @@ impl Request {
             let watch = watch::Subscription::new(&path).ok();
             return Ok(Outcome::Media(collection, path, status, watch));
         }
-        let document = Loaded::read(path, page, turns, width, scale_factor, motion, reload).map(Box::new);
+        let document = Loaded::read(path, page, turns, (width, scale_factor), motion, reload, cancelled).map(Box::new);
         Ok(Outcome::Document(collection, document, status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[gpui::test]
+    fn replacing_or_closing_the_view_cancels_pending_frames(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("animation.webp");
+        std::fs::write(&path, include_bytes!("../testdata/two-frames.webp")).unwrap();
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        win.run_until_parked();
+        viewer.update(win, |s, cx| {
+            s.step_frame(true, cx);
+            let token = s.frame_job.as_ref().unwrap().work.token();
+            assert!(!token.load(Ordering::Acquire));
+            s.clear_document();
+            assert!(token.load(Ordering::Acquire));
+            s.open_paths(vec![path], cx);
+        });
+        win.run_until_parked();
+        let token = viewer.update(win, |s, cx| {
+            assert_eq!(s.playback.unwrap().displayed(), 0);
+            s.step_frame(true, cx);
+            s.frame_job.as_ref().unwrap().work.token()
+        });
+        drop(viewer);
+        win.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+        assert!(token.load(Ordering::Acquire));
+    }
+
+    #[gpui::test]
+    fn a_damaged_later_frame_pauses_on_the_last_good_pixels(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.webp");
+        let mut bytes = include_bytes!("../testdata/two-frames.webp").to_vec();
+        let second = bytes.windows(4).rposition(|chunk| chunk == b"VP8L").unwrap();
+        bytes[second + 8] = 0;
+        std::fs::write(&path, bytes).unwrap();
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+        win.run_until_parked();
+        let first = viewer.read_with(win, |s, _| s.visible_raster().unwrap().image.clone());
+        win.simulate_keystrokes(".");
+        win.run_until_parked();
+        viewer.read_with(win, |s, _| {
+            let playback = s.playback.unwrap();
+            assert!(!playback.playing());
+            assert_eq!((playback.frame(), playback.displayed()), (0, 0));
+            assert!(Arc::ptr_eq(&first, &s.visible_raster().unwrap().image));
+            assert!(s.displayed_photo().unwrap().0.rgba[0] > 200);
+            assert!(s.status.contains("Cannot decode this animation"), "{}", s.status);
+        });
     }
 }

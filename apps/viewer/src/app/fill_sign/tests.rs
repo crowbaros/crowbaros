@@ -155,6 +155,33 @@ fn signed_copy_reopens_with_original_vectors_text_and_upright_marks_only_on_edit
 }
 
 #[test]
+fn large_signed_pdf_preserves_the_full_scan_and_the_searchable_overlay() {
+    let file = pdf_document::tests::fixture_with_large_scan();
+    let hash = || {
+        let mut digest = Sha256::new();
+        std::io::copy(&mut fs::File::open(file.path()).unwrap(), &mut digest).unwrap();
+        digest.finalize()
+    };
+    let original = hash();
+    let source = PdfDocument::open(file.path()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("signed.pdf");
+    let item = stamp(0, 0.1, 0.1, Mark::Text("Approved".into()));
+    export::save(&source, file.path(), &copy, &[item]).unwrap();
+    let metadata = fs::metadata(&copy).unwrap();
+    assert!(metadata.len() > 64 << 20);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let signed = PdfDocument::open(&copy).unwrap();
+    let text = signed.page_text(0).unwrap();
+    assert!(text.contains("Original text") && text.contains("Approved"));
+    assert_eq!(signed.page_count(), 2);
+    let detail = |doc: &PdfDocument| doc.region(1, 72, [8176, 8176, 16, 16]).unwrap().rgba;
+    assert_eq!(detail(&signed), detail(&source));
+    assert_eq!(hash(), original);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn a_recoverable_cross_reference_warning_keeps_the_signed_copy_searchable() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Form.pdf");

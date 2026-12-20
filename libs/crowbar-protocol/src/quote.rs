@@ -74,8 +74,6 @@ pub struct QuoteImage {
 }
 
 const MAX_TIMESTAMP_MS: u64 = (1 << 53) - 1;
-const MAX_REGION_EDGE: u32 = 16_384;
-const MAX_REGION_PIXELS: u64 = 40_000_000;
 
 /// Source bounds in the displayed orientation, before attachment scaling.
 /// PDFs use the rendered page raster. Screenshots use one frozen display.
@@ -94,15 +92,8 @@ impl QuoteRegion {
     fn valid(self) -> bool {
         self.width > 0
             && self.height > 0
-            && self
-                .x
-                .checked_add(self.width)
-                .is_some_and(|right| right <= MAX_REGION_EDGE)
-            && self
-                .y
-                .checked_add(self.height)
-                .is_some_and(|bottom| bottom <= MAX_REGION_EDGE)
-            && u64::from(self.width) * u64::from(self.height) <= MAX_REGION_PIXELS
+            && self.x.checked_add(self.width).is_some()
+            && self.y.checked_add(self.height).is_some()
     }
 }
 
@@ -343,7 +334,7 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
         return Err("Use a valid media position or an ordered span in milliseconds.".into());
     }
     if metadata.region.is_some_and(|region| !region.valid()) {
-        return Err("Choose a nonempty region within the image limits.".into());
+        return Err("Choose a nonempty region with valid pixel coordinates.".into());
     }
     if metadata.page == Some(0) {
         return Err("Page number must be 1 or greater".to_string());
@@ -461,14 +452,14 @@ mod tests {
         metadata.timestamp_ms = Some(0);
         metadata.timestamp_end_ms = Some(450);
         metadata.region = Some(QuoteRegion {
-            x: 130,
-            y: 20,
-            width: 340,
-            height: 180,
+            x: u32::MAX - 10_000,
+            y: 70_000,
+            width: 10_000,
+            height: 10_000,
         });
         validate_request(&request).unwrap();
         let mut encoded = serde_json::to_value(&request).unwrap();
-        assert_eq!(encoded["metadata"]["region"]["width"], 340);
+        assert_eq!(encoded["metadata"]["region"]["width"], 10_000);
         assert_eq!(
             serde_json::from_value::<QuoteRequest>(encoded.clone()).unwrap(),
             request
@@ -485,8 +476,9 @@ mod tests {
             json!({"timestamp_ms": u64::MAX}),
             json!({"timestamp_ms": 0, "timestamp_end_ms": u64::MAX}),
             json!({"region":{"x":0,"y":0,"width":0,"height":8}}),
+            json!({"region":{"x":0,"y":0,"width":8,"height":0}}),
             json!({"region":{"x":u32::MAX,"y":0,"width":1,"height":1}}),
-            json!({"region":{"x":0,"y":0,"width":10000,"height":10000}}),
+            json!({"region":{"x":0,"y":1,"width":1,"height":u32::MAX}}),
         ] {
             let request = serde_json::from_value(json!({"op":"submit","text":"check","metadata":metadata})).unwrap();
             assert!(
@@ -501,15 +493,11 @@ mod tests {
 
     proptest::proptest! {
         #[test]
-        fn every_accepted_region_round_trips_on_the_wire(
-            x in 0..=MAX_REGION_EDGE, y in 0..=MAX_REGION_EDGE,
-            width in 0..=MAX_REGION_EDGE, height in 0..=MAX_REGION_EDGE,
-        ) {
+        fn regions_round_trip_and_must_have_nonempty_representable_bounds(x: u32, y: u32, width: u32, height: u32) {
             let region = QuoteRegion { x, y, width, height };
             let value = json!({"op":"submit","text":"detail","metadata":{"region": region}});
             let decoded = serde_json::from_value::<QuoteRequest>(value.clone()).unwrap();
-            let fits = width != 0 && height != 0 && width <= MAX_REGION_EDGE - x && height <= MAX_REGION_EDGE - y
-                && u64::from(width) * u64::from(height) <= MAX_REGION_PIXELS;
+            let fits = width != 0 && height != 0 && width <= u32::MAX - x && height <= u32::MAX - y;
             proptest::prop_assert_eq!(validate_request(&decoded).is_ok(), fits);
             proptest::prop_assert_eq!(serde_json::to_value(&decoded).unwrap(), value);
         }
@@ -761,7 +749,7 @@ mod tests {
 mod proofs {
     use super::*;
 
-    /// Contract: Only nonempty rectangles entirely within the side and area budgets are valid.
+    /// Contract: A rectangle is valid exactly when each exclusive edge fits in u32 and exceeds its origin.
     /// Domain: Every combination of four u32 values. No assumptions.
     #[kani::proof]
     fn region_bounds() {
@@ -773,10 +761,10 @@ mod proofs {
         };
         let right = u64::from(r.x) + u64::from(r.width);
         let bottom = u64::from(r.y) + u64::from(r.height);
-        let area = u64::from(r.width) * u64::from(r.height);
+        let limit = u64::from(u32::MAX);
         assert_eq!(
             r.valid(),
-            right <= 16384 && bottom <= 16384 && area > 0 && area <= 40_000_000
+            right > u64::from(r.x) && right <= limit && bottom > u64::from(r.y) && bottom <= limit
         );
     }
 

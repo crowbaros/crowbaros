@@ -2009,6 +2009,7 @@ dependencies = [
  "kamadak-exif",
  "libc",
  "libloading",
+ "png",
  "proptest",
  "resvg",
  "rustix",
@@ -2017,6 +2018,7 @@ dependencies = [
  "sha2 0.10.9",
  "skrifa 0.44.0",
  "tempfile",
+ "xml-rs",
  "zbus 5.19.0",
 ]
 

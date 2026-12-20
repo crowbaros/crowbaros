@@ -895,7 +895,8 @@ class Desktop(BuildFixture):
         self.assertEqual(image.PROGRAMS['crowbaros-viewer'], 'apps/viewer')
         self.assertIn('poppler', rootfs.CFG['packages'])
         self.assertIn('poppler', rootfs.CFG['build_packages'])
-        for package in ('qpdf', 'ffmpeg6', 'libheif-tools', 'libjxl-tools'):
+        for package in ('qpdf', 'ffmpeg6', 'libheif-tools', 'libjxl-tools',
+                        'vips', 'libvips-heif', 'libvips-jxl'):
             self.assertIn(package, rootfs.CFG['packages'])
             self.assertIn(package, rootfs.CFG['build_packages'])
         entry = (rootfs.ROOT / 'apps/viewer/packaging/com.crowbaros.Viewer.desktop').read_text()

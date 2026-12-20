@@ -92,7 +92,7 @@ fn release(view: &mut Viewer, e: &MouseUpEvent, w: &mut Window, cx: &mut Context
 }
 
 impl Lightbox {
-    fn picture(&self, index: usize, width: f32, height: f32) -> Div {
+    fn picture(&self, index: usize, width: f32, height: f32, view: &Viewer, cx: &Context<Viewer>) -> Div {
         let raster = &self.items[index].raster;
         let (iw, ih) = self.picture_size(index, width, height);
         let offset = |size: f32, outer: f32, pan: Pixels| {
@@ -100,7 +100,7 @@ impl Lightbox {
             (outer - size) / 2. + f32::from(pan).clamp(-limit, limit)
         };
         rect(offset(iw, width, self.pan.x), offset(ih, height, self.pan.y), iw, ih)
-            .child(img(raster.image.clone()).size_full().object_fit(ObjectFit::Contain))
+            .child(view.picture_pixels(raster, cx))
     }
 
     fn caption(&self, index: usize, p: UiPalette, cx: &Context<Viewer>) -> Stateful<Div> {
@@ -255,7 +255,7 @@ impl Lightbox {
                             .id(("proof-image", index))
                             .role(Role::Image)
                             .aria_label(self.label(index))
-                            .child(self.picture(index, iw, ih))
+                            .child(self.picture(index, iw, ih, view, cx))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |view, e: &MouseDownEvent, _, cx| {
@@ -283,7 +283,7 @@ impl Lightbox {
                 .children(pair.map(|i| self.caption(i, p, cx))),
         );
         let layer = |index| {
-            self.picture(index, width, h)
+            self.picture(index, width, h, view, cx)
                 .id(("proof-image", index))
                 .role(Role::Image)
                 .aria_label(self.label(index))

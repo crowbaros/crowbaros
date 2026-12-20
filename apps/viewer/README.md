@@ -45,8 +45,9 @@ or **High contrast** is on in Studio Settings. Then they open paused on the
 first frame. Reduced motion starts on. `Space` plays or pauses.
 An animation with a fixed number of plays stops on its last frame.
 Press `Space` to replay it. `.` and `,` pause and step one frame forward
-or back, wrapping at either end. The
-footer shows the frame, and the frame stays as you rotate, copy or pin it.
+or back, wrapping at either end. The footer shows the current frame.
+For long animations, an ellipsis stands in for the total until Viewer
+reaches the end. The frame stays as you rotate, copy or pin it.
 Markup and area selection pause the animation on the frame in view.
 Scroll vertically or pinch to zoom a picture around the pointer.
 Drag to pan. On a PDF, Ctrl+wheel and a pinch zoom around the
@@ -59,16 +60,21 @@ the current page number. **Attach visible image** in the
 [quote window](../shell/README.md#ask-agent) includes the picture or page
 as it looked when you asked. Until you choose it, the pixels stay in Viewer.
 Check the preview and **To** before staging. Escape cancels the quote.
+The [attachment](../../libs/crowbar-ui/README.md#visual-attachments)
+fits within 1,920 pixels on its longest side and 2 MiB. Viewer keeps
+the original detail for zooming, copying and saving.
 
 Choose **Select area** and drag to ask about just that part of a picture
 or page. With the keyboard, use the arrows to start and move a selection,
 Shift+arrows to resize it and Enter to ask. **Mark up** uses the
 [Screenshot tools](../shell/README.md#screenshots), including arrows,
 text, crop and redaction. Ask Agent includes the flattened result of your
-edits. The preview locates the selection in the picture as oriented when
-Markup opened. PDF coordinates use pixels in the rendered page. After a
-cut, the bounds enclose the remaining source pixels. Inserted space alone
-has no source location.
+edits. The preview locates the selection in the original picture after
+file orientation, before any turns in Viewer. A small preview can refer
+to a region far across a panorama. PDF coordinates use the page resolution
+at the zoom where you entered Markup. A crop keeps the detail from that
+zoom. After a cut, the bounds enclose the remaining source pixels.
+Inserted space alone has no source location.
 
 Use **Save copy** to choose a new PNG in Files. The copy includes rotation,
 edits and the selected area. Choose a fresh name even if another file
@@ -308,12 +314,13 @@ contain up to 256 items and 24 MiB of decoded signature pixels. Each
 signature fits within 1,536 pixels per side and 524,288 pixels in total.
 Each text box holds one line up to 512 UTF-8 bytes in the bundled Manrope
 font. Viewer refuses unsupported characters, PDF metadata reaching 8 MiB
-and output reaching 64 MiB.
+and signed PDF output reaching 512 MiB.
 
 ## Build and run on Void
 
 With Base's GPUI build dependencies, `poppler`, `qpdf`, `mpv`, `ffmpeg6`,
-`libheif-tools` and `libjxl-tools` installed, from this directory:
+`libheif-tools`, `libjxl-tools`, `vips`, `libvips-heif` and `libvips-jxl`
+installed, from this directory:
 
 ```sh
 python3 ../../third_party/gpui/packaging/prepare-gpui.py
@@ -346,8 +353,8 @@ the window expires its jump cards, even if the desktop reuses the ID.
 
 `--inspect PATH` reads a document without opening a window and prints JSON
 with its kind and dimensions or page count. It exercises the same input
-guards used by the window. Non-regular files, oversized inputs, and images
-whose dimensions exceed the decoder's budget are refused.
+guards used by the window. Viewer checks for a regular file and limits
+the work needed for each read, regardless of the file's length.
 
 From the repository root, run `lab/void/desktop_check.py --only viewer`
 to [review captures](../../lab/void/README.md#review-a-viewer-change)
@@ -371,35 +378,62 @@ panning recordings beside `desktop.log` and `results.json`. Recording needs
 The [November 26 validation record](../../docs/development/viewer-validation-2026-11-26.md)
 records the passing full desktop run and its captures and recordings.
 
-## Image limits
+## Large originals
 
-Raster images are limited to 64 MiB on disk, 40 megapixels, 16,384 pixels on
-either side, and 160 MiB of native decoded pixels. An animation keeps every
-decoded frame within the same 40 megapixel budget and at most 2,000 frames;
-one with more is refused rather than cut short. Delays under 20 ms play at
-100 ms, as browsers do.
+A large file can open without fitting in memory. **Fit** shows the whole
+picture. Press **1** to see original pixels and drag to inspect another
+part. Viewer fills in detail for the visible area and a small margin.
+Changing files cancels the previous read. If the file changes in place
+during a read, reopen it before using the new version.
 
-Viewer recognizes HEIC, AVIF and JPEG XL by their contents. It copies the
-file into a private folder and has a decoder turn its first picture into a
-PNG there. For HEIC and AVIF, Viewer tries libheif's `heif-dec` or
-`heif-convert` before `ffmpeg`. Void's ffmpeg 6.1 cannot read many HEIC
-files and can lose AVIF rotation and transparency. For JPEG XL, Viewer
-tries `ffmpeg` and then `djxl`.
-Each decoder runs with a cleared environment, in that folder, and
-is limited to 2 GiB of memory, 15 seconds of CPU, 20 seconds in all and
-192 MiB of output. ffmpeg reads local files only. The folder is removed
-afterwards. The PNG then passes the same header, dimension and decode
-limits as any other picture. If no installed decoder can read the file,
-Viewer says so instead of showing a partial picture. Base installs
-`ffmpeg6`, `libheif-tools` and `libjxl-tools`. Dimensions must be readable
-within the first 256 KiB before decoding begins. SVGs are limited to 4 MiB,
-20,000 drawing nodes, 200,000 path segments, and 128 nested groups, with the
-same final canvas size limits. Simple vectors, gradients, and text work.
-Viewer refuses SVG document type declarations, linked or embedded images,
-pattern fills/strokes, filters, masks, clipping, opacity groups, and blending:
-those rendering paths can allocate intermediate images outside the canvas
-budget. An unsupported SVG produces an inline error instead of a partial
-rendering.
+Viewer checks the contents of local files. For large raster pictures it
+keeps an overview up to 2,048 pixels on the longer side and reads from
+the open original on demand. A detail request spans up to 12 million
+pixels, shared across the visible pictures in a comparison. Uncompressed
+bitmaps can supply just the requested rows. HEIC, AVIF and JPEG XL use
+the first picture. Base includes the libheif and JPEG XL readers, ffmpeg
+and libvips. The libvips worker uses one thread, up to 1 GiB of address
+space, 15 CPU seconds and 20 seconds elapsed per operation. A decoder
+that cannot meet its limits reports an error.
+
+GIF and animated WebP play from a stream. Viewer reads a limited number
+of frame headers at open and continues counting as you play or step.
+File information shows the count and duration once both are known.
+The recent frame history holds at most eight frames and 8 MiB. Stepping
+back beyond that history can require decoding again from the start.
+WebP uses an overview above 12 million pixels and reads native detail
+on demand. Its temporary storage limit of 80 MB applies to one encoded
+frame, excluding unrelated chunks. Delays under 20 ms play at 100 ms.
+
+SVG drawings use a bounded document after skipping comments,
+with up to 4 MiB of content, 20,000 nodes, 200,000 path segments and
+128 nested groups. Simple vectors, gradients and text work. Viewer
+refuses document type declarations, linked or embedded images, patterns,
+filters, masks, clipping, opacity groups and blending.
+
+For a PDF, Viewer tries a copy-on-write snapshot. On filesystems without
+that support, it copies up to 8 MiB or keeps a checked file descriptor
+for a larger document. Reading and signing use that same version.
+The page overview fits within 2,048 pixels wide and 4,096 pixels on
+the longer side. Zooming requests tiles of up to 1,024 pixels per side
+from Poppler. Viewer keeps up to 32 tiles.
+Use a page region to export detail from a scan whose full page would
+exceed the output budget.
+
+**Save copy** and **Copy** keep full picture resolution. Viewer can
+process a marked picture in strips of up to four million pixels.
+It applies redactions before reducing the result for Quote. Large
+picture exports have a 512 MiB output limit. Copy encodes into a
+buffer that stops at 128 MiB. It streams original rows, including for
+rotated pictures. If the operation cannot finish safely, select a
+smaller area or save a copy to disk.
+
+Base mounts `/tmp` in memory. Resizing part of an image can use an
+intermediate PNG of up to 512 MiB. Whole-picture rotations and cropped
+Quote attachments stream rows to the encoder. Save copy prepares its
+file in the chosen folder. Closing temporary files releases their space.
+The [large originals check](../../lab/void/README.md#review-large-originals)
+exercises these reads and measures memory in the Void guest.
 
 ## Wallpaper and PDF text
 

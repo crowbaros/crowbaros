@@ -37,7 +37,14 @@ pub(crate) enum Output<'a> {
 
 pub(crate) fn run_bounded(program: &str, args: &[OsString], limits: Limits) -> Result<Vec<u8>, Failure> {
     let scratch = tempfile::tempdir().map_err(Failure::Io)?;
-    run_bounded_in(scratch.path(), program, args, limits, Output::Stdout)
+    run_bounded_in(
+        scratch.path(),
+        program,
+        args,
+        limits,
+        Output::Stdout,
+        &AtomicBool::new(false),
+    )
 }
 
 pub(crate) fn run_bounded_in(
@@ -46,8 +53,9 @@ pub(crate) fn run_bounded_in(
     args: &[OsString],
     limits: Limits,
     output: Output<'_>,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, Failure> {
-    run_bounded_io(scratch, program, args, limits, output, None, &AtomicBool::new(false))
+    collect_bounded(scratch, program, args, limits, output, None, cancelled)
 }
 
 pub(crate) fn run_bounded_with_input(
@@ -58,7 +66,91 @@ pub(crate) fn run_bounded_with_input(
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, Failure> {
     let scratch = tempfile::tempdir().map_err(Failure::Io)?;
-    run_bounded_io(scratch.path(), program, args, limits, Output::Stdout, input, cancelled)
+    collect_bounded(scratch.path(), program, args, limits, Output::Stdout, input, cancelled)
+}
+
+pub(crate) fn run_bounded_to_file(
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    input: Option<&File>,
+    mut output: &File,
+    cancelled: &AtomicBool,
+) -> Result<(), Failure> {
+    let metadata = output.metadata().map_err(Failure::Io)?;
+    if !metadata.is_file() || metadata.len() != 0 {
+        return Err(Failure::Io(std::io::Error::other(
+            "Choose an empty regular output file.",
+        )));
+    }
+    let scratch = tempfile::tempdir().map_err(Failure::Io)?;
+    output.rewind().map_err(Failure::Io)?;
+    let stdout = output.try_clone().map_err(Failure::Io)?;
+    run_bounded_io(scratch.path(), program, args, limits, stdout, input, cancelled)?;
+    if output.metadata().map_err(Failure::Io)?.len() >= limits.output {
+        return Err(Failure::TooLarge);
+    }
+    output.rewind().map_err(Failure::Io)
+}
+
+pub(crate) fn stream_bounded<T, E>(
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    input: &File,
+    cancelled: &AtomicBool,
+    read: impl FnOnce(&mut std::io::Take<File>) -> Result<T, E>,
+) -> Result<Result<T, E>, Failure> {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let scratch = tempfile::tempdir().map_err(Failure::Io)?;
+    let (reader, writer) = UnixStream::pair().map_err(Failure::Io)?;
+    reader.set_read_timeout(Some(limits.wall)).map_err(Failure::Io)?;
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let output = File::from(OwnedFd::from(writer));
+                run_bounded_io(scratch.path(), program, args, limits, output, Some(input), cancelled)
+            })
+            .map_err(Failure::Io)?;
+        let mut stream = File::from(OwnedFd::from(reader)).take(limits.output);
+        let result = read(&mut stream);
+        let exhausted = stream.limit() == 0;
+        drop(stream);
+        let status = worker.join().map_err(|_| Failure::Exit)?;
+        if exhausted {
+            return Err(Failure::TooLarge);
+        }
+        match (status, result) {
+            (Ok(()), result) => Ok(result),
+            (Err(Failure::Exit), Err(error)) => Ok(Err(error)),
+            (Err(failure), _) => Err(failure),
+        }
+    })
+}
+
+fn collect_bounded(
+    scratch: &Path,
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    output: Output<'_>,
+    input: Option<&File>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, Failure> {
+    let mut stdout_file = tempfile::NamedTempFile::new_in(scratch).map_err(Failure::Io)?;
+    let stdout = stdout_file.reopen().map_err(Failure::Io)?;
+    run_bounded_io(scratch, program, args, limits, stdout, input, cancelled)?;
+    match output {
+        Output::Stdout => read_limited(stdout_file.as_file_mut(), limits.output),
+        Output::File(path) => match crowbar_fs::read_regular_bounded(path, limits.output.saturating_sub(1)) {
+            Ok(bytes) => Ok(bytes),
+            Err(crowbar_fs::ReadError::TooLarge { .. }) => Err(Failure::TooLarge),
+            Err(crowbar_fs::ReadError::NotFound(_) | crowbar_fs::ReadError::NotRegularFile) => Err(Failure::Exit),
+            Err(crowbar_fs::ReadError::PermissionDenied(error) | crowbar_fs::ReadError::Io(error)) => {
+                Err(Failure::Io(error))
+            }
+        },
+    }
 }
 
 #[expect(
@@ -70,12 +162,13 @@ fn run_bounded_io(
     program: &str,
     args: &[OsString],
     limits: Limits,
-    output: Output<'_>,
+    stdout: File,
     input: Option<&File>,
     cancelled: &AtomicBool,
-) -> Result<Vec<u8>, Failure> {
-    let mut stdout_file = tempfile::NamedTempFile::new_in(scratch).map_err(Failure::Io)?;
-    let stdout = stdout_file.reopen().map_err(Failure::Io)?;
+) -> Result<(), Failure> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(Failure::Timeout);
+    }
     let mut command = Command::new(program);
     command
         .args(args)
@@ -138,17 +231,7 @@ fn run_bounded_io(
             }
         }
     }
-    match output {
-        Output::Stdout => read_limited(stdout_file.as_file_mut(), output_limit),
-        Output::File(path) => match crowbar_fs::read_regular_bounded(path, output_limit.saturating_sub(1)) {
-            Ok(bytes) => Ok(bytes),
-            Err(crowbar_fs::ReadError::TooLarge { .. }) => Err(Failure::TooLarge),
-            Err(crowbar_fs::ReadError::NotFound(_) | crowbar_fs::ReadError::NotRegularFile) => Err(Failure::Exit),
-            Err(crowbar_fs::ReadError::PermissionDenied(error) | crowbar_fs::ReadError::Io(error)) => {
-                Err(Failure::Io(error))
-            }
-        },
-    }
+    Ok(())
 }
 
 fn read_limited(file: &mut std::fs::File, limit: u64) -> Result<Vec<u8>, Failure> {
@@ -184,6 +267,79 @@ mod tests {
             run_bounded("printf", &["0123456789".into()], limits(5)),
             Err(Failure::TooLarge)
         ));
+    }
+
+    #[test]
+    fn the_stream_stops_at_its_output_limit_and_reaps_a_stalled_reader() {
+        use std::io::Write;
+        let mut input = tempfile::tempfile().unwrap();
+        input.write_all(b"12345").unwrap();
+        let stop = AtomicBool::new(false);
+        for limit in [4, 5, 6] {
+            input.rewind().unwrap();
+            let mut bytes = Vec::new();
+            let result = stream_bounded("cat", &[], limits(limit), &input, &stop, |reader| {
+                reader.read_to_end(&mut bytes)
+            });
+            assert_eq!(bytes, &b"12345"[..(limit as usize).min(5)]);
+            if limit <= 5 {
+                assert!(matches!(result, Err(Failure::TooLarge)));
+            } else {
+                assert_eq!(result.unwrap().unwrap(), 5);
+            }
+        }
+        let slow = Limits {
+            wall: Duration::from_millis(50),
+            ..limits(64)
+        };
+        let start = Instant::now();
+        let result = stream_bounded("sleep", &["5".into()], slow, &input, &stop, |reader| {
+            reader.read(&mut [0])
+        });
+        assert!(matches!(result, Err(Failure::Timeout)));
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(matches!(
+            stream_bounded("false", &[], limits(64), &input, &stop, |_| Ok::<_, ()>(())),
+            Err(Failure::Exit)
+        ));
+        stop.store(true, Ordering::Release);
+        assert!(matches!(
+            stream_bounded("cat", &[], limits(64), &input, &stop, |_| Err::<(), _>("stopped")),
+            Err(Failure::Timeout)
+        ));
+    }
+
+    #[test]
+    fn direct_output_is_rewound_bounded_and_never_replaces_an_existing_file() {
+        use std::io::Write;
+        let mut input = tempfile::tempfile().unwrap();
+        input.write_all(b"12345").unwrap();
+        let stop = AtomicBool::new(false);
+        for limit in [4, 5, 6] {
+            let mut output = tempfile::tempfile().unwrap();
+            input.rewind().unwrap();
+            let result = run_bounded_to_file("cat", &[], limits(limit), Some(&input), &output, &stop);
+            if limit <= 5 {
+                assert!(matches!(result, Err(Failure::TooLarge)));
+                assert!(output.metadata().unwrap().len() <= limit);
+            } else {
+                result.unwrap();
+                assert!(matches!(
+                    run_bounded_to_file("printf", &["bad".into()], limits(8), None, &output, &stop),
+                    Err(Failure::Io(_))
+                ));
+                let mut bytes = Vec::new();
+                output.read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes, b"12345");
+            }
+        }
+        let empty = tempfile::tempfile().unwrap();
+        stop.store(true, Ordering::Release);
+        assert!(matches!(
+            run_bounded_to_file("printf", &["bad".into()], limits(8), None, &empty, &stop),
+            Err(Failure::Timeout)
+        ));
+        assert_eq!(empty.metadata().unwrap().len(), 0);
     }
 
     #[test]
@@ -266,15 +422,31 @@ mod tests {
                 format!("count={count}").into(),
             ]
         };
-        let bytes = run_bounded_in(scratch.path(), "dd", &write("10"), limits(64), Output::File(&out)).unwrap();
+        let stop = AtomicBool::new(false);
+        let bytes = run_bounded_in(
+            scratch.path(),
+            "dd",
+            &write("10"),
+            limits(64),
+            Output::File(&out),
+            &stop,
+        )
+        .unwrap();
         assert_eq!(bytes, vec![0; 10]);
         assert!(matches!(
-            run_bounded_in(scratch.path(), "dd", &write("100"), limits(64), Output::File(&out)),
+            run_bounded_in(
+                scratch.path(),
+                "dd",
+                &write("100"),
+                limits(64),
+                Output::File(&out),
+                &stop
+            ),
             Err(Failure::TooLarge)
         ));
         let missing = scratch.path().join("never-written.png");
         assert!(matches!(
-            run_bounded_in(scratch.path(), "true", &[], limits(64), Output::File(&missing)),
+            run_bounded_in(scratch.path(), "true", &[], limits(64), Output::File(&missing), &stop),
             Err(Failure::Exit)
         ));
     }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod browser;
+mod detail;
 mod fill_sign;
 mod session;
 mod watch;
@@ -11,17 +12,39 @@ use session::{Loaded, Outcome, Request};
 
 #[derive(Clone)]
 pub(crate) struct Raster {
+    pub(crate) original: Option<large_image::Original>,
+    pub(crate) turns: u8,
     pub(crate) image: Arc<RenderImage>,
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
 impl Raster {
     pub(crate) fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
-        crowbar_ui::render_image_from_rgba(width, height, rgba).map(|image| Self { image, width, height })
+        crowbar_ui::render_image_from_rgba(width, height, rgba).map(|image| Self {
+            image,
+            width,
+            height,
+            original: None,
+            turns: 0,
+        })
+    }
+
+    pub(crate) fn photo(loaded: &LoadedImage, frame: usize, turns: u8) -> Option<Self> {
+        let data = rotated_pixels(loaded, frame, turns)?;
+        let mut raster = Self::new(data.width(), data.height(), data.into_raw())?;
+        raster.turns = turns;
+        raster.original = loaded.original.as_ref().map(|image| image.rotated(turns));
+        Some(raster)
+    }
+
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        self.original
+            .as_ref()
+            .map_or((self.width, self.height), large_image::Original::dimensions)
     }
 }
 pub(crate) enum Document {
-    Image(Arc<LoadedImage>, Option<handoff::Fingerprint>),
+    Image(Arc<LoadedImage>, Option<fingerprint::Fingerprint>),
     Pdf(Arc<PdfDocument>),
     Media(Box<media_view::Media>),
 }
@@ -43,7 +66,14 @@ pub(crate) const FOOTER_HEIGHT: f32 = 32.;
 pub(crate) const PDF_SCROLLBAR_HEIGHT: f32 = 14.;
 pub(crate) const CANVAS_PADDING: f32 = 16.;
 
+struct FrameJob {
+    work: animation::Job,
+    rotating: bool,
+}
+
 pub(crate) struct Viewer {
+    details: detail::Details,
+    pub(crate) output_job: animation::Job,
     pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
     pub(crate) slider_focus: FocusHandle,
@@ -108,6 +138,8 @@ pub(crate) struct Viewer {
     pub(crate) hud: quiet::Hud,
     pinch: quiet::Pinch,
     pub(crate) playback: Option<animation::Playback>,
+    opening_image: Option<animation::Job>,
+    frame_job: Option<FrameJob>,
     pub(crate) motion: fn() -> bool,
     pub(crate) generation: u64,
     pub(crate) opening_media: Option<media::Playback>,
@@ -153,6 +185,8 @@ impl Viewer {
             trash: trash::Trash::default(),
             document: None,
             raster: None,
+            details: detail::Details::default(),
+            output_job: animation::Job::default(),
             lightbox: None,
             held: None,
             markup: None,
@@ -199,6 +233,8 @@ impl Viewer {
             hud: quiet::Hud::default(),
             pinch: quiet::Pinch::default(),
             playback: None,
+            opening_image: None,
+            frame_job: None,
             motion: animation::saved_motion,
             generation: 0,
             opening_media: None,
@@ -232,6 +268,7 @@ impl Viewer {
             image_scroll: ScrollHandle::new(),
             drag: None,
         };
+        cx.on_release(|s, _| s.cancel_pdf()).detach();
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |viewer, cx| viewer.may_close(w, cx)).unwrap_or(true)
@@ -402,12 +439,16 @@ impl Viewer {
         };
         let scale_factor = self.window_scale_factor;
         let motion = self.motion;
+        let job = animation::Job::default();
+        let cancelled = job.token();
+        self.opening_image = Some(job);
         let task = cx
             .background_executor()
-            .spawn(async move { request.run(width, scale_factor, motion) });
+            .spawn(async move { request.run_until(width, scale_factor, motion, cancelled) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
+                s.opening_image = None;
                 s.busy = false;
                 cx.notify();
                 match result {
@@ -606,7 +647,14 @@ impl Viewer {
         self.report(error, cx);
     }
 
+    fn cancel_pdf(&self) {
+        if let Some(Document::Pdf(doc)) = &self.document {
+            doc.cancel();
+        }
+    }
+
     fn clear_document(&mut self) {
+        self.cancel_pdf();
         self.citation = None;
         self.generation += 1;
         self.pending_reload = false;
@@ -649,6 +697,7 @@ impl Viewer {
         self.page_layout_failures.clear();
         self.page_selection = None;
         self.playback = None;
+        self.frame_job = None;
         self.page_failures.clear();
         if let Some(raster) = self.raster.take() {
             self.retire_image(raster.image);
@@ -900,7 +949,7 @@ impl Viewer {
             let placement =
                 view_model::compute_page_placement(aspect, layout_width, row_height, pane_width, self.pdf_scroll_x);
             let dpi = pdf_document::viewport_dpi(size, placement.page_w, self.window_scale_factor);
-            if !pdf_document::needs_tiling(size, dpi) {
+            if !pdf_document::needs_viewport_tiles(size, placement.page_w, self.window_scale_factor) {
                 continue;
             }
             let Some(rect) = view_model::visible_page_norm_rect(index, aspect, viewport) else {
@@ -1333,40 +1382,77 @@ impl Viewer {
         let Some(Document::Image(loaded, _)) = &self.document else {
             return;
         };
+        if let Some(active) = &mut self.frame_job {
+            active.work.cancel();
+            active.rotating |= rotating;
+            return;
+        }
         let loaded = loaded.clone();
-        let frame = self.playback.map_or(0, animation::Playback::frame);
-        let serial = self.playback.map(animation::Playback::serial);
+        let target = self
+            .playback
+            .map_or(animation::Target::Index(0), animation::Playback::target);
         let revision = self.playback.map(animation::Playback::frame_revision);
         let turns = self.view.quarter_turns;
         let generation = self.generation;
+        let work = animation::Job::default();
+        let cancelled = work.token();
+        self.frame_job = Some(FrameJob { work, rotating });
         let task = cx.background_executor().spawn(async move {
-            let data = rotated_pixels(&loaded, frame, turns)?;
-            Raster::new(data.width(), data.height(), data.into_raw())
+            let loaded = loaded.at_frame(target, cancelled.clone())?;
+            let frame = loaded.animation.as_ref().map_or(0, |animation| animation.index);
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Animation reading was cancelled.".to_owned());
+            }
+            let raster = Raster::photo(&loaded, frame, turns).ok_or("Invalid image raster.")?;
+            Ok((loaded, raster))
         });
         cx.spawn(async move |this, cx| {
-            let raster = task.await;
+            let result = task.await;
             let _ = this.update(cx, |s, cx| {
-                if generation != s.generation || turns != s.view.quarter_turns {
+                if generation != s.generation {
+                    return;
+                }
+                let Some(job) = s.frame_job.take() else { return };
+                if job.work.cancelled() {
+                    if job.rotating || s.playback.is_some_and(animation::Playback::pending) {
+                        s.present_frame(job.rotating, cx);
+                    } else {
+                        s.schedule_frame(cx);
+                    }
                     return;
                 }
                 if rotating {
                     s.busy = false;
                     s.fit_image();
                 }
-                if revision != s.playback.map(animation::Playback::frame_revision) {
+                if revision != s.playback.map(animation::Playback::frame_revision) || turns != s.view.quarter_turns {
                     cx.notify();
                     return;
                 }
-                if let Some(raster) = raster
-                    && let Some(old) = s.raster.replace(raster)
-                {
-                    if let Some(playback) = &mut s.playback {
-                        playback.presented();
+                match result {
+                    Ok((loaded, raster)) => {
+                        if let (Some(playback), Some(animation)) = (&mut s.playback, &loaded.animation) {
+                            let stepped = matches!(playback.target(), animation::Target::Step(_));
+                            playback.show(animation);
+                            if stepped {
+                                let status = playback.position(playback.displayed());
+                                s.flash(format!("Frame {status}"), cx);
+                            }
+                        }
+                        if let Some(Document::Image(current, _)) = &mut s.document {
+                            *current = loaded;
+                        }
+                        if let Some(old) = s.raster.replace(raster) {
+                            s.retire_image(old.image);
+                        }
+                        s.schedule_frame(cx);
                     }
-                    s.retire_image(old.image);
-                }
-                if serial == s.playback.map(animation::Playback::serial) {
-                    s.schedule_frame(cx);
+                    Err(error) => {
+                        if let Some(playback) = &mut s.playback {
+                            playback.freeze();
+                        }
+                        s.report(error, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1559,9 +1645,8 @@ impl Viewer {
         let Some(delay) = loaded
             .animation
             .as_ref()
-            .and_then(|animation| animation.frames.get(playback.frame()))
-            .map(|frame| frame.delay)
-            .filter(|_| playback.playing())
+            .filter(|animation| animation.index == playback.frame() && playback.playing() && self.frame_job.is_none())
+            .map(|animation| animation.delay)
         else {
             return;
         };
@@ -1596,7 +1681,7 @@ impl Viewer {
             if playback.playing() {
                 "Playing".to_owned()
             } else {
-                format!("Paused · frame {} / {}", playback.frame() + 1, playback.count())
+                format!("Paused · frame {}", playback.position(playback.frame()))
             },
             cx,
         );
@@ -1618,14 +1703,16 @@ impl Viewer {
         };
         playback.step(forward);
         let playback = *playback;
-        self.flash(format!("Frame {} / {}", playback.frame() + 1, playback.count()), cx);
+        if let animation::Target::Index(index) = playback.target() {
+            self.flash(format!("Frame {}", playback.position(index)), cx);
+        }
         self.present_frame(false, cx);
         cx.notify();
     }
 
     pub(crate) fn quote(&self, cx: &gpui::App) -> Result<crowbar_ui::quote::QuoteRequest, String> {
         if let Some(markup) = &self.markup {
-            return Ok(markup.request.clone());
+            return Ok(markup.offer_request());
         }
         if let Some(session) = &self.lightbox {
             return session.request();
@@ -1646,6 +1733,53 @@ impl Viewer {
             self.panel_selection(cx)
         };
         crowbar_ui::quote::document("com.crowbaros.Viewer", self.path.as_deref(), selection, page)
+    }
+
+    pub(crate) fn retain_details(&mut self) {
+        let images = if self.markup.is_some() || self.grid.visible {
+            Vec::new()
+        } else if let Some(session) = &self.lightbox {
+            session.visible_images()
+        } else {
+            self.raster.iter().map(|r| r.image.id).collect()
+        };
+        self.details.retain(images, &mut self.retired);
+    }
+
+    pub(crate) fn picture_pixels(&self, raster: &Raster, cx: &Context<Self>) -> AnyElement {
+        self.details.pixels(raster, cx)
+    }
+
+    pub(crate) fn visible_raster(&self) -> Option<&Raster> {
+        if let Some(session) = &self.lightbox {
+            return Some(&session.selected().raster);
+        }
+        match self.document.as_ref()? {
+            Document::Pdf(_) => self.pages.get(&self.page),
+            Document::Image(..) => self.raster.as_ref(),
+            Document::Media(_) => None,
+        }
+    }
+
+    pub(crate) fn output_raster(&self) -> Option<Raster> {
+        let mut raster = self.visible_raster()?.clone();
+        if self.lightbox.is_none()
+            && let Some(Document::Pdf(doc)) = &self.document
+            && let Some(&points) = self.page_sizes.get(&self.page)
+        {
+            let width = self.pdf_page_placement(self.page).page_w;
+            let scale = self.window_scale_factor;
+            if pdf_document::needs_viewport_tiles(points, width, scale) {
+                let dpi = pdf_document::viewport_dpi(points, width, scale);
+                let size = pdf_document::page_pixel_size(points, dpi);
+                if (size.0 > raster.width || size.1 > raster.height)
+                    && size.0.max(size.1) <= pdf_document::MAX_VIRTUAL_EDGE
+                {
+                    raster.original = Some(large_image::Original::page(doc.clone(), self.page, dpi, size));
+                }
+            }
+        }
+        Some(raster)
     }
 
     pub(crate) fn displayed_photo(&self) -> Option<(Arc<LoadedImage>, usize, u8)> {
@@ -1672,25 +1806,14 @@ impl Viewer {
         if self.busy {
             return;
         }
-        let Some((loaded, frame, turns)) = self.displayed_photo() else {
+        let Some(raster) = self.visible_raster().cloned() else {
             return;
         };
         self.busy = true;
-        let task = cx.background_executor().spawn(async move {
-            let data =
-                rotated_pixels(&loaded, frame, turns).ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
-            let mut bytes = Cursor::new(Vec::new());
-            image::write_buffer_with_format(
-                &mut bytes,
-                data.as_raw(),
-                data.width(),
-                data.height(),
-                image::ExtendedColorType::Rgba8,
-                image::ImageFormat::Png,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok::<_, String>(bytes.into_inner())
-        });
+        let cancelled = self.output_job.token();
+        let task = cx
+            .background_executor()
+            .spawn(async move { raster.clipboard(&cancelled) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -1955,7 +2078,7 @@ impl Viewer {
             return;
         };
         self.scale = ImageScale::Manual;
-        self.view.zoom_by(target / self.view.zoom);
+        self.view.zoom_by(target.max(0.01) / self.view.zoom);
         let (layout_width, row_height) = self.pdf_layout();
         let (scroll_x, scroll_y) = view_model::pdf_scroll_for_anchor(
             anchor,
@@ -1977,7 +2100,7 @@ impl Viewer {
         self.fetch_pages(cx);
         self.fetch_tiles(cx);
         self.fetch_thumbnails(cx);
-        self.flash(format!("{:.0}%", self.view.zoom * 100.), cx);
+        self.flash(self.view.percentage(), cx);
         cx.notify();
     }
 
@@ -1992,7 +2115,13 @@ impl Viewer {
         let (old_pane_w, _) = self.pdf_pane_size();
         let center_norm = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), old_pane_w);
         self.scale = ImageScale::Manual;
-        self.view.zoom_by(target / before);
+        let minimum = if let Some(Document::Image(photo, _)) = &self.document {
+            let (w, h) = photo.dimensions();
+            (100. / w.max(h) as f32).min(0.01)
+        } else {
+            0.01
+        };
+        self.view.zoom_by(target.max(minimum) / before);
         self.reanchor_pdf_horizontal(center_norm);
         if let Some(raster) = &self.raster
             && matches!(self.document, Some(Document::Image(..)))
@@ -2011,12 +2140,12 @@ impl Viewer {
                 ))
             };
             self.image_scroll.set_offset(Point::new(
-                axis(bounds.size.width, raster.width, pointer.x, offset.x),
-                axis(bounds.size.height, raster.height, pointer.y, offset.y),
+                axis(bounds.size.width, raster.dimensions().0, pointer.x, offset.x),
+                axis(bounds.size.height, raster.dimensions().1, pointer.y, offset.y),
             ));
         }
         self.refresh_pdf_layout(cx);
-        self.flash(format!("{:.0}%", self.view.zoom * 100.), cx);
+        self.flash(self.view.percentage(), cx);
         cx.notify();
     }
     pub(crate) fn fit_image(&mut self) {
@@ -2035,7 +2164,7 @@ impl Viewer {
         };
         let width = f32::from(self.viewport.width) - inspector - 2. * CANVAS_PADDING;
         let height = f32::from(self.viewport.height) - bars - 2. * CANVAS_PADDING;
-        self.view.fit((image.width, image.height), (width, height));
+        self.view.fit(image.dimensions(), (width, height));
         if self.scale == ImageScale::ShrinkToFit {
             self.view.zoom = self.view.zoom.min(1.);
         }
@@ -2066,11 +2195,12 @@ impl Viewer {
             "Saving wallpaper…"
         }
         .into();
+        let cancelled = self.output_job.token();
         let task = cx.background_executor().spawn(async move {
             let pixels = photo
                 .as_ref()
-                .map(|(image, frame, turns)| (image.as_ref(), *frame, *turns));
-            crate::wallpaper::change(shown, pixels)
+                .map(|(image, frame, turns)| wallpaper::Photo::Image(image, *frame, *turns));
+            wallpaper::change(shown, pixels, &cancelled)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

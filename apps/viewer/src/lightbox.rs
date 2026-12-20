@@ -76,6 +76,14 @@ impl Lightbox {
         }
     }
 
+    pub(crate) fn visible_images(&self) -> Vec<gpui::ImageId> {
+        if self.mode == Mode::Grid {
+            self.items.iter().map(|item| item.raster.image.id).collect()
+        } else {
+            vec![self.items[0].raster.image.id, self.items[self.peer].raster.image.id]
+        }
+    }
+
     pub(crate) fn selected(&self) -> &Item {
         &self.items[self.selected]
     }
@@ -224,10 +232,11 @@ impl Lightbox {
                 let shown = view.wallpaper_source;
                 view.busy = true;
                 view.status = "Preparing picture…".into();
+                let cancelled = view.output_job.token();
                 let task = cx.background_executor().spawn(async move {
-                    let pixels = item.raster.pixels()?;
                     if matches!(command, Command::Theme) {
-                        let fingerprint = handoff::Fingerprint::read(&item.path);
+                        let pixels = item.raster.pixels()?;
+                        let fingerprint = fingerprint::Fingerprint::read(&item.path);
                         if fingerprint.is_none()
                             || item.revision == Some("Previous")
                             || !image_document::load_image(&item.path).is_ok_and(|original| {
@@ -241,15 +250,11 @@ impl Lightbox {
                         handoff::open_in_theme_studio(&item.path, fingerprint)?;
                         Ok(Some("Opened in Theme Studio."))
                     } else {
-                        let image = LoadedImage {
-                            width: pixels.width(),
-                            height: pixels.height(),
-                            rgba: pixels.into_raw(),
-                            metadata: Vec::new(),
-                            animation: None,
-                            native_format: None,
-                        };
-                        wallpaper::change(shown.ok_or("Wallpaper settings unavailable.")?, Some((&image, 0, 0)))?;
+                        wallpaper::change(
+                            shown.ok_or("Wallpaper settings unavailable.")?,
+                            Some(wallpaper::Photo::Winner(&item.raster)),
+                            &cancelled,
+                        )?;
                         Ok(Some("Picture pinned across themes."))
                     }
                 });

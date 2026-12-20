@@ -31,6 +31,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
+| [Large originals](#review-large-originals) | `lab/void/desktop_check.py --only viewer-originals` | Native detail, memory use, switching, seeking and consent for a large selection |
 | [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, search, math, Settings, window actions, shell tools, power confirmation and display scale |
@@ -649,6 +650,39 @@ two pictures and page 2 of the PDF.
 
 The full desktop check covers panning recordings, wallpaper persistence,
 text selection and both themes.
+
+## Review large originals
+
+Run `lab/void/desktop_check.py --only viewer-originals` on a fresh build.
+The guest makes a 100-megapixel poster, a 40,960-pixel-wide strip, a
+scan over 64 MiB, a 2,100-frame GIF and a seekable movie with a sparse
+tail beyond 256 GiB. The local scripted Model records whether a turn
+contains pixels. No live Model is needed.
+
+Open `viewer-originals-*.png` in order.
+
+| Frames | What to check |
+| --- | --- |
+| 01–05 | Fit shows the poster. Actual size and pan reveal the fine pattern. Switching back and forth leaves the strip in focus. |
+| 06–07 | The page action preserves the scan's alternating pixels. Zooming into the page reveals detail absent at Fit. |
+| 08–10 | The GIF advances from blue to gold. The movie pauses on blue at five seconds. |
+| 11–14 | Ask Agent offers the strip. Attach the picture and dismiss Quote. The original view stays in place. |
+| 15–16 | Review and send a path alone. Neither Lever nor the scripted Model receives an image. |
+| 17–21 | Select the far end. Only gold appears in Quote and in the sent thumbnail. The location is in source pixels. Check the thread and confirm before Send. |
+| 22–24 | Attach the full poster and dismiss its preview without sending it. |
+| 25–30 | Redact the pattern in Markup. The black rectangle lies between blue and gold in Quote. Dismiss the preview and undo the mark. |
+| 31–33 | Rotate the poster clockwise and save a copy. Blue appears above gold. The copy keeps all 100 megapixels and the fine pattern. |
+
+Check `desktop.log` for peak memory in KiB for opening, zooming, panning,
+switching, the scan, animation, seeking, sharing, marking and rotating.
+The lab budget is 1 GiB in each phase. Each sample adds the resident
+memory of Viewer and its descendants to any increase in the space used
+on the guest’s memory-backed `/tmp` since sampling began. The log also
+gives each peak separately. The sampler counts shared pages in each
+process. Other programs can affect `/tmp` and the 40 ms between reads
+can hide short peaks. The check also
+compares file lengths, allocated blocks and hashes before and after.
+For the sparse movie it checks the data and the extent of the hole.
 
 ## Review Viewer actions
 

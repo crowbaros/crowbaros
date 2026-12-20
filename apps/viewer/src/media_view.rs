@@ -709,18 +709,11 @@ pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::S
     view.busy = true;
     view.report("Capturing frame…", cx);
     cx.notify();
+    let cancelled = view.output_job.token();
     let task = cx.background_executor().spawn(async move {
         if let Some(status) = pin {
             let pixels = frame.pixels()?;
-            let image = LoadedImage {
-                width: pixels.width(),
-                height: pixels.height(),
-                rgba: pixels.into_raw(),
-                metadata: Vec::new(),
-                animation: None,
-                native_format: None,
-            };
-            wallpaper::change(status, Some((&image, 0, 0)))?;
+            wallpaper::change(status, Some(wallpaper::Photo::Frame(&pixels)), &cancelled)?;
             Ok::<_, String>(None)
         } else {
             frame.png().map(Some)

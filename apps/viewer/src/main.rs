@@ -3,10 +3,13 @@ mod animation;
 mod app;
 mod child;
 mod file_kind;
+mod fingerprint;
 mod handoff;
 mod headless;
 mod image_document;
+mod image_input;
 mod jump;
+mod large_image;
 mod lightbox;
 mod markup;
 mod media;
@@ -21,8 +24,10 @@ mod pdf_outline;
 mod playback_state;
 mod quiet;
 mod render;
+mod render_queue;
 mod shortcuts;
 mod view_model;
+mod vips;
 mod wallpaper;
 
 use app::{Viewer, is_pdf};
@@ -189,7 +194,8 @@ fn main() -> std::process::ExitCode {
                     Ok(serde_json::json!({"kind":"pdf","pages":d.page_count()}))
                 } else {
                     let d = image_document::load_image(&path)?;
-                    Ok(serde_json::json!({"kind":"image","width":d.width,"height":d.height}))
+                    let (width, height) = d.dimensions();
+                    Ok(serde_json::json!({"kind":"image","width":width,"height":height}))
                 }
             });
         return match result {
@@ -682,7 +688,9 @@ mod tests {
                     let Some(app::Document::Image(loaded, ..)) = &view.read(cx).document else {
                         panic!()
                     };
-                    loaded.animation.as_ref().unwrap().frames[index % 2].delay
+                    let animation = loaded.animation.as_ref().unwrap();
+                    assert_eq!(animation.index, index % 2);
+                    animation.delay
                 });
                 win.executor().advance_clock(delay);
                 win.run_until_parked();
@@ -901,6 +909,7 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            original: None,
             native_format: None,
             animation: None,
         };

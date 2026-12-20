@@ -126,6 +126,14 @@ proptest! {
             height: height.min(picture.crop.height - y),
         };
         let pixels = picture.render().unwrap();
+        if let Some(grid) = picture.source_grid() {
+            for (dx,dy,pixel) in pixels.enumerate_pixels() {
+                let column = grid.columns[(x+dx) as usize];
+                let row = grid.rows[(y+dy) as usize];
+                let source = column.zip(row).map_or(Rgba([0;4]), |(x,y)| picture.source[(x,y)]);
+                prop_assert_eq!(source,*pixel);
+            }
+        }
         let retained = pixels.pixels().filter(|p| p[3] != 0);
         let axis = |i: usize| {
             let values = retained.clone().map(|p| u32::from(p[i]));
@@ -167,6 +175,20 @@ proptest! {
             x: r.x + crop.x, y: r.y + crop.y, ..r
         });
         prop_assert_eq!(Picture::recrop(image(a), image(b), crop), selected);
+    }
+
+    #[test]
+    fn integer_preview_edges_include_exactly_the_native_pixels_they_cover(
+        extent in 1u32..=16_384, pixels in 1u32..=u32::MAX,
+        a in 0u32..16_384, b in 0u32..16_384,
+    ) {
+        let lo = a.min(b) % extent;
+        let hi = lo + 1 + a.max(b) % (extent - lo);
+        let region = Region { start: (0., f64::from(lo)), end: (1., f64::from(hi)) };
+        let rect = region.pixels((1., f64::from(extent)), (1, pixels)).unwrap();
+        let edge = |i| u64::from(i) * u64::from(pixels);
+        prop_assert_eq!(u64::from(rect.y), edge(lo) / u64::from(extent));
+        prop_assert_eq!(u64::from(rect.y + rect.height), edge(hi).div_ceil(u64::from(extent)));
     }
 
     #[test]

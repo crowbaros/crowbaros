@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::child::{Failure, Limits, Output, run_bounded_in};
@@ -142,12 +143,18 @@ fn djxl_arguments(input: &Path, output: &Path) -> Vec<OsString> {
     vec![input.into(), output.into(), "--quiet".into(), "--num_threads=2".into()]
 }
 
-fn attempt(decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Failure> {
+fn attempt(decoder: Decoder, bytes: &[u8], format: Format, cancelled: &AtomicBool) -> Result<Vec<u8>, Failure> {
     let scratch = tempfile::tempdir().map_err(Failure::Io)?;
-    attempt_in(scratch.path(), decoder, bytes, format)
+    attempt_in(scratch.path(), decoder, bytes, format, cancelled)
 }
 
-fn attempt_in(dir: &Path, decoder: Decoder, bytes: &[u8], format: Format) -> Result<Vec<u8>, Failure> {
+fn attempt_in(
+    dir: &Path,
+    decoder: Decoder,
+    bytes: &[u8],
+    format: Format,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, Failure> {
     let input = dir.join(format!("picture.{}", format.extension()));
     let pictures = dir.join("pictures");
     std::fs::create_dir(&pictures).map_err(Failure::Io)?;
@@ -167,16 +174,24 @@ fn attempt_in(dir: &Path, decoder: Decoder, bytes: &[u8], format: Format) -> Res
     }
     let into = Output::File(&output);
     let result = match decoder {
-        Decoder::Ffmpeg => run_bounded_in(dir, FFMPEG, &ffmpeg_arguments(&input, &output), limits, into),
-        Decoder::HeifDec => run_bounded_in(dir, HEIF_DEC, &heif_arguments(decoder, &input, &output), limits, into),
+        Decoder::Ffmpeg => run_bounded_in(dir, FFMPEG, &ffmpeg_arguments(&input, &output), limits, into, cancelled),
+        Decoder::HeifDec => run_bounded_in(
+            dir,
+            HEIF_DEC,
+            &heif_arguments(decoder, &input, &output),
+            limits,
+            into,
+            cancelled,
+        ),
         Decoder::HeifConvert => run_bounded_in(
             dir,
             HEIF_CONVERT,
             &heif_arguments(decoder, &input, &output),
             limits,
             into,
+            cancelled,
         ),
-        Decoder::Djxl => run_bounded_in(dir, DJXL, &djxl_arguments(&input, &output), limits, into),
+        Decoder::Djxl => run_bounded_in(dir, DJXL, &djxl_arguments(&input, &output), limits, into, cancelled),
     };
     if heif {
         std::fs::set_permissions(&pictures, std::fs::Permissions::from_mode(0o700)).map_err(Failure::Io)?;
@@ -184,15 +199,19 @@ fn attempt_in(dir: &Path, decoder: Decoder, bytes: &[u8], format: Format) -> Res
     result
 }
 
-pub(crate) fn decode_to_png(bytes: &[u8], format: Format) -> Result<Vec<u8>, String> {
-    decode_with(format.decoders(), bytes, format)
+pub(crate) fn decode_to_png(bytes: &[u8], format: Format, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
+    decode_with(format.decoders(), bytes, format, cancelled)
 }
 
-fn decode_with(decoders: &[Decoder], bytes: &[u8], format: Format) -> Result<Vec<u8>, String> {
+fn decode_with(decoders: &[Decoder], bytes: &[u8], format: Format, cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
     let name = format.name();
     let mut decoded_by_none = None;
     for &decoder in decoders {
-        match attempt(decoder, bytes, format) {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Image reading was cancelled.".into());
+        }
+        match attempt(decoder, bytes, format, cancelled) {
+            _ if cancelled.load(Ordering::Acquire) => return Err("Image reading was cancelled.".into()),
             Ok(png) if png.starts_with(b"\x89PNG\r\n\x1a\n") => return Ok(png),
             Ok(_) | Err(Failure::Exit) => decoded_by_none = Some(()),
             Err(Failure::Start(_)) => {}
@@ -317,8 +336,8 @@ mod tests {
     }
 
     fn reference(fixture: &[u8], format: Format, decoders: &[Decoder]) -> image::RgbaImage {
-        let png =
-            decode_with(decoders, fixture, format).unwrap_or_else(|e| panic!("{format:?} with {decoders:?}: {e}"));
+        let png = decode_with(decoders, fixture, format, &AtomicBool::new(false))
+            .unwrap_or_else(|e| panic!("{format:?} with {decoders:?}: {e}"));
         image::load_from_memory_with_format(&png, image::ImageFormat::Png)
             .unwrap()
             .into_rgba8()
@@ -368,7 +387,7 @@ mod tests {
         let pair = include_bytes!("testdata/pair.heic");
         for decoder in [Decoder::HeifDec, Decoder::HeifConvert] {
             let scratch = tempfile::tempdir().unwrap();
-            let result = attempt_in(scratch.path(), decoder, pair, Format::Heic);
+            let result = attempt_in(scratch.path(), decoder, pair, Format::Heic, &AtomicBool::new(false));
             if matches!(result, Err(Failure::Start(_))) {
                 continue;
             }
@@ -397,7 +416,7 @@ mod tests {
     #[test]
     fn damaged_or_missing_decoders_are_refused_without_a_partial_picture() {
         assert!(
-            decode_with(&[], TINY_HEIC, Format::Heic)
+            decode_with(&[], TINY_HEIC, Format::Heic, &AtomicBool::new(false))
                 .unwrap_err()
                 .contains("none is installed")
         );
@@ -406,9 +425,14 @@ mod tests {
             (TINY_AVIF, Format::Avif),
             (TINY_JXL, Format::JpegXl),
         ] {
-            let damaged = decode_with(format.decoders(), &fixture[..fixture.len() / 2], format);
+            let damaged = decode_with(
+                format.decoders(),
+                &fixture[..fixture.len() / 2],
+                format,
+                &AtomicBool::new(false),
+            );
             assert!(damaged.unwrap_err().contains("Cannot decode"), "{format:?}");
         }
-        assert!(decode_to_png(b"\xff\x0anot really", Format::JpegXl).is_err());
+        assert!(decode_to_png(b"\xff\x0anot really", Format::JpegXl, &AtomicBool::new(false)).is_err());
     }
 }

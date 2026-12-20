@@ -211,7 +211,7 @@ impl Viewer {
         } else if !self.status.is_empty() {
             self.status.clone()
         } else if m.lasso {
-            if let Some(area) = m.selection() {
+            if let Some(area) = m.native_selection().or_else(|| m.selection()) {
                 format!("{} × {} · Enter to ask", area.width, area.height)
             } else {
                 "Drag to ask · Arrows move · Shift resizes".into()

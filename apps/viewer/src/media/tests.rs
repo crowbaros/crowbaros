@@ -228,6 +228,49 @@ fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_save
 }
 
 #[test]
+fn a_noisy_ten_bit_frame_uses_the_shared_retry_and_its_exact_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("noise.mkv");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=gray:s=2048x1024:r=1:d=1,format=yuv444p10le,noise=alls=100:allf=u:all_seed=42",
+            "-pix_fmt",
+            "yuv444p10le",
+            "-c:v",
+            "ffv1",
+            "-threads",
+            "1",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let stop = AtomicBool::new(false);
+    let source = Source::open(&path, &stop).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let frame = source.quote_frame(0., deadline, &stop).unwrap();
+    let pixels = decode(&frame).unwrap();
+    assert_eq!(pixels.dimensions(), (1920, 960));
+    let selected = crowbar_ui::quote::png(&pixels, "Video frame").unwrap();
+    let preview = crowbar_ui::quote::preview(image::DynamicImage::ImageRgba8(pixels)).unwrap();
+    assert!(preview.width < 1920 && preview.height * 2 == preview.width);
+    assert!(preview.png_base64 == selected.data_base64);
+    let bytes =
+        selected.data_base64.len() / 4 * 3 - selected.data_base64.chars().rev().take_while(|c| *c == '=').count();
+    assert!(bytes <= 2 * 1024 * 1024);
+    assert_eq!(
+        decode(&source.frame(0., &stop).unwrap()).unwrap().dimensions(),
+        (2048, 1024)
+    );
+}
+
+#[test]
 fn closing_playback_releases_queued_readers_even_if_an_offer_still_exists() {
     let dir = tempfile::tempdir().unwrap();
     let path = fixture(dir.path(), "mp4");

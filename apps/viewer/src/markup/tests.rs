@@ -2,6 +2,16 @@
 use super::*;
 use gpui::{TestAppContext, point};
 
+fn visual_quote(request: QuoteRequest, picture: Picture) -> Result<QuoteRequest, String> {
+    output::Output {
+        picture,
+        native: None,
+        original: None,
+        turns: 0,
+    }
+    .submit(request, &Arc::default())
+}
+
 #[gpui::test]
 fn saving_a_rotation_or_crop_uses_the_picker_and_preserves_the_source(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -547,4 +557,490 @@ fn proofing_redlines_the_chosen_variant_and_quotes_only_the_edited_crop(cx: &mut
         assert!(rendered.pixels().any(|p| p != &source[(0, 0)]));
         assert_eq!(images, [quote::png(&rendered, "Viewer selection").unwrap()]);
     });
+}
+
+fn panorama(dir: &Path) -> PathBuf {
+    let path = dir.join("panorama.svg");
+    std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="40960" height="80"><rect width="40960" height="80" fill="red"/><rect x="40001" width="1" height="80" fill="blue"/></svg>"#).unwrap();
+    path
+}
+
+#[gpui::test]
+fn the_clipboard_and_saved_copy_keep_native_panorama_pixels(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = panorama(dir.path());
+    let original = std::fs::read(&path).unwrap();
+    let saved = dir.path().join("copy.png");
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-c");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let item = cx.read_from_clipboard().unwrap();
+        let [gpui::ClipboardEntry::Image(png)] = item.entries() else {
+            panic!("Expected a PNG")
+        };
+        let copy = image::load_from_memory(&png.bytes).unwrap().into_rgba8();
+        assert_eq!(copy.dimensions(), (40960, 80));
+        assert_eq!(copy[(40001, 30)].0, [0, 0, 255, 255]);
+        assert_eq!(viewer.read(cx).raster.as_ref().unwrap().width, 2048);
+    });
+    win.simulate_keystrokes("ctrl-r");
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    win.simulate_new_path_selection(|_| Some(saved.clone()));
+    win.run_until_parked();
+    let copy = image::open(&saved).unwrap().into_rgba8();
+    assert_eq!(copy.dimensions(), (80, 40960));
+    assert_eq!(copy[(49, 40001)].0, [0, 0, 255, 255]);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[gpui::test]
+fn a_deferred_markup_offer_keeps_the_redaction_and_the_native_crop(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = panorama(dir.path());
+    let saved = dir.path().join("marked.png");
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path), w, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-e");
+    win.run_until_parked();
+    let (request, offer) = win.update(|_, cx| {
+        viewer.update(cx, |v, cx| {
+            let m = v.markup.as_mut().unwrap();
+            let p = &mut m.editor.document.picture;
+            p.crop = PixelRect {
+                x: 2000,
+                y: 1,
+                width: 4,
+                height: 2,
+            };
+            p.layers.push(crowbar_markup::Mark {
+                shape: crowbar_markup::Shape::Redact { mosaic: false },
+                start: Pt::from_xy(2002., 1.),
+                end: Pt::from_xy(2003., 3.),
+                color: 0,
+                width: 1.,
+            });
+            (v.quote(cx).unwrap(), v.quote_offer(cx).unwrap().1)
+        })
+    });
+    let QuoteRequest::Submit { metadata, images, .. } = request;
+    assert!(images.is_empty());
+    let expected = RgbaImage::from_fn(80, 40, |x, _| {
+        image::Rgba(match x {
+            1 => [0, 0, 255, 255],
+            40..60 => [0, 0, 0, 255],
+            _ => [255, 0, 0, 255],
+        })
+    });
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    win.simulate_new_path_selection(|_| Some(saved.clone()));
+    win.run_until_parked();
+    assert!(offer().unwrap().data_base64 == quote::png(&expected, "Visible image").unwrap().data_base64);
+    assert_eq!(
+        metadata.region,
+        Some(QuoteRegion {
+            x: 40000,
+            y: 20,
+            width: 80,
+            height: 40
+        })
+    );
+    assert!(image::open(&saved).unwrap().into_rgba8() == expected);
+}
+
+#[test]
+fn quote_flattens_a_marked_native_crop_before_resizing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_document::load_image(&panorama(dir.path())).unwrap();
+    let mut output = Raster::photo(&image, 0, 0).unwrap().output().unwrap();
+    output.picture.crop = PixelRect {
+        x: 1870,
+        y: 0,
+        width: 150,
+        height: 4,
+    };
+    output.picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(1965., 1.),
+        end: Pt::from_xy(1970., 3.),
+        color: 0,
+        width: 1.,
+    });
+    let saved = dir.path().join("marked.png");
+    output.save(&saved, &Arc::default()).unwrap();
+    let native = image::open(&saved).unwrap().into_rgba8();
+    assert_eq!(native.dimensions(), (3000, 80));
+    assert_eq!(native[(1900, 30)].0, [0, 0, 0, 255]);
+    assert_eq!(native[(2601, 30)].0, [0, 0, 255, 255]);
+    let attachment = output.attachment("Crop", &Arc::default()).unwrap();
+    assert!(attachment == quote::png(&native, "Crop").unwrap());
+}
+
+#[test]
+fn an_unmarked_crop_uses_the_same_transparent_pixel_reduction_as_shared_quote() {
+    let file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+    let source = RgbaImage::from_fn(4096, 16, |x, y| match (x + y) % 3 {
+        0 => image::Rgba([255, 0, 0, 0]),
+        1 => image::Rgba([0, 255, 0, 135]),
+        _ => image::Rgba([0, 0, 255, 255]),
+    });
+    source.save(file.path()).unwrap();
+    file.as_file().set_len(9 << 20).unwrap();
+    let image = image_document::load_image(file.path()).unwrap();
+    for turns in 0..4 {
+        let mut output = Raster::photo(&image, 0, turns).unwrap().output().unwrap();
+        let preview = output.picture.source.dimensions();
+        let crop = PixelRect {
+            x: 1,
+            y: 1,
+            width: preview.0 - 2,
+            height: preview.1 - 2,
+        };
+        output.picture.crop = crop;
+        let mut oriented = source.clone();
+        for _ in 0..turns {
+            oriented = image::imageops::rotate90(&oriented);
+        }
+        let rect = large_image::project(crop, preview, oriented.dimensions()).unwrap();
+        let exact = image::imageops::crop_imm(&oriented, rect.x, rect.y, rect.width, rect.height).to_image();
+        let actual = output.attachment("Crop", &Arc::default()).unwrap();
+        assert!(actual == quote::png(&exact, "Crop").unwrap(), "rotation {turns}");
+    }
+}
+
+#[test]
+fn redactions_crossing_streamed_bands_match_the_native_copy_and_the_quote() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poster.png");
+    let color = image::Rgba([33, 68, 113, 179]);
+    RgbaImage::from_pixel(4096, 1024, color).save(&path).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(9 << 20)
+        .unwrap();
+    let image = image_document::load_image(&path).unwrap();
+    let mut output = Raster::photo(&image, 0, 0).unwrap().output().unwrap();
+    assert_eq!(output.picture.source.dimensions(), (2048, 512));
+    output.picture.crop = PixelRect {
+        x: 12,
+        y: 2,
+        width: 2024,
+        height: 508,
+    };
+    output.picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(1000., 470.),
+        end: Pt::from_xy(1060., 509.),
+        color: 0,
+        width: 1.,
+    });
+    let mut expected = RgbaImage::from_pixel(4048, 1016, color);
+    for y in 936..1014 {
+        for x in 1976..2096 {
+            expected[(x, y)] = image::Rgba([0, 0, 0, 255]);
+        }
+    }
+    let saved = dir.path().join("copy.png");
+    output.save(&saved, &Arc::default()).unwrap();
+    assert!(image::open(saved).unwrap().into_rgba8() == expected);
+    let actual = output.attachment("Crop", &Arc::default()).unwrap();
+    assert!(actual == quote::png(&expected, "Crop").unwrap());
+}
+
+#[test]
+fn every_native_pixel_touched_by_a_redaction_is_opaque_at_fractional_scales() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = panorama(dir.path());
+    let svg = std::fs::read_to_string(&path).unwrap().replace("40960", "40961");
+    std::fs::write(&path, svg).unwrap();
+    let image = image_document::load_image(&path).unwrap();
+    let mut output = Raster::photo(&image, 0, 0).unwrap().output().unwrap();
+    output.picture.crop = PixelRect {
+        x: 2000,
+        y: 1,
+        width: 4,
+        height: 2,
+    };
+    output.picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(2002., 1.),
+        end: Pt::from_xy(2003., 3.),
+        color: 0,
+        width: 1.,
+    });
+    let saved = dir.path().join("covered.png");
+    output.save(&saved, &Arc::default()).unwrap();
+    let pixels = image::open(saved).unwrap().into_rgba8();
+    assert_eq!(pixels.dimensions(), (81, 40));
+    for y in 0..40 {
+        for x in 40..61 {
+            assert_eq!(pixels[(x, y)].0, [0, 0, 0, 255], "at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn a_full_size_export_does_not_restore_a_cut_band_or_fill_inserted_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_document::load_image(&panorama(dir.path())).unwrap();
+    let raster = Raster::photo(&image, 0, 0).unwrap();
+    let request = quote::document("com.crowbaros.Viewer", Some(Path::new("/work/poster.svg")), None, None).unwrap();
+    let mut m = Markup::new(raster, request, false).unwrap();
+    for insert in [false, true] {
+        m.editor.choose(Tool::Cut);
+        if insert {
+            m.editor.choose(Tool::Cut);
+        }
+        assert_eq!(m.editor.insert, insert);
+        m.editor.begin(Pt::from_xy(1999., 1.), 0.);
+        m.editor.motion(Pt::from_xy(2001., 1.), false, false);
+        m.editor.finish();
+    }
+    m.editor.document.picture.crop = PixelRect {
+        x: 1998,
+        y: 0,
+        width: 4,
+        height: 4,
+    };
+    let saved = dir.path().join("bands.png");
+    let output = m.output();
+    output.save(&saved, &Arc::default()).unwrap();
+    let copy = image::open(&saved).unwrap().into_rgba8();
+    assert_eq!(copy.dimensions(), (80, 80));
+    assert!(output.attachment("Crop", &Arc::default()).unwrap() == quote::png(&copy, "Crop").unwrap());
+    for (x, _y, p) in copy.enumerate_pixels() {
+        assert_eq!(
+            p.0,
+            if (20..60).contains(&x) {
+                [0; 4]
+            } else {
+                [255, 0, 0, 255]
+            }
+        );
+    }
+}
+
+#[test]
+fn an_original_is_checked_for_changes_and_cancelled_exports_are_never_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("width.png");
+    let source = RgbaImage::from_fn(32769, 4, |x, y| image::Rgba([x as u8, y as u8, 255, 255]));
+    source.save(&path).unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let image = image_document::load_image(&path).unwrap();
+    for turns in 0..4 {
+        let raster = Raster::photo(&image, 0, turns).unwrap();
+        let name = dir.path().join("oriented.png");
+        let output = raster.output().unwrap();
+        output.save(&name, &Arc::default()).unwrap();
+        let copied = image::open(&name).unwrap().into_rgba8();
+        let mut expected = source.clone();
+        for _ in 0..turns {
+            expected = image::imageops::rotate90(&expected);
+        }
+        assert!(expected == copied, "Rotation {turns}");
+        let clipboard = raster.clipboard(&Arc::default()).unwrap();
+        assert!(
+            image::load_from_memory(&clipboard).unwrap().into_rgba8() == expected,
+            "Clipboard rotation {turns}"
+        );
+        std::fs::remove_file(name).unwrap();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    let out = Raster::photo(&image, 0, 0).unwrap().output().unwrap();
+    let copy = dir.path().join("unpublished.png");
+    assert!(out.save(&copy, &Arc::new(true.into())).is_err());
+    std::fs::write(&path, b"new picture").unwrap();
+    assert!(out.save(&copy, &Arc::default()).unwrap_err().contains("changed"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn lasso_rounds_at_native_pixels_only_once_after_an_edit_and_a_crop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = panorama(dir.path());
+    let image = image_document::load_image(&path).unwrap();
+    let raster = Raster::photo(&image, 0, 0).unwrap();
+    let request = quote::document("com.crowbaros.Viewer", Some(&path), None, None).unwrap();
+    let mut markup = Markup::new(raster, request, true).unwrap();
+    markup.editor.document.picture.crop = PixelRect {
+        x: 1990,
+        y: 1,
+        width: 40,
+        height: 3,
+    };
+    markup.region = Some(Region {
+        start: (12.75, 1.75),
+        end: (10.25, 0.25),
+    });
+    let redacted = crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(2001., 1.),
+        end: Pt::from_xy(2002., 3.),
+        color: 0,
+        width: 1.,
+    };
+    for marked in [false, true] {
+        if marked {
+            markup.editor.document.picture.layers.push(redacted.clone());
+        }
+        let output = markup.output();
+        let QuoteRequest::Submit { metadata, images, .. } =
+            output.submit(markup.request.clone(), &Arc::default()).unwrap();
+        assert_eq!(
+            metadata.region,
+            Some(QuoteRegion {
+                x: 40005,
+                y: 25,
+                width: 50,
+                height: 30
+            })
+        );
+        let expected = RgbaImage::from_fn(50, 30, |x, _| {
+            image::Rgba(if marked && (15..35).contains(&x) {
+                [0, 0, 0, 255]
+            } else {
+                [255, 0, 0, 255]
+            })
+        });
+        assert_eq!(images, [quote::png(&expected, "Viewer selection").unwrap()]);
+        let saved = dir.path().join(format!("selection-{marked}.png"));
+        output.save(&saved, &Arc::default()).unwrap();
+        assert!(image::open(saved).unwrap().into_rgba8() == expected);
+    }
+}
+
+#[test]
+fn exact_lasso_edges_fit_the_native_copy_and_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    for (width, height, top, bottom, y, rows, columns) in [
+        (10_700, 4096, 49., 200., 256, 789, 6),
+        (11_450, 4384, 0., 147., 0, 822, 7),
+    ] {
+        let path = dir.path().join(format!("{width}.svg"));
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="{width}" height="{height}" fill="red"/></svg>"#
+        );
+        std::fs::write(&path, svg).unwrap();
+        let image = image_document::load_image(&path).unwrap();
+        assert_eq!((image.width, image.height), (2048, 784));
+        let raster = Raster::photo(&image, 0, 0).unwrap();
+        let request = quote::document("com.crowbaros.Viewer", Some(&path), None, None).unwrap();
+        let mut markup = Markup::new(raster, request, true).unwrap();
+        markup.region = Some(Region {
+            start: (1., top),
+            end: (2., bottom),
+        });
+        let output = markup.output();
+        let saved = path.with_extension("png");
+        output.save(&saved, &Arc::default()).unwrap();
+        let copy = image::open(saved).unwrap().into_rgba8();
+        assert_eq!(copy.dimensions(), (columns, rows));
+        let QuoteRequest::Submit { metadata, images, .. } = output.submit(markup.request, &Arc::default()).unwrap();
+        assert_eq!(
+            metadata.region,
+            Some(QuoteRegion {
+                x: 5,
+                y,
+                width: columns,
+                height: rows
+            })
+        );
+        assert_eq!(images, [quote::png(&copy, "Viewer selection").unwrap()]);
+    }
+}
+
+#[test]
+fn a_large_marked_lasso_cannot_include_pixels_outside_the_native_crop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("poster.svg");
+    std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="16384" height="12288"><rect width="16384" height="12288" fill="red"/><rect width="207" height="12288" fill="blue"/></svg>"#).unwrap();
+    let image = image_document::load_image(&path).unwrap();
+    let raster = Raster::photo(&image, 0, 0).unwrap();
+    let request = quote::document("com.crowbaros.Viewer", Some(&path), None, None).unwrap();
+    let mut markup = Markup::new(raster, request, true).unwrap();
+    markup.region = Some(Region {
+        start: (25.875, 14.375),
+        end: (526., 389.5),
+    });
+    markup.editor.document.picture.layers.push(crowbar_markup::Mark {
+        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        start: Pt::from_xy(40., 30.),
+        end: Pt::from_xy(46., 40.),
+        color: 0,
+        width: 1.,
+    });
+    let output = markup.output();
+    let QuoteRequest::Submit { metadata, images, .. } = output.submit(markup.request.clone(), &Arc::default()).unwrap();
+    assert_eq!(
+        metadata.region,
+        Some(QuoteRegion {
+            x: 207,
+            y: 115,
+            width: 4001,
+            height: 3001
+        })
+    );
+    let mut expected = RgbaImage::from_pixel(4001, 3001, image::Rgba([255, 0, 0, 255]));
+    for y in 125..205 {
+        for x in 113..161 {
+            expected[(x, y)] = image::Rgba([0, 0, 0, 255]);
+        }
+    }
+    assert!(images == [quote::png(&expected, "Viewer selection").unwrap()]);
+}
+
+#[gpui::test]
+fn a_zoomed_page_selection_keeps_the_rendered_detail_after_the_document_closes(cx: &mut TestAppContext) {
+    let file = pdf_document::tests::fixture_with_streams(&["0 g 150 0 0.1 300 re f"]);
+    cx.update(init);
+    let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(file.path().into()), w, cx));
+    win.run_until_parked();
+    viewer.update(win, |v, cx| v.zoom_at(4., None, cx));
+    win.run_until_parked();
+    let (original, dpi, size) = viewer.read_with(win, |view, _| {
+        let Some(Document::Pdf(doc)) = &view.document else {
+            panic!("Expected a PDF")
+        };
+        let points = doc.page_size(0).unwrap();
+        let dpi = pdf_document::viewport_dpi(points, view.pdf_page_placement(0).page_w, view.window_scale_factor);
+        let size = pdf_document::page_pixel_size(points, dpi);
+        assert!(size.0 > view.pages[&0].width);
+        (doc.clone(), dpi, size)
+    });
+    win.simulate_keystrokes("ctrl-shift-l");
+    win.run_until_parked();
+    let (output, request) = viewer.update(win, |s, _| {
+        let markup = s.markup.as_mut().unwrap();
+        let preview = markup.editor.picture().source.dimensions();
+        let center = f64::from(preview.0) / 2.;
+        markup.region = Some(Region {
+            start: (center - 16., center - 16.),
+            end: (center + 16., center + 16.),
+        });
+        (markup.output(), markup.request.clone())
+    });
+    let preview = output.picture.source.dimensions();
+    let selection = large_image::project(output.picture.crop, preview, size).unwrap();
+    let PixelRect { x, y, width, height } = selection;
+    let crop = original.region(0, dpi, [x, y, width, height]).unwrap();
+    let expected = RgbaImage::from_raw(width, height, crop.rgba).unwrap();
+    assert!(expected.pixels().any(|p| p[0] < 120));
+    original.cancel();
+    let QuoteRequest::Submit { metadata, images, .. } = output.submit(request, &Arc::default()).unwrap();
+    assert_eq!(metadata.page, Some(1));
+    assert_eq!(metadata.region, Some(QuoteRegion { x, y, width, height }));
+    assert!(images == [quote::png(&expected, "Viewer selection").unwrap()]);
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("scan.png");
+    output.save(&saved, &Arc::default()).unwrap();
+    assert!(image::open(saved).unwrap().into_rgba8() == expected);
 }

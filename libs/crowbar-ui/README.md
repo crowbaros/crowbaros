@@ -54,6 +54,23 @@ the requested page or focus the existing window. `SettingsNavigation` delivers
 requests on the window thread so each app can protect its drafts. A disconnected
 listener leaves a socket that the next lock holder can replace.
 
+## Visual attachments
+
+[`crowbar_ui::quote`](src/quote.rs) prepares images for Viewer, its
+Lightbox, Screenshot and the shell. Use `dimensions` to choose a decoder
+target with the original proportions, up to 1,920 pixels on the longest
+edge. A smaller picture keeps its size. Pass the flattened selection to
+`png`. For a large selection, pass full-width strips to `AttachmentRows`
+in order. It uses the same alpha-aware reduction as a single image.
+The encoder tries edges of 1,280, 960 and 640 pixels as needed to fit
+the 2 MiB PNG budget. The shell
+calls `preview` after its own input checks. The thumbnail comes from the
+same pixels as the attachment.
+
+Keep source coordinates and any page or time in the request. Use
+`offer` for an optional picture so the work starts only after the
+person asks to attach it. Saving and copying use the original resolution.
+
 ## Spelling settings
 
 A participating app calls `spelling::install` once with a subscription,

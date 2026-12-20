@@ -887,6 +887,45 @@ with Fulcrum for each jump and again after a PDF lookup. The listener
 delivers the typed location to the window without requesting focus. Closing
 the window stops the listener and removes its own socket entries.
 
+### Viewer originals
+
+Viewer opens regular files through `crowbar-fs`. A file's length alone
+does not decide whether it can open. The window, the folder grid and
+`crowbar viewer` use bounded readers. The window can hold an oriented
+overview and a source for a higher resolution read. Viewport requests
+share a 12 million pixel allowance across a comparison. Moving outside
+the prepared area replaces the old request. Reads of pinned files check for
+cancellation and changes to the open file.
+
+Viewer owns `vipsheader` and `vips` for examining, cropping, reducing
+and exporting large pictures. The decoder receives an open descriptor,
+a private output and a fixed set of options. A per-process queue limits
+concurrent libvips and Poppler rendering. The child runner enforces
+address space, CPU, output and elapsed time limits. Native bitmap rows,
+SVG drawing regions and animated frames can also supply one region at
+a time. For a large unrotated crop with contiguous rows and columns
+or a whole rotation that fits in one stream, Viewer reads the decoder's
+PNG output through a private socket in strips
+of at most four million pixels. It applies the marks to each strip before
+writing a full-resolution copy or reducing the pixels for Quote. A single
+stream has 512 MiB for the encoded rows. Larger crops use successive
+streams. Rotated crops and spliced regions can request strips separately.
+The clipboard sink refuses any write beyond 128 MiB. Disk exports
+can use libvips directly with a 512 MiB output limit.
+
+GIF and animated WebP have separate cursors for frame headers and pixels.
+Opening reads up to 2,048 frame headers for files up to 256 KiB and two
+for larger files. Playback reads ahead by one frame. A backward step
+from the start finds the end on demand. Header reads and frame decoding
+share the operation's cancellation flag, file checks and time limit.
+
+PDF workers read a copy-on-write snapshot when available, a private
+copy for files up to 8 MiB otherwise, or a pinned descriptor with a
+version check around each read. Poppler uses `pdftoppm` for ordinary
+renders and `pdftocairo` for crops when the full page at the requested
+resolution would exceed 64 million pixels. The viewport, page action
+and signed-copy writer share the same source rules.
+
 ### Viewer media
 
 Only opening local media starts a playback thread. It holds a regular file
@@ -1107,12 +1146,16 @@ today from the deliveries that establish these guarantees.
   authorizes reading the person's window contents.
 - **The shell owns a quote's destination.** Files, Editor, Transfer and Viewer
   provide selected paths, text or images over the quote intake socket.
-  A bare Viewer quote offers its frozen raster on the same connection.
-  Only an explicit attachment request transfers the pixels. The shell
+  A bare Viewer quote offers the selected version on the same connection.
+  Only an explicit attachment request prepares and transfers the pixels. The shell
   never opens a supplied path to make a preview. Screenshot uses the
   same request validation, image normalization and floating Quote window
   in process. Screenshot and Viewer flatten edits and crops with
-  `crowbar-markup` before handing them to Quote. Page, millisecond and
+  `crowbar-markup` before handing them to Quote. The
+  [shared attachment policy](../libs/crowbar-ui/README.md#visual-attachments)
+  sizes and encodes a separate PNG. The protocol checks the envelope
+  and the shell checks the encoded length, format and decode budget
+  independently before making the preview. Page, millisecond and
   pixel coordinates stay with the source through review and staging.
   The shell previews each attachment and lets the person choose a
   project, draft or thread. An app can suggest an existing thread. The
@@ -2153,8 +2196,9 @@ the programs a crate starts is
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
   `curl` (`crowbar-actions`),
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
-  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftotext`, `qpdf`, `ffmpeg`, `ffprobe`,
-  `heif-dec`, `heif-convert`, and `djxl` (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
+  (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
+  `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
+  (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,
   and so does a `started_by` crate that no longer starts its program.

@@ -134,10 +134,11 @@ fn info(path: &Path) -> Result<Report, String> {
         })
     } else {
         let image = image_document::load_image(path)?;
+        let (width, height) = image.dimensions();
         let animated = image.animation.is_some() || image.metadata.iter().any(|(key, _)| key == "Animation");
         Ok(Report::Image {
-            width: image.width,
-            height: image.height,
+            width,
+            height,
             metadata: image.metadata.into_iter().collect(),
             animated,
         })
@@ -326,7 +327,63 @@ mod tests {
     }
 
     #[test]
-    fn every_reader_refuses_special_and_oversized_inputs_without_writing() {
+    fn image_info_reports_original_dimensions_when_the_overview_is_smaller() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.jxl");
+        fs::write(&path, include_bytes!("testdata/wide.jxl")).unwrap();
+        let Report::Image { width, height, .. } = info(&path).unwrap() else {
+            panic!("Expected a picture");
+        };
+        assert_eq!((width, height), (16_385, 2));
+    }
+
+    #[test]
+    fn page_regions_preserve_single_pixels_at_the_edge_of_a_large_scan() {
+        let pdf = crate::pdf_document::tests::fixture_with_large_scan();
+        let dir = tempfile::tempdir().unwrap();
+        for (y, gray) in [(8183, 0), (8184, 255)] {
+            let output = dir.path().join(format!("{y}.png"));
+            let request = json!({"page":{"path":pdf.path(),"page":2,"dpi":72,"region":[8191,y,1,1],"output":output}});
+            let report = execute(serde_json::from_value(request).unwrap()).unwrap();
+            assert!(matches!(
+                report,
+                Report::Png {
+                    width: 1,
+                    height: 1,
+                    ..
+                }
+            ));
+            assert_eq!(
+                image::open(output).unwrap().to_rgba8()[(0, 0)].0,
+                [gray, gray, gray, 255]
+            );
+        }
+    }
+
+    #[test]
+    fn large_seekable_media_supports_inspection_and_seeking_by_timestamp() {
+        let root = tempfile::tempdir().unwrap();
+        let video = crate::media::tests::fixture(root.path(), "mp4");
+        let mut file = fs::OpenOptions::new().append(true).open(&video).unwrap();
+        let free = 256_u64 << 30;
+        let length = file.metadata().unwrap().len() + free;
+        file.write_all(b"\0\0\0\x01free").unwrap();
+        file.write_all(&free.to_be_bytes()).unwrap();
+        file.set_len(length).unwrap();
+        let original = crate::fingerprint::Fingerprint::read(&video);
+        let Report::Media { duration_ms, .. } = info(&video).unwrap() else {
+            panic!("Expected a movie");
+        };
+        assert_eq!(duration_ms, Some(3000));
+        let output = root.path().join("blue.png");
+        let request = json!({"frame":{"path":video,"at":"1.5","output":output}});
+        execute(serde_json::from_value(request).unwrap()).unwrap();
+        assert!(image::open(output).unwrap().to_rgb8()[(0, 0)][2] > 220);
+        assert_eq!(crate::fingerprint::Fingerprint::read(&video), original);
+    }
+
+    #[test]
+    fn every_reader_refuses_special_files_and_invalid_large_inputs_without_writing() {
         let root = tempfile::tempdir().unwrap();
         let link = root.path().join("link");
         symlink("/dev/null", &link).unwrap();
@@ -334,8 +391,10 @@ mod tests {
         rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, rustix::fs::Mode::RUSR).unwrap();
         let large = root.path().join("large");
         fs::File::create(&large).unwrap().set_len((256 << 30) + 1).unwrap();
+        let movie = root.path().join("large.mp4");
+        fs::hard_link(&large, &movie).unwrap();
         let output = root.path().join("copy.png");
-        for path in [root.path(), &link, &pipe, &large] {
+        for path in [root.path(), &link, &pipe, &large, &movie] {
             for value in [
                 json!({"info":{"path":path}}),
                 json!({"frame":{"path":path,"at":"0","output":output}}),
