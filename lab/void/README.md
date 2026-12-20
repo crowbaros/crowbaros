@@ -672,11 +672,14 @@ Open `viewer-originals-*.png` in order.
 | 22–24 | Attach the full poster and dismiss its preview without sending it. |
 | 25–30 | Redact the pattern in Markup. The black rectangle lies between blue and gold in Quote. Dismiss the preview and undo the mark. |
 
-Check `desktop.log` for the peak resident memory in KiB for opening,
-zooming, panning, switching, the scan, animation, seeking, sharing and marking.
-The lab budget is 1 GiB in each phase. The sampler totals Viewer and
-its descendants from `/proc`, waiting 40 ms between reads. This counts
-shared pages in each process and can miss short peaks. The check also
+Check `desktop.log` for peak memory in KiB for opening, zooming, panning,
+switching, the scan, animation, seeking, sharing and marking.
+The lab budget is 1 GiB in each phase. Each sample adds the resident
+memory of Viewer and its descendants to any increase in the space used
+on the guest’s memory-backed `/tmp` since sampling began. The log also
+gives each peak separately. The sampler counts shared pages in each
+process. Other programs can affect `/tmp` and the 40 ms between reads
+can hide short peaks. The check also
 compares file lengths, allocated blocks and hashes before and after.
 For the sparse movie it checks the data and the extent of the hole.
 

@@ -19,6 +19,17 @@ class ViewerOriginals(unittest.TestCase):
         self.assertEqual(viewer_sources.tree_rss(processes), 71)
         self.assertEqual(viewer_sources.tree_rss({}), 0)
 
+    def test_each_phase_counts_resident_memory_and_temporary_files_at_the_same_instant(self):
+        peaks = {}
+        viewer_sources.record(peaks, 'scan', 100, 20)
+        viewer_sources.record(peaks, 'scan', 50, 60)
+        viewer_sources.record(peaks, 'opening', 80, -15)
+        self.assertEqual(peaks, {
+            'resident': {'scan': 100, 'opening': 80},
+            'temporary': {'scan': 60, 'opening': 0},
+            'combined': {'scan': 120, 'opening': 80},
+        })
+
     def test_a_missing_phase_or_a_single_peak_over_budget_fails_the_check(self):
         names = ['opening', 'zooming', 'panning', 'switching', 'scan', 'animation', 'seeking', 'sharing', 'marking']
         peaks = dict.fromkeys(names, viewer_originals.PEAK_KIB)

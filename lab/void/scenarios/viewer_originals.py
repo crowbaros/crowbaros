@@ -48,9 +48,12 @@ def run(session):
             phase('done')
         peaks = session.wait('The memory sampler finishes', lambda: json.loads(
             session.run('cat ' + shlex.quote(root + '/peaks.json'))), timeout=8)
-        session.log(f'Peak Viewer and child process RSS (KiB) {peaks}')
-        session.check('Viewer stays within the process tree budget in every phase',
-                      within_budget(peaks), json.dumps(peaks, sort_keys=True))
+        session.log(f"Peak Viewer and child process RSS (KiB) {peaks['resident']}")
+        session.log(f"Peak temporary filesystem growth (KiB) {peaks['temporary']}")
+        session.log(f"Peak RSS plus temporary filesystem growth (KiB) {peaks['combined']}")
+        session.check('Viewer and temporary files stay within the memory budget in every phase',
+                      within_budget(peaks['resident']) and within_budget(peaks['combined']),
+                      json.dumps(peaks, sort_keys=True))
         after = json.loads(session.run(command('fingerprint'), timeout=60))
         session.check('The hashes, lengths and allocated blocks of the originals are unchanged', after == before)
 

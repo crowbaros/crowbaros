@@ -1,4 +1,4 @@
-"""Synthetic large Viewer inputs and peak resident memory in the disposable guest."""
+"""Synthetic large Viewer inputs and peak memory in the disposable guest."""
 import errno
 import hashlib
 import json
@@ -134,8 +134,21 @@ def tree_rss(table):
     return sum(table[pid][2] for pid in group)
 
 
+def temporary_kib():
+    usage = os.statvfs('/tmp')
+    return (usage.f_blocks - usage.f_bfree) * usage.f_frsize // 1024
+
+
+def record(peaks, name, resident, growth):
+    temporary = max(0, growth)
+    for key, value in [('resident', resident), ('temporary', temporary), ('combined', resident + temporary)]:
+        phases = peaks.setdefault(key, {})
+        phases[name] = max(phases.get(name, 0), value)
+
+
 def sample(root):
     phase = root / 'phase'
+    baseline = temporary_kib()
     peaks = {}
     deadline = time.monotonic() + 900
     while time.monotonic() < deadline and phase.exists():
@@ -152,7 +165,7 @@ def sample(root):
             except (OSError, KeyError, ValueError):
                 continue
         if name:
-            peaks[name] = max(peaks.get(name, 0), tree_rss(processes))
+            record(peaks, name, tree_rss(processes), temporary_kib() - baseline)
         time.sleep(0.04)
 
 
