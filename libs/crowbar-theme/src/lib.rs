@@ -184,6 +184,8 @@ pub struct ActiveTheme {
     pub visuals: style::StyleSettings,
     #[serde(default, skip_serializing_if = "typography::Typography::is_default")]
     pub typography: typography::Typography,
+    #[serde(default, skip_serializing_if = "typography::TextSize::is_default")]
+    pub text_size: typography::TextSize,
     #[serde(default, skip_serializing_if = "icons::Icons::is_default")]
     pub icons: icons::Icons,
     #[serde(default, skip_serializing_if = "cursor::Cursor::is_default")]
@@ -215,6 +217,7 @@ impl ActiveTheme {
             contrast: accessibility::ContrastMode::Standard,
             visuals: style::StyleSettings::default(),
             typography: typography::Typography::default(),
+            text_size: typography::TextSize::DEFAULT,
             icons: icons::Icons::default(),
             cursor: cursor::Cursor::default(),
             generation: 0,
@@ -249,6 +252,7 @@ impl ActiveTheme {
     pub fn follow_saved(&mut self, saved: &Self) {
         self.visuals = saved.visuals;
         self.typography.locked = saved.typography.locked;
+        self.text_size = saved.text_size;
         self.icons.locked = saved.icons.locked;
         self.cursor.locked = saved.cursor.locked;
         self.studio = saved.studio;

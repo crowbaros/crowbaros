@@ -2,7 +2,7 @@
 
 use crowbar_theme::{
     personalization::Source,
-    typography::{Font, Interface, Monospace, Pairing, Size, Typography, Weight},
+    typography::{Font, Interface, Monospace, Pairing, Typography, Weight},
 };
 
 #[test]
@@ -10,13 +10,11 @@ fn each_pairing_preserves_the_two_measures_and_falls_back_only_for_the_missing_f
     let mut fonts = Typography::default();
     fonts.adjustment.interface = Some(Font {
         family: Interface::Manrope,
-        size: Size::Large,
         weight: Weight::Bold,
     });
     fonts.adjustment.monospace = Some(Font {
         family: Monospace::IbmPlexMono,
-        size: Size::Small,
-        weight: Weight::Regular,
+        weight: Weight::Semibold,
     });
     for (pair, ui, mono) in [
         (Pairing::Crowbar, "Manrope", "IBM Plex Mono"),
@@ -33,7 +31,6 @@ fn each_pairing_preserves_the_two_measures_and_falls_back_only_for_the_missing_f
         assert_eq!(found.pairing(), Some(pair));
         let one = fonts.resolve(|family| family == mono);
         assert_eq!(one.interface.value.family, Interface::Manrope);
-        assert_eq!(one.interface.value.size, Size::Large);
         assert_eq!(one.interface.value.weight, Weight::Bold);
         assert_eq!(one.interface.choice, found.interface.value);
         assert_eq!(one.interface.choice_source, Source::Adjustment);
@@ -41,7 +38,7 @@ fn each_pairing_preserves_the_two_measures_and_falls_back_only_for_the_missing_f
         assert_eq!(one.monospace, found.monospace);
         let other = fonts.resolve(|family| family == ui);
         assert_eq!(other.monospace.value.family, Monospace::IbmPlexMono);
-        assert_eq!(other.monospace.value.size, Size::Small);
+        assert_eq!(other.monospace.value.weight, Weight::Semibold);
         assert_eq!(other.monospace.choice, found.monospace.value);
         assert_eq!(other.monospace.source == Source::Fallback, mono != "IBM Plex Mono");
         assert_eq!(other.interface, found.interface);
@@ -233,7 +230,7 @@ fn relocking_one_font_leaves_the_other_attached_to_its_original_design() {
         &base,
         Some(&nord),
         FontEdits {
-            interface_size: Some(Size::Large),
+            interface_weight: Some(Weight::Bold),
             ..lock
         },
     );
@@ -253,6 +250,6 @@ fn relocking_one_font_leaves_the_other_attached_to_its_original_design() {
         other.values.typography(&dark).adjustment.interface
     );
     assert_eq!(fonts.adjustment.monospace, None);
-    assert_eq!(fonts.locked.interface.unwrap().size, Size::Large);
+    assert_eq!(fonts.locked.interface.unwrap().weight, Weight::Bold);
     assert_eq!(fonts.locked.monospace, Some(Font::default()));
 }

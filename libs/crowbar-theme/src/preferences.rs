@@ -6,6 +6,7 @@ use crate::{
     accessibility::{ContrastMode, DisplayColors},
     builtin,
     personalization::{Accent, Field, Resolved},
+    typography::TextSize,
     wallpaper,
 };
 use serde::{Deserialize, Serialize};
@@ -193,6 +194,8 @@ pub struct AppearancePreferences {
     pub reduced_motion: bool,
     #[serde(default)]
     pub high_contrast: bool,
+    #[serde(default, skip_serializing_if = "TextSize::is_default")]
+    pub text_size: TextSize,
 }
 
 /// The selected catalog entry and background, even when a different image
@@ -237,6 +240,7 @@ impl Default for AppearancePreferences {
             studio: false,
             reduced_motion: true,
             high_contrast: false,
+            text_size: TextSize::DEFAULT,
         }
     }
 }
@@ -296,6 +300,7 @@ impl AppearancePreferences {
             studio: active.studio,
             reduced_motion: previous.is_none_or(|p| p.reduced_motion),
             high_contrast: previous.map_or(active.contrast == ContrastMode::High, |p| p.high_contrast),
+            text_size: previous.map_or(active.text_size, |p| p.text_size),
         }
     }
 }

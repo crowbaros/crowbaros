@@ -13,7 +13,7 @@ use crate::cursor::Cursor;
 use crate::icons::Icons;
 use crate::personalization::{Accent, Resolved, Source};
 use crate::style::{StyleEdits, StyleSettings};
-use crate::typography::Typography;
+use crate::typography::{TextSize, Typography};
 use chrono::{DateTime, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -55,6 +55,8 @@ pub struct HistoryValues {
     pub reduced_motion: bool,
     #[serde(default)]
     pub high_contrast: bool,
+    #[serde(default, skip_serializing_if = "TextSize::is_default")]
+    pub text_size: TextSize,
 }
 
 impl HistoryValues {
@@ -87,6 +89,7 @@ impl From<&SavedAppearance> for HistoryValues {
             studio: saved.studio,
             reduced_motion: saved.reduced_motion,
             high_contrast: saved.high_contrast,
+            text_size: saved.text_size,
         }
     }
 }
@@ -288,6 +291,8 @@ pub(super) struct Before {
     reduced_motion: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     high_contrast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_size: Option<TextSize>,
 }
 
 impl Before {
@@ -326,6 +331,7 @@ impl Before {
             studio: (old.studio != new.studio).then_some(old.studio),
             reduced_motion: (old.reduced_motion != new.reduced_motion).then_some(old.reduced_motion),
             high_contrast: (old.high_contrast != new.high_contrast).then_some(old.high_contrast),
+            text_size: (old.text_size != new.text_size).then_some(old.text_size),
         }
     }
 
@@ -345,6 +351,7 @@ impl Before {
             self.studio.map(|_| AppearanceField::Studio),
             self.reduced_motion.map(|_| AppearanceField::ReducedMotion),
             self.high_contrast.map(|_| AppearanceField::HighContrast),
+            self.text_size.map(|_| AppearanceField::TextSize),
         ]
         .into_iter()
         .flatten()
@@ -388,6 +395,9 @@ impl Before {
         }
         if let Some(high_contrast) = self.high_contrast {
             choice.high_contrast = high_contrast;
+        }
+        if let Some(text_size) = self.text_size {
+            choice.text_size = text_size;
         }
     }
 
@@ -458,6 +468,9 @@ impl Before {
         }
         if later.high_contrast.is_some() && self.high_contrast.take().is_some() {
             conflicts.push(AppearanceField::HighContrast);
+        }
+        if later.text_size.is_some() && self.text_size.take().is_some() {
+            conflicts.push(AppearanceField::TextSize);
         }
         conflicts.extend(
             self.visuals
