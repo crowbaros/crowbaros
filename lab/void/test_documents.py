@@ -189,9 +189,9 @@ class DocumentChecks(unittest.TestCase):
                          ["xdg-open '/tmp/with space/sample.png'", "xdg-open '/tmp/with space/sample.pdf'"])
         self.assertEqual(self.session.key.call_args_list, [
             call('ctrl', 'r'), call('ctrl', 'i'), call('ctrl', 'c'), call('ctrl', 'i'), call('ctrl', 'q'),
-            call('ctrl', 'f'), call('ctrl', 'g'), call('ctrl', 'shift', 'c'), call('ctrl', 'q')])
+            call('ctrl', 't'), call('ctrl', 'f'), call('ctrl', 'g'), call('ctrl', 'shift', 'c'), call('ctrl', 'q')])
         self.assertEqual(self.session.tap.call_args_list,
-                         [call('right'), call('ret'), call('esc'), call('f3'), call('ret')])
+                         [call('right'), call('esc'), call('ret'), call('esc'), call('f3'), call('ret')])
         self.assertEqual(self.session.type.call_args_list, [call('CrowbarOS'), call('12')])
         self.assertEqual(self.session.clipboard.call_args_list, [call('image/png'), call('text/plain;charset=utf-8')])
 
