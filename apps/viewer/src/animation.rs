@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+mod canvas;
 mod gif;
 mod input;
 mod webp;
 
+use canvas::View;
+use crowbar_markup::PixelRect;
 use input::Input;
 use std::{
     collections::VecDeque,
@@ -81,6 +84,7 @@ pub(crate) struct Animation {
     pub(crate) summary: Summary,
     pub(crate) index: usize,
     pub(crate) delay: Duration,
+    dimensions: (u32, u32),
     stream: Arc<Mutex<Stream>>,
 }
 
@@ -103,10 +107,35 @@ pub(crate) enum Kind {
 enum Decoder {
     Gif(Box<gif::Gif>),
     WebP(Box<webp::WebP>),
+    Patches(Box<webp::Patches>),
+}
+
+impl Decoder {
+    fn for_view(kind: Kind, input: &Input, summary: &Summary, view: View) -> Result<Self, String> {
+        match kind {
+            Kind::Gif => Ok(Self::Gif(Box::new(gif::Gif::new(input, summary, view)?))),
+            Kind::WebP => Ok(Self::Patches(Box::new(webp::Patches::new(
+                input,
+                summary.dimensions,
+                view,
+            )?))),
+        }
+    }
+
+    fn read(&mut self, input: &Input, wanted: bool, bytes: usize) -> Result<Frame, String> {
+        input.check().map_err(decode_error)?;
+        match self {
+            Self::Gif(gif) => gif.read(input, wanted),
+            Self::WebP(webp) => webp.read(wanted, bytes),
+            Self::Patches(webp) => webp.read(input, wanted),
+        }
+    }
 }
 
 struct Stream {
     input: Input,
+    kind: Kind,
+    view: View,
     decoder: Decoder,
     bytes: usize,
     next: Option<usize>,
@@ -135,13 +164,16 @@ pub(crate) fn decode(
         1 => return Ok(None),
         _ => (),
     }
-    let bytes = frame_bytes(summary.dimensions, limits)?;
+    let view = View::whole(summary.dimensions);
+    let bytes = frame_bytes(view.output, limits)?;
     let decoder = match webp {
-        Some(decoder) => Decoder::WebP(Box::new(decoder)),
-        None => Decoder::Gif(Box::new(gif::Gif::new(&input, &summary, bytes)?)),
+        Some(decoder) if view.output == summary.dimensions => Decoder::WebP(Box::new(decoder)),
+        _ => Decoder::for_view(kind, &input, &summary, view)?,
     };
     let mut stream = Stream {
         input,
+        kind,
+        view,
         decoder,
         bytes,
         next: Some(0),
@@ -150,6 +182,7 @@ pub(crate) fn decode(
     let frame = stream.read(0, &summary)?;
     let animation = Animation {
         summary,
+        dimensions: view.output,
         index: 0,
         delay: frame.delay,
         stream: Arc::new(Mutex::new(stream)),
@@ -159,7 +192,28 @@ pub(crate) fn decode(
 
 impl Animation {
     pub(crate) fn dimensions(&self) -> (u32, u32) {
-        self.summary.dimensions
+        self.dimensions
+    }
+
+    pub(crate) fn region(
+        &self,
+        rect: PixelRect,
+        output: (u32, u32),
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<image::RgbaImage, String> {
+        crate::vips::validate(self.summary.dimensions, rect, output)?;
+        let bytes = frame_bytes(output, image::Limits::no_limits())?;
+        let stream = self.stream.lock().map_err(|_| "The animation reader stopped.")?;
+        let input = &stream.input;
+        input.start(cancelled).map_err(decode_error)?;
+        let mut decoder = Decoder::for_view(stream.kind, input, &self.summary, View { rect, output })?;
+        for _ in 0..self.index {
+            decoder.read(input, false, bytes)?;
+        }
+        let frame = decoder.read(input, true, bytes)?;
+        input.verify().map_err(decode_error)?;
+        image::RgbaImage::from_raw(output.0, output.1, frame.rgba)
+            .ok_or_else(|| "An animation frame does not match the selected area.".into())
     }
 
     pub(crate) fn frame(&self, index: usize, cancelled: Arc<AtomicBool>) -> Result<(Self, Vec<u8>), String> {
@@ -185,20 +239,16 @@ impl Stream {
         }
         if self.next.is_none_or(|next| next > target) {
             match &mut self.decoder {
-                Decoder::Gif(gif) => **gif = gif::Gif::new(&self.input, summary, self.bytes)?,
                 Decoder::WebP(webp) => webp.rewind(),
+                _ => self.decoder = Decoder::for_view(self.kind, &self.input, summary, self.view)?,
             }
             self.next = Some(0);
         }
         let keep = (HISTORY_BYTES / self.bytes).min(HISTORY_FRAMES);
         loop {
-            self.input.check().map_err(decode_error)?;
             let index = self.next.take().ok_or("Invalid animation frame position.")?;
             let wanted = target == index || target - index < keep;
-            let frame = match &mut self.decoder {
-                Decoder::Gif(gif) => gif.read(wanted)?,
-                Decoder::WebP(webp) => webp.read(wanted, self.bytes)?,
-            };
+            let frame = self.decoder.read(&self.input, wanted, self.bytes)?;
             self.next = index.checked_add(1);
             if wanted && frame.rgba.len() != self.bytes {
                 return Err("An animation frame does not match the canvas size.".into());

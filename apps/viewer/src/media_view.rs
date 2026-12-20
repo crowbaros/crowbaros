@@ -718,6 +718,7 @@ pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::S
                 rgba: pixels.into_raw(),
                 metadata: Vec::new(),
                 animation: None,
+                original: None,
                 native_format: None,
             };
             wallpaper::change(status, Some((&image, 0, 0)))?;

@@ -155,6 +155,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.retain_details();
         for image in self.retired.drain(..) {
             let _ = w.drop_image(image);
         }
@@ -846,8 +847,9 @@ impl Render for Viewer {
             }
             row.into_any_element()
         } else if let Some(r) = &self.raster {
-            let width = r.width as f32 * self.view.zoom;
-            let height = r.height as f32 * self.view.zoom;
+            let (width, height) = r.dimensions();
+            let width = width as f32 * self.view.zoom;
+            let height = height as f32 * self.view.zoom;
             div()
                 .id("image-scroll")
                 .size_full()
@@ -890,7 +892,13 @@ impl Render for Viewer {
                         .items_center()
                         .justify_center()
                         .p(px(CANVAS_PADDING))
-                        .child(img(r.image.clone()).w(px(width)).h(px(height)).flex_shrink_0()),
+                        .child(
+                            div()
+                                .w(px(width))
+                                .h(px(height))
+                                .flex_shrink_0()
+                                .child(self.picture_pixels(r, cx)),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -1112,7 +1120,7 @@ impl Render for Viewer {
                 s.pdf_scroll_x = 0.0;
                 s.fit_image();
                 s.refresh_pdf_layout(cx);
-                s.flash(format!("{:.0}%", s.view.zoom * 100.), cx);
+                s.flash(s.view.percentage(), cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Actual, _, cx| {
@@ -1120,7 +1128,7 @@ impl Render for Viewer {
                 s.view.actual_size();
                 s.pdf_scroll_x = 0.0;
                 s.refresh_pdf_layout(cx);
-                s.flash(format!("{:.0}%", s.view.zoom * 100.), cx);
+                s.flash(s.view.percentage(), cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Rotate, _, cx| s.rotate(true, cx)))
@@ -1441,7 +1449,7 @@ impl Render for Viewer {
                                 div()
                                     .font(p.mono.font())
                                     .text_size(p.mono.px(12.))
-                                    .child(format!("{:.0}%", self.view.zoom * 100.)),
+                                    .child(self.view.percentage()),
                             )
                         }),
                 )

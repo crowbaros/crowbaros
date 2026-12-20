@@ -7,6 +7,7 @@ mod handoff;
 mod headless;
 mod image_document;
 mod jump;
+mod large_image;
 mod lightbox;
 mod markup;
 mod media;
@@ -23,6 +24,7 @@ mod quiet;
 mod render;
 mod shortcuts;
 mod view_model;
+mod vips;
 mod wallpaper;
 
 use app::{Viewer, is_pdf};
@@ -189,7 +191,8 @@ fn main() -> std::process::ExitCode {
                     Ok(serde_json::json!({"kind":"pdf","pages":d.page_count()}))
                 } else {
                     let d = image_document::load_image(&path)?;
-                    Ok(serde_json::json!({"kind":"image","width":d.width,"height":d.height}))
+                    let (width, height) = d.dimensions();
+                    Ok(serde_json::json!({"kind":"image","width":width,"height":height}))
                 }
             });
         return match result {
@@ -903,6 +906,7 @@ mod tests {
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
             metadata: vec![],
+            original: None,
             native_format: None,
             animation: None,
         };

@@ -59,7 +59,7 @@ struct Tile {
 }
 
 impl Tile {
-    fn load(path: &Path, cancelled: &AtomicBool) -> Option<Self> {
+    fn load(path: &Path, cancelled: &Arc<AtomicBool>) -> Option<Self> {
         let target = FileTarget::inspect(path).ok().filter(FileTarget::exists)?;
         let raster = preview(path, cancelled);
         target.verify().ok()?;
@@ -184,7 +184,7 @@ impl UniformListDecoration for TileWindow {
     }
 }
 
-fn preview(path: &Path, cancelled: &AtomicBool) -> Option<Raster> {
+fn preview(path: &Path, cancelled: &Arc<AtomicBool>) -> Option<Raster> {
     match browser::kind(path) {
         browser::Kind::Video => {
             let source = media_worker::Source::open(path, cancelled).ok()?;
@@ -195,10 +195,13 @@ fn preview(path: &Path, cancelled: &AtomicBool) -> Option<Raster> {
         _ => {}
     }
     let (width, height, rgba) = if is_pdf(path) {
-        let page = PdfDocument::open(path).ok()?.render_page(0, PREVIEW).ok()?;
+        let page = PdfDocument::open_until(path, cancelled.clone())
+            .ok()?
+            .render_page(0, PREVIEW)
+            .ok()?;
         (page.width, page.height, page.rgba)
     } else {
-        let image = image_document::load_image(path).ok()?;
+        let image = image_document::load_image_until(path, cancelled.clone()).ok()?;
         (image.width, image.height, image.rgba)
     };
     let image = image::RgbaImage::from_raw(width, height, rgba)?;

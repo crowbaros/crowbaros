@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod browser;
+mod detail;
 mod fill_sign;
 mod session;
 mod watch;
@@ -11,13 +12,32 @@ use session::{Loaded, Outcome, Request};
 
 #[derive(Clone)]
 pub(crate) struct Raster {
+    pub(crate) original: Option<large_image::Original>,
     pub(crate) image: Arc<RenderImage>,
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
 impl Raster {
     pub(crate) fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
-        crowbar_ui::render_image_from_rgba(width, height, rgba).map(|image| Self { image, width, height })
+        crowbar_ui::render_image_from_rgba(width, height, rgba).map(|image| Self {
+            image,
+            width,
+            height,
+            original: None,
+        })
+    }
+
+    pub(crate) fn photo(loaded: &LoadedImage, frame: usize, turns: u8) -> Option<Self> {
+        let data = rotated_pixels(loaded, frame, turns)?;
+        let mut raster = Self::new(data.width(), data.height(), data.into_raw())?;
+        raster.original = loaded.original.as_ref().map(|image| image.rotated(turns));
+        Some(raster)
+    }
+
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        self.original
+            .as_ref()
+            .map_or((self.width, self.height), large_image::Original::dimensions)
     }
 }
 pub(crate) enum Document {
@@ -49,6 +69,7 @@ struct FrameJob {
 }
 
 pub(crate) struct Viewer {
+    details: detail::Details,
     pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
     pub(crate) slider_focus: FocusHandle,
@@ -160,6 +181,7 @@ impl Viewer {
             trash: trash::Trash::default(),
             document: None,
             raster: None,
+            details: detail::Details::default(),
             lightbox: None,
             held: None,
             markup: None,
@@ -241,6 +263,7 @@ impl Viewer {
             image_scroll: ScrollHandle::new(),
             drag: None,
         };
+        cx.on_release(|s, _| s.cancel_pdf()).detach();
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |viewer, cx| viewer.may_close(w, cx)).unwrap_or(true)
@@ -619,7 +642,14 @@ impl Viewer {
         self.report(error, cx);
     }
 
+    fn cancel_pdf(&self) {
+        if let Some(Document::Pdf(doc)) = &self.document {
+            doc.cancel();
+        }
+    }
+
     fn clear_document(&mut self) {
+        self.cancel_pdf();
         self.citation = None;
         self.generation += 1;
         self.pending_reload = false;
@@ -914,7 +944,7 @@ impl Viewer {
             let placement =
                 view_model::compute_page_placement(aspect, layout_width, row_height, pane_width, self.pdf_scroll_x);
             let dpi = pdf_document::viewport_dpi(size, placement.page_w, self.window_scale_factor);
-            if !pdf_document::needs_tiling(size, dpi) {
+            if !pdf_document::needs_viewport_tiles(size, placement.page_w, self.window_scale_factor) {
                 continue;
             }
             let Some(rect) = view_model::visible_page_norm_rect(index, aspect, viewport) else {
@@ -1365,8 +1395,7 @@ impl Viewer {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("Animation reading was cancelled.".to_owned());
             }
-            let data = rotated_pixels(&loaded, frame, turns).ok_or("Invalid image dimensions.")?;
-            let raster = Raster::new(data.width(), data.height(), data.into_raw()).ok_or("Invalid image raster.")?;
+            let raster = Raster::photo(&loaded, frame, turns).ok_or("Invalid image raster.")?;
             Ok((loaded, raster))
         });
         cx.spawn(async move |this, cx| {
@@ -1998,7 +2027,7 @@ impl Viewer {
             return;
         };
         self.scale = ImageScale::Manual;
-        self.view.zoom_by(target / self.view.zoom);
+        self.view.zoom_by(target.max(0.01) / self.view.zoom);
         let (layout_width, row_height) = self.pdf_layout();
         let (scroll_x, scroll_y) = view_model::pdf_scroll_for_anchor(
             anchor,
@@ -2020,7 +2049,7 @@ impl Viewer {
         self.fetch_pages(cx);
         self.fetch_tiles(cx);
         self.fetch_thumbnails(cx);
-        self.flash(format!("{:.0}%", self.view.zoom * 100.), cx);
+        self.flash(self.view.percentage(), cx);
         cx.notify();
     }
 
@@ -2035,7 +2064,13 @@ impl Viewer {
         let (old_pane_w, _) = self.pdf_pane_size();
         let center_norm = view_model::horizontal_center_norm(self.pdf_page_placement(self.page), old_pane_w);
         self.scale = ImageScale::Manual;
-        self.view.zoom_by(target / before);
+        let minimum = if let Some(Document::Image(photo, _)) = &self.document {
+            let (w, h) = photo.dimensions();
+            (100. / w.max(h) as f32).min(0.01)
+        } else {
+            0.01
+        };
+        self.view.zoom_by(target.max(minimum) / before);
         self.reanchor_pdf_horizontal(center_norm);
         if let Some(raster) = &self.raster
             && matches!(self.document, Some(Document::Image(..)))
@@ -2054,12 +2089,12 @@ impl Viewer {
                 ))
             };
             self.image_scroll.set_offset(Point::new(
-                axis(bounds.size.width, raster.width, pointer.x, offset.x),
-                axis(bounds.size.height, raster.height, pointer.y, offset.y),
+                axis(bounds.size.width, raster.dimensions().0, pointer.x, offset.x),
+                axis(bounds.size.height, raster.dimensions().1, pointer.y, offset.y),
             ));
         }
         self.refresh_pdf_layout(cx);
-        self.flash(format!("{:.0}%", self.view.zoom * 100.), cx);
+        self.flash(self.view.percentage(), cx);
         cx.notify();
     }
     pub(crate) fn fit_image(&mut self) {
@@ -2078,7 +2113,7 @@ impl Viewer {
         };
         let width = f32::from(self.viewport.width) - inspector - 2. * CANVAS_PADDING;
         let height = f32::from(self.viewport.height) - bars - 2. * CANVAS_PADDING;
-        self.view.fit((image.width, image.height), (width, height));
+        self.view.fit(image.dimensions(), (width, height));
         if self.scale == ImageScale::ShrinkToFit {
             self.view.zoom = self.view.zoom.min(1.);
         }

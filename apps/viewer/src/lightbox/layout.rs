@@ -30,9 +30,9 @@ impl Lightbox {
     }
 
     pub(super) fn picture_size(&self, index: usize, width: f32, height: f32) -> (f32, f32) {
-        let raster = &self.items[index].raster;
-        let scale = (width / raster.width as f32).min(height / raster.height as f32) * self.zoom;
-        (scale * raster.width as f32, scale * raster.height as f32)
+        let (w, h) = self.items[index].raster.dimensions();
+        let scale = (width / w as f32).min(height / h as f32) * self.zoom;
+        (scale * w as f32, scale * h as f32)
     }
 
     pub(crate) fn clamp_pan(&mut self, viewport: Size<Pixels>) {

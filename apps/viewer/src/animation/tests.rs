@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod regions;
+
 use super::*;
 use image::codecs::gif::{GifEncoder, Repeat};
 use proptest::prelude::*;
@@ -149,18 +151,11 @@ fn both_webp_frames_keep_their_distinct_pixels() {
 }
 
 #[test]
-fn a_gif_with_room_for_one_frame_accepts_only_a_still_picture() {
-    for count in 1..=2 {
-        let mut bytes = gif(&vec![([1, 2, 3, 255], 10); count], 1, 1);
-        bytes[6..8].copy_from_slice(&8000u16.to_le_bytes());
-        bytes[8..10].copy_from_slice(&5000u16.to_le_bytes());
-        let picture = from_bytes(&bytes, Kind::Gif, limits());
-        if count == 1 {
-            assert!(picture.unwrap().is_none());
-        } else {
-            assert!(picture.is_err());
-        }
-    }
+fn one_gif_frame_can_reach_the_large_still_reader() {
+    let mut bytes = gif(&[([1, 2, 3, 255], 10)], 1, 1);
+    bytes[6..8].copy_from_slice(&10_000u16.to_le_bytes());
+    bytes[8..10].copy_from_slice(&10_000u16.to_le_bytes());
+    assert!(from_bytes(&bytes, Kind::Gif, limits()).unwrap().is_none());
 }
 
 #[test]
@@ -277,20 +272,20 @@ fn motion_follows_the_saved_preference_and_defaults_to_reduced() {
 proptest! {
     #[test]
     fn transparent_gif_patches_and_disposal_survive_eviction_and_seeking(
-        patches in proptest::collection::vec((0u16..4, 0u16..3, 0u8..4, 0u8..4), 2..18),
+        patches in proptest::collection::vec((0u16..4, 0u16..11, 0u8..4, 0u8..4, any::<bool>()), 2..18),
         order in proptest::collection::vec(any::<usize>(), 0..12),
     ) {
         use image::AnimationDecoder;
         let mut bytes = Vec::new();
         {
             let palette = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
-            let mut encoder = ::gif::Encoder::new(&mut bytes, 4, 3, &palette).unwrap();
-            for &(left, top, disposal, index) in &patches {
+            let mut encoder = ::gif::Encoder::new(&mut bytes, 4, 11, &palette).unwrap();
+            for &(left, top, disposal, index, interlaced) in &patches {
                 let width = 4 - left;
-                let height = 3 - top;
+                let height = 11 - top;
                 let buffer = (0..width * height).map(|n| (n as u8 + index) % 4).collect::<Vec<_>>();
                 let patch = ::gif::Frame {
-                    left, top, width, height, transparent: Some(0),
+                    left, top, width, height, interlaced, transparent: Some(0),
                     dispose: ::gif::DisposalMethod::from_u8(disposal).unwrap(),
                     buffer: buffer.into(),
                     ..Default::default()

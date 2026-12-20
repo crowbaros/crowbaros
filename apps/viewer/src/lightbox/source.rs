@@ -157,7 +157,7 @@ impl Input {
                         return Err("Only PDFs and video take a page or time.".into());
                     }
                     let image = image_document::load_image(&path)?;
-                    let raster = Raster::new(image.width, image.height, image.rgba).ok_or("Invalid image raster.")?;
+                    let raster = Raster::photo(&image, 0, 0).ok_or("Invalid image raster.")?;
                     Ok(Item::new(path, raster, None))
                 }
             }

@@ -82,6 +82,13 @@ impl Input {
         Ok(())
     }
 
+    pub(super) fn cancellation(&self) -> io::Result<Arc<AtomicBool>> {
+        self.operation
+            .lock()
+            .map(|op| op.cancelled.clone())
+            .map_err(|_| io::Error::other("Animation reader failed."))
+    }
+
     pub(super) fn size(&self) -> u64 {
         self.size
     }

@@ -76,6 +76,14 @@ impl Lightbox {
         }
     }
 
+    pub(crate) fn visible_images(&self) -> Vec<gpui::ImageId> {
+        if self.mode == Mode::Grid {
+            self.items.iter().map(|item| item.raster.image.id).collect()
+        } else {
+            vec![self.items[0].raster.image.id, self.items[self.peer].raster.image.id]
+        }
+    }
+
     pub(crate) fn selected(&self) -> &Item {
         &self.items[self.selected]
     }
@@ -247,6 +255,7 @@ impl Lightbox {
                             rgba: pixels.into_raw(),
                             metadata: Vec::new(),
                             animation: None,
+                            original: None,
                             native_format: None,
                         };
                         wallpaper::change(shown.ok_or("Wallpaper settings unavailable.")?, Some((&image, 0, 0)))?;

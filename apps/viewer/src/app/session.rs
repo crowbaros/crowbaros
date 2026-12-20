@@ -35,7 +35,7 @@ impl Loaded {
         let watch = watch::Subscription::new(path).ok();
         let target = FileTarget::inspect(path).ok();
         let (document, raster, page, text, pdf, playback) = if is_pdf(path) {
-            let doc = Arc::new(PdfDocument::open(path)?);
+            let doc = PdfDocument::open_until(path, cancelled)?;
             let page = if reload { page.min(doc.page_count() - 1) } else { page };
             let rendered = doc.render_page_viewport(page, width, scale_factor)?;
             let initial = InitialPage {
@@ -48,7 +48,7 @@ impl Loaded {
                 |layout| layout.plain_text.clone(),
             );
             (
-                Document::Pdf(doc),
+                Document::Pdf(Arc::new(doc.into_session())),
                 Raster::new(rendered.width, rendered.height, rendered.rgba),
                 page,
                 text,
@@ -63,10 +63,10 @@ impl Loaded {
                 .animation
                 .as_ref()
                 .map(|a| animation::Playback::new(a.summary.count, motion(), a.summary.repeats));
-            let data = rotated_pixels(&loaded, 0, turns).ok_or("Invalid image dimensions.")?;
+            let raster = Raster::photo(&loaded, 0, turns);
             (
                 Document::Image(loaded, opened),
-                Raster::new(data.width(), data.height(), data.into_raw()),
+                raster,
                 0,
                 String::new(),
                 None,

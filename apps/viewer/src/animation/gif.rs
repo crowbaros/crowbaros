@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Frame, Summary, buffer, decode_error, frame_delay, input::Input};
-use ::gif::{ColorOutput, DecodeOptions, Decoder, DisposalMethod, MemoryLimit, Repeat};
+use super::{
+    Frame, Summary, buffer,
+    canvas::{Canvas, View, coverage},
+    decode_error, frame_delay,
+    input::Input,
+};
+use ::gif::{DecodeOptions, Decoder, DisposalMethod, MemoryLimit, Repeat};
 use std::{num::NonZeroU64, time::Duration};
 
 pub(super) struct Gif {
     frames: Decoder<Input>,
-    canvas: Vec<u8>,
+    canvas: Canvas,
 }
 
 fn reader(input: Input, metadata_only: bool) -> Result<Decoder<Input>, String> {
     let mut options = DecodeOptions::new();
-    options.set_color_output(ColorOutput::RGBA);
     options.skip_frame_decoding(metadata_only);
     options.check_frame_consistency(true);
     options.set_memory_limit(MemoryLimit::Bytes(NonZeroU64::new(2 << 20).unwrap_or(NonZeroU64::MIN)));
@@ -36,61 +40,82 @@ pub(super) fn inspect(input: &Input) -> Result<Summary, String> {
 }
 
 impl Gif {
-    pub(super) fn new(input: &Input, summary: &Summary, bytes: usize) -> Result<Self, String> {
+    pub(super) fn new(input: &Input, summary: &Summary, view: View) -> Result<Self, String> {
         let frames = reader(input.clone(), false)?;
         if (u32::from(frames.width()), u32::from(frames.height())) != summary.dimensions {
             return Err("The animation changed while reading it.".into());
         }
         Ok(Self {
             frames,
-            canvas: buffer(bytes)?,
+            canvas: Canvas::new(view)?,
         })
     }
 
-    pub(super) fn read(&mut self, wanted: bool) -> Result<Frame, String> {
-        let stride = usize::from(self.frames.width()) * 4;
+    pub(super) fn read(&mut self, input: &Input, wanted: bool) -> Result<Frame, String> {
         let frame = self
             .frames
             .next_frame_info()
             .map_err(decode_error)?
             .ok_or("Missing GIF frame.")?;
         let delay = delay(frame.delay);
-        let left = usize::from(frame.left) * 4;
-        let top = usize::from(frame.top);
-        let row_bytes = usize::from(frame.width) * 4;
+        let left = u32::from(frame.left);
+        let top = u32::from(frame.top);
+        let width = u32::from(frame.width);
+        let height = u32::from(frame.height);
+        let transparent = frame.transparent;
         let disposal = frame.dispose;
-        if row_bytes == 0 || frame.height == 0 {
+        let passes: &[(u32, usize)] = if frame.interlaced {
+            &[(0, 8), (4, 8), (2, 4), (1, 2)]
+        } else {
+            &[(0, 1)]
+        };
+        if width == 0 || height == 0 {
             return Err("A GIF frame has no pixels.".into());
         }
-        let mut patch = buffer(self.frames.buffer_size())?;
-        self.frames.read_into_buffer(&mut patch).map_err(decode_error)?;
-        let mut rgba = if wanted { self.canvas.clone() } else { Vec::new() };
-        for (y, row) in patch.chunks_exact(row_bytes).enumerate() {
-            let start = (top + y) * stride + left;
-            let range = start..start + row_bytes;
-            let previous = &mut self.canvas[range.clone()];
-            if wanted {
-                overlay(&mut rgba[range], row);
+        let mut palette = [[0; 4]; 256];
+        for (index, color) in self
+            .frames
+            .palette()
+            .map_err(decode_error)?
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            if Some(index as u8) != transparent {
+                palette[index] = [color[0], color[1], color[2], 255];
             }
-            match disposal {
-                DisposalMethod::Any | DisposalMethod::Keep => overlay(previous, row),
-                DisposalMethod::Background => previous.fill(0),
-                DisposalMethod::Previous => (),
+        }
+        let canvas = &mut self.canvas;
+        let columns = coverage(&canvas.x, left, width);
+        let mut row = buffer(width as usize)?;
+        let mut rgba = if wanted { canvas.rgba.clone() } else { Vec::new() };
+        let visible = rgba.as_chunks_mut::<4>().0;
+        let previous = canvas.rgba.as_chunks_mut::<4>().0;
+        for y in passes.iter().flat_map(|&(start, step)| (start..height).step_by(step)) {
+            input.check().map_err(decode_error)?;
+            if !self.frames.fill_buffer(&mut row).map_err(decode_error)? {
+                return Err("Incomplete GIF frame.".into());
+            }
+            for dy in coverage(&canvas.y, top + y, 1) {
+                let start = dy * canvas.x.len();
+                for dx in columns.clone() {
+                    let index = start + dx;
+                    let color = palette[usize::from(row[(canvas.x[dx] - left) as usize])];
+                    if color[3] != 0 {
+                        if wanted {
+                            visible[index] = color;
+                        }
+                        if matches!(disposal, DisposalMethod::Keep | DisposalMethod::Any) {
+                            previous[index] = color;
+                        }
+                    }
+                    if disposal == DisposalMethod::Background {
+                        previous[index] = [0; 4];
+                    }
+                }
             }
         }
         Ok(Frame { rgba, delay })
-    }
-}
-
-fn overlay(destination: &mut [u8], patch: &[u8]) {
-    for (pixel, color) in destination
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(patch.as_chunks::<4>().0)
-    {
-        if color[3] != 0 {
-            *pixel = *color;
-        }
     }
 }
