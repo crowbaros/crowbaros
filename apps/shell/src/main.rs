@@ -225,6 +225,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 drawer::sync_mark_overlay(model, cx);
             }
             Event::Agent(agent_event) => {
+                let scripts_changed = matches!(
+                    *agent_event,
+                    agent::AgentEvent::Projects(..)
+                        | agent::AgentEvent::Connected { .. }
+                        | agent::AgentEvent::Disconnected
+                );
                 let launcher_changed = matches!(
                     *agent_event,
                     agent::AgentEvent::Projects(..)
@@ -232,10 +238,16 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         | agent::AgentEvent::Threads { .. }
                         | agent::AgentEvent::ThreadChanges { .. }
                         | agent::AgentEvent::ThreadUpdated { .. }
+                        | agent::AgentEvent::Connected { .. }
+                        | agent::AgentEvent::Instances(_)
+                        | agent::AgentEvent::Status(_)
                         | agent::AgentEvent::Disconnected
                 );
                 if drawer::handle_agent_event(model, *agent_event, cx) {
                     refresh = true;
+                }
+                if scripts_changed {
+                    launcher::refresh_scripts(model, true, cx);
                 }
                 if launcher_changed {
                     launcher::refresh_entries(model, cx);

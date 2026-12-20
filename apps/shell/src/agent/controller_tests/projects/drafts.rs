@@ -1522,3 +1522,103 @@ fn replacing_a_project_folder_at_the_same_path_blocks_old_quotes_and_rechecks_a_
     assert_eq!(ctrl.current_draft(), "At this location");
     assert_eq!(ctrl.total_staged_quotes(), 0);
 }
+
+#[test]
+fn launcher_prompts_never_reuse_the_open_drafts_destination_text_quotes_or_shares() {
+    for send in [false, true] {
+        let mut ctrl = restored();
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Old draft".into()));
+        let original = active(&ctrl);
+        ctrl.handle_intent(quote(original.clone(), "Comment"));
+        act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+        let text = "Explain this app";
+        let effects = act(
+            &mut ctrl,
+            ThreadAction::LauncherPrompt {
+                text: text.into(),
+                send,
+            },
+        );
+        assert_ne!(active(&ctrl), original);
+        assert_eq!(ctrl.draft_for(&original), Some("Old draft"));
+        assert_eq!(ctrl.staged_quotes_for_key(&original), 1);
+        assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+        assert!(!ctrl.has_staged_quotes());
+        assert!(ctrl.state().draft_project().is_none());
+        assert_eq!(ctrl.current_draft(), text);
+        no_replay(&effects);
+        let drafts = archive(&effects);
+        assert_eq!(drafts.pending.is_some(), send);
+        let next = ctrl.handle_event(saved_event(&drafts, true));
+        if send {
+            assert!(has_command(&next, |cmd| matches!(cmd,
+                AgentCommand::Send {
+                    thread: None, project: None, text: message, images, documents, shares, delegate: None, ..
+                } if message == text && images.is_empty() && documents.is_empty() && shares.is_empty()
+            )));
+        } else {
+            no_replay(&next);
+            assert_eq!(ctrl.current_draft(), text);
+        }
+    }
+}
+
+#[test]
+fn launcher_prompts_keep_the_question_unsent_until_the_agent_is_ready() {
+    for online in [false, true] {
+        let mut ctrl = AgentController::new(true);
+        if online {
+            ctrl.handle_event(connected(false));
+        }
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        let effects = act(
+            &mut ctrl,
+            ThreadAction::LauncherPrompt {
+                text: "Why is my fan loud?".into(),
+                send: true,
+            },
+        );
+        no_replay(&effects);
+        assert_eq!(ctrl.current_draft(), "Why is my fan loud?");
+        assert_eq!(ctrl.state().needs_first_run_card(), online);
+        assert!(!ctrl.state().sending());
+        no_replay(&ctrl.handle_event(connected(true)));
+    }
+}
+
+#[test]
+fn launcher_prompts_send_plain_text_with_the_default_choices_and_never_dispatch_a_drawer_command() {
+    for query in ["Why is my fan loud?", "/stop"] {
+        let mut ctrl = AgentController::new(true);
+        let mut settings = status(true, true);
+        settings.last_pick.model = Some("acme/small".into());
+        ctrl.handle_event(AgentEvent::Connected {
+            status: settings,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        let effects = act(
+            &mut ctrl,
+            ThreadAction::LauncherPrompt {
+                text: query.into(),
+                send: true,
+            },
+        );
+        assert!(has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send {
+            thread: None, project: None, text, model, shares, ..
+        } if text == query && model.as_deref() == Some("acme/small") && shares.is_empty())));
+        assert!(!ctrl.can_start_launcher_prompt());
+        let next = act(
+            &mut ctrl,
+            ThreadAction::LauncherPrompt {
+                text: "Late".into(),
+                send: true,
+            },
+        );
+        no_replay(&next);
+        assert_eq!(ctrl.current_draft(), query);
+    }
+}

@@ -16,6 +16,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
+| Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft and the completed threads |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Nine `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
@@ -1015,6 +1016,13 @@ and add the smallest failing check there. Track time to reproduction,
 first-pass CI and human corrections with each confirmed recurrence.
 
 ### Other focused checks
+
+`desktop_check.py --only launcher-agent` uses a disposable guest with
+only the local scripted Model. Check that typing a question makes no
+request. Enter on **Ask Agent** and Ctrl+Enter on **Editor** each send
+one prompt in a fresh thread. Shift+Ctrl+Enter should leave the question
+in a new draft. Check the **Done** badges under `@done` and the thread
+that Enter opens. The seven captures are named `launcher-agent-*.png`.
 
 `desktop_check.py --only launcher` checks the shell, Fulcrum and launcher
 service against the build. It installs a sample entry and icon while the

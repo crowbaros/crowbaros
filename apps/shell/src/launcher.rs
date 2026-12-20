@@ -3,9 +3,11 @@
 mod actions;
 mod home;
 mod items;
+mod scripts;
 mod search;
 mod settings;
 mod themes;
+pub(crate) use scripts::refresh_scripts;
 mod view;
 
 use crate::appearance::{
@@ -14,6 +16,7 @@ use crate::appearance::{
 };
 use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
+use crate::{agent::ThreadAction, drawer};
 use actions::Sheet;
 use crowbar_actions::power::PowerAct;
 use items::{Command, ItemKind, LauncherItem, entries};
@@ -434,6 +437,35 @@ impl Launcher {
         cx.notify();
     }
 
+    pub(super) fn ask_agent(&mut self, send: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirming = None;
+        let text = Query::parse(&self.query).text;
+        if text.is_empty() || !self.can_choose(cx) {
+            return;
+        }
+        self.open_agent_action(
+            ThreadAction::LauncherPrompt {
+                text: text.into(),
+                send,
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_agent_action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        if !m.agent.can_start_launcher_prompt() {
+            self.error = Some("Finish the current action in the Agent’s surface first.".into());
+            cx.notify();
+            return;
+        }
+        let output = m.displays.first().cloned().unwrap_or_default();
+        let width = window.viewport_size().width.into();
+        self.close(window, cx);
+        drawer::open_with_action(&self.model, action, output, width, cx);
+    }
+
     fn launch_new(&mut self, cx: &mut Context<Self>) {
         if self.can_choose(cx)
             && let Some(app) = self.selected_app()
@@ -603,6 +635,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
         )
     };
     catalog::refresh(client, tx);
+    refresh_scripts(&model, false, cx);
     if let Some(window) = kept
         && window.update(cx, |view, w, cx| view.prepare_open(apps, w, cx)).is_ok()
     {

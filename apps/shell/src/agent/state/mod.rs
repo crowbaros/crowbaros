@@ -1320,6 +1320,14 @@ impl AgentState {
         })
     }
 
+    pub(crate) fn working_threads(&self) -> &[String] {
+        &self.working_threads
+    }
+
+    pub(crate) fn watching(&self) -> bool {
+        self.watching
+    }
+
     pub(crate) fn waiting_threads(&self) -> &[String] {
         &self.waiting_threads
     }

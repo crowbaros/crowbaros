@@ -14,6 +14,12 @@ use gpui::{App, Context, KeyDownEvent, Window};
 pub(super) enum Action {
     Primary(&'static str),
     CopyUri(&'static str),
+    Draft,
+    About(String),
+    ProjectThread(String),
+    ProjectSettings,
+    Detail(String),
+    Run,
     New,
     Desktop(String, String),
     Keep,
@@ -36,6 +42,10 @@ impl Action {
         match self {
             Self::Primary(label) => label,
             Self::CopyUri(_) => "Copy URI",
+            Self::Draft => "Draft in Agent…",
+            Self::About(label) | Self::ProjectThread(label) | Self::Detail(label) => label,
+            Self::ProjectSettings => "Project settings",
+            Self::Run => "Run action",
             Self::New => "Open new window",
             Self::Desktop(_, name) => name,
             Self::Keep => "Keep in Dock",
@@ -78,23 +88,37 @@ impl Action {
                 if pinnable(app) {
                     actions.push(Self::dock(item, m));
                 }
+                actions.push(Self::About(format!("Ask Agent about {}…", item.title)));
                 actions
             }
-            ItemKind::Window { .. } => vec![Self::Focus, Self::Close, Self::Move(m.snapshot.workspace)],
+            ItemKind::Window { .. } => vec![
+                Self::Focus,
+                Self::Close,
+                Self::Move(m.snapshot.workspace),
+                Self::About(format!("Ask Agent about {}…", item.title)),
+            ],
             ItemKind::Project { primary, identity, .. } => vec![
                 Self::Primary("Open project in Agent"),
+                Self::ProjectThread(format!("New thread in {}", item.title)),
                 Self::Folder(identity.clone().map(|identity| FolderLaunch {
                     app: FolderApp::Files,
                     path: primary.clone(),
                     identity,
                 })),
+                Self::ProjectSettings,
             ],
+            ItemKind::ProjectAction(_) => Vec::new(),
             ItemKind::Workspace(_) | ItemKind::AgentWorkspace(_) => vec![Self::Primary("Switch workspace")],
-            ItemKind::Setting(page) => vec![Self::Primary("Open page"), Self::CopyUri(page.uri)],
-            ItemKind::WaitingThread(_) => vec![Self::Primary("Open thread in Agent")],
-            ItemKind::Command(command) => vec![Self::Primary(command.title())],
+            ItemKind::Setting(page) => vec![
+                Self::Primary("Open page"),
+                Self::CopyUri(page.uri),
+                Self::About(format!("Ask Agent about {}…", item.title)),
+            ],
             ItemKind::Themes => vec![Self::Primary("Browse themes")],
             ItemKind::Theme(_) | ItemKind::Tone(_) => themes.commands(item).into_iter().map(Self::Theme).collect(),
+            ItemKind::Ask => vec![Self::Primary("Ask Agent"), Self::Draft],
+            ItemKind::Thread { .. } => vec![Self::Primary("Open thread in Agent")],
+            ItemKind::Command(command) => vec![Self::Primary(command.title())],
             ItemKind::DesktopAction { .. } => vec![Self::Primary("Run action")],
         }
     }
@@ -111,7 +135,7 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    fn new(item: &LauncherItem, model: &Model, themes: &super::themes::Themes) -> Self {
+    pub(super) fn new(item: &LauncherItem, model: &Model, themes: &super::themes::Themes) -> Self {
         let actions = Action::list(item, model, themes);
         Self {
             id: item.id.clone(),
@@ -197,6 +221,25 @@ impl Sheet {
         }
     }
 
+    pub(super) fn review(&self) -> Option<&crate::agent::transport::SavedAction> {
+        match &self.kind {
+            ItemKind::ProjectAction(action) => Some(action),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_review(&mut self, lines: Vec<String>) {
+        let mut actions: Vec<_> = lines.into_iter().map(Action::Detail).collect();
+        if !actions.is_empty() {
+            actions.push(Action::Run);
+        }
+        if actions != self.actions {
+            self.matches = (0..actions.len()).collect();
+            self.actions = actions;
+            self.selected = 0;
+        }
+    }
+
     fn filter(&mut self) {
         let query = self.filter.to_lowercase();
         self.matches = self
@@ -226,6 +269,11 @@ impl Sheet {
             Action::Theme(command) => launcher.themes.enabled(item, *command, cx),
             Action::Full | Action::Folder(None) => false,
             Action::Scale { output, .. } => m.quick_status.display_scale.scale_of(output).is_some(),
+            Action::Run => self.review().is_some_and(|action| super::scripts::can_run(m, action)),
+            Action::ProjectSettings | Action::ProjectThread(_) => {
+                matches!(&item.kind, ItemKind::Project {id,primary,..}
+                if m.agent.project().get(id).is_some_and(|p| p.primary == *primary))
+            }
             Action::Keep | Action::Remove => *action == Action::dock(item, m),
             Action::Move(workspace) => {
                 *workspace > 0
@@ -268,11 +316,6 @@ impl Launcher {
     }
 
     pub(super) fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() {
-            self.menu_key(event, w, cx);
-            cx.stop_propagation();
-            return;
-        }
         let key = &event.keystroke;
         if self.input.read(cx).is_composing() {
             if matches!(key.key.as_str(), "enter" | "tab") {
@@ -281,6 +324,19 @@ impl Launcher {
             return;
         }
         let mods = key.modifiers;
+        if key.key == "enter" && mods.control && !mods.alt && !mods.platform && !mods.function {
+            if !event.is_held && !super::Query::parse(&self.query).text.is_empty() {
+                self.close_menu(w, cx);
+                self.ask_agent(!mods.shift, w, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.menu.is_some() {
+            self.menu_key(event, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         if mods.alt || mods.platform || mods.control || mods.function {
             return;
         }
@@ -297,6 +353,14 @@ impl Launcher {
             ("tab" | "menu", false) | ("f10", true) if !event.is_held => self.show_menu(w, cx),
             ("pagedown", false) => self.page(true, cx),
             ("pageup", false) => self.page(false, cx),
+            ("enter", true)
+                if !event.is_held
+                    && self
+                        .selected_item()
+                        .is_some_and(|item| matches!(item.kind, ItemKind::Ask)) =>
+            {
+                self.ask_agent(false, w, cx);
+            }
             ("enter", true) if !event.is_held => self.launch_new(cx),
             ("enter", false) if !event.is_held => self.open(w, cx),
             _ => return,
@@ -318,6 +382,9 @@ impl Launcher {
         let key = &event.keystroke;
         let mods = key.modifiers;
         if mods.alt || mods.platform || mods.function || mods.control {
+            return;
+        }
+        if menu.review().is_some() && !matches!(key.key.as_str(), "enter" | "backspace" | "pageup" | "pagedown") {
             return;
         }
         match key.key.as_str() {
@@ -400,6 +467,13 @@ impl Launcher {
             cx.notify();
             return;
         };
+        if let Action::Detail(_) = action {
+            if let Some(menu) = &mut self.menu {
+                menu.selected = (index + 1).min(menu.matches.len().saturating_sub(1));
+                cx.notify();
+            }
+            return;
+        }
         let id = menu.id.clone();
         let window = match &menu.kind {
             ItemKind::Window { address, .. } => Some(address.clone()),
@@ -413,6 +487,29 @@ impl Launcher {
                 self.close(w, cx);
             }
             Action::Theme(command) => self.theme_action(command, w, cx),
+            Action::Draft => self.ask_agent(false, w, cx),
+            Action::About(_) => {
+                let Some(item) = self.selected_item() else { return };
+                let name = match &item.kind {
+                    ItemKind::Setting(page) => page.breadcrumb,
+                    _ => &item.title,
+                };
+                let text = format!("Tell me about {name}");
+                self.open_agent_action(crate::agent::ThreadAction::LauncherPrompt { text, send: false }, w, cx);
+            }
+            Action::ProjectThread(_) => {
+                let Some(ItemKind::Project { id, .. }) = self.selected_item().map(|item| &item.kind) else {
+                    return;
+                };
+                self.open_agent_action(crate::agent::ThreadAction::NewInProject(id.clone()), w, cx);
+            }
+            Action::ProjectSettings => {
+                if let Some(ItemKind::Project { id, .. }) = self.selected_item().map(|i| &i.kind) {
+                    self.launch(SearchLaunch::ProjectSettings(id.clone()), cx);
+                }
+            }
+            Action::Run => super::scripts::run(self, cx),
+            Action::Detail(_) => {}
             Action::Keep => pin_app(&self.model, &id, cx),
             Action::Remove => unpin_app(&self.model, &id, cx),
             Action::New => self.launch_new(cx),

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 mod commands;
+mod agent;
 mod windows;
+pub(super) use agent::Status;
 
 pub(super) use commands::Command;
 
@@ -36,11 +38,16 @@ pub(super) enum ItemKind {
         identity: Option<crowbar_protocol::lever::DirectoryIdentity>,
     },
     Command(Command),
+    ProjectAction(std::sync::Arc<crate::agent::transport::SavedAction>),
     Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
     Themes,
     Tone(crowbar_theme::Appearance),
     Theme(String),
-    WaitingThread(String),
+    Thread {
+        id: String,
+        status: Status,
+    },
+    Ask,
     Window {
         address: String,
         app: Option<String>,
@@ -50,6 +57,16 @@ pub(super) enum ItemKind {
 }
 
 impl ItemKind {
+    pub(super) fn waiting(&self) -> bool {
+        matches!(
+            self,
+            Self::Thread {
+                status: Status::Ask | Status::Waiting,
+                ..
+            }
+        )
+    }
+
     pub(super) fn domain(&self) -> Domain {
         match self {
             Self::Window { .. } | Self::Workspace(_) | Self::AgentWorkspace(_) => Domain::Window,
@@ -57,7 +74,7 @@ impl ItemKind {
             Self::Theme(_) => Domain::Theme,
             Self::App(_) | Self::DesktopAction { .. } => Domain::App,
             Self::Setting(_) => Domain::Setting,
-            Self::Project { .. } | Self::WaitingThread(_) => Domain::Agent,
+            Self::Project { .. } | Self::Thread { .. } | Self::Ask | Self::ProjectAction(_) => Domain::Agent,
         }
     }
 
@@ -72,7 +89,9 @@ impl ItemKind {
             Self::Themes => "Browse",
             Self::Theme(_) | Self::Tone(_) => "Theme",
             Self::Project { .. } => "Project",
-            Self::WaitingThread(_) => "Waiting",
+            Self::ProjectAction(_) => "Action",
+            Self::Thread { status, .. } => status.label(),
+            Self::Ask => "Agent",
         }
     }
 
@@ -86,7 +105,7 @@ impl ItemKind {
             Self::Setting(entry) => super::settings::icon(entry.icon),
             Self::Themes | Self::Theme(_) | Self::Tone(_) => Icon::Palette,
             Self::Project { icon, .. } => *icon,
-            Self::WaitingThread(_) => Icon::PanelRight,
+            Self::Thread { .. } | Self::Ask | Self::ProjectAction(_) => Icon::PanelRight,
         }
     }
 }
@@ -185,7 +204,15 @@ fn themes(model: &Model, items: &mut Vec<LauncherItem>) {
     }));
 }
 
-const PROVIDERS: &[Provider] = &[projects, commands::provide, settings, waiting, windows::provide, themes];
+const PROVIDERS: &[Provider] = &[
+    projects,
+    commands::provide,
+    settings,
+    agent::threads,
+    agent::scripts,
+    windows::provide,
+    themes,
+];
 
 pub(super) fn entries(apps: Vec<AppEntry>, model: &Model) -> Vec<LauncherItem> {
     let mut items = Vec::with_capacity(apps.len());
@@ -207,6 +234,7 @@ pub(super) fn entries(apps: Vec<AppEntry>, model: &Model) -> Vec<LauncherItem> {
     for provide in PROVIDERS {
         provide(model, &mut items);
     }
+    items.push(agent::ask(model));
     items
 }
 
@@ -217,7 +245,15 @@ fn projects(model: &Model, items: &mut Vec<LauncherItem>) {
             format!("crowbaros:project/{}", project.id),
             crate::drawer::rows::project_name(project, projects),
             format!("Project · {}", project.primary),
-            "project",
+            &format!(
+                "project {}",
+                project
+                    .folders
+                    .iter()
+                    .filter_map(|folder| std::path::Path::new(folder).file_name()?.to_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             ItemKind::Project {
                 id: project.id.clone(),
                 primary: project.primary.clone(),
@@ -239,28 +275,4 @@ fn settings(_: &Model, items: &mut Vec<LauncherItem>) {
             ItemKind::Setting(entry),
         )
     }));
-}
-
-fn waiting(model: &Model, items: &mut Vec<LauncherItem>) {
-    let state = model.agent.state();
-    let mut seen = std::collections::HashSet::new();
-    for id in state.ask_threads().iter().chain(state.waiting_threads()) {
-        if !seen.insert(id) {
-            continue;
-        }
-        let title = state
-            .threads()
-            .iter()
-            .find(|t| t.thread == *id)
-            .map(|t| t.title.trim())
-            .filter(|title| !title.is_empty())
-            .unwrap_or(id);
-        items.push(LauncherItem::new(
-            format!("crowbaros:thread/{id}"),
-            title.to_owned(),
-            "Agent · Waiting for you".into(),
-            "request",
-            ItemKind::WaitingThread(id.clone()),
-        ));
-    }
 }

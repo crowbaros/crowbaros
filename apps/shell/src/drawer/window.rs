@@ -379,10 +379,20 @@ pub(crate) fn toggle_from_bar(model: &Entity<Model>, bar_width: f32, cx: &mut Ap
 }
 
 pub(crate) fn open_project(model: &Entity<Model>, id: String, output: String, width: f32, cx: &mut App) {
+    open_with_action(model, agent::ThreadAction::InspectProject(id), output, width, cx);
+}
+
+pub(crate) fn open_with_action(
+    model: &Entity<Model>,
+    action: agent::ThreadAction,
+    output: String,
+    width: f32,
+    cx: &mut App,
+) {
     open_to_target(model, None, output, width, cx);
     if let Some(w) = agent_window(model.read(cx)) {
         let _ = w.update(cx, |surface, window, cx| {
-            surface.action(agent::ThreadAction::InspectProject(id), window, cx);
+            surface.action(action, window, cx);
         });
     }
 }

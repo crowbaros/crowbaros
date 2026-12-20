@@ -6,6 +6,7 @@
 
 mod dock_apps;
 pub(crate) mod motion;
+mod scripts;
 
 pub(crate) use dock_apps::{
     LAUNCH_PULSE, activate_app, close_window, focus_window, launch_app, minimize_window, move_app, pin_app, quit_app,
@@ -145,6 +146,7 @@ pub(crate) struct Model {
     /// The launcher's layer window, kept across closes so opening it again maps it without making a new one.
     pub(crate) launcher_window: Option<AnyWindowHandle>,
     pub(crate) launcher_history: launcher_client::usage::History,
+    pub(crate) scripts: scripts::Scripts,
     pub(crate) osd: Option<AnyWindowHandle>,
     pub(crate) quick_status: quick_status::QuickStatus,
     pub(crate) quick_requests: quick_status::DeviceRequests,
@@ -239,6 +241,7 @@ impl Model {
             pending_screenshot: None,
             active_popover: None,
             launcher_window: None,
+            scripts: scripts::Scripts::default(),
             launcher_history: Default::default(),
             osd: None,
             quick_status: quick_status::QuickStatus::default(),

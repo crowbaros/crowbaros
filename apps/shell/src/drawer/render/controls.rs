@@ -66,7 +66,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
                 FolderAction::Choose(id) => format!("fork-copy:{id}"),
             }
         }
-        ThreadAction::New => "new-thread".to_string(),
+        ThreadAction::New | ThreadAction::LauncherPrompt { .. } => "new-thread".to_string(),
         ThreadAction::NewInProject(id) => format!("list-new-thread-in:{id}"),
         ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
         ThreadAction::FocusProject(None) => "all-projects".into(),

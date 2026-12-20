@@ -35,7 +35,7 @@ fn desktop() -> Snapshot {
     }
 }
 
-fn install(model: &gpui::Entity<crate::model::Model>, cx: &mut TestAppContext) {
+pub(super) fn install(model: &gpui::Entity<crate::model::Model>, cx: &mut TestAppContext) {
     model.update(cx, |m, _| {
         let mut app = app_entry("writer.desktop", "Editor");
         app.wm_class = "org.example.Writer".into();
@@ -126,7 +126,7 @@ fn window_actions_dispatch_only_to_the_chosen_client(cx: &mut TestAppContext) {
     install(&model, cx);
     for (keys, request) in [
         ("tab down enter", r#"{"op":"close_window","id":"0x2"}"#),
-        ("menu up enter", r#"{"op":"move_window","id":"0x2","workspace":1}"#),
+        ("menu up up enter", r#"{"op":"move_window","id":"0x2","workspace":1}"#),
     ] {
         let (adapter, peer) = scripted(vec![(request, &[r#"{"reply":"ok"}"#])]);
         model.update(cx, |m, _| {
@@ -146,7 +146,7 @@ fn actions_do_not_retarget_a_window_that_closed_or_a_workspace_that_changed(cx: 
     let (model, handle, mut win) = opened(cx);
     install(&model, cx);
     search(&mut win, "#editor");
-    win.simulate_keystrokes("tab up");
+    win.simulate_keystrokes("tab up up");
     let mut snapshot = desktop();
     snapshot.workspace = 3;
     cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot.clone())], cx));
@@ -185,7 +185,17 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
         ("#notes", "shift-enter", false, new),
         ("incognito", "enter", false, private.clone()),
         ("Editor", "tab n e w space i n c enter", false, private),
-        ("@books", "tab down enter", false, folder),
+        ("@books", "tab down down enter", false, folder),
+        (
+            "@books",
+            "tab s e t t i n g s enter",
+            false,
+            json!({
+                "op": "launch",
+                "desktop": crowbar_protocol::launcher::LEVER_SETTINGS_DESKTOP,
+                "args": ["crowbar-lever-settings://projects/books"]
+            }),
+        ),
     ] {
         let (model, handle, mut win) = opened(cx);
         install(&model, cx);

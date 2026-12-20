@@ -86,7 +86,9 @@ impl Launcher {
                 launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
                 cx.notify();
             }
-            ItemKind::WaitingThread(id) => {
+            ItemKind::Ask => self.ask_agent(true, window, cx),
+            ItemKind::ProjectAction(_) => self.show_menu(window, cx),
+            ItemKind::Thread { id, .. } => {
                 if !m.agent.can_open_desktop_target() || !m.agent.state().connected() {
                     self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
                     cx.notify();

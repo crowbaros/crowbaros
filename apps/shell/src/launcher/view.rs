@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod review;
+
 use super::{
     Command, ItemKind, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT,
     actions::{Action, Sheet},
@@ -160,6 +162,13 @@ fn item_details(
     };
     let icon = if let Some(theme) = theme {
         super::themes::swatch(theme, p.line, size).into_any_element()
+    } else if matches!(item.kind, super::ItemKind::Thread { .. } | super::ItemKind::Ask) {
+        img(ImageSource::Resource(Resource::Embedded(
+            crate::drawer::bar_mark_asset(&m.preferences).into(),
+        )))
+        .size(px(size))
+        .object_fit(ObjectFit::Contain)
+        .into_any_element()
     } else if let Some((_, image)) = action_icon {
         img(image.clone()).size(px(size)).into_any_element()
     } else {
@@ -383,6 +392,8 @@ impl Launcher {
         };
         let name = if confirming {
             format!("{} now?", item.title)
+        } else if matches!(item.kind, ItemKind::Ask) {
+            format!("Ask Agent: “{}”", super::Query::parse(&self.query).text)
         } else {
             satisfied.unwrap_or(&item.title).to_owned()
         };
@@ -436,6 +447,20 @@ impl Launcher {
                 let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
                 row.child(item_details(item, &name, spans, self, cx, ink, p))
             })
+            .when_some(
+                match item.kind {
+                    super::ItemKind::Thread { status, .. } => Some(status),
+                    _ => None,
+                },
+                |d, status| {
+                    let tint = match status {
+                        super::items::Status::Ask | super::items::Status::Waiting => p.accent,
+                        super::items::Status::Working => p.focus,
+                        super::items::Status::Done => p.muted,
+                    };
+                    d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tint)))
+                },
+            )
             .when(
                 (selected && pinned && self.layout.show_pin()) || self.layout.width >= 420.,
                 |d| {
@@ -508,10 +533,7 @@ impl Launcher {
     }
 
     fn waiting(&self, index: usize) -> bool {
-        matches!(
-            self.items[self.matches[index].index].kind,
-            super::ItemKind::WaitingThread(_)
-        )
+        self.items[self.matches[index].index].kind.waiting()
     }
 
     fn section_start(&self, index: usize) -> bool {
@@ -577,6 +599,9 @@ impl Launcher {
                 .rounded(px(8.))
                 .text_size(p.interface.px(13.5))
                 .font_weight(p.interface.emphasis())
+                .when(matches!(action, Action::Detail(_)), |d| {
+                    d.font(p.mono.font()).text_size(p.mono.px(12.5))
+                })
                 .when(selected, |d| {
                     d.track_focus(&self.menu_focus)
                         .bg(rgb(crowbar_theme::mix(p.canvas, color, 0.10)))
@@ -663,7 +688,15 @@ impl Launcher {
             .text_size(p.interface.px(12.))
             .text_color(rgb(p.muted));
         if let Some(menu) = &self.menu {
-            let prompt = if !menu.filter.is_empty() {
+            let prompt = if let Some(action) = menu.review() {
+                if !super::scripts::can_run(self.model.read(cx), action) {
+                    "Action unavailable".to_owned()
+                } else if menu.matches.len() > self.layout.rows {
+                    format!("{} of {}", menu.selected + 1, menu.matches.len())
+                } else {
+                    "Review before running".to_owned()
+                }
+            } else if !menu.filter.is_empty() {
                 format!("Filter · {}", menu.filter)
             } else if menu.matches.len() > self.layout.rows {
                 format!("{} of {}", menu.selected + 1, menu.matches.len())
@@ -762,6 +795,8 @@ impl Launcher {
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
             Some(ItemKind::Command(Command::Scale)) => "choose",
             Some(ItemKind::Command(_)) => "run",
+            Some(super::ItemKind::Ask) if self.model.read(cx).agent.state().can_send() => "send",
+            Some(super::ItemKind::ProjectAction(_)) => "review",
             _ => "open",
         };
         bar.child(
@@ -770,7 +805,13 @@ impl Launcher {
                 .flex_none()
                 .items_center()
                 .gap(px(12.))
-                .when(total > 1 && width >= 355., |d| d.child(shortcut("↑ ↓", "choose", p.ui)))
+                .when(width >= 530. && !self.query.trim().is_empty(), |d| {
+                    d.child(shortcut("Ctrl+Enter", "Ask Agent", p.ui))
+                })
+                .when(
+                    total > 1 && width >= 355. && (width < 530. || self.query.trim().is_empty()),
+                    |d| d.child(shortcut("↑ ↓", "choose", p.ui)),
+                )
                 .when(
                     width >= 440.
                         && !self
@@ -821,6 +862,11 @@ impl Render for Launcher {
             offset: self.offset(),
             layout,
         };
+        if let Some(menu) = &mut self.menu
+            && let Some(action) = menu.review()
+        {
+            menu.set_review(review::lines(action, layout, p, w).unwrap_or_default());
+        }
         let calculation = self
             .themes
             .parent

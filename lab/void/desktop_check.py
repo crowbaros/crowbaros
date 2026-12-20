@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
-from scenarios import drafts, forks, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals
+from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals
 
 void_base = guest.void_base
 
@@ -90,6 +90,10 @@ def run_drawer(session, built, scenario=drawer):
     check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-agent', 'crowbar-launcher'),
                    'Shell, Fulcrum, Lever, the terminal client and the launcher service match the build')
     scenario.run(session)
+
+
+def run_launcher_agent(session, built):
+    run_drawer(session, built, launcher_agent)
 
 
 def run_drafts(session, built):
@@ -222,7 +226,7 @@ def run_snapshots(session, built):
 
 ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer,
         'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks,
-        'portal': run_portal, 'launcher': run_launcher_entries,
+        'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
         'project-desktop': run_project_desktop, 'project-history': run_project_history,
         'project-moves': run_project_moves,
         'project-organization': run_project_organization,

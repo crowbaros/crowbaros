@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Hit, ItemKind, LauncherItem};
+use super::{Hit, LauncherItem};
 use crate::dock::BASE_PINS;
 use crowbar_protocol::launcher::LauncherUsage;
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ pub(super) fn home(usage: &LauncherUsage, items: &[LauncherItem], pins: &[String
     let mut hits = Vec::new();
     let mut available = HashMap::new();
     for (index, item) in items.iter().enumerate() {
-        if matches!(item.kind, ItemKind::WaitingThread(_)) {
+        if item.kind.waiting() {
             hits.push(Hit {
                 index,
                 spans: Vec::new(),
@@ -53,6 +53,7 @@ pub(super) fn home(usage: &LauncherUsage, items: &[LauncherItem], pins: &[String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launcher::ItemKind;
     #[test]
     fn home_uses_decayed_totals_skips_missing_items_and_does_not_repeat_pins() {
         let mut history = LauncherUsage::default();

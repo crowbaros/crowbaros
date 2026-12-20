@@ -17,10 +17,10 @@ use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bo
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AppearanceChanged, AttachmentInspected, AudioReply, BluetoothReply,
-    BrightnessReply, Done, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES, MAX_APPEARANCE_REPLY_BYTES,
-    MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, PickedFiles, Reply, Request,
-    SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, ThemeApplied, TransferStatus,
-    WifiReply,
+    BrightnessReply, Done, LEVER_SETTINGS_DESKTOP, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES,
+    MAX_APPEARANCE_REPLY_BYTES, MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES,
+    PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved,
+    ThemeApplied, TransferStatus, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -54,13 +54,11 @@ pub(crate) enum Event {
     FolderLaunch(u64, Result<(), String>),
 }
 
-#[cfg(test)]
-use crowbar_protocol::launcher::LEVER_SETTINGS_DESKTOP;
-
 pub(crate) enum SearchLaunch {
     App(PathBuf),
     Action(PathBuf, String),
     Folder(wire::FolderLaunch),
+    ProjectSettings(String),
 }
 
 /// Base's desktop entry for Theme Studio.
@@ -643,6 +641,11 @@ impl LauncherClient {
                 SearchLaunch::App(path) => apps::launch_desktop_at(socket, &path, &[]),
                 SearchLaunch::Action(path, id) => apps::launch_action_at(socket, &path, id),
                 SearchLaunch::Folder(folder) => apps::open_folder_at(socket, folder),
+                SearchLaunch::ProjectSettings(id) => {
+                    let uri = crowbar_protocol::settings::lever_project_uri(&id)
+                        .ok_or_else(|| crowbar_actions::ActionError::invalid_input("Unknown project"))?;
+                    apps::launch_desktop_at(socket, Path::new(LEVER_SETTINGS_DESKTOP), &[uri])
+                }
             },
             move |result| Event::Launch(result.map(|()| Some(choice))),
         );

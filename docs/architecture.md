@@ -391,6 +391,15 @@ that takes no other program's word for who is asking.
   before applying a scale. A second choice in the launcher is required
   for restart and shut down before sending a power request to Base.
   Fulcrum and the root helper keep their existing authority.
+- **Agent results use the shell's local view of Lever.** Thread status
+  comes from the drawer's thread list, activity and pending asks.
+  The shell reads named actions with `ListProjects` on the surface
+  socket in the background. After review, `RunProjectScript` names the
+  project, action and expected revision. Lever checks the caller and
+  owns execution. The shell grants no thread access or setup trust.
+  Asking the Agent starts a separate draft with the person's defaults
+  and no attachments or shares. Only a send gesture submits the text.
+  Neither prompts nor thread visits enter launcher history.
 - **The launcher and Quick Themes share one preview lifecycle.**
   Both browse the installed catalog in memory. The highlighted design
   gets a debounced connected trial from Base. Keeping or customizing a

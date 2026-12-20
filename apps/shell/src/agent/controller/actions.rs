@@ -389,8 +389,6 @@ impl AgentController {
                 } else {
                     None
                 };
-                let recheck_at_home =
-                    self.state.last_model().is_some() && (self.state.cwd().is_some() || !self.project.saved.is_empty());
                 let same = project::same_destination(self.state.draft_project(), project.as_ref());
                 if self.state.thread().is_none()
                     && !self.state.list_view()
@@ -404,47 +402,19 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return true;
                 }
-                self.composer.put_away_blank(&self.state);
-                self.asks.put_away(&mut self.composer.drafts);
-                self.in_hand.leave_thread();
-                self.shares.close_share_menu();
-                self.project.close();
-                self.shares.clear_new_thread_shares();
-                let blank = self.composer.blank_for(project.as_ref());
-                let id = blank
-                    .as_ref()
-                    .map_or_else(|| self.composer.allocate_unsent(), |d| d.id.clone());
-                self.composer.active_unsent = Some(id);
-                self.composer.sticky_quote_target = None;
-                self.composer.attachment_notice = None;
-                if self.state.select_thread(None) {
-                    self.in_hand.wait_until_opened();
-                    if self.state.configured() {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
-                    }
-                }
-                if project.is_some() || recheck_at_home || !self.state.connected() || self.state.needs_first_run_card()
-                {
-                    self.state.choose_destination(project);
-                }
-                if let Some(blank) = blank {
-                    self.state.restore_new_thread_pick(
-                        blank.instance.as_deref(),
-                        blank.inherited_instance,
-                        blank.model.as_deref(),
-                        blank.mode,
-                        blank.effort,
-                    );
-                }
-                self.set_composer_text("", effects);
-                self.sync_pending_question(effects);
-                self.unfolded.fold_all();
-                self.fetches.forget_commands();
-                self.slash_menu.provider = None;
-                self.slash_menu.effort_after = None;
-                effects.push(AgentEffect::ResetScroll);
-                effects.push(AgentEffect::ScrollToBottom);
+                self.new_draft(project, None, effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::LauncherPrompt { text, .. } => {
+                if text.trim().is_empty() || !self.can_start_launcher_prompt() {
+                    return false;
+                }
+                self.new_draft(None, Some(text), effects);
+                if self.state.needs_first_run_card() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                } else {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
             }
             ThreadAction::Open(thread) => {
                 if !self.state.connected() {
@@ -1251,6 +1221,62 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    fn new_draft(
+        &mut self,
+        project: Option<crowbar_protocol::lever::ProjectSummary>,
+        launcher_prompt: Option<String>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let recheck_at_home =
+            self.state.last_model().is_some() && (self.state.cwd().is_some() || !self.project.saved.is_empty());
+        self.composer.put_away_blank(&self.state);
+        self.asks.put_away(&mut self.composer.drafts);
+        self.in_hand.leave_thread();
+        self.shares.close_share_menu();
+        self.project.close();
+        self.shares.clear_new_thread_shares();
+        let blank = if launcher_prompt.is_some() {
+            None
+        } else {
+            self.composer.blank_for(project.as_ref())
+        };
+        let id = blank
+            .as_ref()
+            .map_or_else(|| self.composer.allocate_unsent(), |d| d.id.clone());
+        self.composer.active_unsent = Some(id);
+        self.composer.sticky_quote_target = None;
+        self.composer.attachment_notice = None;
+        if self.state.select_thread(None) {
+            self.in_hand.wait_until_opened();
+            if self.state.configured() {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+            }
+        }
+        if project.is_some()
+            || (recheck_at_home && !self.state.needs_first_run_card())
+            || (launcher_prompt.is_none() && (!self.state.connected() || self.state.needs_first_run_card()))
+        {
+            self.state.choose_destination(project);
+        }
+        if let Some(blank) = blank {
+            self.state.restore_new_thread_pick(
+                blank.instance.as_deref(),
+                blank.inherited_instance,
+                blank.model.as_deref(),
+                blank.mode,
+                blank.effort,
+            );
+        }
+        self.set_composer_text(launcher_prompt.unwrap_or_default(), effects);
+        self.sync_pending_question(effects);
+        self.unfolded.fold_all();
+        self.fetches.forget_commands();
+        self.slash_menu.provider = None;
+        self.slash_menu.effort_after = None;
+        effects.push(AgentEffect::ResetScroll);
+        effects.push(AgentEffect::ScrollToBottom);
     }
 
     pub(super) fn open_side(

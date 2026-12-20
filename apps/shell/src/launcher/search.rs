@@ -66,9 +66,16 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     let normalized = (terms.len() > 1).then(|| terms.join(" "));
     let phrase = normalized.as_deref().unwrap_or(&text);
     let mut matches = Vec::new();
+    let mut ask = None;
     let mut spans = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if query.domain.is_some_and(|domain| domain != item.kind.domain()) {
+            continue;
+        }
+        if matches!(item.kind, super::ItemKind::Ask) {
+            if !text.is_empty() {
+                ask = Some(index);
+            }
             continue;
         }
         spans.clear();
@@ -97,7 +104,15 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         }
     }
     matches.sort_unstable_by_key(|(score, name, id, _)| (std::cmp::Reverse(*score), *name, *id));
-    matches.into_iter().map(|(_, _, _, hit)| hit).collect()
+    let fallback = ask.filter(|_| matches.first().is_none_or(|(score, ..)| *score < ALIAS_PREFIX));
+    fallback
+        .into_iter()
+        .map(|index| Hit {
+            index,
+            spans: Vec::new(),
+        })
+        .chain(matches.into_iter().map(|(_, _, _, hit)| hit))
+        .collect()
 }
 
 fn score(item: &LauncherItem, text: &str, terms: &[&str], spans: &mut Vec<Range<usize>>) -> Option<usize> {

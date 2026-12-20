@@ -3,6 +3,10 @@
 //! command writer, and runtime-directory persistence for active thread & picks.
 
 mod drafts;
+mod project_actions;
+#[cfg(test)]
+pub(crate) use project_actions::tests::project_service;
+pub(crate) use project_actions::{ProjectActions, SavedAction};
 
 use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
@@ -36,6 +40,7 @@ pub(super) const INIT_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct CommandSender {
+    pub(crate) projects: ProjectActions,
     tx: mpsc::Sender<AgentCommand>,
     drafts: Option<DraftWriter>,
 }
@@ -419,6 +424,7 @@ pub(super) fn start_with_stream_clone(
     };
     let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
 
+    let projects = ProjectActions::new(&path);
     let catalog = catalog_requests(path.clone(), events.clone());
     let review_targets = review_targets_requests(path.clone(), events.clone());
     let open_image = image_launch_requests(path.clone(), events.clone());
@@ -1019,6 +1025,7 @@ pub(super) fn start_with_stream_clone(
     });
 
     CommandSender {
+        projects,
         tx: cmd_tx,
         drafts: None,
     }

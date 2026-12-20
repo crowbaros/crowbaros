@@ -196,6 +196,10 @@ pub(crate) enum ThreadAction {
     List,
     New,
     NewInProject(String),
+    LauncherPrompt {
+        text: String,
+        send: bool,
+    },
     FocusProject(Option<String>),
     MoveProject {
         project: String,
