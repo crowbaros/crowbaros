@@ -1,4 +1,6 @@
-use base64::Engine as _;
+mod attachment;
+
+pub use attachment::{MAX_EDGE, Preview, dimensions, png, preview};
 use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteSubmitError};
 pub use crowbar_protocol::quote::{QuoteDestination, QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
 use gpui::Context;
@@ -91,42 +93,6 @@ pub fn document(
     request(text, metadata)
 }
 
-/// Encode a flattened selection for the shell without sending its original file or metadata.
-pub fn png(pixels: &image::RgbaImage, label: &str) -> Result<QuoteImage, String> {
-    use image::ImageEncoder as _;
-    if pixels.width() == 0 || pixels.height() == 0 {
-        return Err("Select a nonempty image.".into());
-    }
-    let longest = pixels.width().max(pixels.height());
-    for edge in std::iter::once(longest.min(1920)).chain([1280, 960, 640].into_iter().filter(|&edge| edge < longest)) {
-        let scaled;
-        let image = if longest > edge {
-            let fit = |n: u32| ((u64::from(n) * u64::from(edge) / u64::from(longest)) as u32).max(1);
-            scaled = image::imageops::thumbnail(pixels, fit(pixels.width()), fit(pixels.height()));
-            &scaled
-        } else {
-            pixels
-        };
-        let mut bytes = Vec::new();
-        image::codecs::png::PngEncoder::new(&mut bytes)
-            .write_image(
-                image.as_raw(),
-                image.width(),
-                image.height(),
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(|_| "Could not encode the selected image.")?;
-        if bytes.len() <= quote::MAX_IMAGE_BYTES {
-            return Ok(QuoteImage {
-                mime_type: "image/png".into(),
-                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                label: Some(label.into()),
-            });
-        }
-    }
-    Err("Select a smaller image to quote.".into())
-}
-
 fn message(error: QuoteSubmitError) -> String {
     match error {
         QuoteSubmitError::Transport(_) => "Could not reach the Agent drawer. Try again.".into(),
@@ -205,6 +171,7 @@ fn show_error<V: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
 
     #[test]
     fn quote_work_is_bounded_and_dropping_a_slot_releases_it() {

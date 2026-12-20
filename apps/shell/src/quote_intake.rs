@@ -10,10 +10,11 @@ use crate::channel::Sender;
 use base64::Engine as _;
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1, states_version};
 use crowbar_protocol::quote::{
-    MAX_FRAME, MAX_IMAGE_BYTES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteOffer, QuoteReply, QuoteRequest,
-    SOCKET_ENV, validate_request,
+    MAX_FRAME, MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_BYTES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteOffer,
+    QuoteReply, QuoteRequest, SOCKET_ENV, validate_request,
 };
 use gpui::RenderImage;
+use image::ImageDecoder as _;
 use std::fmt;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -36,10 +37,8 @@ const STATE_CLAIMED: u8 = 1;
 const STATE_EXPIRED: u8 = 2;
 
 const MAX_DECODE_EDGE: u32 = 8192;
-const MAX_DECODE_PIXELS: usize = 16 * 1024 * 1024;
+const MAX_DECODE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
-const NORMALIZED_MAX_EDGE: u32 = 1920;
-const THUMB_MAX_EDGE: u32 = 240;
 
 type ReplySender = SyncSender<Result<(), (QuoteErrorKind, String)>>;
 
@@ -212,26 +211,6 @@ fn image_format_for_mime(mime_type: &str) -> Option<image::ImageFormat> {
     }
 }
 
-fn resize_rgba_to_edge(rgba: &image::RgbaImage, max_edge: u32) -> image::RgbaImage {
-    let (w, h) = rgba.dimensions();
-    if w <= max_edge && h <= max_edge {
-        return rgba.clone();
-    }
-    let scale = f64::from(max_edge) / f64::from(w.max(h));
-    let dst_w = ((f64::from(w) * scale).round() as u32).max(1);
-    let dst_h = ((f64::from(h) * scale).round() as u32).max(1);
-    image::imageops::resize(rgba, dst_w, dst_h, image::imageops::FilterType::Triangle)
-}
-
-fn encode_rgba_png(rgba: &image::RgbaImage) -> Option<Vec<u8>> {
-    let mut buf = Vec::new();
-    let mut cursor = std::io::Cursor::new(&mut buf);
-    image::DynamicImage::ImageRgba8(rgba.clone())
-        .write_to(&mut cursor, image::ImageFormat::Png)
-        .ok()?;
-    Some(buf)
-}
-
 /// Decodes an external PNG/JPEG/WebP base64 image with strict bounds, normalizes
 /// it to a ≤ 1920 px, ≤ 2 MiB PNG for Lever, and builds a compact thumbnail.
 pub(crate) fn normalize_quote_image_base64(
@@ -240,10 +219,12 @@ pub(crate) fn normalize_quote_image_base64(
     label: Option<&str>,
 ) -> Option<PreparedQuoteImage> {
     let format = image_format_for_mime(mime_type)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data_base64.trim())
-        .ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+    let data = data_base64.trim();
+    if data.is_empty() || data.len() > MAX_IMAGE_BASE64_BYTES {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    if bytes.len() > MAX_IMAGE_BYTES || image::guess_format(&bytes).ok()? != format {
         return None;
     }
     let mut limits = image::Limits::default();
@@ -251,42 +232,26 @@ pub(crate) fn normalize_quote_image_base64(
     limits.max_image_height = Some(MAX_DECODE_EDGE);
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
 
-    let mut dim_reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
-    dim_reader.limits(limits.clone());
-    let (orig_w, orig_h) = dim_reader.into_dimensions().ok()?;
-    if orig_w == 0 || orig_h == 0 || (orig_w as usize).saturating_mul(orig_h as usize) > MAX_DECODE_PIXELS {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_DECODE_PIXELS {
         return None;
     }
-
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
-    reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
-
-    let (final_w, final_h, png_base64) =
-        if format == image::ImageFormat::Png && orig_w <= NORMALIZED_MAX_EDGE && orig_h <= NORMALIZED_MAX_EDGE {
-            (orig_w, orig_h, data_base64.trim().to_string())
-        } else {
-            let mut chosen = None;
-            for edge in [NORMALIZED_MAX_EDGE, 1280, 960, 640] {
-                let candidate = resize_rgba_to_edge(&rgba, edge);
-                let png = encode_rgba_png(&candidate)?;
-                if png.len() <= MAX_IMAGE_BYTES {
-                    let (w, h) = candidate.dimensions();
-                    chosen = Some((w, h, base64::engine::general_purpose::STANDARD.encode(png)));
-                    break;
-                }
-            }
-            chosen?
-        };
-
-    let thumb_rgba = resize_rgba_to_edge(&rgba, THUMB_MAX_EDGE);
-    let (tw, th) = thumb_rgba.dimensions();
-    let thumbnail = crowbar_ui::render_image_from_rgba(tw, th, thumb_rgba.into_raw())?;
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    decoded.apply_orientation(orientation);
+    let preview = crowbar_ui::quote::preview(decoded).ok()?;
+    let (tw, th) = preview.thumbnail.dimensions();
+    let thumbnail = crowbar_ui::render_image_from_rgba(tw, th, preview.thumbnail.into_raw())?;
     Some(PreparedQuoteImage {
-        width: final_w,
-        height: final_h,
+        width: preview.width,
+        height: preview.height,
         label: clean_label(label),
-        png_base64,
+        png_base64: preview.png_base64,
         thumbnail,
     })
 }
@@ -979,9 +944,111 @@ mod tests {
                 .decode(&norm.png_base64)
                 .unwrap();
             assert!(decoded_png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+            let pixels = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert_eq!(image::load_from_memory(&decoded_png).unwrap().into_rgba8(), pixels);
+            assert_eq!(
+                norm.png_base64,
+                crowbar_ui::quote::png(&pixels, "sample").unwrap().data_base64
+            );
+            for wrong in ["image/jpeg", "image/png", "image/webp"] {
+                if wrong != mime {
+                    assert!(normalize_quote_image_base64(wrong, &b64, None).is_none());
+                }
+            }
         }
 
         assert!(normalize_quote_image_base64("image/gif", "R0lGODlh", None).is_none());
         assert!(normalize_quote_image_base64("image/png", "not-valid-png", None).is_none());
+    }
+
+    #[test]
+    fn intake_honors_orientation_and_removes_metadata_even_when_the_png_fits() {
+        use image::ImageEncoder as _;
+        let pixels = image::RgbaImage::from_fn(7, 3, |x, y| image::Rgba([x as u8, y as u8, 63, (x * 32) as u8]));
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+        let exif =
+            b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        pixels.write_with_encoder(encoder).unwrap();
+        bytes.extend_from_slice(b"not part of the image");
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let prepared = normalize_quote_image_base64("image/png", &data, None).unwrap();
+        let expected = crowbar_ui::quote::png(&image::imageops::rotate90(&pixels), "Selection").unwrap();
+        assert_eq!((prepared.width, prepared.height), (3, 7));
+        assert_eq!(prepared.png_base64, expected.data_base64);
+    }
+
+    #[test]
+    fn external_and_local_quote_share_the_attachment_and_preview_of_a_large_selection() {
+        use crowbar_protocol::quote::QuoteRegion;
+        let pixels = image::RgbaImage::from_fn(2713, 151, |x, y| {
+            if (900..1200).contains(&x) {
+                image::Rgba([0, 0, 0, 255])
+            } else {
+                image::Rgba([x as u8, y as u8, (x % 3 * 85) as u8, (y * 13) as u8])
+            }
+        });
+        let mut original = Vec::new();
+        pixels
+            .write_with_encoder(image::codecs::png::PngEncoder::new(&mut original))
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(original);
+        let external = normalize_quote_image_base64("image/png", &data, Some("  Crop\n")).unwrap();
+        let shared = crowbar_ui::quote::png(&pixels, "Crop").unwrap();
+        let region = QuoteRegion {
+            x: 100_000,
+            y: 50_000,
+            width: 30_000,
+            height: 12_000,
+        };
+        let local = PreparedQuote::local(QuoteRequest::Submit {
+            destination: None,
+            text: None,
+            images: vec![shared.clone()],
+            metadata: QuoteMetadata {
+                region: Some(region),
+                page: Some(42),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        assert_eq!(local.metadata.region, Some(region));
+        assert_eq!(local.metadata.page, Some(42));
+        assert_eq!(external.label, local.images[0].label);
+        assert_eq!(
+            (external.width, external.height),
+            crowbar_ui::quote::dimensions(2713, 151)
+        );
+        assert!(external.png_base64 == shared.data_base64 && local.images[0].png_base64 == shared.data_base64);
+        assert!(external.thumbnail.as_bytes(0).unwrap() == local.images[0].thumbnail.as_bytes(0).unwrap());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&shared.data_base64)
+            .unwrap();
+        let attachment = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        assert_eq!(attachment.dimensions(), (external.width, external.height));
+        assert_eq!(attachment[(750, 30)], image::Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn compressed_input_keeps_independent_byte_edge_and_area_limits() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        for (w, h) in [(8193, 1), (1, 8193), (4097, 4096)] {
+            let mut bytes = Vec::new();
+            image::GrayImage::new(w, h)
+                .write_with_encoder(image::codecs::png::PngEncoder::new(&mut bytes))
+                .unwrap();
+            assert!(bytes.len() < MAX_IMAGE_BYTES);
+            assert!(
+                normalize_quote_image_base64("image/png", &b64.encode(bytes), None).is_none(),
+                "{w} × {h}"
+            );
+        }
+        let mut oversized = Vec::new();
+        image::GrayImage::new(1, 1)
+            .write_with_encoder(image::codecs::png::PngEncoder::new(&mut oversized))
+            .unwrap();
+        oversized.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert!(normalize_quote_image_base64("image/png", &b64.encode(oversized), None).is_none());
     }
 }
