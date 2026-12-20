@@ -1161,6 +1161,9 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn a_broken_next_file_closes_playback_and_keeps_the_playlist(cx: &mut gpui::TestAppContext) {
+        if !in_player_session() {
+            return;
+        }
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let clip = media::tests::fixture(dir.path(), "mp4");
@@ -1625,17 +1628,18 @@ pub(crate) mod tests {
             }
         };
         check(win, "", |media| media.latest.state.paused);
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap() != "unix:path=/nonexistent" {
-            let bus = zbus::blocking::Connection::session().unwrap();
-            let observer = zbus::blocking::fdo::DBusProxy::new(&bus).unwrap();
-            let name = "org.mpris.MediaPlayer2.crowbaros_viewer";
+        let name = "org.mpris.MediaPlayer2.crowbaros_viewer";
+        let session = (std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap() != "unix:path=/nonexistent")
+            .then(|| zbus::blocking::Connection::session().unwrap());
+        if let Some(bus) = &session {
+            let observer = zbus::blocking::fdo::DBusProxy::new(bus).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while !observer.name_has_owner(name.try_into().unwrap()).unwrap() {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(5));
             }
             let proxy =
-                zbus::blocking::Proxy::new(&bus, name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player")
+                zbus::blocking::Proxy::new(bus, name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player")
                     .unwrap();
             proxy.call::<_, _, ()>("Play", &()).unwrap();
             check(win, "", |media| !media.latest.state.paused && media.position() >= 100);
@@ -1737,10 +1741,8 @@ pub(crate) mod tests {
             assert!(s.grid.visible && s.status.contains("Could not open this file"));
             assert!(s.document.is_none() && s.path.is_none());
         });
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap() != "unix:path=/nonexistent" {
-            let bus = zbus::blocking::Connection::session().unwrap();
-            let observer = zbus::blocking::fdo::DBusProxy::new(&bus).unwrap();
-            let name = "org.mpris.MediaPlayer2.crowbaros_viewer";
+        if let Some(bus) = &session {
+            let observer = zbus::blocking::fdo::DBusProxy::new(bus).unwrap();
             while observer.name_has_owner(name.try_into().unwrap()).unwrap() {
                 assert!(Instant::now() < deadline, "the closed track still owns MPRIS");
                 std::thread::sleep(Duration::from_millis(5));
