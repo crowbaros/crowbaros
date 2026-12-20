@@ -556,6 +556,58 @@ fn stop_covers_a_question_before_the_list_catches_up_but_never_a_later_turn() {
 }
 
 #[test]
+fn a_stop_command_stays_bound_to_the_listed_turn_until_the_person_edits_the_command() {
+    let message = |turn| {
+        parse_agent_event(&json!({
+            "event":"message","thread":"t-1","turn":turn,"text":"Build the index"
+        }))
+        .unwrap()
+    };
+    for draft in ["/", "/s", "/st", "/stop"] {
+        for advance in [false, true] {
+            let mut ctrl = controller_with_two_threads();
+            ctrl.handle_event(message(1));
+            ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+            let menu = ctrl.menu().unwrap();
+            let index = menu.items.iter().position(|i| i.id == "command:stop").unwrap();
+            ctrl.handle_intent(AgentIntent::HoverMenuRow(index));
+            ctrl.handle_event(AgentEvent::Stopped {
+                thread: "t-1".into(),
+                turn: 1,
+            });
+            if advance {
+                ctrl.handle_event(message(2));
+            }
+            let stale = ctrl.handle_intent(AgentIntent::Enter);
+            assert!(
+                !has_command(&stale, |cmd| matches!(
+                    cmd,
+                    AgentCommand::Lifecycle { .. } | AgentCommand::Stop { .. } | AgentCommand::Send { .. }
+                )),
+                "{draft}, new turn {advance}"
+            );
+            assert_eq!(ctrl.current_draft(), draft);
+            let menu = ctrl.menu().unwrap();
+            let stop = &menu.items[index];
+            assert_eq!(stop.id, "command:stop");
+            assert!(stop.refusal.is_some());
+            ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+            ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
+            let menu = ctrl.menu().unwrap();
+            let stop = menu.items.iter().position(|i| i.id == "command:stop");
+            assert_eq!(stop.is_some(), advance);
+            if let Some(at) = stop {
+                let fresh = ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
+                assert!(has_command(
+                    &fresh,
+                    |cmd| matches!(cmd, AgentCommand::Stop{thread,turn:Some(2)} if thread=="t-1")
+                ));
+            }
+        }
+    }
+}
+
+#[test]
 fn stopping_a_message_before_the_first_summary_keeps_the_next_message_available() {
     for stop in [AgentIntent::StopTurn, AgentIntent::StopAllFromMark] {
         let mut ctrl = controller_with_two_threads();

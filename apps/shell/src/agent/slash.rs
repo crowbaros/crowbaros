@@ -401,7 +401,7 @@ pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Op
     }
     match typed(text) {
         Typed::Words => None,
-        Typed::Name(query) => Some(commands(query, state)),
+        Typed::Name(query) => Some(commands(query, state, None)),
         Typed::Command { name, arg } => match Own::named(name)? {
             Own::Model => Some(models(arg, state, provider)),
             Own::Effort => Some(efforts(arg, state)),
@@ -569,13 +569,14 @@ fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {
     })
 }
 
-fn commands(query: &str, state: &AgentState) -> Menu {
+pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>) -> Menu {
     let mut items: Vec<(Item, String)> = Vec::new();
-    for own in Own::ALL
-        .into_iter()
-        .filter(|own| own.offered(state) || own.name().eq_ignore_ascii_case(query))
-    {
-        let refusal = own.refusal(state);
+    for own in Own::ALL {
+        let stale = stale_stop.filter(|_| own == Own::Stop);
+        if stale.is_none() && !own.offered(state) && !own.name().eq_ignore_ascii_case(query) {
+            continue;
+        }
+        let refusal = stale.map(str::to_owned).or_else(|| own.refusal(state));
         let take = match &refusal {
             Some(why) => Take::Refuse(why.clone()),
             None if own.takes_choice() => Take::Fill(format!("/{} ", own.name())),
