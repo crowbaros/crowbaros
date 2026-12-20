@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 mod compact;
+mod launcher;
 
-use super::{LauncherClient, ThemeSwitcher, toggle};
+use super::{LauncherClient, ThemeSwitcher, ThemeView, toggle};
 use crate::{model::Model, tests::test_model, theme_catalog};
 use crowbar_actions::appearance::{self, catalog_fingerprint};
 use crowbar_ipc::line::{read_request_line, write_json_line};
@@ -25,6 +26,7 @@ enum Reply {
     Conflict,
     RefuseSecond,
     RefuseKeep,
+    RefuseCustomize,
     Withhold,
     WithholdSecond,
     Unavailable,
@@ -140,6 +142,9 @@ impl Switcher {
                         saved.theme_id = command["id"].as_str().unwrap().into();
                         saved.selected_background = command["background"].as_str().map(String::from);
                         json!({"ok":true,"appearance":saved,"applications":report})
+                    }
+                    "customize_theme" if scenario == Reply::RefuseCustomize => {
+                        json!({"ok":false,"error":"Preview refused"})
                     }
                     "launch" | "customize_theme" => json!({"ok":true}),
                     _ => json!({"ok":false,"error":"Unexpected operation"}),
@@ -917,7 +922,7 @@ fn an_unseen_receipt_cannot_leave_the_switcher_waiting_after_disconnect(cx: &mut
     ui.window.run_until_parked();
     ui.window.update(|w, cx| {
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-        assert!(view.read(cx).live.is_none());
+        assert!(view.read(cx).browser.live.is_none());
         assert_eq!(view.read(cx).browser.index(), Some(0));
     });
     ui.keys("right");
@@ -934,7 +939,7 @@ fn a_newer_preview_retires_a_receipt_that_was_never_displayed(cx: &mut TestAppCo
     ui.observe(2);
     ui.window.update(|w, cx| {
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-        assert!(view.read(cx).live.is_none());
+        assert!(view.read(cx).browser.live.is_none());
     });
     ui.assert_disconnected();
     assert_eq!(ui.trials().len(), 1);
@@ -1584,7 +1589,7 @@ fn deliver_earlier_picture(accepted: bool, cx: &mut TestAppContext) {
         cx.run_until_parked();
         ui.window.update(|w, cx| {
             let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-            assert_eq!(view.read(cx).live.as_ref().unwrap().owner.info().sequence, 2);
+            assert_eq!(view.read(cx).browser.live.as_ref().unwrap().owner.info().sequence, 2);
         });
         assert_saved_after_queued_picture(&ui, first, cx);
     } else {
@@ -1810,7 +1815,7 @@ fn an_arrow_burst_cannot_suppress_a_reused_sequence_on_a_new_watch(cx: &mut Test
     assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
     ui.window.update(|w, cx| {
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-        assert!(view.read(cx).live.is_none());
+        assert!(view.read(cx).browser.live.is_none());
     });
     ui.assert_disconnected();
 }
@@ -1898,7 +1903,7 @@ fn an_arrow_burst_display_deadline_retires_the_picture_even_while_busy(cx: &mut 
     let trial = first_arrow_picture(&ui, cx);
     ui.window.update(|w, cx| {
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-        view.update(cx, |s, _| s.busy = true);
+        view.update(cx, |s, _| s.browser.busy = true);
     });
     cx.executor().advance_clock(Duration::from_secs(11));
     cx.run_until_parked();
@@ -2201,7 +2206,7 @@ fn dismiss_during_keep(scenario: Reply, cx: &mut TestAppContext) {
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
         view.update(cx, |this, cx| {
             this.activate(super::SwitcherControl::Keep, w, cx);
-            assert!(this.busy);
+            assert!(this.browser.busy);
             this.close(w, cx);
         });
     });
@@ -2236,7 +2241,7 @@ fn dismissing_the_switcher_during_customize_keeps_the_owner_connected_until_sett
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
         view.update(cx, |this, cx| {
             this.activate(super::SwitcherControl::Customize, w, cx);
-            assert!(this.busy);
+            assert!(this.browser.busy);
             this.close(w, cx);
             let mut owners = ui.owners.lock().unwrap();
             let owner = &mut owners[0];
@@ -2297,7 +2302,7 @@ fn an_arrow_burst_replacing_a_live_trial_before_its_first_draw_never_paints_its_
     ui.keys("right");
     ui.window.update(|w, cx| {
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-        assert_eq!(view.read(cx).live.as_ref().unwrap().owner.info().sequence, 2);
+        assert_eq!(view.read(cx).browser.live.as_ref().unwrap().owner.info().sequence, 2);
     });
     cx.update_window(layer, |_, w, cx| {
         assert!(!w.has_image_atlas_entry(&image));

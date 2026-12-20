@@ -50,7 +50,9 @@ pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
         },
         shortcut: "",
     });
-    if super::compact(w) && (view.live.is_none() && view.pending.is_none() || view.displayed(cx).is_some()) {
+    if super::compact(w)
+        && (view.browser.live.is_none() && view.browser.pending.is_none() || view.displayed(cx).is_some())
+    {
         items.push(Item {
             control: Control::Customize,
             title: "Customize",

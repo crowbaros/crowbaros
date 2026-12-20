@@ -24,7 +24,7 @@ impl ThemeSwitcher {
     }
 
     fn small_heading(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
-        let p = self.model.read(cx).palette();
+        let p = self.browser.model.read(cx).palette();
         let heading = row().h(px(28.)).flex_none().gap(px(5.));
         let heading = if self.browser.wallpapers
             && (layout.wallpapers || self.can_follow())
@@ -106,16 +106,16 @@ impl ThemeSwitcher {
     }
 
     fn small_status(&self, layout: &Layout, ready: bool, contrast: ContrastMode, cx: &App) -> String {
-        if let Some((_, warning)) = &self.warning {
+        if let Some((_, warning)) = &self.browser.warning {
             return warning.clone();
         }
-        if let Some(message) = &self.message {
+        if let Some(message) = &self.browser.message {
             return message.clone();
         }
         if layout.results == 0 {
             return self.empty_message().into();
         }
-        if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
+        if self.browser.pending.is_some() || self.browser.live.is_some() && self.displayed(cx).is_none() {
             return "Loading preview…".into();
         }
         if self.browser.wallpapers && self.can_follow() {
@@ -136,7 +136,7 @@ impl ThemeSwitcher {
         if self.browser.defaults {
             return "Theme defaults".into();
         }
-        if self.model.read(cx).preferences.studio {
+        if self.browser.model.read(cx).preferences.studio {
             return "Studio Mode".into();
         }
         if self.browser.pin.is_some() {
@@ -164,7 +164,7 @@ impl ThemeSwitcher {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let p = self.model.read(cx).palette();
+        let p = self.browser.model.read(cx).palette();
         let ready = self.keep_target(w, cx).is_some();
         let message = self.small_status(layout, ready, p.contrast, cx);
         let detail = p.contrast.notice().filter(|&note| note != message);
@@ -182,7 +182,7 @@ impl ThemeSwitcher {
             Some(note) => format!("{message} · {note}"),
             None => message,
         };
-        let trial = self.live.is_some() || self.pending.is_some();
+        let trial = self.browser.live.is_some() || self.browser.pending.is_some();
         let dismiss = if trial { "Cancel" } else { "Close" };
         let actions = row()
             .flex_none()

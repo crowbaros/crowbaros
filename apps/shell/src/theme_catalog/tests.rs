@@ -1328,14 +1328,38 @@ fn icon_choices_reach_the_shell_and_clear_with_the_saved_choice(cx: &mut gpui::T
     assert_eq!(reset.icons.folder, reset.folder_ink(FolderColor::Accent));
 }
 
+fn check_frame_changes<E>(steps: impl IntoIterator<Item = (u64, E, bool)>, apply: impl Fn(&mut ActiveTheme, E)) {
+    let service = Service::new();
+    let (writer, frames) = mpsc::channel();
+    let watcher = watch(service.client.clone(), move |theme| {
+        writer.send(theme.clone()).unwrap();
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    let mut stream = service.request(Request::WatchAppearance {});
+    let mut saved = choice(1, Theme::Dark);
+    let mut expected = Vec::new();
+    for (step, edit, changed) in steps {
+        apply(&mut saved.catalog.active, edit);
+        saved.revision = step;
+        event(&mut stream, step, step);
+        service.reply(&saved);
+        assert_eq!(take(&watcher).saved, saved);
+        if changed {
+            expected.push(saved.catalog.active.clone());
+        }
+    }
+    drop(watcher);
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    assert_eq!(frames.try_iter().collect::<Vec<_>>(), expected);
+}
+
 #[test]
 fn frames_follow_only_the_resolved_symbol_treatment() {
     use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
 
-    let service = Service::new();
-    let (watcher, mut stream, frames) = service.start();
-    let mut saved = choice(1, Theme::Dark);
-    for (step, edit, changed) in [
+    let steps = [
         (1, IconEdits::default(), true),
         (
             2,
@@ -1370,24 +1394,15 @@ fn frames_follow_only_the_resolved_symbol_treatment() {
             },
             true,
         ),
-    ] {
-        edit.apply(&mut saved.catalog.active.icons);
-        saved.revision = step;
-        event(&mut stream, step, step);
-        service.reply(&saved);
-        assert_eq!(take(&watcher).saved, saved);
-        assert_eq!(frames.try_recv().is_ok(), changed, "step {step}");
-    }
+    ];
+    check_frame_changes(steps, |active, edit| edit.apply(&mut active.icons));
 }
 
 #[test]
 fn fulcrum_receives_only_effective_cursor_changes() {
     use crowbar_theme::cursor::{CursorEdits, Family, Size};
 
-    let service = Service::new();
-    let (watcher, mut stream, frames) = service.start();
-    let mut saved = choice(1, Theme::Dark);
-    for (step, edit, changed) in [
+    let steps = [
         (1, CursorEdits::default(), true),
         (
             2,
@@ -1430,14 +1445,8 @@ fn fulcrum_receives_only_effective_cursor_changes() {
             },
             true,
         ),
-    ] {
-        edit.apply(&mut saved.catalog.active.cursor);
-        saved.revision = step;
-        event(&mut stream, step, step);
-        service.reply(&saved);
-        assert_eq!(take(&watcher).saved, saved);
-        assert_eq!(frames.try_recv().is_ok(), changed, "step {step}");
-    }
+    ];
+    check_frame_changes(steps, |active, edit| edit.apply(&mut active.cursor));
 }
 
 #[gpui::test]

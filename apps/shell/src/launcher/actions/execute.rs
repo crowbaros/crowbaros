@@ -46,7 +46,7 @@ impl Launcher {
                 };
                 Sheet::scales(item, output)
             } else {
-                Sheet::new(item, model)
+                Sheet::new(item, model, &self.themes)
             });
             self.navigated = true;
             self.results_revision += 1;
@@ -59,7 +59,9 @@ impl Launcher {
         if !self.can_choose(cx) {
             return;
         }
-        if let Some(result) = crowbar_calc::launcher_result(&self.query) {
+        if self.themes.parent.is_none()
+            && let Some(result) = crowbar_calc::launcher_result(&self.query)
+        {
             if let Ok(value) = result {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.to_string()));
                 self.close(window, cx);
@@ -70,6 +72,8 @@ impl Launcher {
         let choice = || Choice::new(&item.id, Query::parse(&self.query).text);
         let m = self.model.read(cx);
         match &item.kind {
+            ItemKind::Themes => self.enter_themes(window, cx),
+            ItemKind::Theme(_) | ItemKind::Tone(_) => self.apply_theme(window, cx),
             ItemKind::Command(command) => self.run_command(*command, choice(), window, cx),
             ItemKind::Setting(entry) => {
                 let compositor = m.compositor.clone();

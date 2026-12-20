@@ -54,7 +54,7 @@ impl ThemeSwitcher {
     }
 
     pub(super) fn scroll_strip(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.menu_open || event.modifiers.modified() {
+        if self.browser.busy || self.menu_open || event.modifiers.modified() {
             self.wheel_delta = 0.;
             return;
         }
@@ -79,12 +79,12 @@ impl ThemeSwitcher {
     }
 
     fn keep(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.browser.pending.is_some() {
             return;
         }
         if let Some(live) = self.keep_target(w, cx) {
-            self.operate(Operation::Keep(live.owner.clone()), w, cx);
-        } else if self.live.is_none()
+            self.browser.operate(Operation::Keep(live.owner.clone()), w, cx);
+        } else if self.browser.live.is_none()
             && let Some(choice) = self.browser.cursor.clone()
         {
             if self.browser.is_saved(&choice) {
@@ -96,9 +96,9 @@ impl ThemeSwitcher {
     }
 
     fn select(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_none()
-            && (self.live.as_ref().is_some_and(|v| v.matches(&choice))
-                || self.live.is_none()
+        if self.browser.pending.is_none()
+            && (self.browser.live.as_ref().is_some_and(|v| v.matches(&choice))
+                || self.browser.live.is_none()
                     && self.browser.is_saved(&choice)
                     && self
                         .browser
@@ -113,7 +113,7 @@ impl ThemeSwitcher {
     }
 
     pub(super) fn activate(&mut self, control: Control, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.browser.busy {
             return;
         }
         self.initial_focus = false;
@@ -173,14 +173,15 @@ impl ThemeSwitcher {
                 if let Some(hint) = self.favorite_target(w)
                     && let Some(favorite) = hint.favorite
                 {
-                    self.operate(Operation::Favorite(hint.clone(), !favorite), w, cx);
+                    self.browser
+                        .operate(Operation::Favorite(hint.clone(), !favorite), w, cx);
                 }
             }
             Control::Follow => {
                 if let Some(info) = &self.browser.pin
                     && self.can_follow()
                 {
-                    self.operate(
+                    self.browser.operate(
                         Operation::Follow {
                             id: self.browser.saved_id.clone(),
                             revision: self.browser.revision,
@@ -192,12 +193,12 @@ impl ThemeSwitcher {
                 }
             }
             Control::Keep => self.keep(w, cx),
-            Control::CreateTheme => self.operate(Operation::Create, w, cx),
+            Control::CreateTheme => self.browser.operate(Operation::Create, w, cx),
             Control::Cancel => self.close(w, cx),
             Control::Customize => {
                 let owner = self.displayed(cx).map(|live| live.owner.clone());
-                if self.pending.is_none() && (self.live.is_none() || owner.is_some()) {
-                    self.operate(Operation::Customize(owner), w, cx);
+                if self.browser.pending.is_none() && (self.browser.live.is_none() || owner.is_some()) {
+                    self.browser.operate(Operation::Customize(owner), w, cx);
                 }
             }
         }
@@ -289,7 +290,7 @@ impl ThemeSwitcher {
         } else {
             match k.key.as_str() {
                 "escape" => self.escape(w, cx),
-                _ if self.busy => return,
+                _ if self.browser.busy => return,
                 "tab" if initial && mods.shift && self.cursor_focused(w) => {
                     self.open_menu(Control::CreateTheme, w, cx);
                 }

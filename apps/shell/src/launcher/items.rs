@@ -9,6 +9,7 @@ use crate::{
     catalog::{self, AppEntry},
     model::Model,
 };
+use crowbar_theme::Appearance;
 use crowbar_ui::Icon;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub(super) enum Domain {
     Setting,
     Agent,
     Window,
+    Theme,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +37,9 @@ pub(super) enum ItemKind {
     },
     Command(Command),
     Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
+    Themes,
+    Tone(crowbar_theme::Appearance),
+    Theme(String),
     WaitingThread(String),
     Window {
         address: String,
@@ -48,8 +53,9 @@ impl ItemKind {
     pub(super) fn domain(&self) -> Domain {
         match self {
             Self::Window { .. } | Self::Workspace(_) | Self::AgentWorkspace(_) => Domain::Window,
+            Self::Command(_) | Self::Themes | Self::Tone(_) => Domain::Command,
+            Self::Theme(_) => Domain::Theme,
             Self::App(_) | Self::DesktopAction { .. } => Domain::App,
-            Self::Command(_) => Domain::Command,
             Self::Setting(_) => Domain::Setting,
             Self::Project { .. } | Self::WaitingThread(_) => Domain::Agent,
         }
@@ -63,6 +69,8 @@ impl ItemKind {
             Self::DesktopAction { .. } => "Action",
             Self::Command(_) => "Command",
             Self::Setting(_) => "Setting",
+            Self::Themes => "Browse",
+            Self::Theme(_) | Self::Tone(_) => "Theme",
             Self::Project { .. } => "Project",
             Self::WaitingThread(_) => "Waiting",
         }
@@ -76,6 +84,7 @@ impl ItemKind {
             Self::App(app) => app.builtin_icon().unwrap_or(Icon::Application),
             Self::Command(command) => command.icon(),
             Self::Setting(entry) => super::settings::icon(entry.icon),
+            Self::Themes | Self::Theme(_) | Self::Tone(_) => Icon::Palette,
             Self::Project { icon, .. } => *icon,
             Self::WaitingThread(_) => Icon::PanelRight,
         }
@@ -143,7 +152,40 @@ impl LauncherItem {
 }
 
 type Provider = fn(&Model, &mut Vec<LauncherItem>);
-const PROVIDERS: &[Provider] = &[projects, commands::provide, settings, waiting, windows::provide];
+fn themes(model: &Model, items: &mut Vec<LauncherItem>) {
+    let Some(catalog) = model.themes.as_ref().filter(|c| !c.themes.is_empty()) else {
+        return;
+    };
+    items.push(LauncherItem::new(
+        "crowbaros:themes".into(),
+        "Themes →".into(),
+        "Preview installed themes".into(),
+        "theme themes color scheme palette appearance",
+        ItemKind::Themes,
+    ));
+    for tone in [Appearance::Dark, Appearance::Light] {
+        if catalog.themes.iter().any(|theme| theme.appearance == tone) {
+            items.push(LauncherItem::new(
+                format!("crowbaros:switch/{}", tone.as_str()),
+                format!("Switch to {}", tone.label()),
+                String::new(),
+                "theme themes",
+                ItemKind::Tone(tone),
+            ));
+        }
+    }
+    items.extend(catalog.themes.iter().map(|theme| {
+        LauncherItem::new(
+            format!("crowbaros:theme/{}", theme.id),
+            theme.name.clone(),
+            theme.appearance.label().into(),
+            &theme.id,
+            ItemKind::Theme(theme.id.clone()),
+        )
+    }));
+}
+
+const PROVIDERS: &[Provider] = &[projects, commands::provide, settings, waiting, windows::provide, themes];
 
 pub(super) fn entries(apps: Vec<AppEntry>, model: &Model) -> Vec<LauncherItem> {
     let mut items = Vec::with_capacity(apps.len());

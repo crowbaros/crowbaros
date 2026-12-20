@@ -998,7 +998,10 @@ Check the Restart question and Escape cancellation. Confirm that
 Clipboard History, Character Picker, Screenshot, Quick Themes and
 the YOLO duration picker open. The check dismisses each, mutes and
 unmutes the current output, applies a five-point change in Display
-Scale and restores the original settings. At 640 × 400 and 300%, check
+Scale and restores the original settings. Search for `theme`, enter Themes
+and move down one row. Check the palette and the desktop behind the launcher.
+Escape restores the saved design and search. Enter on `nullkeel dark`
+keeps the direct preview. At 640 × 400 and 300%, check
 the selected row, the first two Tab actions, the Shut Down question,
 cancellation by moving the selection and the current scale. Neither
 power request should reach Base. Captures are in the run's directory as

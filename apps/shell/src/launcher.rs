@@ -5,14 +5,20 @@ mod home;
 mod items;
 mod search;
 mod settings;
+mod themes;
 mod view;
 
+use crate::appearance::{
+    browse::{Browser, Choice as ThemeChoice},
+    preview::{Operation, Start, ThemeView},
+};
 use crate::launcher_client::SearchLaunch;
 use crate::launcher_client::usage::{self, Choice, History};
 use actions::Sheet;
 use crowbar_actions::power::PowerAct;
 use items::{Command, ItemKind, LauncherItem, entries};
 use search::{Hit, Query};
+use themes::{Command as ThemeCommand, Primary as ThemePrimary};
 
 use crowbar_ui::{TextInput, TextInputStyle};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
@@ -31,6 +37,7 @@ const CHECKING_DEVICES: &str = "Checking devices. Try again in a moment.";
 pub(crate) struct Launcher {
     model: Entity<Model>,
     input: Entity<TextInput>,
+    themes: themes::Themes,
     items: Vec<LauncherItem>,
     matches: Vec<Hit>,
     layout: view::Layout,
@@ -53,6 +60,8 @@ pub(crate) struct Launcher {
 
 impl Popover for Launcher {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.themes.cancel(cx);
+        self.themes.browser.end_session();
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         self.menu = None;
         self.device_read = None;
@@ -61,6 +70,180 @@ impl Popover for Launcher {
         self.busy = false;
         self.error = None;
         window.set_layer_mapped(false);
+    }
+}
+
+impl Launcher {
+    fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.menu.take().is_none() {
+            return false;
+        }
+        self.results_revision += 1;
+        w.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+        true
+    }
+
+    fn selected_theme(&self) -> Option<usize> {
+        self.themes.index(self.selected_item()?)
+    }
+
+    fn enter_themes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.themes.parent = Some(std::mem::take(&mut self.query));
+        self.input.update(cx, |input, cx| {
+            input.clear(cx);
+            input.set_placeholder("Filter themes…", cx);
+        });
+        self.rank(cx);
+        self.selected = 0;
+        self.scroll_rows = 0.;
+        self.error = None;
+        w.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn back_from_themes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(query) = self.themes.parent.take() else { return };
+        self.themes.cancel(cx);
+        self.query = query;
+        self.input.update(cx, |input, cx| {
+            input.set_text(self.query.clone(), cx);
+            input.set_placeholder(self.layout.placeholder(), cx);
+        });
+        self.rank(cx);
+        self.selected = self
+            .matches
+            .iter()
+            .position(|hit| matches!(self.items[hit.index].kind, ItemKind::Themes))
+            .unwrap_or_default();
+        self.scroll_rows = 0.;
+        self.reveal();
+        self.error = None;
+        w.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn sync_themes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if model.popover::<Self>().is_none() || self.themes.browser.busy {
+            return;
+        }
+        if self.themes.browser.changed(model) {
+            let apps = model.apps.clone();
+            if self.selected_theme().is_some() {
+                self.close_menu(w, cx);
+            }
+            self.themes.browser.refresh(cx);
+            self.themes.requested = false;
+            self.set_apps(apps, cx);
+            self.themes.highlighted = self.selected_theme();
+        }
+        if !self.themes.requested
+            && self
+                .matches
+                .iter()
+                .skip(self.offset())
+                .take(self.layout.rows)
+                .any(|hit| self.themes.index(&self.items[hit.index]).is_some())
+        {
+            self.themes.requested = true;
+            self.themes.browser.load_guide(w, cx);
+        }
+        self.themes.browser.sync_preview(cx);
+        let selected = self.selected_theme().filter(|_| !self.input.read(cx).is_composing());
+        if selected == self.themes.highlighted {
+            return;
+        }
+        let Some(index) = selected else {
+            self.themes.cancel(cx);
+            return;
+        };
+        self.themes.highlighted = selected;
+        self.preview_theme(index, w, cx);
+    }
+
+    fn preview_theme(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if model.trial_sequence.is_some() && !model.cancellable_preview {
+            self.themes.cancel(cx);
+            self.themes.browser.message = Some("Finish the other desktop preview, then try again.".into());
+            self.themes.highlighted = Some(index);
+            return;
+        }
+        self.themes.browser.preview(ThemeChoice::theme(index), w, cx);
+    }
+
+    fn theme_action(&mut self, command: ThemeCommand, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected_theme() else { return };
+        let operation = match command {
+            ThemeCommand::Apply => return self.apply_theme(w, cx),
+            ThemeCommand::Customize => match self.themes.primary(index, cx) {
+                ThemePrimary::Keep(live) => Operation::Customize(Some(live.owner.clone())),
+                ThemePrimary::Done if self.model.read(cx).trial_sequence.is_none() => Operation::Customize(None),
+                _ => return,
+            },
+            ThemeCommand::Favorite(value) => {
+                let Some(hint) = self.themes.browser.hint(index) else {
+                    return;
+                };
+                Operation::Favorite(hint.clone(), value)
+            }
+            ThemeCommand::Studio => {
+                self.themes.browser.cancel(cx);
+                Operation::Create
+            }
+        };
+        self.themes.browser.operate(operation, w, cx);
+    }
+
+    fn apply_theme(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sync_themes(w, cx);
+        let Some(index) = self.selected_theme() else { return };
+        match self.themes.primary(index, cx) {
+            ThemePrimary::Done => self.close(w, cx),
+            ThemePrimary::Keep(live) => {
+                let owner = live.owner.clone();
+                self.themes.browser.operate(Operation::Keep(owner), w, cx);
+            }
+            ThemePrimary::Preview => {
+                let browser = &self.themes.browser;
+                if browser.pending.is_none() && !browser.live.as_ref().is_some_and(|live| live.choice.index == index) {
+                    self.preview_theme(index, w, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn rapid_preview(&self, saved: &crate::theme::Appearance) -> bool {
+        self.themes.browser.rapid_preview(saved)
+    }
+}
+
+impl ThemeView for Launcher {
+    fn browser(&mut self) -> &mut Browser {
+        &mut self.themes.browser
+    }
+
+    fn prepare_preview(&self, cx: &App) -> Option<Start> {
+        self.themes.browser.prepare_preview(cx, |_| None)
+    }
+
+    fn guide_loaded(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(menu) = &mut self.menu
+            && let Some(hit) = self.matches.get(self.selected)
+        {
+            menu.refresh_theme(&self.items[hit.index], &self.themes);
+            self.results_revision += 1;
+        }
+    }
+
+    fn preview_ended(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn finished(&mut self, action: Operation, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(action, Operation::Favorite(..)) {
+            self.close(w, cx);
+        }
     }
 }
 
@@ -90,6 +273,9 @@ impl Launcher {
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
         self.session += 1;
         self.devices_failed = false;
+        self.themes = themes::Themes::new(self.model.clone(), cx);
+        self.input
+            .update(cx, |input, cx| input.set_placeholder(self.layout.placeholder(), cx));
         self.confirming = None;
         self.items = entries(apps, self.model.read(cx));
         self.query.clear();
@@ -111,7 +297,9 @@ impl Launcher {
         let model = self.model.read(cx);
         let history = &model.launcher_history;
         self.results_revision += 1;
-        self.matches = if crowbar_calc::launcher_expression(&self.query) {
+        self.matches = if self.themes.parent.is_some() {
+            self.themes.ranked(&self.items, &self.query, model)
+        } else if crowbar_calc::launcher_expression(&self.query) {
             Vec::new()
         } else if self.query.trim().is_empty() {
             home::home(&history.usage, &self.items, &model.dock.pins, usage::now())
@@ -121,7 +309,7 @@ impl Launcher {
     }
 
     fn can_choose(&self, cx: &App) -> bool {
-        !self.busy && self.menu.is_none() && !self.input.read(cx).is_composing()
+        !self.busy && !self.themes.browser.busy && self.menu.is_none() && !self.input.read(cx).is_composing()
     }
 
     fn selected_app(&self) -> Option<&AppEntry> {
@@ -349,6 +537,12 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     matches: Vec::new(),
                     layout,
                     menu_focus: cx.focus_handle(),
+                    themes: themes::Themes::new(model_for_view.clone(), cx),
+                    _activation: cx.observe_window_activation(w, |this: &mut Launcher, w, cx| {
+                        if !w.is_window_active() && this.model.read(cx).popover::<Launcher>().is_some() {
+                            this.close(w, cx);
+                        }
+                    }),
                     model: model_for_view,
                     input,
                     items,
@@ -364,11 +558,6 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     devices_failed: false,
                     device_read: None,
                     confirming: None,
-                    _activation: cx.observe_window_activation(w, |this: &mut Launcher, w, cx| {
-                        if !w.is_window_active() && this.confirming.take().is_some() {
-                            cx.notify();
-                        }
-                    }),
                     _subscription: subscription,
                 };
                 launcher.rank(cx);

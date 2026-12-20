@@ -1660,6 +1660,31 @@ The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.
 Brand origins remain in [assets/README.md](assets/README.md). No source, font,
 license, asset, or Cargo lockfile was removed with the RPM recipe.
 
+## Themes in the launcher
+
+Press **Super+Space** and type a theme name, or search for `theme` and
+press Enter or Tab on **Themes →**. Type to filter the installed designs.
+**Active** marks the saved choice. **Switch to Dark** and **Switch to
+Light** prefer the matching variant of that design when available.
+
+Highlight a design with Up and Down, Ctrl+P and Ctrl+N or the pointer
+to preview it on the desktop. When the footer offers **Keep**, press
+Enter to save the preview. Moving to a different kind of result restores
+the saved desktop. In **Themes**, Escape, Backspace with an empty search
+or the back arrow cancels the preview and returns to the previous search.
+Losing focus closes the launcher. Closing cancels a preview but lets
+a save or transfer to Settings finish.
+
+On a theme row, press Tab to apply it, mark or unmark it as a favorite,
+or open Theme Studio. **Customize in Studio Settings** carries the visible
+preview into Appearance. Marking a favorite leaves the preview open and
+does not save the design as the desktop theme.
+
+The launcher and [Quick Themes](#quick-theme-switcher) use the same
+connected preview. If another app is previewing a design, finish that
+preview first. If the desktop reconnects, choose a design again before
+keeping it.
+
 ## Quick Theme Switcher
 
 Open the palette button in the bar or press **Super+Shift+T**. Use
