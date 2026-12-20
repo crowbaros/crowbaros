@@ -27,7 +27,10 @@
 //! Without one, the shell's request ends it, and the compositor starts
 //! unlocked. The `lock` and `unlock` messages are in `control/requests.rs`.
 
-use std::time::Duration;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 pub use crate::model::lock::LOCK_NAMESPACE;
 use crate::{State, event_loop::TimerKey, log, model::ids::SurfaceId};
@@ -42,6 +45,46 @@ pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 
 impl State {
+    /// Offers a private display connection to the launcher at most once
+    /// per idle period. The lock and power deadlines continue independently.
+    pub fn offer_idle_art(&mut self, socket: PathBuf, after: Duration) {
+        self.end_idle_art();
+        self.lock.configure_art(socket, after);
+        self.arm_idle_timer();
+    }
+
+    fn may_show_idle_art(&self) -> bool {
+        !self.locked()
+            && !self.outputs.is_empty()
+            && !self.ask_or_cover_active()
+            && !self.capturing_desktop()
+            && self
+                .lock
+                .suspend_deadline()
+                .is_none_or(|deadline| Instant::now() < deadline)
+            && !self.idle_inhibited()
+    }
+
+    pub(crate) fn begin_idle_art(&mut self, visit: crate::model::lock::IdleVisit) {
+        *self.lock.idle_visit_mut() = Some(visit);
+        self.arm_idle_timer();
+    }
+
+    pub(crate) fn reconcile_idle_art(&mut self) {
+        if self.lock.idle_client().is_some() && !self.may_show_idle_art() {
+            self.end_idle_art();
+        }
+    }
+
+    fn reset_idle_art(&mut self) -> bool {
+        let visible = self.showing_idle_art();
+        self.end_idle_art();
+        if self.lock.rearm_idle_offer() {
+            self.arm_idle_timer();
+        }
+        visible
+    }
+
     /// Locks the session: `by` says what asked, for the log.
     pub fn lock(&mut self, by: &str) {
         if self.lock.locked() {
@@ -51,6 +94,7 @@ impl State {
         self.grab = None;
         self.cancel_drag();
         self.forget_drag_press();
+        self.end_idle_art();
         self.lock.engage();
         self.ask_on_lock();
         self.clear_clipboard_history();
@@ -117,6 +161,7 @@ impl State {
     /// timer counts from now, or from the unlock while the session is locked.
     pub fn lock_after_idle(&mut self, after: Option<Duration>) {
         self.lock.lock_after_idle(after);
+        self.reset_idle_art();
         self.arm_idle_timer();
     }
 
@@ -126,21 +171,29 @@ impl State {
 
     pub(crate) fn configure_power(&mut self, lock_after_secs: u32, suspend_after_secs: u32) {
         self.lock.configure_power(lock_after_secs, suspend_after_secs);
+        self.reset_idle_art();
         self.arm_idle_timer();
     }
 
     /// The person did something: the idle timer starts again.
-    pub(crate) fn input_seen(&mut self) {
+    pub(crate) fn input_seen(&mut self) -> bool {
         self.lock.input_seen();
+        self.reset_idle_art()
     }
 
     /// Sets the idle timer in place of the one there was, or none while the
     /// session is locked: there is nothing left for it to do until unlock.
-    fn arm_idle_timer(&mut self) {
+    pub(crate) fn arm_idle_timer(&mut self) {
         if let Some(timer) = self.lock.take_idle_timer() {
             self.cancel_timer(timer);
         }
-        if let Some(deadline) = self.lock.idle_deadline() {
+        if let Some(deadline) = self
+            .lock
+            .idle_deadline()
+            .into_iter()
+            .chain(self.lock.idle_art_deadline())
+            .min()
+        {
             let timer = self.set_timer(deadline, TimerKey::IdleLock);
             self.lock.set_idle_timer(timer);
         }
@@ -149,17 +202,22 @@ impl State {
     /// The idle timer ran out: the session locks if nothing happened since,
     /// unless a shown surface inhibits idle. The timer is set again while
     /// the session is not locked.
-    pub(crate) fn idle_timer(&mut self) {
-        let Some(ran_out) = self.lock.idle_ran_out() else {
-            return;
-        };
-        if ran_out {
+    pub(crate) fn idle_timer(&mut self) -> Option<PathBuf> {
+        if self.lock.idle_ran_out() == Some(true) {
             if self.idle_inhibited() {
                 self.lock.input_seen();
             } else {
                 self.lock("idle");
             }
+            self.arm_idle_timer();
+            return None;
         }
+        self.reconcile_idle_art();
+        let offer = self
+            .lock
+            .take_idle_offer()
+            .filter(|_| self.may_show_idle_art() && !self.has_input_held());
         self.arm_idle_timer();
+        offer
     }
 }

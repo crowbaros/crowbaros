@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import struct
+import sys
 from pathlib import Path
 import subprocess
 import tarfile
@@ -806,6 +807,16 @@ class Desktop(BuildFixture):
         self.assertNotIn('crowbar-probe', printed)
         self.assertIn('crowbar-compositor: sha256 digest\n', printed)
 
+    def test_a_murmuration_pair_is_passed_to_the_image_step_without_becoming_a_program(self):
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        pair = self.work / 'fjord pair'
+        pair.mkdir()
+        image.build(murmuration_pair=pair)
+        _, env = self.image_step()
+        self.assertEqual(env['MURMURATION_PAIR'], str(pair))
+        self.assertNotIn('fjord', [Path(path).name for path in self.image_programs()])
+
+
     def test_an_account_file_does_not_bring_fulcrums_test_client(self):
         image.ACCOUNT_FILE.write_text(json.dumps(
             {'name': 'ada', 'password_hash': '$6$saltsalt$' + 'h' * 86}))
@@ -1490,6 +1501,70 @@ class PersonSshCheck(unittest.TestCase):
                          image.LAB_ACCOUNT['name'])
         self.assertEqual(users['Base keeps no sudo rule that takes no password'], 'root')
 
+
+class MurmurationPair(unittest.TestCase):
+    SCRIPT = Path(__file__).parent / 'host/install-murmuration.py'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / 'source'
+        self.source.mkdir()
+        files = {
+            'fjord': b'player',
+            'Fjord.pack': b'pack',
+            'Fjord.json': b'{"version": 2, "id": "murmuration.fjord", "pack_version": 1}',
+            'edition.json': b'{"revision": "private"}',
+            'LICENSE': b'CC BY 4.0',
+            'THIRD-PARTY.txt': b'MIT',
+            'COPYRIGHT-library.html': b'Rust',
+            'Cargo.lock': b'lock',
+        }
+        for name, data in files.items():
+            (self.source / name).write_bytes(data)
+        (self.source / 'pair.sha256').write_text(
+            f'{hashlib.sha256(files["fjord"]).hexdigest()}  fjord\n'
+            f'{hashlib.sha256(files["Fjord.pack"]).hexdigest()}  Fjord.pack\n'
+        )
+
+    def run_installer(self, source=None, destination=None):
+        return subprocess.run(
+            [sys.executable, self.SCRIPT, source or self.source, destination or self.root / 'installed'],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_only_a_pinned_runtime_pair_and_its_licence_records_are_installed(self):
+        (self.source / 'draft.blend').write_bytes(b'development asset')
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = self.root / 'installed'
+        self.assertEqual((installed / 'fjord').read_bytes(), b'player')
+        self.assertEqual((installed / 'Fjord.pack').read_bytes(), b'pack')
+        self.assertTrue((installed / 'THIRD-PARTY.txt').is_file())
+        self.assertFalse((installed / 'draft.blend').exists())
+        self.assertEqual((installed / 'fjord').stat().st_mode & 0o777, 0o755)
+        self.assertEqual(installed.stat().st_mode & 0o777, 0o755)
+
+    def test_a_changed_pin_or_manifest_leaves_no_destination(self):
+        (self.source / 'fjord').write_bytes(b'changed')
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'installed').exists())
+        (self.source / 'fjord').write_bytes(b'player')
+        (self.source / 'Fjord.json').write_text('{"version": 1}')
+        result = self.run_installer(destination=self.root / 'other')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'other').exists())
+
+    def test_a_symlinked_pair_file_is_not_installed(self):
+        target = self.source / 'fjord'
+        target.rename(self.source / 'player')
+        target.symlink_to('player')
+        result = self.run_installer(destination=self.root / 'linked')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'linked').exists())
 
 class DesktopFontCheck(unittest.TestCase):
     def test_missing_either_weight_for_any_sample_character_fails_the_boot_check(self):
@@ -5428,6 +5503,17 @@ class StatedInSeveralPlaces(unittest.TestCase):
                 said(shell_run, r'CROWBAR_QUOTE_UID=(\d+)'),
                 *(said(f'base/checks/{name}', default_uid)
                   for name in ('keyring_check.sh', 'lever_sensitive_env_check.sh', 'opencode_stub_check.sh')),
+            ],
+            "the idle invitation socket": [
+                const('base/launcher/src/idle/mod.rs', 'SOCKET'),
+                said(compositor_run, r'--idle-art-socket (\S+)'),
+                said(launcher_run, r'-g crowbar-compositor -m 0750 (\S+)', '{}/socket'),
+            ],
+            "the idle player's edition": [
+                const('base/launcher/src/idle/mod.rs', 'EDITION'),
+                said('base/launcher/src/idle/mod.rs', r'const PLAYER: &str = "([^"]+)/fjord";'),
+                said('base/launcher/src/idle/mod.rs', r'const PACK: &str = "([^"]+)/Fjord.pack";'),
+                *(said(script, r'-f (\S+)/pair\.sha256') for script in (launcher_run, compositor_run)),
             ],
             "the apps' pipe": [
                 const('libs/crowbar-actions/src/apps/output.rs', 'APPS_OUTPUT'),

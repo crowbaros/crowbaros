@@ -12,6 +12,7 @@ use crate::appearance::{
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
 use crate::git::GitCloneArgs;
+use crate::idle_art::{IdleArtDisableArgs, IdleArtGetArgs, IdleArtSetArgs};
 use crate::input::{InputGetArgs, InputSetArgs};
 use crate::power::{PowerActArgs, PowerGetArgs, PowerSetArgs};
 use crate::services::{ServiceNameArgs, ServicesListArgs};
@@ -78,6 +79,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::InputSet => args_type::<InputSetArgs>(),
         ActionId::PowerGet => args_type::<PowerGetArgs>(),
         ActionId::PowerSet => args_type::<PowerSetArgs>(),
+        ActionId::IdleArtGet => args_type::<IdleArtGetArgs>(),
+        ActionId::IdleArtSet => args_type::<IdleArtSetArgs>(),
+        ActionId::IdleArtDisable => args_type::<IdleArtDisableArgs>(),
         ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => args_type::<PowerActArgs>(),
         ActionId::SnapshotsList => args_type::<SnapshotsListArgs>(),
         ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => args_type::<SnapshotLabelArgs>(),

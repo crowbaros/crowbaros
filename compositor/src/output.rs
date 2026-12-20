@@ -111,6 +111,9 @@ impl State {
         if let Some(retry) = output.frame_retry {
             self.cancel_timer(retry);
         }
+        if self.outputs.is_empty() {
+            self.end_idle_art();
+        }
         self.clear_output_redraw(number);
         self.forget_output_first_draws(number);
         self.shares_display_removed(&output.name);

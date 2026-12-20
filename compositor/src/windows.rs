@@ -66,7 +66,11 @@ impl State {
         if depth > crate::surface::MAX_SUBSURFACE_DEPTH {
             return None;
         }
-        match self.xdg_surface(surface)?.role {
+        let xdg = self.xdg_surface(surface)?;
+        if let Some(number) = xdg.toplevel.idle_output {
+            return self.outputs().iter().find(|o| o.number == number).map(|o| o.position);
+        }
+        match xdg.role {
             XdgRole::Toplevel { .. } => self
                 .windows
                 .iter()
@@ -375,7 +379,10 @@ impl State {
     }
 
     fn will_take_keyboard_at_map(&self, surface: SurfaceId) -> bool {
-        if self.xdg_surface(surface).is_none_or(|xdg| xdg.mapped) {
+        if self
+            .xdg_surface(surface)
+            .is_none_or(|xdg| xdg.mapped || self.idle_art_client(xdg.client))
+        {
             return false;
         }
         if self.exclusive_layer_keyboard_focus().is_some() || (self.ask_live() && !self.ask_is_threads()) {

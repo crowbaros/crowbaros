@@ -115,13 +115,18 @@ impl State {
     /// bar and the dock, and nothing else the shell draws: it and every
     /// window above it go between the top layers and the overlay.
     pub(crate) fn scene(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number)?;
+        let scene = self.logical_scene(number, true)?;
+        Some(self.in_pixels(number, scene))
+    }
+
+    pub(crate) fn scene_without_idle_art(&self, number: u64) -> Option<Scene> {
+        let scene = self.logical_scene(number, false)?;
         Some(self.in_pixels(number, scene))
     }
 
     /// The same, in the output's logical units: what the scene is before it
     /// is scaled to the output's pixels.
-    fn logical_scene(&self, number: u64) -> Option<Scene> {
+    fn logical_scene(&self, number: u64, include_idle_art: bool) -> Option<Scene> {
         let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
@@ -134,6 +139,17 @@ impl State {
                 .filter(|layer| layer.output == number && layer.mapped && self.is_lock_screen(layer.surface))
             {
                 self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), &mut elements, 0);
+            }
+            return Some(Scene {
+                output: Some(OutputView::Live(number)),
+                size: output.logical_size(),
+                background: crate::lock::LOCKED_BACKGROUND,
+                elements,
+            });
+        }
+        if include_idle_art && self.showing_idle_art() {
+            if let Some(surface) = self.idle_view(number) {
+                self.push_tree(surface, (0, 0), &mut elements, 0);
             }
             return Some(Scene {
                 output: Some(OutputView::Live(number)),
@@ -732,7 +748,7 @@ impl State {
     /// What an output shows, with the pointer's image above it, for a
     /// backend that draws the pointer.
     pub(crate) fn scene_with_cursor(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number)?;
+        let scene = self.logical_scene(number, true)?;
         Some(self.with_output_cursor_in_pixels(number, scene))
     }
 
@@ -892,6 +908,9 @@ impl State {
     }
 
     fn output_cursor_parts(&self, output: u64, scene: &Scene) -> (Vec<Element>, Option<u32>) {
+        if self.showing_idle_art() {
+            return (Vec::new(), None);
+        }
         let Some(position) = self.outputs().iter().find(|o| o.number == output).map(|o| o.position) else {
             return (Vec::new(), None);
         };

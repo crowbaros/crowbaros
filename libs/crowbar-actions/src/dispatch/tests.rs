@@ -226,6 +226,19 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
     let (_, after_power) = run_json("power", "get", json!({}), &paths).unwrap();
     assert_eq!(after_power["lock_after_secs"], 600);
 
+    let (id, out) = run_json("idle-art", "get", json!({}), &paths).unwrap();
+    assert_eq!(id, ActionId::IdleArtGet);
+    assert_eq!(out["enabled"], false);
+    let (id, out) = run_json("idle-art", "set", json!({"profile": "eco", "fixed": true}), &paths).unwrap();
+    assert_eq!(id, ActionId::IdleArtSet);
+    assert_eq!(out["enabled"], true);
+    assert_eq!(out["profile"], "eco");
+    assert_eq!(out["fixed"], true);
+    assert!(run_json("idle-art", "set", json!({}), &paths).is_err());
+    let (_, out) = run_json("idle-art", "disable", json!({}), &paths).unwrap();
+    assert_eq!(out["enabled"], false);
+    assert!(format_human(ActionId::IdleArtGet, &out).contains("enabled: false"));
+
     let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
     let (_, after) = run_json("appearance", "get", json!({}), &paths).unwrap();
@@ -398,6 +411,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         input_paths: None,
         spelling_paths: None,
         power_paths: None,
+        idle_art_paths: None,
         fulcrum: &fulcrum,
         windows: &windows,
         theme_packages: None,
@@ -499,6 +513,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         input_paths: None,
         spelling_paths: None,
         power_paths: None,
+        idle_art_paths: None,
         fulcrum: &fulcrum,
         windows: &port,
         theme_packages: None,

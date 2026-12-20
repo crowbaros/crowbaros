@@ -51,6 +51,8 @@ pub enum Token {
     RootHelper(u64),
     /// A bounded primary-selection or clipboard read for a global Quote.
     Quote,
+    /// The launcher has ended the visit for this Wayland client.
+    IdlePermission(u64),
 }
 
 impl Token {
@@ -69,6 +71,7 @@ impl Token {
             Token::RootHelperListener => (15, 0),
             Token::RootHelper(id) => (16, id),
             Token::Quote => (17, 0),
+            Token::IdlePermission(id) => (18, id),
         };
         debug_assert!(value < 1 << 56);
         (kind << 56) | value
@@ -90,6 +93,7 @@ impl Token {
             15 => Token::RootHelperListener,
             16 => Token::RootHelper(value),
             17 => Token::Quote,
+            18 => Token::IdlePermission(value),
             _ => return None,
         })
     }
@@ -122,6 +126,8 @@ pub enum TimerKey {
     OffscreenFrameWait(u32, u64),
     /// The session may have been idle long enough to lock (see `lock.rs`).
     IdleLock,
+    /// Disconnect a retired idle client that kept its Wayland connection open.
+    IdleArtGone(u64),
     /// A clipboard source did not finish in time.
     Clipboard(u64),
     /// A global Quote selection read did not finish in time.

@@ -11,7 +11,7 @@ use crate::{
         output::{SCALE_MAX, SCALE_ONE, SCALE_STEP},
         shares::InputSource,
     },
-    seat::{BTN_LEFT, BTN_RIGHT, SUPER, pointer_speed_multiplier},
+    seat::{BTN_LEFT, BTN_RIGHT, MODIFIERS, SUPER, pointer_speed_multiplier},
 };
 
 /// Vertical scroll delta required to step display scale by one 5% increment.
@@ -20,12 +20,16 @@ pub(crate) const SCALE_SCROLL_DETENT: f64 = 15.0;
 impl State {
     pub fn pointer_gesture(&mut self, time: u32, gesture: fulcrum_sys::libinput::Gesture) {
         crate::timing::note_input();
-        self.input_seen();
+        let woke_idle_art = self.input_seen();
         if self.locked() || self.ask_takes_pointer() || self.dragging() || self.grab.is_some() {
             self.cancel_pointer_gesture();
             return;
         }
         if let fulcrum_sys::libinput::Gesture::Begin { kind, fingers } = gesture {
+            if woke_idle_art {
+                self.cancel_pointer_gesture();
+                return;
+            }
             self.pointer_follows_scene();
             self.begin_pointer_gesture(time, kind, fingers);
         } else {
@@ -118,7 +122,10 @@ impl State {
     pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             crate::timing::note_input();
-            self.input_seen();
+            if (self.input_seen() || self.seat.any_key_withheld(&MODIFIERS)) && pressed {
+                self.seat.withhold_button(button);
+                return;
+            }
             // Record human button release before drag or grab early returns can drop it.
             if !pressed {
                 self.note_human_release(HumanInput::Button(button));
@@ -290,7 +297,9 @@ impl State {
     pub fn pointer_axis_from(&mut self, source: InputSource, horizontal: f64, vertical: f64, time: u32) {
         if source == InputSource::Human {
             crate::timing::note_input();
-            self.input_seen();
+            if self.input_seen() || self.seat.any_key_withheld(&MODIFIERS) {
+                return;
+            }
         }
         if self.ask_takes_pointer() {
             if source == InputSource::Human {

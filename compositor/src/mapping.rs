@@ -33,6 +33,11 @@ impl State {
         if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = true;
         }
+        if self.idle_art_client(self.xdg[&surface].client) {
+            self.update_outputs_of(surface);
+            self.queue_redraw_all();
+            return;
+        }
         if let XdgRole::Toplevel { .. } = role
             && !self.place_new_toplevel(surface)
         {

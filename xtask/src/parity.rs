@@ -375,7 +375,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Studio Settings — Power",
-        actions: &["PowerGet", "PowerSet"],
+        actions: &["PowerGet", "PowerSet", "IdleArtGet", "IdleArtSet", "IdleArtDisable"],
         required_calls: &[
             (
                 "apps/studio-settings/src/pages/power.rs",
@@ -384,6 +384,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
             (
                 "apps/studio-settings/src/main.rs",
                 &["crowbar_actions::watch::PowerWatcher::spawn_with"],
+            ),
+            (
+                "apps/studio-settings/src/pages/power.rs",
+                &[
+                    "crowbar_actions::idle_art::load_saved",
+                    "crowbar_actions::idle_art::set",
+                    "crowbar_actions::idle_art::disable",
+                ],
             ),
         ],
         forbidden_writes: &[
@@ -396,6 +404,15 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "PowerPaths::power_path",
                     "lock_path(",
                     "PowerPaths::lock_path",
+                ],
+            ),
+            (
+                Scan::Only(&["apps/studio-settings/src"]),
+                &[
+                    "idle.json",
+                    "idle.lock",
+                    "IdleArtPaths::idle_path",
+                    "IdleArtPaths::lock_path",
                 ],
             ),
             (

@@ -24,7 +24,14 @@ history and cancels pending capture; the Agent channel has no history API.
 
 ## Where it paused
 
-Fulcrum runs CrowbarOS's desktop on Base's image. It has two kinds of client, the shell and the person's apps, each at a socket of its own that takes one user ID. Copy and paste, the primary selection, and drag and drop work between the shell and every app, and a new window takes the keyboard, as on any desktop. The desktop starts locked, the person's password unlocks it through Base's helper, and a compositor restart comes back locked. CrowbarOS's desktop check shows each of these on a copy of Base's image, booted under UEFI.
+Fulcrum runs CrowbarOS's desktop on Base's image. The shell and the person's apps each have a socket that takes one user ID. Copy and paste, the primary selection, and drag and drop work between the shell and every app, and a new window takes the keyboard, as on any desktop. The desktop starts locked, the person's password unlocks it through Base's helper, and a compositor restart comes back locked. CrowbarOS's desktop check shows each of these on a copy of Base's image, booted under UEFI.
+
+Optional [idle art](../../base/launcher/README.md#idle-art) uses a separate
+connection for each invitation. Run `cargo test --locked --test suite idle_art`
+in `compositor/` and `cargo test --locked -p crowbar-launcher idle::` at
+the repository root. Both sides read the [invitation fixture](../tests/fixtures/idle-art/README.md).
+The tests need no installed player. A physical display sleep and return
+with the installed pair still needs a hardware run.
 
 - **Built:** Milestones 1 to 6, 8, and 9, and Milestone 7 but for input devices' settings. Milestones 3, 7, and 8 have run on the test machine's RTX 5060 and its integrated Radeon, with one monitor ([the records](../../docs/development/README.md)).
 - **Waiting on a decision:** input devices' settings. Of what Fulcrum offers the Agent, the summon gesture is built: Super+Space, and the keyboard's way to the Agent's surface and back.

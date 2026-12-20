@@ -247,6 +247,18 @@ impl Seat {
         self.keys.iter().any(|held| keys.contains(held))
     }
 
+    pub(crate) fn any_key_withheld(&self, keys: &[u32]) -> bool {
+        self.withheld.iter().any(|held| keys.contains(held))
+    }
+
+    pub(crate) fn has_input_held(&self) -> bool {
+        !self.keys.is_empty()
+            || !self.buttons.is_empty()
+            || !self.physical_modifiers.is_empty()
+            || !self.withheld.is_empty()
+            || !self.withheld_buttons.is_empty()
+    }
+
     pub(crate) fn has_buttons_held(&self) -> bool {
         !self.buttons.is_empty()
     }

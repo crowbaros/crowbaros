@@ -10,6 +10,10 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn ask_or_cover_active(&self) -> bool {
+        self.asks.covered() || self.asks.active().is_some()
+    }
+
     /// Whether an ask can be answered now: the person's, open on the
     /// unlocked desktop, or a thread's, shown over the Agent's surface.
     pub(crate) fn ask_live(&self) -> bool {

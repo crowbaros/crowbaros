@@ -121,11 +121,14 @@ pub enum ActionId {
     ViewerOpen,
     ViewerCompare,
     ViewerJump,
+    IdleArtGet,
+    IdleArtSet,
+    IdleArtDisable,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 83;
+    pub const COUNT: usize = 86;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -212,6 +215,9 @@ impl ActionId {
         Self::ViewerOpen,
         Self::ViewerCompare,
         Self::ViewerJump,
+        Self::IdleArtGet,
+        Self::IdleArtSet,
+        Self::IdleArtDisable,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -300,6 +306,9 @@ impl ActionId {
             Self::ViewerOpen => 80,
             Self::ViewerCompare => 81,
             Self::ViewerJump => 82,
+            Self::IdleArtGet => 83,
+            Self::IdleArtSet => 84,
+            Self::IdleArtDisable => 85,
         }
     }
 
@@ -370,6 +379,7 @@ impl ActionId {
             | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
             Self::TransferStatus | Self::TransferSet | Self::TransferDevices | Self::TransferSend => "transfer",
+            Self::IdleArtGet | Self::IdleArtSet | Self::IdleArtDisable => "idle-art",
         }
     }
 
@@ -437,6 +447,9 @@ impl ActionId {
             Self::TransferSet => "set",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
+            Self::IdleArtGet => "get",
+            Self::IdleArtSet => "set",
+            Self::IdleArtDisable => "disable",
         }
     }
 
@@ -504,6 +517,9 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
+        ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),
+        ActionId::IdleArtSet => settings::describe(id, settings::Action::IdleArtSet),
+        ActionId::IdleArtDisable => settings::describe(id, settings::Action::IdleArtDisable),
         ActionId::AppsList => apps_windows::describe(id, apps_windows::Action::AppsList),
         ActionId::AppsStart => apps_windows::describe(id, apps_windows::Action::AppsStart),
         ActionId::AppsOpenFolder => apps_windows::describe(id, apps_windows::Action::AppsOpenFolder),

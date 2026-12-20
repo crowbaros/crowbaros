@@ -65,7 +65,7 @@ impl State {
         self.outputs()
             .iter()
             .filter(|output| {
-                self.scene(output.number).is_some_and(|scene| {
+                self.scene_without_idle_art(output.number).is_some_and(|scene| {
                     let bounds = crate::geometry::Rect::new(0, 0, scene.size.0, scene.size.1);
                     scene.elements.iter().any(|element| {
                         matches!(element, Element::Surface { surface, .. } if inhibiting.contains(surface))

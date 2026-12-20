@@ -1574,6 +1574,7 @@ dependencies = [
  "resvg",
  "rustix",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "zbus 5.19.0",
  "zvariant",

@@ -12,6 +12,8 @@ pub enum Identity {
     Shell,
     /// One of the person's apps, from the apps' socket.
     App,
+    /// A display connection offered to the idle player by Fulcrum.
+    IdleArt,
     /// Lever's single Wayland connection, which creates and closes per-thread
     /// Wayland sockets.
     Lever,

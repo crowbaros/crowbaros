@@ -16,6 +16,7 @@ pub mod displays;
 pub mod error;
 pub mod fulcrum;
 pub mod git;
+pub mod idle_art;
 pub mod input;
 pub mod iwd;
 pub mod meminfo;

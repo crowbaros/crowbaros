@@ -175,6 +175,11 @@ struct OutsideInterface {
 /// the ones on their way to an owner in [`OUTSIDE_NAMES_STILL_SPELLED`].
 const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
+        name: "fjord",
+        spelled_by: &["base/launcher"],
+        started_by: &["base/launcher"],
+    },
+    OutsideInterface {
         name: "git",
         spelled_by: &[],
         started_by: &["libs/crowbar-actions"],

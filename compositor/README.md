@@ -14,8 +14,9 @@ CrowbarOS decides what the compositor must do, in the
 [architecture guide](../docs/architecture.md):
 
 - CrowbarOS owns its compositor.
-- It has two kinds of client, the shell and the person's apps. Each connects
-  its own way and is offered its own globals.
+- The shell and the person's apps each have their own socket and globals.
+  The optional idle player receives a private connection with drawing and
+  output globals only.
 - Each thread gets a Wayland socket of its own for gated capture and future
   Agent protocols.
 - Fulcrum draws every ask itself, and the root helper acts only on Fulcrum's
@@ -342,6 +343,18 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   shell's `unlock` ends it. A `lock` is answered once every display shows
   the session locked, or after a second where one shows nothing, so the
   suspend hook, which waits for the answer, never sleeps on the desktop.
+- **Idle art** is optional. With `--idle-art-socket PATH`, Fulcrum can
+  [invite the launcher](tests/fixtures/idle-art/README.md) once per idle
+  period after `--idle-art-after SECONDS` (120 by default). The
+  [launcher checks the person's settings and installed world](../base/launcher/README.md#idle-art).
+  Only the invited connection can place a fullscreen picture on each
+  requested output. The desktop remains visible until the first picture
+  maps. Other outputs stay dark until their pictures arrive. The player
+  gets no input and has no windows in the shell's list.
+  Activity, a protected ask, capture, a visible idle inhibitor, switching
+  away, losing all outputs, lock and the suspend deadline take precedence.
+  Fulcrum stops showing the pictures immediately and disconnects a client
+  still present two seconds later. The lock never waits for that timeout.
 - **Self-rendered asks and the confirm chord.**
   With `--root-helper-socket`, Base's root helper connects on a
   root-only socket (checked against `--root-helper-uid`, `0` in Base) and
@@ -1225,6 +1238,7 @@ alike.
 | `src/default_scale.rs` | The scale a display the layout does not name starts at, from its density |
 | `src/edid.rs` | A monitor's identity, from its EDID |
 | `src/lock.rs` | The locked session: the lock screen alone, and the idle timer |
+| `src/idle_art.rs` | The launcher's private idle invitation and withdrawal |
 | `src/idle_inhibit.rs` | Surfaces that keep their outputs from going idle while shown |
 | `src/xdg_foreign.rs` | Windows one client exports and another makes its dialogs' parent |
 | `src/redraw.rs`, `src/draws.rs` | Drawing only on change, and the draws that are due, run once a turn, with the wait after each |

@@ -10,7 +10,7 @@ The desktop (Fulcrum, the shell, Files, and Studio Settings) is built in a
 Void build root of its own, so it links Void's own libraries, and goes into
 the image with its runit services from desktop/.
 
-    void_base.py build [--force] [--lab-account]
+    void_base.py build [--force] [--lab-account] [--murmuration-pair DIRECTORY]
                                    install the Void roots, build the desktop, and write the boot disk
     void_base.py boot [--clean | --persistent] [--window]
                                    boot a clean copy (default) or keep a guest across boots
@@ -372,6 +372,8 @@ def main():
     build_parser.add_argument("--lab-account", action="store_true",
                               help="make the lab account and ignore the account file, and add the lab's "
                                    "packages, as the checks do")
+    build_parser.add_argument("--murmuration-pair", type=Path, metavar="DIRECTORY",
+                              help="install a trusted staged Murmuration pair in the image")
     boot_parser = sub.add_parser("boot")
     modes = boot_parser.add_mutually_exclusive_group()
     modes.add_argument("--clean", action="store_true", help="start a fresh copy of the latest build (default)")
@@ -391,7 +393,7 @@ def main():
     if args.cmd == "root" and (args.archive is None) != (args.action == "key"):
         parser.error("`root save` and `root restore` take an archive, and `root key` takes none")
     if args.cmd == "build":
-        image.build(args.force, args.lab_account)
+        image.build(args.force, args.lab_account, args.murmuration_pair)
     elif args.cmd in ("boot", "check", "stop"):
         with guest_lock():
             if args.cmd == "boot":

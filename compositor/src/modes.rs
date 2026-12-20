@@ -121,6 +121,10 @@ impl State {
     /// After an output, or the room its layers leave, changed: each window in
     /// a mode on it is moved and told its size again.
     pub(crate) fn refit_windows(&mut self, output: u64) {
+        if let Some(surface) = self.idle_view(output) {
+            self.configure(surface);
+            self.update_outputs_of(surface);
+        }
         let fitted: Vec<(SurfaceId, Mode)> = self
             .window_stack()
             .iter()

@@ -480,13 +480,32 @@ impl State {
                     self.set_mode(surface, crate::model::modes::Mode::Floating);
                 }
             }
-            // Ignore client-requested output; fullscreen on the window's current output.
+            xdg_toplevel::Request::SetFullscreen { output } if self.idle_art_client(client_id) => {
+                let target = output
+                    .and_then(|output| {
+                        let object = self.client(client_id)?.objects.get(&output.0)?;
+                        match object.kind {
+                            ObjectKind::Output(number) => Some(number),
+                            _ => None,
+                        }
+                    })
+                    .or_else(|| self.outputs().first().map(|o| o.number));
+                let xdg = self.xdg_mut(surface);
+                xdg.toplevel.fullscreen = true;
+                xdg.toplevel.idle_output = target;
+                if xdg.mapped {
+                    self.configure(surface);
+                    self.update_outputs_of(surface);
+                    self.queue_redraw_all();
+                }
+            }
             xdg_toplevel::Request::SetFullscreen { .. } => {
                 self.xdg_mut(surface).toplevel.fullscreen = true;
                 self.set_mode(surface, crate::model::modes::Mode::Fullscreen);
             }
             xdg_toplevel::Request::UnsetFullscreen => {
                 self.xdg_mut(surface).toplevel.fullscreen = false;
+                self.xdg_mut(surface).toplevel.idle_output = None;
                 if self.mode_of(surface) == crate::model::modes::Mode::Fullscreen {
                     self.set_mode(surface, crate::model::modes::Mode::Floating);
                 }

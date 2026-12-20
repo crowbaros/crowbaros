@@ -5,6 +5,7 @@
 
 use crowbar_person::account::{groups_of, take_account};
 use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -71,6 +72,19 @@ pub(crate) fn end_with_parent(command: &mut Command) {
             }
         });
     }
+}
+
+pub(crate) fn idle_display(command: &mut Command, display: OwnedFd) -> io::Result<()> {
+    let inherited = rustix::io::fcntl_dupfd_cloexec(display, 3)?;
+    command
+        .env("WAYLAND_SOCKET", inherited.as_raw_fd().to_string())
+        .env("WAYLAND_DISPLAY", "/dev/null");
+    unsafe {
+        command.pre_exec(move || {
+            rustix::io::fcntl_setfd(&inherited, rustix::io::FdFlags::empty()).map_err(io::Error::from)
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

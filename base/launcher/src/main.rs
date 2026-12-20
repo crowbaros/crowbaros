@@ -25,6 +25,7 @@ mod app;
 mod appearance_watch;
 mod entries;
 mod file_picker;
+mod idle;
 mod person_state;
 mod quick_controls;
 mod session_bus;
@@ -610,7 +611,7 @@ fn serve_bounded(
     }
 }
 
-fn disconnected(stream: &UnixStream) -> bool {
+fn disconnected(stream: &impl std::os::fd::AsFd) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::io::Errno;
 
@@ -876,7 +877,11 @@ fn run(args: &[String]) -> Result<(), String> {
     let person = sys::require(sys::account_by_uid(uid), &format!("with user ID {uid}"))?;
     // Bind before dropping root so the person's apps cannot replace or unlink the shell's socket.
     let listener = sys::listen_as(Path::new(SHELL_SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
+    let idle = idle::Host::bind();
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
+    if let Some(host) = idle {
+        host.serve(person.clone());
+    }
     start_session_bus(&person);
     start_accessibility_bus(&person);
     person_state::recover_applications(&person);

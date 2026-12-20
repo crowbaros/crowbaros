@@ -8,15 +8,16 @@ use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
 use crate::pages::choices::{self, Choices, Field};
-use crate::pages::common::{message_card, page_header};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
+use crowbar_actions::idle_art::{self, IdleArtPaths, IdleArtSettings, Profile};
 use crowbar_actions::power::{
     self, LOCK_TIMEOUTS, Power, PowerPaths, PowerSetArgs, PowerSettings, SUSPEND_TIMEOUTS, format_timeout,
 };
 use crowbar_actions::watch::PowerSnapshot;
-use crowbar_ui::{TEXT_SUPPORTING, card};
-use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_SUPPORTING, card, toggle_pill};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,6 +39,54 @@ impl From<Power> for PowerData {
 pub(crate) struct PowerState {
     pub(crate) async_state: AsyncState<PowerData>,
     pending_external_snapshot: Option<PowerSnapshot>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct IdleArtData {
+    enabled: bool,
+    settings: IdleArtSettings,
+}
+
+struct IdleArtState {
+    async_state: AsyncState<IdleArtData>,
+}
+
+impl IdleArtState {
+    fn new() -> Self {
+        Self {
+            async_state: AsyncState::new(),
+        }
+    }
+
+    fn current(&self) -> IdleArtData {
+        self.async_state.value().cloned().unwrap_or_default()
+    }
+
+    fn begin_refresh(&mut self) -> bool {
+        self.async_state.begin_refresh()
+    }
+
+    fn finish_refresh(&mut self, result: Result<Option<IdleArtSettings>, String>) {
+        match result {
+            Ok(Some(settings)) => self.async_state.finish_ready(IdleArtData {
+                enabled: true,
+                settings,
+            }),
+            Ok(None) => self.async_state.finish_ready(IdleArtData::default()),
+            Err(error) => self.async_state.finish_load_failed(error),
+        }
+    }
+
+    fn begin_apply(&mut self) -> bool {
+        self.async_state.begin_mutation("Saving idle art settings…")
+    }
+
+    fn finish_apply(&mut self, result: Result<IdleArtData, String>) {
+        match result {
+            Ok(data) => self.async_state.finish_mutation_ok(data, "Idle art settings saved."),
+            Err(error) => self.async_state.finish_mutation_err(error, "Idle art update failed."),
+        }
+    }
 }
 
 impl PowerState {
@@ -171,10 +220,23 @@ pub(crate) struct PowerPage {
     choices: Choices,
     lock: Field,
     suspend: Field,
+    idle_paths: IdleArtPaths,
+    idle_art: IdleArtState,
+    idle_profile: Field,
+    idle_enabled_focus: FocusHandle,
+    idle_fixed_focus: FocusHandle,
+    idle_gentle_focus: FocusHandle,
+    idle_dim_focus: FocusHandle,
+    idle_natural_focus: FocusHandle,
 }
 
 impl PowerPage {
-    pub(crate) fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(
+        paths: PowerPaths,
+        idle_paths: IdleArtPaths,
+        bridge: Arc<dyn FulcrumBridge>,
+        cx: &mut Context<Settings>,
+    ) -> Self {
         Self {
             state: PowerState::new(),
             paths,
@@ -183,6 +245,14 @@ impl PowerPage {
             lock: Field::new("Screen lock", cx),
             suspend: Field::new("Suspend", cx)
                 .described_by("CrowbarOS saves your choice. Automatic suspend is unavailable."),
+            idle_paths,
+            idle_art: IdleArtState::new(),
+            idle_profile: Field::new("Playback", cx),
+            idle_enabled_focus: tab_focus(cx),
+            idle_fixed_focus: tab_focus(cx),
+            idle_gentle_focus: tab_focus(cx),
+            idle_dim_focus: tab_focus(cx),
+            idle_natural_focus: tab_focus(cx),
         }
     }
 
@@ -218,12 +288,223 @@ impl PowerPage {
         })
         .detach();
     }
+
+    fn apply_idle_change(&mut self, data: IdleArtData, cx: &mut Context<Settings>) {
+        if !self.idle_art.begin_apply() {
+            return;
+        }
+        let paths = self.idle_paths.clone();
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            if data.enabled {
+                idle_art::set(&paths, &data.settings)
+                    .map(|settings| IdleArtData {
+                        enabled: true,
+                        settings,
+                    })
+                    .map_err(|error| error.message)
+            } else {
+                idle_art::disable(&paths)
+                    .map(|()| IdleArtData::default())
+                    .map_err(|error| error.message)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.pages.power.idle_art.finish_apply(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_idle(&mut self, cx: &mut Context<Settings>) -> bool {
+        if !self.idle_art.begin_refresh() {
+            return false;
+        }
+        let paths = self.idle_paths.clone();
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { idle_art::load_saved(&paths).map_err(|error| error.message) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.pages.power.idle_art.finish_refresh(result);
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn render_idle_art(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let data = self.idle_art.current();
+        let available = idle_art::installed();
+        if !available || self.idle_art.async_state.is_initial_loading() {
+            let status = if available {
+                "Reading Fjord idle-art preferences…"
+            } else {
+                "Fjord is not installed in this image. Install a tested Murmuration pair during the next Base build to enable it."
+            };
+            return card(p).p_2().child(
+                div()
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
+                    .text_color(rgb(p.muted))
+                    .child(status),
+            );
+        }
+        let enabled = available && !self.idle_art.async_state.is_in_flight();
+        let rows = self
+            .choices
+            .rows(|this| &mut this.pages.power.choices, enabled, p, window, cx);
+        let profile = rows.row(
+            &self.idle_profile,
+            match data.settings.profile {
+                Profile::Automatic => "Automatic".into(),
+                Profile::Eco => "Eco (30 fps)".into(),
+                Profile::Balanced => "Balanced (60 fps)".into(),
+            },
+            [
+                ("Automatic".into(), data.settings.profile == Profile::Automatic),
+                ("Eco (30 fps)".into(), data.settings.profile == Profile::Eco),
+                ("Balanced (60 fps)".into(), data.settings.profile == Profile::Balanced),
+            ],
+            |this, index, cx| {
+                let page = &mut this.pages.power;
+                let mut next = page.idle_art.current();
+                next.enabled = true;
+                next.settings.profile = [Profile::Automatic, Profile::Eco, Profile::Balanced][index];
+                page.apply_idle_change(next, cx);
+            },
+        );
+        let switch = |focus: &FocusHandle,
+                      label: &'static str,
+                      description: &'static str,
+                      value: bool,
+                      apply: fn(&mut IdleArtSettings)| {
+            let control = choices::control(focus, p, window, enabled)
+                .role(Role::Switch)
+                .aria_label(label)
+                .aria_description(description)
+                .aria_toggled(toggled(value))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(p.interface.emphasis())
+                        .child(label),
+                )
+                .when(!choices::stacked(window), |d| {
+                    d.child(div().text_color(rgb(p.muted)).child(if value { "On" } else { "Off" }))
+                })
+                .child(toggle_pill(value, p));
+            choices::activate(control, enabled, cx, move |this, _, cx| {
+                let page = &mut this.pages.power;
+                let mut next = page.idle_art.current();
+                next.enabled = true;
+                apply(&mut next.settings);
+                page.apply_idle_change(next, cx);
+            })
+        };
+        let switches = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(switch(
+                &self.idle_fixed_focus,
+                "Fixed camera",
+                "Keep the camera path fixed while the flock moves.",
+                data.settings.fixed,
+                |settings| settings.fixed = !settings.fixed,
+            ))
+            .child(switch(
+                &self.idle_gentle_focus,
+                "Gentle motion",
+                "Prefer slower, less energetic flock motion.",
+                data.settings.gentle,
+                |settings| settings.gentle = !settings.gentle,
+            ))
+            .child(switch(
+                &self.idle_dim_focus,
+                "Dim scene",
+                "Use the dimmer Fjord presentation.",
+                data.settings.dim,
+                |settings| settings.dim = !settings.dim,
+            ))
+            .child(switch(
+                &self.idle_natural_focus,
+                "Natural lighting",
+                "Use the natural lighting variant.",
+                data.settings.natural,
+                |settings| settings.natural = !settings.natural,
+            ));
+        let toggle = choices::control(
+            &self.idle_enabled_focus,
+            p,
+            window,
+            available && !self.idle_art.async_state.is_in_flight(),
+        )
+        .role(Role::Switch)
+        .aria_label("Fjord idle art")
+        .aria_description("Show Fjord after the desktop has been idle for two minutes.")
+        .aria_toggled(toggled(data.enabled))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_weight(p.interface.emphasis())
+                .child("Fjord idle art"),
+        )
+        .when(!choices::stacked(window), |d| {
+            d.child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child(if data.enabled { "On" } else { "Off" }),
+            )
+        })
+        .child(toggle_pill(data.enabled, p));
+        let toggle = choices::activate(
+            toggle,
+            available && !self.idle_art.async_state.is_in_flight(),
+            cx,
+            move |this, _, cx| {
+                let page = &mut this.pages.power;
+                let current = page.idle_art.current();
+                let mut next = current.clone();
+                next.enabled = !current.enabled;
+                page.apply_idle_change(next, cx);
+            },
+        );
+        let status = if data.enabled {
+            "Fjord starts after two minutes of idle time. Input dismisses it immediately."
+        } else {
+            "Fjord is off. Turn it on to show the screensaver after two minutes of idle time."
+        };
+        card(p)
+            .p_2()
+            .gap(px(2.))
+            .child(toggle)
+            .child(profile)
+            .child(switches)
+            .child(
+                div()
+                    .px(px(9.))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
+                    .text_color(rgb(p.muted))
+                    .child(status),
+            )
+    }
 }
 
 impl SettingsPage for PowerPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
         if self.state.async_state.is_idle() {
             self.refresh(cx);
+        }
+        if self.idle_art.async_state.is_idle() {
+            self.refresh_idle(cx);
         }
     }
 
@@ -259,6 +540,7 @@ impl SettingsPage for PowerPage {
             });
         })
         .detach();
+        self.refresh_idle(cx);
         true
     }
 
@@ -267,7 +549,7 @@ impl SettingsPage for PowerPage {
     }
 
     fn blocks_close(&self) -> bool {
-        self.state.async_state.busy
+        self.state.async_state.busy || self.idle_art.async_state.busy
     }
 
     fn footer_status(&self) -> String {
@@ -275,7 +557,11 @@ impl SettingsPage for PowerPage {
     }
 
     fn error(&self) -> Option<String> {
-        self.state.async_state.error().map(str::to_string)
+        self.state
+            .async_state
+            .error()
+            .or_else(|| self.idle_art.async_state.error())
+            .map(str::to_string)
     }
 
     fn on_leave(&mut self, _: &mut Context<Settings>) {
@@ -314,6 +600,7 @@ impl SettingsPage for PowerPage {
             window,
             cx,
         );
+        let idle = self.render_idle_art(p, window, cx);
         page.child(
             card(p)
                 .p_2()
@@ -357,6 +644,7 @@ impl SettingsPage for PowerPage {
                     "Screen lock changes are saved for your next session. Media playback can delay locking."
                 }),
         )
+        .child(idle)
     }
 }
 

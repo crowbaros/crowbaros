@@ -21,7 +21,8 @@ crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 image = { workspace = true, features = ["png"] }
 libc = { workspace = true }
 resvg = { workspace = true }
-rustix = { workspace = true, features = ["event", "fs"] }
+rustix = { workspace = true, features = ["event", "fs", "net"] }
+sha2 = { workspace = true }
 serde_json = { workspace = true }
 zbus = { workspace = true, features = ["async-io"] }
 zvariant = { workspace = true }

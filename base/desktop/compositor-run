@@ -18,7 +18,11 @@ printf '%s\n' -900 > /proc/self/oom_score_adj || echo "crowbar-compositor: could
 exec openvt -c 2 -s -f -w -- chrt --reset-on-fork --rr 10 chpst -u crowbar-compositor:crowbar-compositor:_seatd env -i \
   HOME=/home/crowbar-compositor PATH=/usr/local/bin:/usr/bin:/bin FULCRUM_LOG=info \
   XCURSOR_THEME=Vanilla-DMZ XCURSOR_SIZE=24 \
-  sh -c 'exec crowbar-compositor --backend tty \
+  sh -c '
+  if [ -f /usr/local/lib/murmuration/pair.sha256 ]; then
+    set -- --idle-art-socket /run/crowbar-idle/socket
+  fi
+  exec crowbar-compositor --backend tty "$@" \
   --shell-socket /run/crowbar-trusted/compositor/wayland --shell-uid 1001 \
   --shell-control-socket /run/crowbar-trusted/compositor/control \
   --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 \

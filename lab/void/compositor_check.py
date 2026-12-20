@@ -65,6 +65,9 @@ EVERY_CLIENT = {"org_kde_kwin_server_decoration_manager", "wl_compositor", "wl_d
                 "zwp_primary_selection_device_manager_v1", "zxdg_decoration_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2",
                 "zxdg_output_manager_v1"}
 GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
+IDLE_ART_ROW = {"wl_compositor", "wl_output", "wl_shm", "wl_subcompositor", "wp_fractional_scale_manager_v1",
+                "wp_presentation", "wp_viewporter", "xdg_wm_base", "zxdg_decoration_manager_v1",
+                "zxdg_output_manager_v1"} | GPU
 APP_ROW = EVERY_CLIENT | GPU
 SHELL_ALONE = {"zwlr_layer_shell_v1"}
 LEVER_ROW = {"crowbar_agent_manager_v1", "crowbar_agent_context_v1", "crowbar_agent_tree_bridge_v1"}
@@ -588,6 +591,7 @@ def run_checks(ev, built):
         ev.log("== what the shell is offered, and its control channel (wayland-info inside the guest)")
         shell = interfaces(ev.run(f"{AS_SHELL} wayland-info | grep -E \"^interface|name:\""))
         exactly(ev, "the shell", shell, APP_ROW | SHELL_ALONE)
+        _policy_list("IDLE_ART_OFFERED", IDLE_ART_ROW)
         shell_forbidden = shell_refused()
         ev.check("none of the shell's refused globals is offered to it", not set(shell_forbidden) & shell,
                  ", ".join(sorted(set(shell_forbidden) & shell)))

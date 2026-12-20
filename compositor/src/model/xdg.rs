@@ -75,6 +75,7 @@ pub struct ToplevelRequests {
     pub max_size: (i32, i32),
     pub maximized: bool,
     pub fullscreen: bool,
+    pub(crate) idle_output: Option<u64>,
 }
 
 pub(crate) struct XdgSurface {

@@ -103,6 +103,13 @@ conventions:
        Base's root helper behind Fulcrum's ask. `power sleep` locks the desktop
        first and returns when the machine wakes. Quick Settings reaches them
        through Base's launcher (`crowbar_actions::power::run_act`).
+   - Idle-art actions:
+     - `idle-art get` (`mutates: false`, `needs_root: false`) — reads the saved
+       Fjord playback choices from `$HOME/.config/murmuration/idle.json`.
+     - `idle-art set` (`mutates: true`, `needs_root: false`) — enables idle art
+       and atomically saves one or more playback choices under `idle.lock`.
+     - `idle-art disable` (`mutates: true`, `needs_root: false`) — removes the
+       saved preference while leaving an installed pair available for later.
    - Snapshot actions:
      - `snapshots list` (`mutates: false`, `needs_root: true`) — lists read-only
        Btrfs system snapshots and any pending rollback through Base's root
