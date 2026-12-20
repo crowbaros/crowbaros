@@ -496,18 +496,24 @@ impl Composer {
 
 impl Composer {
     /// Where a quote of the conversation in view goes: its thread or draft,
-    /// or a new draft that comes into view when there is neither.
-    pub(super) fn current_quote_target(&mut self, state: &AgentState) -> QuoteTarget {
+    /// or none when there is neither and a new draft must come into view.
+    pub(super) fn quote_target_in_view(&self, state: &AgentState) -> Option<QuoteTarget> {
         let key = self.active_key(state);
         if key.is_empty() {
-            let id = self.allocate_unsent();
-            self.active_unsent = Some(id.clone());
-            QuoteTarget::Draft(id)
+            None
         } else if key.starts_with(UNSENT_DRAFT_PREFIX) {
-            QuoteTarget::Draft(key)
+            Some(QuoteTarget::Draft(key))
         } else {
-            QuoteTarget::Thread(key)
+            Some(QuoteTarget::Thread(key))
         }
+    }
+
+    /// Brings a new draft into view, for a quote of a conversation that has
+    /// neither a thread nor a draft.
+    pub(super) fn new_draft_in_view(&mut self) -> QuoteTarget {
+        let id = self.allocate_unsent();
+        self.active_unsent = Some(id.clone());
+        QuoteTarget::Draft(id)
     }
 
     pub(super) fn add_quote_to_target(&mut self, state: &AgentState, input: NewStagedQuote) -> (u64, String) {

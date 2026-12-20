@@ -1332,7 +1332,10 @@ impl AgentController {
     }
 
     fn stage_side_quote(&mut self, quote: SideQuote, effects: &mut Vec<AgentEffect>) {
-        let target = self.composer.current_quote_target(&self.state);
+        let target = match self.composer.quote_target_in_view(&self.state) {
+            Some(target) => target,
+            None => self.composer.new_draft_in_view(),
+        };
         self.composer.add_quote_to_target(
             &self.state,
             super::types::NewStagedQuote {

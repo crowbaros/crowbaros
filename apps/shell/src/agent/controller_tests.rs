@@ -7108,6 +7108,69 @@ fn a_quote_of_the_thread_in_view_stages_as_a_quote_chosen_for_that_thread_withou
 }
 
 #[test]
+fn where_a_quote_goes_decides_the_default_destination_the_error_and_the_closed_drawers_notice() {
+    use super::controller::{QuoteAt, QuoteInput, QuoteTarget};
+
+    for (at, chosen) in [
+        (QuoteAt::Current, false),
+        (QuoteAt::Chosen(QuoteTarget::Thread("t-1".into())), true),
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        let _ = act(
+            &mut ctrl,
+            ThreadAction::Copy {
+                thread: "t-2".into(),
+                what: super::controller::CopyWhat::Path,
+            },
+        );
+        let _ = ctrl.handle_intent(AgentIntent::DrawerClosed);
+        assert!(ctrl.state().error().is_some());
+        let effects = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
+            at,
+            preview: "Excerpt".into(),
+            markdown: "Excerpt".into(),
+            ..QuoteInput::default()
+        })));
+        assert_eq!(ctrl.staged_quotes_for_key("t-1"), 1, "chosen: {chosen}");
+        assert_eq!(ctrl.sticky_quote_target() == Some("t-1"), chosen, "chosen: {chosen}");
+        assert_eq!(ctrl.state().error().is_none(), !chosen, "chosen: {chosen}");
+        assert_eq!(
+            effects.contains(&AgentEffect::NotifyDrawer),
+            !chosen,
+            "chosen: {chosen}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_quote_returns_no_effects_and_leaves_the_drafts_alone() {
+    use super::controller::{QuoteAt, QuoteInput, QuoteTarget, StagedImage};
+
+    let mut ctrl = controller_with_two_threads();
+    let before = ctrl.render_snapshot();
+    let effects = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
+        at: QuoteAt::Chosen(QuoteTarget::Thread("gone".into())),
+        preview: "Excerpt".into(),
+        markdown: "Excerpt".into(),
+        images: vec![StagedImage {
+            id: 1,
+            mime_type: "image/png".into(),
+            width: 4,
+            height: 3,
+            label: None,
+            data_base64: "iVBORw0KGgo=".into(),
+            source_path: None,
+        }],
+        ..QuoteInput::default()
+    })));
+    assert_eq!(effects, []);
+    let after = ctrl.render_snapshot();
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+    assert_eq!(after.unsent_threads, before.unsent_threads);
+    assert_eq!(after.active_unsent, before.active_unsent);
+}
+
+#[test]
 fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_sends_images() {
     use super::controller::{QuoteSource, QuoteTarget, StagedImage};
 

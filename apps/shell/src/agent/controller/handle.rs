@@ -1423,7 +1423,11 @@ impl AgentController {
                 self.state.mark_hands_stopped();
                 self.cancel_before_send(&message, &mut effects);
             }
-            AgentIntent::AddQuote(input) => self.add_quote(*input, &mut effects),
+            AgentIntent::AddQuote(input) => {
+                if !self.add_quote(*input, &mut effects) {
+                    return effects;
+                }
+            }
             AgentIntent::UpdateQuote { id, comment } => {
                 if self.composer.update_quote(&self.state, id, comment) {
                     effects.push(AgentEffect::SyncAgentView);
@@ -1592,7 +1596,7 @@ impl AgentController {
         effects
     }
 
-    fn add_quote(&mut self, input: super::types::QuoteInput, effects: &mut Vec<AgentEffect>) {
+    fn add_quote(&mut self, input: super::types::QuoteInput, effects: &mut Vec<AgentEffect>) -> bool {
         let super::types::QuoteInput {
             at,
             preview,
@@ -1604,23 +1608,27 @@ impl AgentController {
             images,
         } = input;
         let (target, chosen) = match at {
-            super::types::QuoteAt::Current => (self.composer.current_quote_target(&self.state), false),
+            super::types::QuoteAt::Current => (self.composer.quote_target_in_view(&self.state), false),
             super::types::QuoteAt::Chosen(mut target) => {
                 if let QuoteTarget::NewInProject(project) = &mut target {
                     let Some(current) = self.project.destination(project) else {
-                        return;
+                        return false;
                     };
                     project.start.clone_from(&current.start);
                     if project.as_ref() != current {
-                        return;
+                        return false;
                     }
                 }
-                (target, true)
+                (Some(target), true)
             }
         };
-        if !images.is_empty() && !self.accepts_image_quote(&target) {
-            return;
+        let accepts = target
+            .as_ref()
+            .map_or(!self.state.in_side(), |target| self.accepts_image_quote(target));
+        if !images.is_empty() && !accepts {
+            return false;
         }
+        let target = target.unwrap_or_else(|| self.composer.new_draft_in_view());
         let (_, key) = self.composer.add_quote_to_target(
             &self.state,
             super::types::NewStagedQuote {
@@ -1644,6 +1652,7 @@ impl AgentController {
         if !chosen || self.drawer_up {
             effects.push(AgentEffect::NotifyDrawer);
         }
+        true
     }
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
