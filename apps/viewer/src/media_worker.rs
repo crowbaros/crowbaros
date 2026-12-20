@@ -77,6 +77,7 @@ pub(crate) struct Stream {
     pub(crate) codec_name: Option<String>,
     pub(crate) width: Option<u32>,
     pub(crate) height: Option<u32>,
+    avg_frame_rate: Option<String>,
     #[serde(default)]
     disposition: Disposition,
     #[serde(default)]
@@ -123,6 +124,21 @@ pub(crate) fn milliseconds(value: f64) -> Option<u64> {
 impl Info {
     pub(crate) fn duration(&self) -> Option<u64> {
         milliseconds(self.format.duration.as_ref()?.parse().ok()?).filter(|&ms| ms > 0)
+    }
+
+    pub(crate) fn seek_tolerance_ms(&self) -> u64 {
+        let Some(video) = self.video() else { return 50 };
+        video
+            .avg_frame_rate
+            .as_deref()
+            .and_then(|rate| rate.split_once('/'))
+            .and_then(|(frames, seconds)| {
+                let frames = frames.parse::<u32>().ok()?;
+                let seconds = seconds.parse::<u32>().ok()?;
+                (frames > 0 && seconds > 0).then(|| (u64::from(seconds) * 1000).div_ceil(u64::from(frames)))
+            })
+            .unwrap_or(100)
+            .clamp(1, 1000)
     }
 
     pub(crate) fn video(&self) -> Option<&Stream> {
@@ -256,7 +272,7 @@ impl Source {
             "json",
             "-show_entries",
             concat!(
-                "format=format_name,start_time,duration:stream=index,codec_name,codec_type,width,height:",
+                "format=format_name,start_time,duration:stream=index,codec_name,codec_type,width,height,avg_frame_rate:",
                 "stream_disposition=attached_pic,default:stream_tags=language:stream_side_data=rotation:",
                 "chapter=start_time,end_time:chapter_tags=title"
             ),

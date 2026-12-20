@@ -201,6 +201,13 @@ impl Media {
 
     pub(crate) fn control(&mut self, command: Control) -> Result<(), String> {
         self.playback.send(command.clone())?;
+        if command.supersedes_jump()
+            && let Some(request) = self.pending_jump.take()
+        {
+            request.finish(Err(ActionError::conflict(
+                "Another playback command interrupted the jump.",
+            )));
+        }
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
             Control::Pause(false) => self.stopped = false,
@@ -1997,6 +2004,43 @@ pub(crate) mod tests {
                     assert!(focus.is_focused(w));
                 });
             }
+            let (tx, rx) = async_channel::bounded(1);
+            let _server = crowbar_actions::viewer::JumpServer::listen(
+                root,
+                None,
+                || Ok(Some(("0xe".into(), 1))),
+                move |request| tx.try_send(request).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            viewer.update(win, |_, cx| {
+                cx.spawn(async move |this, cx| {
+                    let request = rx.recv().await.unwrap();
+                    this.update(cx, |view, _| {
+                        let Some(Document::Media(media)) = &mut view.document else {
+                            panic!()
+                        };
+                        media.jump(1.5, request);
+                        media.handle_desktop_command(DesktopCommand::Stop);
+                    })
+                    .unwrap();
+                })
+                .detach();
+            });
+            let stopped = exchange(win, root, "0xe", None, None, Some("1.5"));
+            assert_eq!(stopped.unwrap_err().kind, crowbar_actions::ErrorKind::Conflict);
+            exchange(win, root, "0xf", None, None, Some("1.518")).unwrap();
+            viewer.read_with(win, |view, _| {
+                let Some(Document::Media(media)) = &view.document else {
+                    panic!()
+                };
+                assert!(media.latest.state.paused && !media.stopped);
+                assert!(
+                    media.position().abs_diff(1_518) <= 100,
+                    "sought to {}",
+                    media.position()
+                );
+            });
             for (page, at) in [(Some(1), None), (None, Some("4"))] {
                 assert_eq!(
                     exchange(win, root, "0xf", page, None, at).unwrap_err().kind,

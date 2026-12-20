@@ -30,6 +30,15 @@ pub(crate) enum Control {
     Jump { ms: u64, serial: u64 },
 }
 
+impl Control {
+    pub(crate) fn supersedes_jump(&self) -> bool {
+        matches!(
+            self,
+            Self::Seek(_) | Self::Relative(_) | Self::FrameStep(_) | Self::Jump { .. } | Self::Pause(false)
+        )
+    }
+}
+
 pub(crate) struct Update {
     pub(crate) source: Arc<Source>,
     pub(crate) state: State,
@@ -38,6 +47,16 @@ pub(crate) struct Update {
 }
 
 impl Update {
+    fn reached(&self, before: u64, target: u64) -> bool {
+        self.state.paused
+            && self.state.restarts != before
+            && self
+                .state
+                .position
+                .and_then(crate::media_worker::milliseconds)
+                .is_some_and(|at| at.abs_diff(target) <= self.source.info.seek_tolerance_ms())
+    }
+
     fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>, completed_jump: u64) -> Self {
         if state.ended
             && let Some(end) = source.info.duration()
@@ -246,6 +265,9 @@ fn play(
         let previous = state;
         player.events(&mut state)?;
         while let Some(cmd) = deferred.take().or_else(|| commands.try_recv().ok()) {
+            if cmd.supersedes_jump() {
+                pending_jump = None;
+            }
             if matches!(cmd, Control::FrameStep(_))
                 && seek.is_some_and(|(before, until)| before == state.restarts && Instant::now() < until)
             {
@@ -273,7 +295,7 @@ fn play(
                 Control::Jump { ms, serial } => {
                     player.pause(true)?;
                     player.seek(ms)?;
-                    pending_jump = Some((serial, state.restarts));
+                    pending_jump = Some((serial, state.restarts, ms));
                 }
             }
         }
@@ -286,19 +308,18 @@ fn play(
         }
         if state.ready && state.position.is_some() && (source.info.video().is_none() || image.is_some()) {
             deadline = None;
-            if let Some((serial, before)) = pending_jump
-                && state.paused
-                && state.restarts != before
-            {
-                pending_jump = None;
-                completed_jump = serial;
-            }
-            if changed
-                && tx
-                    .force_send(Ok(Update::new(source.clone(), state, image.clone(), completed_jump)))
-                    .is_err()
-            {
-                break;
+            if changed {
+                let mut update = Update::new(source.clone(), state, image.clone(), completed_jump);
+                if let Some((serial, before, target)) = pending_jump
+                    && update.reached(before, target)
+                {
+                    pending_jump = None;
+                    completed_jump = serial;
+                    update.completed_jump = serial;
+                }
+                if tx.force_send(Ok(update)).is_err() {
+                    break;
+                }
             }
             if let Some((before, until)) = seek
                 && deferred.is_some()

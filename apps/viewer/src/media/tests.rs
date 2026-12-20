@@ -256,6 +256,29 @@ fn grid_thumbnails_are_scaled_by_the_reader_and_honor_cancellation() {
 }
 
 #[test]
+fn a_jump_requires_a_new_paused_restart_within_one_frame_of_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let path = fixture(root.path(), "mp4");
+    let source = Arc::new(Source::open(&path, &AtomicBool::new(false)).unwrap());
+    let state = State {
+        position: Some(1.6),
+        paused: true,
+        restarts: 3,
+        ..Default::default()
+    };
+    let mut update = Update::new(source, state, None, 0);
+    assert_eq!(update.source.info.seek_tolerance_ms(), 100);
+    assert!(update.reached(2, 1_518));
+    assert!(!update.reached(3, 1_518));
+    assert!(!update.reached(2, 1_499));
+    update.state.paused = false;
+    assert!(!update.reached(2, 1_600));
+    update.state.paused = true;
+    update.state.position = Some(0.);
+    assert!(!update.reached(2, 1_518));
+}
+
+#[test]
 fn end_of_file_selects_the_last_frame_even_before_the_final_clock_event() {
     let root = tempfile::tempdir().unwrap();
     let stop = AtomicBool::new(false);
