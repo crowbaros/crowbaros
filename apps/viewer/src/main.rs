@@ -67,6 +67,7 @@ actions!(
         ToggleLoop,
         VolumeUp,
         VolumeDown,
+        FocusSlider,
         ToggleMute,
         CycleSubtitle,
         CycleAudio,

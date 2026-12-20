@@ -785,93 +785,101 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
     };
     let click = locate.clone();
     let preview_progress = timeline_fraction(view.scrub_at.unwrap_or_default(), duration);
-    let timeline = div()
-        .id("timeline")
-        .debug_selector(|| "Playback timeline".into())
-        .relative()
-        .role(Role::Slider)
-        .aria_label("Playback position")
-        .aria_value(clock(view.scrub_at.unwrap_or(media.position())))
-        .aria_numeric_value(view.scrub_at.unwrap_or(media.position()) as f64)
-        .aria_min_numeric_value(0.)
-        .aria_max_numeric_value(duration as f64)
-        .h(px(if timeline_hover { 32. } else { 12. }))
-        .w_full()
-        .bg(rgb(p.line))
-        .child(
-            canvas(move |b, _, _| paint.set(Some(b)), |_, (), _, _| ())
-                .absolute()
-                .inset_0(),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |viewer, event: &MouseDownEvent, _, cx| {
-                if let Some(at) = click(event.position.x) {
-                    control(viewer, Control::Seek(at), cx);
-                    viewer.scrub_at = Some(at);
-                    cx.notify();
-                }
-            }),
-        )
-        .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
-            viewer.timeline_hover = true;
-            viewer.scrub_at = locate(event.position.x);
-            previews(viewer, cx);
-            cx.notify();
-        }))
-        .on_hover(cx.listener(|viewer, inside: &bool, _, cx| {
-            if !*inside {
-                viewer.timeline_hover = false;
-                viewer.scrub_at = None;
+    let timeline = render::slider(
+        div().id("timeline"),
+        media.position() as f64,
+        duration as f64,
+        1000.,
+        cx,
+        |view, at, cx| control(view, Control::Seek(at.round() as u64), cx),
+    )
+    .track_focus(&view.slider_focus)
+    .debug_selector(|| "Playback timeline".into())
+    .relative()
+    .aria_label("Playback position")
+    .aria_keyshortcuts("F6 ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight")
+    .aria_value(clock(media.position()))
+    .h(px(if timeline_hover { 32. } else { 12. }))
+    .w_full()
+    .bg(rgb(p.line))
+    .child(
+        canvas(move |b, _, _| paint.set(Some(b)), |_, (), _, _| ())
+            .absolute()
+            .inset_0(),
+    )
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |viewer, event: &MouseDownEvent, w, cx| {
+            if let Some(at) = click(event.position.x) {
+                viewer.slider_focus.focus(w, cx);
+                control(viewer, Control::Seek(at), cx);
+                viewer.scrub_at = Some(at);
                 cx.notify();
             }
-        }))
-        .on_mouse_exit(cx.listener(|viewer, _, _, cx| {
+        }),
+    )
+    .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
+        viewer.timeline_hover = true;
+        viewer.scrub_at = locate(event.position.x);
+        previews(viewer, cx);
+        cx.notify();
+    }))
+    .on_hover(cx.listener(|viewer, inside: &bool, _, cx| {
+        if !*inside {
             viewer.timeline_hover = false;
             viewer.scrub_at = None;
             cx.notify();
-        }))
-        .child(div().h_full().w(relative(progress)).bg(rgb(p.accent)))
-        .children(info.chapters.iter().enumerate().filter_map(|(i, chapter)| {
-            let at = milliseconds(chapter.start_time.parse().ok()?)?;
-            let ratio = timeline_fraction(at, duration);
-            Some(
-                div()
-                    .id(("chapter", i))
-                    .debug_selector(move || format!("Chapter tick {i}"))
-                    .absolute()
-                    .top_0()
-                    .left(relative(ratio))
-                    .ml(px(-2. * ratio))
-                    .w(px(2.))
-                    .h_full()
-                    .bg(rgb(p.text)),
-            )
-        }))
-        .when_some(preview, |timeline, image| {
-            let clearance = if state.subtitle.is_some() {
-                (0.15 * f32::from(w.viewport_size().height)).clamp(36., 180.)
-            } else {
-                36.
-            };
-            timeline.child(
-                div()
-                    .absolute()
-                    .bottom(px(clearance))
-                    .left(relative(preview_progress))
-                    .ml(px(-144. * preview_progress))
-                    .w(px(144.))
-                    .h(px(112.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .text_size(p.mono.px(12.))
-                    .bg(rgb(p.surface))
-                    .p_1()
-                    .child(img(image).w_full().h(px(86.)).object_fit(ObjectFit::Contain))
-                    .child(clock(view.scrub_at.unwrap_or_default())),
-            )
-        });
+        }
+    }))
+    .on_mouse_exit(cx.listener(|viewer, _, _, cx| {
+        viewer.timeline_hover = false;
+        viewer.scrub_at = None;
+        cx.notify();
+    }))
+    .child(div().h_full().w(relative(progress)).bg(rgb(p.accent)))
+    .children(info.chapters.iter().enumerate().filter_map(|(i, chapter)| {
+        let at = milliseconds(chapter.start_time.parse().ok()?)?;
+        let ratio = timeline_fraction(at, duration);
+        Some(
+            div()
+                .id(("chapter", i))
+                .debug_selector(move || format!("Chapter tick {i}"))
+                .absolute()
+                .top_0()
+                .left(relative(ratio))
+                .ml(px(-2. * ratio))
+                .w(px(2.))
+                .h_full()
+                .bg(rgb(p.text)),
+        )
+    }))
+    .when(view.slider_focus.is_focused(w), |timeline| {
+        timeline.child(div().absolute().inset_0().border_2().border_color(rgb(p.focus)))
+    })
+    .when_some(preview, |timeline, image| {
+        let clearance = if state.subtitle.is_some() {
+            (0.15 * f32::from(w.viewport_size().height)).clamp(36., 180.)
+        } else {
+            36.
+        };
+        timeline.child(
+            div()
+                .absolute()
+                .bottom(px(clearance))
+                .left(relative(preview_progress))
+                .ml(px(-144. * preview_progress))
+                .w(px(144.))
+                .h(px(112.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_size(p.mono.px(12.))
+                .bg(rgb(p.surface))
+                .p_1()
+                .child(img(image).w_full().h(px(86.)).object_fit(ObjectFit::Contain))
+                .child(clock(view.scrub_at.unwrap_or_default())),
+        )
+    });
     let controls = div()
         .flex()
         .items_center()
@@ -1321,6 +1329,80 @@ pub(crate) mod tests {
         let saved = PlaybackState::open(&path);
         assert_eq!(saved.resume_ms(302_000), Some(151_000));
         assert_eq!(saved.preferences(), &preferences);
+    }
+
+    #[gpui::test]
+    fn timeline_seeks_from_the_keyboard_and_accessibility_tree(cx: &mut gpui::TestAppContext) {
+        use gpui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+
+        if !in_player_session() {
+            return;
+        }
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let video = crate::media::tests::fixture(root.path(), "mp4");
+        cx.update(init);
+        let (viewer, win) = cx.add_window_view(|w, cx| Viewer::new(Some(video), w, cx));
+        let position = |win: &mut gpui::VisualTestContext, expected| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                win.run_until_parked();
+                let tree = crowbar_ui::assert_window_tree(win);
+                if let Some(control) = tree.find(Role::Slider, "Playback position")
+                    && control.numeric_value == Some(expected as f64)
+                    && win.update(|_, cx| {
+                        matches!(&viewer.read(cx).document,
+                        Some(Document::Media(m)) if m.latest.image.is_some() && m.position() == expected)
+                    })
+                {
+                    return control.id;
+                }
+                assert!(Instant::now() < deadline, "expected {expected} ms");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let slider = position(win, 0);
+        let action = |win: &mut gpui::VisualTestContext, action, data| {
+            win.simulate_a11y_action(ActionRequest {
+                action,
+                data,
+                target_node: slider,
+                target_tree: TreeId::ROOT,
+            });
+            win.run_until_parked();
+        };
+        action(win, Action::Focus, None);
+        assert_eq!(win.last_a11y_tree_update().unwrap().focus, slider);
+        action(win, Action::Increment, None);
+        position(win, 1000);
+        action(win, Action::SetValue, Some(ActionData::NumericValue(2500.)));
+        position(win, 2500);
+        action(win, Action::Decrement, None);
+        position(win, 1500);
+        action(win, Action::SetValue, Some(ActionData::NumericValue(-100.)));
+        position(win, 0);
+        let point = win.debug_bounds("Playback timeline").unwrap().center();
+        win.simulate_mouse_move(point, None, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| assert_eq!(viewer.read(cx).scrub_at, Some(1500)));
+        position(win, 0);
+        win.simulate_keystrokes("f6");
+        win.run_until_parked();
+        win.update(|w, cx| assert!(viewer.read(cx).focus.is_focused(w)));
+        win.simulate_keystrokes("f6 shift-right");
+        position(win, 1000);
+        assert_eq!(win.last_a11y_tree_update().unwrap().focus, slider);
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        win.update(|w, cx| assert!(viewer.read(cx).focus.is_focused(w)));
+        assert!(
+            crowbar_ui::assert_window_tree(win)
+                .find(Role::Slider, "Playback position")
+                .is_none()
+        );
+        win.simulate_keystrokes("f6");
+        let restored = position(win, 1000);
+        assert_eq!(win.last_a11y_tree_update().unwrap().focus, restored);
     }
 
     #[gpui::test]

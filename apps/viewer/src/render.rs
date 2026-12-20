@@ -33,6 +33,41 @@ fn pointer_to_pdf_points(
     Some((nx * page_width_pts, ny * page_height_pts))
 }
 
+pub(crate) fn slider(
+    mut element: gpui::Stateful<gpui::Div>,
+    value: f64,
+    maximum: f64,
+    step: f64,
+    cx: &Context<Viewer>,
+    apply: impl Fn(&mut Viewer, f64, &mut Context<Viewer>) + Copy + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::accesskit::{Action, ActionData};
+    for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+        let viewer = cx.weak_entity();
+        element = element.on_a11y_action(action, move |data, _, cx| {
+            let next = match (action, data) {
+                (Action::Increment, _) => value + step,
+                (Action::Decrement, _) => value - step,
+                (Action::SetValue, Some(ActionData::NumericValue(n))) => *n,
+                (Action::SetValue, Some(ActionData::Value(text))) => {
+                    let Ok(n) = text.parse() else { return };
+                    n
+                }
+                _ => return,
+            };
+            if next.is_finite() {
+                let _ = viewer.update(cx, |view, cx| apply(view, next.clamp(0., maximum), cx));
+            }
+        });
+    }
+    element
+        .role(Role::Slider)
+        .aria_numeric_value(value)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(maximum)
+        .aria_numeric_value_step(step)
+}
+
 impl Viewer {
     fn symbol(
         &self,
@@ -122,6 +157,13 @@ impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for image in self.retired.drain(..) {
             let _ = w.drop_image(image);
+        }
+        if self.slider_focus.is_focused(w)
+            && (self.grid.visible
+                || !self.layers().chrome_shown()
+                || !matches!(self.document, Some(Document::Media(_))))
+        {
+            self.focus.focus(w, cx);
         }
         if let Some(confirmation) = self.fill_confirmation(w, cx) {
             return confirmation;
@@ -1015,6 +1057,16 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &ToggleLoop, _, cx| media_view::loop_playback(s, cx)))
             .on_action(cx.listener(|s, _: &VolumeUp, _, cx| media_view::volume(s, true, cx)))
             .on_action(cx.listener(|s, _: &VolumeDown, _, cx| media_view::volume(s, false, cx)))
+            .on_action(cx.listener(|s, _: &FocusSlider, w, cx| {
+                if s.slider_focus.is_focused(w) {
+                    s.focus.focus(w, cx);
+                } else {
+                    if !s.layers().chrome_shown() {
+                        s.toggle_chrome(w, cx);
+                    }
+                    s.slider_focus.focus(w, cx);
+                }
+            }))
             .on_action(cx.listener(|s, _: &ToggleMute, _, cx| media_view::mute(s, cx)))
             .on_action(cx.listener(|s, _: &CycleSubtitle, _, cx| media_view::cycle_subtitle(s, cx)))
             .on_action(cx.listener(|s, _: &CycleAudio, _, cx| media_view::cycle_audio(s, cx)))

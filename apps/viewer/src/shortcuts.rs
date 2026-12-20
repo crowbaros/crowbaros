@@ -79,6 +79,7 @@ pub(crate) enum Command {
     ToggleLoop,
     VolumeUp,
     VolumeDown,
+    FocusSlider,
     ToggleMute,
     CycleSubtitle,
     CycleAudio,
@@ -362,6 +363,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     key(&["r"], MEDIA, Command::ToggleLoop, "R", "Loop this recording"),
     key(&["up"], MEDIA, Command::VolumeUp, "Up / Down", "Adjust playback volume"),
     hidden(&["down"], MEDIA, Command::VolumeDown),
+    key(
+        &["f6"],
+        MEDIA,
+        Command::FocusSlider,
+        "F6",
+        "Focus or leave the timeline",
+    ),
     key(&["m"], MEDIA, Command::ToggleMute, "M", "Mute or unmute"),
     key(&["c"], MEDIA, Command::CycleSubtitle, "C", "Change subtitles"),
     key(&["a"], MEDIA, Command::CycleAudio, "A", "Change audio track"),
@@ -465,6 +473,7 @@ fn bind(key: &'static str, command: Command, context: &'static str) -> KeyBindin
         Command::ToggleLoop => KeyBinding::new(key, ToggleLoop, context),
         Command::VolumeUp => KeyBinding::new(key, VolumeUp, context),
         Command::VolumeDown => KeyBinding::new(key, VolumeDown, context),
+        Command::FocusSlider => KeyBinding::new(key, FocusSlider, context),
         Command::ToggleMute => KeyBinding::new(key, ToggleMute, context),
         Command::CycleSubtitle => KeyBinding::new(key, CycleSubtitle, context),
         Command::CycleAudio => KeyBinding::new(key, CycleAudio, context),
@@ -488,6 +497,7 @@ mod tests {
 
     fn sheet_label(key: &str) -> String {
         match key {
+            "f6" => "F6".into(),
             "tab" => "Tab".into(),
             "space" => "Space".into(),
             "escape" => "Esc".into(),

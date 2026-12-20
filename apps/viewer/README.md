@@ -160,6 +160,7 @@ the current video frame for copying, saving, wallpaper and Theme Studio.
 
 | Keys | Playback action |
 | --- | --- |
+| F6 | Move focus between the timeline and the recording |
 | Left / Right | Seek back or forward five seconds. Hold Shift for one second. |
 | 0–9 | Jump to a tenth of the duration, starting at zero |
 | , / . | Step one frame back or forward and pause |

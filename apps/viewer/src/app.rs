@@ -46,6 +46,7 @@ pub(crate) const CANVAS_PADDING: f32 = 16.;
 pub(crate) struct Viewer {
     pub(crate) fill: fill_sign::Editor,
     pub(crate) focus: FocusHandle,
+    pub(crate) slider_focus: FocusHandle,
     pub(crate) window_controls_focus: crowbar_ui::WindowControlFocus,
     pub(crate) field: Entity<InputState>,
     pub(crate) text_field: Entity<TextareaState>,
@@ -134,6 +135,7 @@ impl Viewer {
             fill: Default::default(),
             wallpaper_source,
             focus: cx.focus_handle(),
+            slider_focus: cx.focus_handle(),
             window_controls_focus: crowbar_ui::WindowControlFocus::new(cx),
             field: cx.new(|cx| InputState::new(w, cx)),
             text_field: cx.new(|cx| TextareaState::new(w, cx)),
