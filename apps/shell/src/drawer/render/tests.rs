@@ -14,6 +14,7 @@ mod forks;
 mod generated_image;
 mod placement;
 mod side;
+mod text_size;
 mod thread_links;
 mod visible_turns;
 
