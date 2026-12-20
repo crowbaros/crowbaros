@@ -1345,7 +1345,8 @@ historical behavior evidence, not a current Fedora workflow.
 - The shell lends Studio Settings display, Input, and Power settings through a bounded socket
   of its own (`CROWBAR_DISPLAY_SOCKET`), which takes only the person's and
   the shell's user IDs and passes on only `outputs`, `configure_output`,
-  `input_config`, `configure_input`, `power_config`, and `configure_power`.
+  `trial_output`, `confirm_output`, `revert_output`, `input_config`,
+  `configure_input`, `power_config`, and `configure_power`.
   It also answers `frame_capabilities` from the same negotiation the shell
   uses for window frames. Apps cannot set frames or cursors on this socket.
   Before serving requests, it reads saved Input and Power files through the

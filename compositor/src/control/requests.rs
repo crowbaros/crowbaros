@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use super::{error_reply, ok_reply};
 use crate::{
@@ -12,6 +15,8 @@ use crate::{
         workspaces::WORKSPACES,
     },
 };
+
+mod displays;
 
 impl State {
     /// A request on the unlock authority's connection: `lock` or `unlock`.
@@ -244,6 +249,11 @@ impl State {
             "configure_output" => only(&["name", "width", "height", "refresh", "x", "y", "scale"], &request)
                 .and_then(|()| self.configure_output(&request))
                 .map(|()| ok_reply()),
+            "trial_output" => only(&["name", "width", "height", "refresh"], &request)
+                .and_then(|()| self.trial_output(&request, Duration::from_secs(15))),
+            "confirm_output" | "revert_output" => only(&["name", "deadline_ns"], &request)
+                .and_then(|()| self.decide_output_trial(&request, op == "confirm_output"))
+                .map(|()| ok_reply()),
             "input_config" => only(&[], &request).map(|()| self.input_config_reply()),
             "configure_input" => only(
                 &[
@@ -415,64 +425,6 @@ impl State {
         format!("{{\"reply\":\"outputs\",\"outputs\":[{}]}}", outputs.join(","))
     }
 
-    /// Sets what a request names of an output's mode, place, and scale, and
-    /// keeps the output's whole placement for its monitor.
-    fn configure_output(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
-        let name = match request.get("name") {
-            Some(Value::String(name)) => name.clone(),
-            _ => return Err("an output is named by its name".into()),
-        };
-        let mut fields = request.clone();
-        fields.remove("name");
-        let wanted = crate::layout::placement_of(&fields)?;
-        let Some(output) = self.outputs.iter().find(|output| output.name == name) else {
-            return Err(format!("no output {name:?}"));
-        };
-        let number = output.number;
-        if let Some(scale) = wanted.scale_120
-            && !crate::model::output::valid_scale_120(scale)
-        {
-            return Err(format!("a scale is from 120 to 360 in steps of 6, not {scale}"));
-        }
-        if let Some((width, height, refresh)) = wanted.mode {
-            let known = output
-                .modes
-                .iter()
-                .find(|(w, h, r)| (*w, *h) == (width, height) && (refresh == 0 || *r == refresh))
-                .copied()
-                .ok_or_else(|| format!("{name} has no mode {width}x{height} at {refresh} mHz"))?;
-            if known != (output.size.0, output.size.1, output.refresh) {
-                let Some(mut backend) = self.backend.take() else {
-                    return Err("no backend to show the mode".into());
-                };
-                let result = backend.set_mode(self, number, known);
-                if self.backend.is_none() {
-                    self.backend = Some(backend);
-                }
-                result?;
-            }
-        }
-        if let Some(scale) = wanted.scale_120 {
-            self.set_output_scale(number, scale)?;
-        }
-        if let Some(position) = wanted.position {
-            self.set_output_position(number, position);
-        }
-        // Persist the output's resulting placement rather than only the requested fields.
-        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
-            return Ok(());
-        };
-        let identity = output.identity.clone();
-        let placement = crate::layout::Placement {
-            mode: Some((output.size.0, output.size.1, output.refresh)),
-            position: Some(output.position),
-            scale_120: Some(output.scale_120),
-        };
-        self.layout.clear_pending(number);
-        self.layout.set(&identity, placement);
-        Ok(())
-    }
-
     fn input_config_reply(&self) -> String {
         let cfg = self.input_config();
         format!(
@@ -633,13 +585,18 @@ fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        time::{Duration, Instant},
+    };
 
     use crate::{
         State,
         backend::headless::Headless,
+        control::ok_reply,
+        event_loop::TimerKey,
         json::{Value, parse_object},
-        model::seat::InputConfig,
+        model::{redraw::monotonic_ns, seat::InputConfig},
     };
 
     macro_rules! fixture {
@@ -776,6 +733,32 @@ mod tests {
                     ("scale", Value::Number(180)),
                 ],
             ),
+            (
+                fixture!("trial_output.request"),
+                vec![
+                    ("op", text("trial_output")),
+                    ("name", text("DP-1")),
+                    ("width", Value::Number(1920)),
+                    ("height", Value::Number(1080)),
+                    ("refresh", Value::Number(59_951)),
+                ],
+            ),
+            (
+                fixture!("confirm_output.request"),
+                vec![
+                    ("op", text("confirm_output")),
+                    ("name", text("DP-1")),
+                    ("deadline_ns", Value::Number(15_000_000_000)),
+                ],
+            ),
+            (
+                fixture!("revert_output.request"),
+                vec![
+                    ("op", text("revert_output")),
+                    ("name", text("DP-1")),
+                    ("deadline_ns", Value::Number(15_000_000_000)),
+                ],
+            ),
             (fixture!("input_config.request"), vec![("op", text("input_config"))]),
             (
                 fixture!("configure_input.request"),
@@ -833,6 +816,572 @@ mod tests {
             ),
             ("DP-1", (1920, 1080), 59_951, (2560, 1080), 180)
         );
+    }
+
+    #[test]
+    fn a_mode_and_an_explicit_scale_reshape_the_desktop_only_once() {
+        let mut state = desk_with_two_displays();
+        let side = state.outputs()[1].number;
+        state.set_output_position(side, (2200, 1440));
+        let request = r#"{"op":"configure_output","name":"DP-1","width":1920,"height":1080,"scale":180}"#;
+        assert_eq!(state.control_request(0, request), ok_reply());
+        assert_eq!(state.outputs()[0].logical_size(), (1280, 720));
+        assert_eq!(state.outputs()[1].position, (2200, 1440));
+    }
+
+    #[test]
+    fn only_the_deadline_fulcrum_issued_can_finish_its_trial() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let identity = state.outputs()[0].identity.clone();
+        let mut stale = String::new();
+        for (request, reply, keep) in [
+            (
+                fixture!("revert_output.request"),
+                fixture!("revert_output.reply"),
+                false,
+            ),
+            (
+                fixture!("confirm_output.request"),
+                fixture!("confirm_output.reply"),
+                true,
+            ),
+        ] {
+            let before = monotonic_ns();
+            let trial = state.control_request(0, fixture!("trial_output.request"));
+            let after = monotonic_ns();
+            let pending = state.outputs()[0].trial.as_ref().unwrap();
+            let timer = pending.timer;
+            let deadline = pending.deadline_ns;
+            assert!((before + 15_000_000_000..=after + 15_000_000_000).contains(&deadline));
+            let issued = |json: &str| json.replace("15000000000", &deadline.to_string());
+            assert_eq!(json(&trial), json(&issued(fixture!("trial_output.reply"))));
+            assert_eq!(state.outputs()[0].mode(), (1920, 1080, 59_951));
+            assert_eq!(state.saved_mode(&identity), None);
+            assert!(state.timer_is_set(timer));
+            if !stale.is_empty() {
+                assert!(state.control_request(0, &stale).contains("error"));
+                assert_eq!(
+                    state.control_request(0, &stale.replace("confirm_output", "revert_output")),
+                    ok_reply()
+                );
+                state.output_trial_expired(number);
+                assert!(state.timer_is_set(timer));
+                assert_eq!(state.saved_mode(&identity), None);
+            }
+            let result = state.control_request(0, &issued(request));
+            assert_eq!(json(&result), json(reply));
+            assert!(!state.timer_is_set(timer));
+            assert!(!state.output_trial_active());
+            assert_eq!(state.saved_mode(&identity), keep.then_some((1920, 1080, 59_951)));
+            stale = issued(fixture!("confirm_output.request"));
+        }
+    }
+
+    #[test]
+    fn the_event_loop_reverts_an_expired_trial_and_refuses_a_late_confirmation() {
+        let mut state = desk_with_two_displays();
+        let before = state.outputs()[0].mode();
+        let request = parse_object(fixture!("trial_output.request")).unwrap();
+        state.trial_output(&request, Duration::ZERO).unwrap();
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns;
+        let decision = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
+        assert!(state.control_request(0, &decision).contains("error"));
+        state.turn(Some(Duration::ZERO)).unwrap();
+        assert!(!state.output_trial_active());
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.outputs()[1].position, (2560, 0));
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+    }
+
+    #[test]
+    fn a_trial_needs_a_current_mode_the_monitor_can_restore() {
+        let mut state = desk_with_two_displays();
+        let output = &state.outputs()[0];
+        let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+        let offered = (1920, 1080, 59_951);
+        state.set_output_modes(number, vec![offered]);
+        assert!(
+            state
+                .control_request(0, fixture!("trial_output.request"))
+                .contains("error")
+        );
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert!(!state.output_trial_active());
+        assert_eq!(state.saved_mode(&identity), None);
+        state.set_output_modes(number, vec![offered, before]);
+        assert!(
+            state
+                .control_request(0, fixture!("trial_output.request"))
+                .contains("output_trial")
+        );
+        assert_eq!(state.outputs()[0].mode(), offered);
+    }
+
+    #[test]
+    fn a_trial_mode_the_monitor_no_longer_offers_cannot_be_saved() {
+        let mut state = desk_with_two_displays();
+        let output = &state.outputs()[0];
+        let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+        state.control_request(0, fixture!("trial_output.request"));
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns.to_string();
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline);
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline);
+        state.set_output_modes(number, vec![before]);
+        assert!(state.control_request(0, &keep).contains("error"));
+        assert_eq!(state.saved_mode(&identity), None);
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert!(!state.output_trial_active());
+    }
+
+    #[test]
+    fn a_hotplug_during_a_trial_preserves_the_decision_and_neighbor_positions() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        let replacement = (1600, 900, 60_000);
+        state.control_request(0, fixture!("trial_output.request"));
+        let applied = state.outputs()[0].mode();
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let timer = pending.timer;
+        let deadline = pending.deadline_ns;
+        let mut backend = Headless::default();
+        state.set_output_modes(number, vec![before, applied, replacement]);
+        for candidate in [replacement, before] {
+            assert!(
+                state
+                    .retake_output_modes(&mut backend, number, [candidate, before])
+                    .is_empty()
+            );
+            assert_eq!(state.outputs()[0].mode(), applied);
+            assert_eq!(state.outputs()[1].position, (1920, 0));
+            assert!(state.timer_is_set(timer));
+            assert_eq!(state.outputs()[0].trial.as_ref().unwrap().deadline_ns, deadline);
+        }
+        state.set_output_modes(number, vec![before, replacement]);
+        assert!(
+            state
+                .retake_output_modes(&mut backend, number, [replacement, before])
+                .is_empty()
+        );
+        state.turn(Some(Duration::ZERO)).unwrap();
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.outputs()[1].position, (2560, 0));
+        assert!(!state.output_trial_active());
+        assert!(!state.timer_is_set(timer));
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+    }
+
+    #[test]
+    fn reverting_preserves_an_independent_resize_on_either_side_of_the_trial() {
+        for left in [false, true] {
+            for width in [1280, 2560] {
+                let mut state = desk_with_two_displays();
+                let main = state.outputs()[0].number;
+                let side = state.outputs()[1].number;
+                if left {
+                    state.set_output_position(side, (0, 0));
+                    state.set_output_position(main, (1920, 0));
+                }
+                state.add_output("DP-3", (1280, 720), 60_000);
+                state.control_request(0, fixture!("trial_output.request"));
+                let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns;
+                let mode = (width, 1080, 60_000);
+                state.set_output_modes(side, vec![mode]);
+                state.retake_output_modes(&mut Headless::default(), side, [mode]);
+                assert_eq!(state.outputs()[2].position, (1920 + width, 0));
+                let revert = fixture!("revert_output.request").replace("15000000000", &deadline.to_string());
+                assert_eq!(state.control_request(0, &revert), ok_reply());
+                assert_eq!(state.outputs()[0].position, (if left { width } else { 0 }, 0));
+                assert_eq!(state.outputs()[1].position, (if left { 0 } else { 2560 }, 0));
+                assert_eq!(state.outputs()[2].position, (2560 + width, 0));
+                assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_replacement_after_rollback_withdrawal_places_the_neighbor_beside_the_new_mode() {
+        for replacement in [(1600, 900, 60_000), (3840, 2160, 60_000)] {
+            let mut state = desk_with_two_displays();
+            let number = state.outputs()[0].number;
+            state.control_request(0, fixture!("trial_output.request"));
+            state.set_output_modes(number, vec![replacement]);
+            state.retake_output_modes(&mut Headless::default(), number, [replacement]);
+            assert_eq!(state.outputs()[0].mode(), replacement);
+            assert_eq!(state.outputs()[1].position, (state.outputs()[0].logical_size().0, 0));
+            assert!(!state.output_trial_active());
+            assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+        }
+    }
+
+    #[test]
+    fn a_monitor_that_withdraws_the_rollback_mode_ends_the_trial_without_saving_it() {
+        let mut state = desk_with_two_displays();
+        let output = &state.outputs()[0];
+        let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+        state.control_request(0, fixture!("trial_output.request"));
+        let applied = state.outputs()[0].mode();
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let timer = pending.timer;
+        let keep = fixture!("confirm_output.request").replace("15000000000", &pending.deadline_ns.to_string());
+        state.set_output_modes(number, vec![before, applied]);
+        assert!(state.timer_is_set(timer));
+        state.set_output_modes(number, vec![applied]);
+        assert!(!state.output_trial_active());
+        assert!(!state.timer_is_set(timer));
+        assert!(state.control_request(0, &keep).contains("error"));
+        assert_eq!(state.saved_mode(&identity), None);
+        state.set_output_scale(state.outputs()[1].number, 150).unwrap();
+    }
+
+    #[test]
+    fn a_scale_change_after_rollback_withdrawal_never_saves_the_trial_mode() {
+        for saved in [false, true] {
+            let mut state = desk_with_two_displays();
+            let output = &state.outputs()[0];
+            let (number, before, identity) = (output.number, output.mode(), output.identity.clone());
+            if saved {
+                let save = r#"{"op":"configure_output","name":"DP-1","width":2560,"height":1440}"#;
+                assert_eq!(state.control_request(0, save), ok_reply());
+            }
+            state.control_request(0, fixture!("trial_output.request"));
+            let applied = state.outputs()[0].mode();
+            state.set_output_modes(number, vec![applied]);
+            assert!(!state.output_trial_active());
+            state.set_output_scale(number, 126).unwrap();
+            state.schedule_output_layout_persist(number);
+            state.flush_pending_layout_persist();
+            assert_eq!(state.saved_mode(&identity), saved.then_some(before));
+            let scale = r#"{"op":"configure_output","name":"DP-1","scale":150}"#;
+            assert_eq!(state.control_request(0, scale), ok_reply());
+            assert_eq!(state.saved_mode(&identity), saved.then_some(before));
+            assert_eq!(state.layout.get(&identity).unwrap().scale_120, Some(150));
+            assert_eq!(
+                state.control_request(0, fixture!("configure_output.request")),
+                ok_reply()
+            );
+            assert_eq!(state.saved_mode(&identity), Some(applied));
+        }
+    }
+
+    #[test]
+    fn failed_reverts_remain_protected_and_retry_until_the_backend_can_restore_the_mode() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let deadline = pending.deadline_ns.to_string();
+        let first_timer = pending.timer;
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline);
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline);
+        let backend = state.backend.take();
+        assert!(state.control_request(0, &revert).contains("error"));
+        let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+        assert!(!state.timer_is_set(first_timer));
+        assert!(state.timer_is_set(retry));
+        state.output_mode_shown(number);
+        assert!(state.timer_is_set(retry));
+        state.backend = backend;
+        assert!(state.control_request(0, &keep).contains("error"));
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        assert!(!state.timer_is_set(retry));
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+    }
+
+    #[derive(Default)]
+    struct DeferredDisplay {
+        refusals: usize,
+    }
+
+    impl crate::state::Backend for DeferredDisplay {
+        fn draw(&mut self, _: &State, _: u64) -> crate::state::Drawn {
+            crate::state::Drawn::Nothing
+        }
+
+        fn set_mode(&mut self, _: &mut State, _: u64, _: (i32, i32, i32)) -> Result<(), String> {
+            if self.refusals == 0 {
+                return Ok(());
+            }
+            self.refusals -= 1;
+            Err("mode refused".into())
+        }
+
+        fn mode_ready(&self, _: u64) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_hotplug_keeps_only_the_untested_modes_for_first_frame_recovery() {
+        let candidates = [(6144, 2560, 120_000), (3840, 2160, 60_000), (1920, 1080, 60_000)];
+        for refusals in 0..=candidates.len() {
+            let mut state = desk_with_two_displays();
+            let number = state.outputs()[0].number;
+            let before = state.outputs()[0].mode();
+            state.set_output_modes(number, candidates.to_vec());
+            let mut backend = DeferredDisplay { refusals };
+            let untried = state.retake_output_modes(&mut backend, number, candidates);
+            assert_eq!(
+                state.outputs()[0].mode(),
+                candidates.get(refusals).copied().unwrap_or(before)
+            );
+            assert_eq!(untried, &candidates[(refusals + 1).min(candidates.len())..]);
+            assert_eq!(state.outputs()[1].position, (state.outputs()[0].logical_size().0, 0));
+            assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+            let position = r#"{"op":"configure_output","name":"DP-1","x":0,"y":12}"#;
+            assert_eq!(state.control_request(0, position), ok_reply());
+            assert_eq!(
+                state.saved_mode(&state.outputs()[0].identity),
+                (refusals == 0).then_some(candidates[0])
+            );
+        }
+    }
+
+    #[test]
+    fn exhausted_initial_modes_retry_the_frame_with_no_mode_change() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let failed = state.outputs()[0].mode();
+        state.set_backend(DeferredDisplay { refusals: 2 });
+        state.turn(Some(Duration::ZERO)).unwrap();
+        let fallbacks = [(1920, 1080, 59_951), (1280, 720, 60_000)];
+        state.recover_failed_modeset(number, failed, None, &fallbacks);
+        assert_eq!(state.outputs()[0].mode(), failed);
+        assert_eq!(state.outputs()[0].redraw, crate::model::redraw::Redraw::Queued);
+        state.turn(Some(Duration::ZERO)).unwrap();
+        state.recover_failed_modeset(number, failed, None, &[]);
+        assert_eq!(state.outputs()[0].redraw, crate::model::redraw::Redraw::Idle);
+        assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+    }
+
+    #[test]
+    fn the_last_mode_gets_one_delayed_redraw_and_a_new_mode_cancels_it() {
+        use crate::model::redraw::Redraw;
+        let mut state = desk_with_two_displays();
+        state.set_backend(DeferredDisplay::default());
+        let number = state.outputs()[0].number;
+        let current = state.outputs()[0].mode();
+        state.turn(Some(Duration::ZERO)).unwrap();
+        state.recover_failed_modeset(number, current, None, &[]);
+        let retry = state.outputs()[0].frame_retry.unwrap();
+        assert!(state.timer_is_set(retry));
+        state.retry_frame(number);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+        state.recover_failed_modeset(number, current, None, &[]);
+        assert_eq!(state.outputs()[0].frame_retry, Some(retry));
+        state.cancel_timer(retry);
+        state.retry_frame(number);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.turn(Some(Duration::ZERO)).unwrap();
+        state.recover_failed_modeset(number, current, None, &[]);
+        assert_eq!(state.outputs()[0].frame_retry, Some(retry));
+        assert!(!state.timer_is_set(retry));
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+        state.output_mode_shown(number);
+        assert!(state.outputs()[0].frame_retry.is_none());
+        state.recover_failed_modeset(number, current, None, &[]);
+        let next = state.outputs()[0].frame_retry.unwrap();
+        assert!(state.timer_is_set(next));
+        state.set_output_mode(number, (1920, 1080, 59_951), None);
+        assert!(!state.timer_is_set(next));
+        assert!(state.outputs()[0].frame_retry.is_none());
+    }
+
+    #[test]
+    fn a_failed_initial_modeset_falls_back_once_without_saving_a_choice() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let failed = state.outputs()[0].mode();
+        let fallback = (1920, 1080, 59_951);
+        state.recover_failed_modeset(number, failed, None, &[fallback]);
+        assert_eq!(state.outputs()[0].mode(), failed);
+        state.set_backend(DeferredDisplay::default());
+        state.recover_failed_modeset(number, failed, None, &[fallback]);
+        assert_eq!(state.outputs()[0].mode(), fallback);
+        state.recover_failed_modeset(number, failed, None, &[failed]);
+        assert_eq!(state.outputs()[0].mode(), fallback);
+        assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+        let scale = r#"{"op":"configure_output","name":"DP-1","scale":150}"#;
+        assert_eq!(state.control_request(0, scale), ok_reply());
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+        assert_eq!(
+            state.layout.get(&state.outputs()[0].identity).unwrap().scale_120,
+            Some(150)
+        );
+        assert_eq!(
+            state.control_request(0, fixture!("configure_output.request")),
+            ok_reply()
+        );
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), Some(fallback));
+    }
+
+    #[test]
+    fn a_refused_frame_cannot_be_kept_and_only_its_own_failure_can_revert_the_trial() {
+        let mut state = desk_with_two_displays();
+        state.set_backend(DeferredDisplay::default());
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let pending = state.outputs()[0].trial.as_ref().unwrap();
+        let deadline = pending.deadline_ns;
+        let timer = pending.timer;
+        let applied = state.outputs()[0].mode();
+        let confirm = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
+        assert!(state.control_request(0, &confirm).contains("error"));
+        let other = state.set_timer(Instant::now(), TimerKey::OutputTrial(number));
+        state.cancel_timer(other);
+        for stale in [None, Some(other)] {
+            state.recover_failed_modeset(number, applied, stale, &[before]);
+            assert_eq!(state.outputs()[0].mode(), applied);
+            assert!(state.timer_is_set(timer));
+        }
+        state.recover_failed_modeset(number, applied, Some(timer), &[]);
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert!(!state.timer_is_set(timer));
+        let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+        state.output_mode_shown(state.outputs()[1].number);
+        assert!(state.timer_is_set(retry));
+        state.output_mode_shown(number);
+        assert!(!state.timer_is_set(retry));
+        assert!(!state.output_trial_active());
+        assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
+    }
+
+    #[test]
+    fn rollback_alternatives_exclude_the_trial_and_modes_the_monitor_has_withdrawn() {
+        let mut state = desk_with_two_displays();
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let mut trial = state.outputs()[0].trial.clone().unwrap();
+        let first = (1024, 768, 60_000);
+        let preferred = (1600, 900, 60_000);
+        let applied = trial.applied;
+        for (offered, choice, expected) in [
+            (
+                vec![first, before, applied, preferred],
+                Some(preferred),
+                vec![preferred, first],
+            ),
+            (vec![first, before, applied], Some(preferred), vec![first]),
+            (vec![first, before, applied], Some(applied), vec![first]),
+            (vec![first, before, applied], Some(first), vec![first]),
+            (vec![applied, before], Some(before), vec![]),
+            (vec![applied, before], None, vec![]),
+        ] {
+            let mut cycle = vec![before; 3];
+            cycle.extend(expected);
+            for (failures, target) in cycle.iter().cycle().take(12).enumerate() {
+                trial.restore_failures = failures;
+                assert_eq!(trial.restore_mode(&offered, choice), *target);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_rollback_refusals_try_a_safe_mode_without_accepting_the_trial() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        let fallback = (1280, 720, 60_000);
+        let save = r#"{"op":"configure_output","name":"DP-1","width":2560,"height":1440}"#;
+        assert_eq!(state.control_request(0, save), ok_reply());
+        state.control_request(0, fixture!("trial_output.request"));
+        let applied = state.outputs()[0].mode();
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns;
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline.to_string());
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline.to_string());
+        state.set_output_modes(number, vec![fallback, applied, before]);
+        state.set_backend(DeferredDisplay::default());
+        let mut stale = state.outputs()[0].trial.as_ref().unwrap().timer;
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        for failures in 1..=3 {
+            assert_eq!(state.outputs()[0].mode(), before);
+            let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+            state.recover_failed_modeset(number, before, Some(stale), &[]);
+            assert_eq!(
+                state.outputs()[0].trial.as_ref().unwrap().restore_failures,
+                failures - 1
+            );
+            for _ in 0..6 {
+                state.recover_failed_modeset(number, before, Some(retry), &[]);
+                assert_eq!(state.outputs()[0].trial.as_ref().unwrap().restore_failures, failures);
+            }
+            stale = retry;
+            state.cancel_timer(retry);
+            state.output_trial_expired(number);
+        }
+        assert_eq!(state.outputs()[0].mode(), fallback);
+        assert_eq!(state.outputs()[1].position, (1280, 0));
+        assert!(state.control_request(0, &keep).contains("error"));
+        state.output_mode_shown(number);
+        assert!(!state.output_trial_active());
+        assert_eq!(state.outputs()[1].position, (1280, 0));
+        let scale = r#"{"op":"configure_output","name":"DP-1","scale":150}"#;
+        assert_eq!(state.control_request(0, scale), ok_reply());
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), Some(before));
+    }
+
+    #[test]
+    fn reverting_retries_the_frame_until_the_display_commits_the_restored_mode() {
+        let mut state = desk_with_two_displays();
+        let number = state.outputs()[0].number;
+        let before = state.outputs()[0].mode();
+        state.control_request(0, fixture!("trial_output.request"));
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns.to_string();
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline);
+        let keep = fixture!("confirm_output.request").replace("15000000000", &deadline);
+        state.set_backend(DeferredDisplay::default());
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        assert_eq!(state.outputs()[0].mode(), before);
+        state.turn(Some(Duration::ZERO)).unwrap();
+        for _ in 0..2 {
+            let trial = state.outputs()[0]
+                .trial
+                .as_ref()
+                .expect("the restored frame is still pending");
+            assert!(trial.reverting());
+            let retry = trial.timer;
+            assert!(state.timer_is_set(retry));
+            assert!(state.control_request(0, &keep).contains("error"));
+            let passes = state.drawing().1;
+            state.cancel_timer(retry);
+            state.output_trial_expired(number);
+            assert_eq!(state.outputs()[0].redraw, crate::model::redraw::Redraw::Queued);
+            state.turn(Some(Duration::ZERO)).unwrap();
+            assert_eq!(state.drawing().1, passes + 1);
+        }
+        let retry = state.outputs()[0].trial.as_ref().unwrap().timer;
+        state.set_backend(Headless::default());
+        state.cancel_timer(retry);
+        state.output_trial_expired(number);
+        assert!(!state.output_trial_active());
+        assert_eq!(state.outputs()[0].mode(), before);
+        assert_eq!(state.saved_mode(&state.outputs()[0].identity), None);
+    }
+
+    #[test]
+    fn a_native_mode_recovers_density_scaling_after_a_compatibility_mode() {
+        let mut state = State::new().unwrap();
+        let number = state.add_output("DP-1", (3840, 2160), 60_000);
+        state.identify_output(
+            number,
+            "CRB Wide",
+            vec![(3840, 2160, 60_000), (6144, 2560, 119_991)],
+            (1210, 500),
+        );
+        state.set_backend(Headless::default());
+        assert_eq!(state.outputs()[0].scale_120, 120);
+        let native = r#"{"op":"configure_output","name":"DP-1","width":6144,"height":2560,"refresh":119991}"#;
+        assert_eq!(state.control_request(0, native), ok_reply());
+        assert_eq!(state.outputs()[0].scale_120, 150);
+        let chosen = r#"{"op":"configure_output","name":"DP-1","width":3840,"height":2160,"scale":168}"#;
+        assert_eq!(state.control_request(0, chosen), ok_reply());
+        assert_eq!(state.control_request(0, native), ok_reply());
+        assert_eq!(state.outputs()[0].scale_120, 168);
     }
 
     #[test]

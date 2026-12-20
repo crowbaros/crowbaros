@@ -161,6 +161,8 @@ pub enum TimerKey {
     VirtualInput(u64),
     /// Debounced display layout persistence after interactive scaling.
     LayoutSave,
+    OutputTrial(u64),
+    RetryFrame(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

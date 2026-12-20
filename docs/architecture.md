@@ -261,8 +261,27 @@ disconnect), prunes cursor caches to active scales, and sends the shell a
 `display_scale` control event. The shell reflects scale changes in a passive
 click-through OSD and in Quick Settings (reading `outputs` and applying
 `configure_output`), while Studio Settings applies scale and position
-immediately and guards resolution or refresh changes with a 15-second
-Keep/Revert confirmation.
+immediately.
+
+For resolution and refresh changes, Studio Settings sends `trial_output`
+with the connector and exact mode. Fulcrum switches without saving, starts
+a 15-second timer and replies with the output name and a deadline in
+nanoseconds on `CLOCK_MONOTONIC`. Settings uses that deadline for its
+countdown and echoes both fields in `confirm_output` or `revert_output`.
+Fulcrum saves the new placement only on confirmation before the deadline.
+It restores the previous mode on Revert or expiry, even if the client
+exits. If the driver repeatedly refuses that mode, Fulcrum tries other
+advertised defaults without saving them or retrying the unconfirmed mode.
+A disconnect ends the trial and the saved layout survives a restart.
+One trial at a time keeps other layout writes from saving a temporary
+placement.
+
+A saved mode takes precedence. On first connection, if the preferred
+mode disagrees with the physical aspect ratio, Fulcrum tries the largest
+matching mode at its highest refresh rate, then the preferred mode and
+the first offered mode. It derives scale from the panel's density again
+on each mode change until the person chooses a scale. The layout records
+only scales the person chose.
 
 Fulcrum's own channels (the control channel, the unlock authority's, and the
 root helper's ask channel), the root helper's socket, the notification link,
@@ -2166,7 +2185,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   prints is `crowbar_protocol::describe`; the root helper's contract,
   with each named act's request and result, is `crowbar_ipc::root_helper`;
   Base's service report is `crowbar_protocol::service_report`; the settings
-  bridge's seven requests and their replies are
+  bridge's ten requests and their replies are
   `crowbar_protocol::settings_bridge`, which the clients in
   `crowbar_actions::{displays, fulcrum}` build from and the shell checks
   against. The saved appearance is `crowbar_theme::store::SavedAppearance`.
@@ -2188,7 +2207,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 
 | Fixtures | What they hold | The root workspace's readers |
 | --- | --- | --- |
-| [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The six display, input and power exchanges | `crowbar-actions`, `crowbar-protocol`, the shell |
+| [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The nine display, input and power exchanges | `crowbar-actions`, `crowbar-protocol`, the shell |
 | [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) | Every message of the root helper's ask channel | `crowbar-helpers`, `crowbar-ipc` |
 | [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, and a refusal | `crowbar-helpers` |
 | [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | The shell's control channel, including the shared `frame_capabilities` query | `crowbar-actions`, `crowbar-protocol`, `crowbar-theme`, the shell |

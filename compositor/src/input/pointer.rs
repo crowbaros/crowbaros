@@ -338,6 +338,9 @@ impl State {
 
     fn scale_output_by_scroll(&mut self, vertical: f64, time: u32) {
         self.seat.clear_super_alone();
+        if self.output_trial_active() {
+            return;
+        }
         let (px, py) = self.pointer_at();
         let point = (px.floor() as i32, py.floor() as i32);
         let Some((number, name, old_pos, old_scale)) = self

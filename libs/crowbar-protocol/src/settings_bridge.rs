@@ -40,6 +40,9 @@ pub enum Op {
     Outputs,
     /// Sets one display's mode, place, and scale.
     ConfigureOutput,
+    TrialOutput,
+    ConfirmOutput,
+    RevertOutput,
     /// Asks for the keyboard and pointer settings.
     InputConfig,
     /// Sets keyboard and pointer settings.
@@ -54,9 +57,12 @@ pub enum Op {
 
 impl Op {
     /// Every op the settings bridge carries.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Outputs,
         Self::ConfigureOutput,
+        Self::TrialOutput,
+        Self::ConfirmOutput,
+        Self::RevertOutput,
         Self::InputConfig,
         Self::ConfigureInput,
         Self::PowerConfig,
@@ -69,6 +75,9 @@ impl Op {
         match self {
             Self::Outputs => "outputs",
             Self::ConfigureOutput => "configure_output",
+            Self::TrialOutput => "trial_output",
+            Self::ConfirmOutput => "confirm_output",
+            Self::RevertOutput => "revert_output",
             Self::InputConfig => "input_config",
             Self::ConfigureInput => "configure_input",
             Self::PowerConfig => "power_config",
@@ -88,6 +97,8 @@ impl Op {
         match self {
             Self::Outputs | Self::InputConfig | Self::PowerConfig | Self::FrameCapabilities => &[],
             Self::ConfigureOutput => &ConfigureOutput::FIELDS,
+            Self::TrialOutput => &TrialOutput::FIELDS,
+            Self::ConfirmOutput | Self::RevertOutput => &OutputTrial::FIELDS,
             Self::ConfigureInput => &INPUT_SETTINGS,
             Self::ConfigurePower => &POWER_SETTINGS,
         }
@@ -111,6 +122,7 @@ impl Field {
     pub fn holds(self, sent: Option<&Value>) -> bool {
         match (self.kind, sent) {
             (FieldKind::OutputName, sent) => sent.and_then(Value::as_str).is_some_and(|name| !name.is_empty()),
+            (FieldKind::RequiredWholeNumber, sent) => sent.and_then(Value::as_i64).is_some(),
             (_, None) => true,
             (FieldKind::LayoutName, Some(sent)) => sent
                 .as_str()
@@ -140,6 +152,7 @@ pub enum FieldKind {
     LayoutName,
     /// A whole number, negative or not.
     WholeNumber,
+    RequiredWholeNumber,
     /// A whole number, zero or more.
     NonNegativeInteger,
     /// `true` or `false`.
@@ -172,6 +185,9 @@ pub const POWER_SETTINGS: [Field; 2] = [
 pub enum Request {
     Outputs,
     ConfigureOutput(ConfigureOutput),
+    TrialOutput(TrialOutput),
+    ConfirmOutput(OutputTrial),
+    RevertOutput(OutputTrial),
     InputConfig,
     ConfigureInput(ConfigureInput),
     PowerConfig,
@@ -209,6 +225,41 @@ impl ConfigureOutput {
         Field::new("x", FieldKind::WholeNumber),
         Field::new("y", FieldKind::WholeNumber),
         Field::new("scale", FieldKind::WholeNumber),
+    ];
+}
+
+/// A temporary display mode. Fulcrum chooses when it expires.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrialOutput {
+    pub name: String,
+    pub width: i64,
+    pub height: i64,
+    pub refresh: i64,
+}
+
+impl TrialOutput {
+    const FIELDS: [Field; 4] = [
+        Field::new("name", FieldKind::OutputName),
+        Field::new("width", FieldKind::RequiredWholeNumber),
+        Field::new("height", FieldKind::RequiredWholeNumber),
+        Field::new("refresh", FieldKind::RequiredWholeNumber),
+    ];
+}
+
+/// Fulcrum identifies a trial by its display and deadline on CLOCK_MONOTONIC.
+/// A decision echoes both fields so it cannot affect a later trial.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputTrial {
+    pub name: String,
+    pub deadline_ns: i64,
+}
+
+impl OutputTrial {
+    const FIELDS: [Field; 2] = [
+        Field::new("name", FieldKind::OutputName),
+        Field::new("deadline_ns", FieldKind::RequiredWholeNumber),
     ];
 }
 
@@ -297,6 +348,23 @@ impl Request {
                 y: whole("y"),
                 scale: whole("scale"),
             }),
+            Op::TrialOutput => Self::TrialOutput(TrialOutput {
+                name: text("name").unwrap_or_default(),
+                width: whole("width").unwrap_or_default(),
+                height: whole("height").unwrap_or_default(),
+                refresh: whole("refresh").unwrap_or_default(),
+            }),
+            Op::ConfirmOutput | Op::RevertOutput => {
+                let trial = OutputTrial {
+                    name: text("name").unwrap_or_default(),
+                    deadline_ns: whole("deadline_ns").unwrap_or_default(),
+                };
+                if op == Op::ConfirmOutput {
+                    Self::ConfirmOutput(trial)
+                } else {
+                    Self::RevertOutput(trial)
+                }
+            }
             Op::ConfigureInput => Self::ConfigureInput(ConfigureInput {
                 layout: text("layout"),
                 repeat_rate: whole("repeat_rate"),
@@ -323,6 +391,7 @@ pub enum Reply {
         message: String,
     },
     Outputs(Outputs),
+    OutputTrial(OutputTrial),
     InputConfig(InputConfig),
     PowerConfig(PowerConfig),
     FrameCapabilities(FrameCapabilities),
@@ -351,6 +420,7 @@ pub enum ReplyKind {
     Ok,
     Error,
     Outputs,
+    OutputTrial,
     InputConfig,
     PowerConfig,
     FrameCapabilities,
@@ -358,10 +428,11 @@ pub enum ReplyKind {
 
 impl ReplyKind {
     /// Every kind of reply the settings bridge carries.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Ok,
         Self::Error,
         Self::Outputs,
+        Self::OutputTrial,
         Self::InputConfig,
         Self::PowerConfig,
         Self::FrameCapabilities,
@@ -372,6 +443,7 @@ impl ReplyKind {
         match self {
             Self::Ok => "ok",
             Self::Error => "error",
+            Self::OutputTrial => "output_trial",
             Self::Outputs => "outputs",
             Self::InputConfig => "input_config",
             Self::PowerConfig => "power_config",
@@ -495,7 +567,7 @@ mod tests {
         answered_with: ReplyKind,
     }
 
-    const CONTRACT: [Exchange; 7] = [
+    const CONTRACT: [Exchange; 10] = [
         Exchange {
             op: Op::Outputs,
             request: contract!("outputs.request"),
@@ -506,6 +578,24 @@ mod tests {
             op: Op::ConfigureOutput,
             request: contract!("configure_output.request"),
             reply: contract!("configure_output.reply"),
+            answered_with: ReplyKind::Ok,
+        },
+        Exchange {
+            op: Op::TrialOutput,
+            request: contract!("trial_output.request"),
+            reply: contract!("trial_output.reply"),
+            answered_with: ReplyKind::OutputTrial,
+        },
+        Exchange {
+            op: Op::ConfirmOutput,
+            request: contract!("confirm_output.request"),
+            reply: contract!("confirm_output.reply"),
+            answered_with: ReplyKind::Ok,
+        },
+        Exchange {
+            op: Op::RevertOutput,
+            request: contract!("revert_output.request"),
+            reply: contract!("revert_output.reply"),
             answered_with: ReplyKind::Ok,
         },
         Exchange {
@@ -648,6 +738,21 @@ mod tests {
             "a".repeat(MAX_LAYOUT_NAME_BYTES)
         );
         assert!(Request::read(&longest).is_ok());
+    }
+
+    #[test]
+    fn mode_trials_require_an_exact_mode_and_decisions_require_the_issued_deadline() {
+        for request in [
+            r#"{"op":"trial_output","name":"DP-1","height":1080,"refresh":60000}"#,
+            r#"{"op":"trial_output","name":"DP-1","width":1920,"height":1080}"#,
+            r#"{"op":"confirm_output","name":"DP-1"}"#,
+            r#"{"op":"revert_output","name":"DP-1","deadline_ns":1.5}"#,
+            r#"{"op":"revert_output","deadline_ns":400}"#,
+            r#"{"op":"confirm_output","name":"DP-1","deadline_ns":400,"scale":180}"#,
+        ] {
+            assert!(Request::read(request).is_err(), "{request}");
+            assert!(serde_json::from_str::<Request>(request).is_err(), "{request}");
+        }
     }
 
     #[test]

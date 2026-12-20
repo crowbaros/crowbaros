@@ -59,7 +59,7 @@ use crate::{
     },
     cursor::PointerImage,
     log,
-    model::{damage::DamageTracker, surface::GpuContent},
+    model::{damage::DamageTracker, output::TrialPhase, surface::GpuContent},
     state::{Backend, Drawn},
 };
 
@@ -348,9 +348,10 @@ impl Tty {
             if wrote_cursor {
                 plane.front = 1 - plane.front;
             }
-            plane.showing = wanted_cursor;
+            plane.state.committed(wanted_cursor);
         }
         monitor.needs_modeset = false;
+        monitor.initial_fallbacks.clear();
         monitor.flip_pending = true;
     }
 
@@ -414,14 +415,10 @@ impl Tty {
                     }
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
-                        log::warning!("could not show a frame on {}: {error}", monitor.name);
-                        if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
-                            log::warning!("the pointer is drawn with the frame on {}", monitor.name);
-                        }
+                        monitor.commit_failed(state, &error);
                         invalidate_gpu_damage(monitor);
                         monitor.flip_pending = false;
                         state.frame_cancelled(pending.output);
-                        state.queue_redraw(pending.output);
                     }
                 }
             }
@@ -464,7 +461,7 @@ impl Tty {
                     monitor.needs_modeset = true;
                     // What the display shows when it comes back is not known.
                     if let Some(cursor) = &mut monitor.cursor {
-                        cursor.showing = None;
+                        cursor.state.reset();
                     }
                     if std::mem::take(&mut monitor.flip_pending) {
                         state.frame_cancelled(monitor.output);
@@ -505,14 +502,23 @@ impl Backend for Tty {
         let Some(index) = self.monitors.iter().position(|monitor| monitor.output == output) else {
             return Drawn::Nothing;
         };
-        if self.monitors[index].flip_pending {
+        if self.monitors[index].flip_pending
+            || (self.monitors[index].needs_modeset
+                && state
+                    .outputs()
+                    .iter()
+                    .find(|o| o.number == output)
+                    .and_then(|o| o.trial.as_ref())
+                    .is_some_and(|trial| trial.phase == TrialPhase::RestoreRefused))
+        {
             return Drawn::Nothing;
         }
         let back = 1 - self.monitors[index].front;
         let pointer = state.pointer_image(output);
         let on_plane: Option<Option<CursorShown>> = {
             let monitor = &self.monitors[index];
-            match (&monitor.cursor, pointer, &monitor.buffers) {
+            let cursor = monitor.cursor.as_ref().filter(|plane| plane.state.active());
+            match (cursor, pointer, &monitor.buffers) {
                 (Some(plane), PointerImage::Own { cursor, at }, Buffers::Gpu(_))
                     if cursor.image.width as u32 <= plane.size.0 && cursor.image.height as u32 <= plane.size.1 =>
                 {
@@ -548,7 +554,10 @@ impl Backend for Tty {
                     let (Some(scene), Some(gpu)) = (scene, self.gpu.as_mut()) else {
                         return Drawn::Nothing;
                     };
-                    if monitor.needs_modeset || monitor.damage.changes(state, &scene) {
+                    if monitor.needs_modeset
+                        || monitor.cursor.as_ref().is_some_and(|plane| !plane.state.active())
+                        || monitor.damage.changes(state, &scene)
+                    {
                         let buffer = &mut buffers[back];
                         let age = match buffer.holds {
                             Some(held) if !monitor.needs_modeset => (monitor.frames + 1 - held) as usize,
@@ -579,22 +588,26 @@ impl Backend for Tty {
         let (plane, in_fence_prop, in_fence_supported, needs_modeset, wrote) = {
             let monitor = &mut self.monitors[index];
             if let Some(framebuffer) = framebuffer {
-                changes.push((monitor.plane, monitor.props.plane_fb, u64::from(framebuffer)));
+                changes.push((
+                    monitor.scanout.plane,
+                    monitor.scanout.props.plane_fb,
+                    u64::from(framebuffer),
+                ));
             }
             if monitor.needs_modeset {
                 let size = (u32::from(monitor.mode.hdisplay), u32::from(monitor.mode.vdisplay));
-                changes.extend(drm::modeset(monitor, size, monitor.mode_blob));
+                changes.extend(drm::modeset(&monitor.scanout, size, monitor.mode_blob));
             }
-            let crtc = monitor.crtc;
+            let crtc = monitor.scanout.crtc;
             let mut wrote = false;
             if let Some(plane) = &mut monitor.cursor
-                && !plane.shows(wanted.as_ref())
+                && !plane.state.shows(wanted.as_ref())
             {
                 wrote = plane.changes(crtc, wanted.as_ref(), &mut changes);
             }
             (
-                monitor.plane,
-                monitor.props.plane_in_fence_fd,
+                monitor.scanout.plane,
+                monitor.scanout.props.plane_in_fence_fd,
                 monitor.in_fence_supported,
                 monitor.needs_modeset,
                 wrote,
@@ -621,11 +634,8 @@ impl Backend for Tty {
                     }
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
-                        log::warning!("could not show a frame on {}: {error}", monitor.name);
+                        monitor.commit_failed(state, &error);
                         invalidate_gpu_damage(monitor);
-                        if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
-                            log::warning!("the pointer is drawn with the frame on {}", monitor.name);
-                        }
                         self.watch_release_fence(state, None, fence_fd, draw_started, fence_created, sampled);
                         return Drawn::Nothing;
                     }
@@ -687,16 +697,29 @@ impl Backend for Tty {
             }
             Err(error) => {
                 let monitor = &mut self.monitors[index];
-                log::warning!("could not show a frame on {}: {error}", monitor.name);
+                monitor.commit_failed(state, &error);
                 if framebuffer.is_some() {
                     invalidate_gpu_damage(monitor);
-                }
-                if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
-                    log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                 }
                 Drawn::Nothing
             }
         }
+    }
+
+    fn mode_ready(&self, output: u64) -> bool {
+        self.monitors
+            .iter()
+            .any(|monitor| monitor.output == output && !monitor.needs_modeset)
+    }
+
+    fn preferred_mode(&self, output: u64) -> Option<(i32, i32, i32)> {
+        self.monitors
+            .iter()
+            .find(|monitor| monitor.output == output)?
+            .modes
+            .iter()
+            .find(|mode| mode.preferred())
+            .map(drm::mode_triple)
     }
 
     /// Shows a monitor in another of its modes: new buffers of its size,
@@ -706,6 +729,7 @@ impl Backend for Tty {
         let Some(index) = self.monitors.iter().position(|monitor| monitor.output == output) else {
             return Err("no such monitor".into());
         };
+        let fallback = consume_fallback(&mut self.monitors[index].initial_fallbacks, wanted);
         let mode = self.monitors[index]
             .modes
             .iter()
@@ -719,49 +743,29 @@ impl Backend for Tty {
             .copied()
             .ok_or("the monitor has no such mode")?;
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
-        let buffers = match self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height)) {
-            Some(Ok(buffers)) => Buffers::Gpu(buffers),
-            _ => Buffers::Dumb([
-                self.device
-                    .dumb_buffer(width, height)
-                    .map_err(|error| error.to_string())?,
-                self.device
-                    .dumb_buffer(width, height)
-                    .map_err(|error| error.to_string())?,
-            ]),
-        };
-        let blob = match self.device.mode_blob(&mode) {
-            Ok(blob) => blob,
-            Err(error) => {
-                release(&self.device, buffers);
-                return Err(error.to_string());
-            }
-        };
         let monitor = &self.monitors[index];
-        let mut trial = vec![(monitor.plane, monitor.props.plane_fb, u64::from(buffers.framebuffer(0)))];
-        trial.extend(drm::modeset(monitor, (width, height), blob));
-        if let Err(error) = self.device.commit(&trial, true, true)
-            && error.kind() != io::ErrorKind::PermissionDenied
-        {
-            release(&self.device, buffers);
-            self.device.destroy_blob(blob);
-            return Err(format!(
-                "{} cannot show {width}x{height} at {} mHz: {error}",
-                monitor.name, wanted.2
-            ));
-        }
+        let (buffers, blob) = self
+            .prepare_mode(&monitor.scanout, &monitor.name, &mode, monitor.cursor.as_ref())
+            .map_err(|error| {
+                format!(
+                    "{} cannot show {width}x{height} at {} mHz: {error}",
+                    monitor.name, wanted.2
+                )
+            })?;
         if let Some(source) = self.monitors[index].pending_fence.take() {
             cancel_pending_commit(&mut self.fences, state, source);
             self.monitors[index].flip_pending = false;
             state.frame_cancelled(output);
         }
         let monitor = &mut self.monitors[index];
-        let old = std::mem::replace(&mut monitor.buffers, buffers);
-        if let Some(older) = monitor.retired.replace(old) {
-            release(&self.device, older);
+        if let Some(unused) = stage_mode_buffers(&mut monitor.buffers, &mut monitor.retired, buffers) {
+            release(&self.device, unused);
         }
-        let monitor = &mut self.monitors[index];
+        if !fallback {
+            monitor.initial_fallbacks.clear();
+        }
         monitor.mode = mode;
+        self.device.destroy_blob(monitor.mode_blob);
         monitor.mode_blob = blob;
         monitor.needs_modeset = true;
         monitor.front = 1;
@@ -772,7 +776,6 @@ impl Backend for Tty {
             monitor.name,
             wanted.2
         );
-        state.set_output_mode(output, wanted);
         Ok(())
     }
 
@@ -801,11 +804,18 @@ impl Backend for Tty {
             SOURCE_DRM => {
                 let flips = self.device.read_flips().unwrap_or_default();
                 for flip in flips {
-                    if let Some(monitor) = self.monitors.iter_mut().find(|monitor| monitor.crtc == flip.crtc) {
-                        if monitor.pending_fence.is_some() {
+                    if let Some(monitor) = self
+                        .monitors
+                        .iter_mut()
+                        .find(|monitor| monitor.scanout.crtc == flip.crtc)
+                    {
+                        if !monitor.flip_pending || monitor.pending_fence.is_some() {
                             continue;
                         }
-                        monitor.flip_pending = false;
+                        monitor.finish_flip(&self.device);
+                        if !monitor.needs_modeset {
+                            state.output_mode_shown(monitor.output);
+                        }
                         let shown = crate::presentation::Shown::flip(flip.seconds, flip.microseconds, flip.sequence);
                         let pace = matches!(monitor.buffers, Buffers::Gpu(_));
                         state.frame_shown_at(monitor.output, shown, pace);
@@ -853,6 +863,24 @@ impl Backend for Tty {
     }
 }
 
+fn consume_fallback(fallbacks: &mut Vec<(i32, i32, i32)>, wanted: (i32, i32, i32)) -> bool {
+    let Some(index) = fallbacks.iter().position(|candidate| *candidate == wanted) else {
+        return false;
+    };
+    fallbacks.drain(..=index);
+    true
+}
+
+fn stage_mode_buffers<T>(buffers: &mut T, retired: &mut Option<T>, next: T) -> Option<T> {
+    let old = std::mem::replace(buffers, next);
+    if retired.is_some() {
+        Some(old)
+    } else {
+        *retired = Some(old);
+        None
+    }
+}
+
 fn invalidate_gpu_damage(monitor: &mut Monitor) {
     monitor.damage = DamageTracker::default();
     if let Buffers::Gpu(buffers) = &mut monitor.buffers {
@@ -882,6 +910,35 @@ mod tests {
             surface::Content,
         },
     };
+
+    #[test]
+    fn a_fallback_is_consumed_even_when_its_test_commit_is_refused() {
+        let first = (1280, 720, 60_000);
+        let preferred = (3840, 2160, 60_000);
+        let mut fallbacks = vec![preferred, first];
+        assert!(!consume_fallback(&mut fallbacks, (6144, 2560, 120_000)));
+        assert_eq!(fallbacks, [preferred, first]);
+        assert!(consume_fallback(&mut fallbacks, preferred));
+        assert_eq!(fallbacks, [first]);
+        assert!(consume_fallback(&mut fallbacks, first));
+        assert!(fallbacks.is_empty());
+        assert!(!consume_fallback(&mut fallbacks, preferred));
+    }
+
+    #[test]
+    fn a_revert_before_the_first_frame_keeps_the_displayed_buffers_until_commit() {
+        let mut buffers = 0;
+        let mut retired = None;
+        for next in 1..=4 {
+            let unused = stage_mode_buffers(&mut buffers, &mut retired, next);
+            assert_eq!(unused, (next > 1).then_some(next - 1));
+            assert_eq!(buffers, next);
+            assert_eq!(retired, Some(0));
+        }
+        assert_eq!(retired.take(), Some(0));
+        assert_eq!(stage_mode_buffers(&mut buffers, &mut retired, 5), None);
+        assert_eq!(retired, Some(4));
+    }
 
     #[test]
     fn is_in_fence_refusal_classifies_driver_errors() {

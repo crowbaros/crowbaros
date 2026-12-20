@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! Client of the display messages on Fulcrum's settings bridge (`outputs` and
-//! `configure_output`).
+//! Client of the display messages on Fulcrum's settings bridge.
 //!
 //! These are library functions for a caller that already knows the bridge's
 //! socket, such as Studio Settings' Displays page. No action in the catalog
 //! reads or changes displays.
 
 use crate::fulcrum::{FulcrumError, exchange_at};
-use crowbar_protocol::settings_bridge::{ConfigureOutput, Outputs, ReplyKind, Request};
-pub use crowbar_protocol::settings_bridge::{DisplayMode, OutputInfo};
+use crowbar_protocol::settings_bridge::{ConfigureOutput, Outputs, Reply, ReplyKind, Request, TrialOutput};
+pub use crowbar_protocol::settings_bridge::{DisplayMode, OutputInfo, OutputTrial};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 const MAX_OUTPUTS_REPLY: usize = 1024 * 1024;
 const MAX_ACK_REPLY: usize = 4096;
@@ -26,6 +25,8 @@ pub struct OutputDraft {
     pub x: i32,
     pub y: i32,
     pub scale: i32,
+    /// Choose this scale explicitly even when it matches the automatic scale.
+    pub pin_scale: bool,
 }
 
 impl OutputDraft {
@@ -38,10 +39,11 @@ impl OutputDraft {
             x: output.x,
             y: output.y,
             scale: output.scale,
+            pin_scale: false,
         }
     }
 
-    /// Whether this draft asks for exactly what `output` already has.
+    /// Whether the current output satisfies this draft without a request.
     pub fn matches_output(&self, output: &OutputInfo) -> bool {
         self.width == output.width
             && self.height == output.height
@@ -49,6 +51,7 @@ impl OutputDraft {
             && self.x == output.x
             && self.y == output.y
             && self.scale == output.scale
+            && !self.pin_scale
     }
 
     /// This draft's changes from `before`, made again on `now`: each of the
@@ -62,8 +65,9 @@ impl OutputDraft {
         if self.x != before.x || self.y != before.y {
             (carried.x, carried.y) = (self.x, self.y);
         }
-        if self.scale != before.scale {
+        if self.pin_scale || self.scale != before.scale {
             carried.scale = self.scale;
+            carried.pin_scale = self.pin_scale;
         }
         carried
     }
@@ -78,15 +82,15 @@ impl OutputDraft {
     }
 
     /// The `configure_output` request that brings `live` to this draft, naming
-    /// only what differs: the mode as a whole, the place as a whole, and the
-    /// scale. None when nothing differs.
+    /// a changed mode or place as a whole and any changed or pinned scale.
+    /// None when no request is needed.
     pub fn to_configure_request(&self, live: &OutputInfo) -> Option<Value> {
         if self.matches_output(live) {
             return None;
         }
         let mode_differs = self.width != live.width || self.height != live.height || self.refresh != live.refresh;
         let place_differs = self.x != live.x || self.y != live.y;
-        let scale_differs = self.scale != live.scale;
+        let set_scale = self.pin_scale || self.scale != live.scale;
         Some(json!(Request::ConfigureOutput(ConfigureOutput {
             name: live.name.clone(),
             width: mode_differs.then_some(i64::from(self.width)),
@@ -94,7 +98,7 @@ impl OutputDraft {
             refresh: mode_differs.then_some(i64::from(self.refresh)),
             x: place_differs.then_some(i64::from(self.x)),
             y: place_differs.then_some(i64::from(self.y)),
-            scale: scale_differs.then_some(i64::from(self.scale)),
+            scale: set_scale.then_some(i64::from(self.scale)),
         })))
     }
 }
@@ -125,6 +129,56 @@ pub fn fetch_outputs(socket: &Path) -> Result<Vec<OutputInfo>, FulcrumError> {
     )?)
 }
 
+/// Shows a mode until Fulcrum's deadline without saving it to the layout.
+pub fn trial_output(socket: &Path, name: &str, mode: DisplayMode) -> Result<OutputTrial, FulcrumError> {
+    let request = Request::TrialOutput(TrialOutput {
+        name: name.to_owned(),
+        width: i64::from(mode.width),
+        height: i64::from(mode.height),
+        refresh: i64::from(mode.refresh),
+    });
+    let reply = exchange_at(socket, &json!(request), MAX_ACK_REPLY, UNAVAILABLE, REFUSED)?;
+    match serde_json::from_value(reply) {
+        Ok(Reply::OutputTrial(trial)) if trial.name == name && trial.deadline_ns > 0 => Ok(trial),
+        _ => Err(FulcrumError::Failed(
+            "Missing or invalid display trial deadline.".into(),
+        )),
+    }
+}
+
+/// Time left on the same monotonic clock Fulcrum used to start the trial.
+pub fn trial_remaining(trial: &OutputTrial) -> Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    let deadline = Duration::from_nanos(u64::try_from(trial.deadline_ns).unwrap_or_default());
+    deadline.saturating_sub(Duration::try_from(now).unwrap_or(Duration::MAX))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputDecision {
+    Keep,
+    Revert,
+}
+
+/// Keeps or cancels the exact display trial Fulcrum acknowledged.
+pub fn decide_output(socket: &Path, trial: &OutputTrial, decision: OutputDecision) -> Result<(), FulcrumError> {
+    let request = match decision {
+        OutputDecision::Keep => Request::ConfirmOutput(trial.clone()),
+        OutputDecision::Revert => Request::RevertOutput(trial.clone()),
+    };
+    acknowledge(socket, &json!(request), &trial.name)
+}
+
+fn acknowledge(socket: &Path, request: &Value, name: &str) -> Result<(), FulcrumError> {
+    let reply = exchange_at(socket, request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED)?;
+    if ReplyKind::of(&reply) == Some(ReplyKind::Ok) {
+        Ok(())
+    } else {
+        Err(FulcrumError::Failed(format!(
+            "Unexpected reply while configuring {name}."
+        )))
+    }
+}
+
 /// Why [`apply_outputs`] stopped: the names of the displays it configured
 /// before the request that failed, and how that request failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,17 +195,7 @@ pub fn apply_outputs(socket: &Path, live: &[OutputInfo], drafts: &[OutputDraft])
     let mut applied = Vec::new();
     for (output, draft) in live.iter().zip(drafts.iter()) {
         if let Some(request) = draft.to_configure_request(output) {
-            let acked = exchange_at(socket, &request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED).and_then(|reply| {
-                if ReplyKind::of(&reply) == Some(ReplyKind::Ok) {
-                    Ok(())
-                } else {
-                    Err(FulcrumError::Failed(format!(
-                        "Unexpected reply while configuring {}.",
-                        output.name
-                    )))
-                }
-            });
-            if let Err(error) = acked {
+            if let Err(error) = acknowledge(socket, &request, &output.name) {
                 return Err(ApplyStopped { applied, error });
             }
             applied.push(output.name.clone());
@@ -195,7 +239,14 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for reply in [contract!("outputs.reply"), contract!("configure_output.reply")] {
+            for reply in [
+                contract!("outputs.reply"),
+                contract!("configure_output.reply"),
+                contract!("trial_output.reply"),
+                contract!("confirm_output.reply"),
+                contract!("trial_output.reply"),
+                contract!("revert_output.reply"),
+            ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 BufReader::new(stream.try_clone().unwrap())
@@ -244,16 +295,44 @@ mod tests {
                 x: 2560,
                 y: 1080,
                 scale: 180,
+                pin_scale: false,
             },
             OutputDraft::from_output(&outputs[1]),
         ];
         assert_eq!(apply_outputs(&path, &outputs, &drafts), Ok(vec!["DP-1".to_string()]));
 
+        for decision in [OutputDecision::Keep, OutputDecision::Revert] {
+            let trial = trial_output(&path, "DP-1", mode(1920, 1080, 59_951)).unwrap();
+            assert_eq!(trial.name, "DP-1");
+            assert_eq!(trial.deadline_ns, 15_000_000_000);
+            decide_output(&path, &trial, decision).unwrap();
+        }
         assert_eq!(
             server.join().unwrap(),
-            [contract!("outputs.request"), contract!("configure_output.request")]
+            [
+                contract!("outputs.request"),
+                contract!("configure_output.request"),
+                contract!("trial_output.request"),
+                contract!("confirm_output.request"),
+                contract!("trial_output.request"),
+                contract!("revert_output.request"),
+            ]
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_absolute_trial_deadline_counts_only_the_time_still_available() {
+        let clock = || Duration::try_from(rustix::time::clock_gettime(rustix::time::ClockId::Monotonic)).unwrap();
+        let before = clock();
+        for deadline in [Duration::ZERO, before, before + Duration::from_secs(8)] {
+            let trial = OutputTrial {
+                name: "DP-1".into(),
+                deadline_ns: i64::try_from(deadline.as_nanos()).unwrap(),
+            };
+            let remaining = trial_remaining(&trial);
+            assert!((deadline.saturating_sub(clock())..=deadline.saturating_sub(before)).contains(&remaining));
+        }
     }
 
     #[test]
@@ -359,6 +438,19 @@ mod tests {
         };
         let mut draft = OutputDraft::from_output(&live);
         assert!(draft.to_configure_request(&live).is_none());
+        let pinned = OutputDraft {
+            pin_scale: true,
+            ..draft.clone()
+        };
+        assert_eq!(
+            pinned.to_configure_request(&live),
+            Some(json!({ "op": "configure_output", "name": "Virtual-1", "scale": 120 }))
+        );
+        let denser = OutputInfo {
+            scale: 180,
+            ..live.clone()
+        };
+        assert_eq!(pinned.carried_onto(&live, &denser), pinned);
 
         draft.scale = 150;
         assert_eq!(
@@ -408,6 +500,7 @@ mod tests {
             x: -1920,
             y: 360,
             scale: 150,
+            pin_scale: false,
         };
         assert_eq!(
             everything.to_configure_request(&live).unwrap().to_string(),

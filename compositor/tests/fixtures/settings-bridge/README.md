@@ -14,6 +14,9 @@ Each file is one JSON document, named `<op>.<direction>.json`.
 | --- | --- | --- |
 | `outputs` | [`outputs.request.json`](outputs.request.json) | [`outputs.reply.json`](outputs.reply.json) |
 | `configure_output` | [`configure_output.request.json`](configure_output.request.json) | [`configure_output.reply.json`](configure_output.reply.json) |
+| `trial_output` | [`trial_output.request.json`](trial_output.request.json) | [`trial_output.reply.json`](trial_output.reply.json) |
+| `confirm_output` | [`confirm_output.request.json`](confirm_output.request.json) | [`confirm_output.reply.json`](confirm_output.reply.json) |
+| `revert_output` | [`revert_output.request.json`](revert_output.request.json) | [`revert_output.reply.json`](revert_output.reply.json) |
 | `input_config` | [`input_config.request.json`](input_config.request.json) | [`input_config.reply.json`](input_config.reply.json) |
 | `configure_input` | [`configure_input.request.json`](configure_input.request.json) | [`configure_input.reply.json`](configure_input.reply.json) |
 | `power_config` | [`power_config.request.json`](power_config.request.json) | [`power_config.reply.json`](power_config.reply.json) |
@@ -39,6 +42,15 @@ cover both ends of the bridge.
 
 `refresh` is in millihertz and `scale` in 120ths.
 
+`trial_output` asks to try an exact resolution and refresh rate for
+15 seconds. Fulcrum returns the output name and `deadline_ns`, an absolute
+deadline on `CLOCK_MONOTONIC` in nanoseconds. The fixture uses
+`15000000000` for a trial starting at zero. The client echoes both fields
+in either `confirm_output` to save that placement or `revert_output` to
+restore the previous mode. A late confirmation fails. A repeated Revert
+is harmless. Fulcrum restores the mode itself at the deadline even when
+the client sends nothing else.
+
 ## The tests that read them
 
 A message has four ends, two of them in the actions library, and each end
@@ -51,7 +63,7 @@ test compares parsed JSON, so the spacing here means nothing.
 | The shared definition both ends below are built on | `every_message_of_the_contract_is_read_into_its_type_and_written_back_as_it_was`, in [`libs/crowbar-protocol/src/settings_bridge.rs`](../../../../libs/crowbar-protocol/src/settings_bridge.rs) | Every request and reply here is read into its type and written back as it was, and each op is named as it is here |
 | The shell | `display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged`, in [`apps/shell/src/control_server.rs`](../../../../apps/shell/src/control_server.rs) | The shell takes each request, sends Fulcrum the same op and fields, and hands back the reply as it came |
 | The actions library | `socket_bridge_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/fulcrum.rs`](../../../../libs/crowbar-actions/src/fulcrum.rs) | The client sends the `input_config`, `configure_input`, `power_config`, and `configure_power` requests, and reads their replies |
-| The actions library's display client, which Studio Settings calls | `display_client_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/displays.rs`](../../../../libs/crowbar-actions/src/displays.rs) | The client sends the `outputs` and `configure_output` requests, and reads the `outputs` reply |
+| The actions library's display client, which Studio Settings calls | `display_client_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/displays.rs`](../../../../libs/crowbar-actions/src/displays.rs) | The client queries and configures displays, starts a trial and returns its name and deadline in each decision |
 
 An op or a field renamed at one end fails that end's test. Renamed here to
 match, it fails the test at every other end that speaks the message.

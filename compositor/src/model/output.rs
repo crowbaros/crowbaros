@@ -1,4 +1,46 @@
-use crate::model::ids::ClientId;
+use crate::{event_loop::TimerId, model::ids::ClientId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrialPhase {
+    Testing,
+    Restoring,
+    RestoreRefused,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ModeTrial {
+    pub(crate) previous: (i32, i32, i32),
+    pub(crate) applied: (i32, i32, i32),
+    pub(crate) positions: Vec<(u64, (i32, i32))>,
+    pub(crate) deadline_ns: u64,
+    pub(crate) timer: TimerId,
+    pub(crate) phase: TrialPhase,
+    pub(crate) restore_failures: usize,
+}
+
+impl ModeTrial {
+    pub(crate) fn reverting(&self) -> bool {
+        self.phase != TrialPhase::Testing
+    }
+
+    pub(crate) fn restore_mode(
+        &self,
+        offered: &[(i32, i32, i32)],
+        preferred: Option<(i32, i32, i32)>,
+    ) -> (i32, i32, i32) {
+        const RESTORE_ATTEMPTS: usize = 3;
+        if self.restore_failures < RESTORE_ATTEMPTS {
+            return self.previous;
+        }
+        let mut attempts = vec![self.previous; RESTORE_ATTEMPTS];
+        for mode in [preferred, offered.first().copied()].into_iter().flatten() {
+            if mode != self.applied && offered.contains(&mode) && !attempts.contains(&mode) {
+                attempts.push(mode);
+            }
+        }
+        attempts[self.restore_failures % attempts.len()]
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Output {
@@ -18,6 +60,11 @@ pub struct Output {
     pub position: (i32, i32),
     /// Its scale in 120ths: from 120 to 360, in steps of 6.
     pub scale_120: u32,
+    pub(crate) physical_mm: (u32, u32),
+    pub(crate) scale_explicit: bool,
+    pub(crate) mode_unconfirmed: bool,
+    pub(crate) trial: Option<ModeTrial>,
+    pub(crate) frame_retry: Option<TimerId>,
     /// The scale rounded up, as `wl_output.scale` says it.
     pub scale: i32,
     pub global: u32,
@@ -48,6 +95,16 @@ pub(crate) fn valid_scale_120(scale_120: u32) -> bool {
 }
 
 impl Output {
+    pub(crate) fn set_scale(&mut self, scale_120: u32, explicit: bool) {
+        self.scale_120 = scale_120;
+        self.scale = scale_120.div_ceil(SCALE_ONE) as i32;
+        self.scale_explicit = explicit;
+    }
+
+    pub(crate) fn mode(&self) -> (i32, i32, i32) {
+        (self.size.0, self.size.1, self.refresh)
+    }
+
     /// Its size on the desktop: its pixels over its scale.
     pub fn logical_size(&self) -> (i32, i32) {
         let scale = i64::from(self.scale_120.max(1));

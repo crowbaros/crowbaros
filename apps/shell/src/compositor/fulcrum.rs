@@ -330,8 +330,9 @@ impl Adapter for Compositor {
             .map(ReplyBody::into_value)
     }
 
-    fn configure_output(&self, request: serde_json::Value) -> Result<()> {
-        self.request(&ControlRequest::Configure(request)).map(drop)
+    fn configure_output(&self, request: serde_json::Value) -> Result<serde_json::Value> {
+        self.request(&ControlRequest::Configure(request))
+            .map(ReplyBody::into_value)
     }
 
     fn input_config(&self) -> Result<serde_json::Value> {

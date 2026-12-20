@@ -166,8 +166,9 @@ links none of what is here (`xtask` checks it,
   Past the state word each reader reads a line by its own rules.
 
 - **`settings_bridge`**: The shell accepts display, input and power requests
-  (`outputs`, `configure_output`, `input_config`, `configure_input`,
-  `power_config`, `configure_power`) and the read-only `frame_capabilities`
+  (`outputs`, `configure_output`, `trial_output`, `confirm_output`,
+  `revert_output`, `input_config`, `configure_input`, `power_config`,
+  `configure_power`) and the read-only `frame_capabilities`
   query. The contract defines each op's name and fields
   (`Op`, `Field`), the typed `Request` and `Reply`, and the display types
   the `outputs` reply carries. The actions library builds its requests from

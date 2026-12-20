@@ -34,6 +34,7 @@ use crate::{
     event_loop::TimerId,
     json::{Value, parse_object, quote},
     log,
+    model::output::Output,
 };
 
 /// The most monitors the file keeps.
@@ -50,6 +51,16 @@ pub(crate) struct Placement {
     pub position: Option<(i32, i32)>,
     /// In 120ths.
     pub scale_120: Option<u32>,
+}
+
+impl From<&Output> for Placement {
+    fn from(output: &Output) -> Self {
+        Self {
+            mode: Some(output.mode()),
+            position: Some(output.position),
+            scale_120: output.scale_explicit.then_some(output.scale_120),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -94,6 +105,14 @@ impl Layout {
         self.monitors.get(identity)
     }
 
+    pub(crate) fn placement(&self, output: &Output) -> Placement {
+        let mut placement = Placement::from(output);
+        if output.mode_unconfirmed {
+            placement.mode = self.get(&output.identity).and_then(|saved| saved.mode);
+        }
+        placement
+    }
+
     /// Keeps what was chosen for a monitor in memory without writing disk yet.
     pub(crate) fn stage(&mut self, identity: &str, placement: Placement) {
         if !self.monitors.contains_key(identity) && self.monitors.len() >= MAX_MONITORS {
@@ -110,6 +129,27 @@ impl Layout {
     pub(crate) fn set(&mut self, identity: &str, placement: Placement) {
         self.stage(identity, placement);
         self.flush();
+    }
+
+    pub(crate) fn confirm<'a>(
+        &mut self,
+        output: &Output,
+        shifted: impl Iterator<Item = &'a Output>,
+    ) -> std::io::Result<()> {
+        let before = self.monitors.clone();
+        self.stage(&output.identity, output.into());
+        for other in shifted {
+            if let Some(saved) = self.monitors.get_mut(&other.identity)
+                && saved.position.is_some()
+            {
+                saved.position = Some(other.position);
+            }
+        }
+        if let Err(error) = self.save() {
+            self.monitors = before;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Writes the current layout to disk, logging any error.

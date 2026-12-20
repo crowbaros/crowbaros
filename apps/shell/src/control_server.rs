@@ -111,7 +111,10 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
             .map(|caps| serde_json::json!(Reply::FrameCapabilities(*caps))),
         Request::InputConfig => adapter.input_config(),
         Request::PowerConfig => adapter.power_config(),
-        Request::ConfigureOutput(_) => configure(&request, |sent| adapter.configure_output(sent)),
+        Request::ConfigureOutput(_)
+        | Request::TrialOutput(_)
+        | Request::ConfirmOutput(_)
+        | Request::RevertOutput(_) => adapter.configure_output(serde_json::json!(request)),
         Request::ConfigureInput(_) => configure(&request, |sent| adapter.configure_input(sent)),
         Request::ConfigurePower(_) => configure(&request, |sent| adapter.configure_power(sent)),
     };
@@ -141,7 +144,7 @@ fn refusal_text(refused: &Refusal) -> String {
             match field.kind {
                 FieldKind::OutputName => format!("{} requires a non-empty output name", op.name()),
                 FieldKind::LayoutName => format!("{name} must be a non-empty layout name"),
-                FieldKind::WholeNumber => format!("{name} must be a whole number"),
+                FieldKind::WholeNumber | FieldKind::RequiredWholeNumber => format!("{name} must be a whole number"),
                 FieldKind::NonNegativeInteger => format!("{name} must be a non-negative integer"),
                 FieldKind::Boolean => format!("{name} must be a boolean"),
             }
@@ -478,12 +481,15 @@ mod tests {
 
     #[test]
     fn display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged() {
-        const EXCHANGES: [(&str, &str); 6] = [
+        const EXCHANGES: [(&str, &str); 9] = [
             (contract!("outputs.request"), contract!("outputs.reply")),
             (
                 contract!("configure_output.request"),
                 contract!("configure_output.reply"),
             ),
+            (contract!("trial_output.request"), contract!("trial_output.reply")),
+            (contract!("confirm_output.request"), contract!("confirm_output.reply")),
+            (contract!("revert_output.request"), contract!("revert_output.reply")),
             (contract!("input_config.request"), contract!("input_config.reply")),
             (contract!("configure_input.request"), contract!("configure_input.reply")),
             (contract!("power_config.request"), contract!("power_config.reply")),
@@ -496,6 +502,9 @@ mod tests {
             (EXCHANGES[3].0, &[EXCHANGES[3].1]),
             (EXCHANGES[4].0, &[EXCHANGES[4].1]),
             (EXCHANGES[5].0, &[EXCHANGES[5].1]),
+            (EXCHANGES[6].0, &[EXCHANGES[6].1]),
+            (EXCHANGES[7].0, &[EXCHANGES[7].1]),
+            (EXCHANGES[8].0, &[EXCHANGES[8].1]),
         ]);
 
         for (request, reply) in EXCHANGES {

@@ -26,7 +26,7 @@ use crate::{
     model::{
         globals::GlobalKind,
         ids::ClientId,
-        output::{Output, SCALE_ONE, valid_scale_120},
+        output::{Output, SCALE_ONE, TrialPhase, valid_scale_120},
     },
 };
 
@@ -59,6 +59,11 @@ impl State {
             refresh,
             position: (x, 0),
             scale_120: SCALE_ONE,
+            physical_mm: (0, 0),
+            scale_explicit: false,
+            mode_unconfirmed: false,
+            trial: None,
+            frame_retry: None,
             scale: 1,
             global,
             redraw: crate::model::redraw::Redraw::Idle,
@@ -79,18 +84,16 @@ impl State {
         let Some(index) = self.outputs.iter().position(|output| output.number == number) else {
             return;
         };
+        if self.outputs[index].trial.is_some() {
+            self.layout.clear_pending(number);
+            self.finish_output_trial(number, true);
+        }
         let pending = self.layout.take_pending();
         let mut flushed_removed = false;
         for id in pending {
             if id == number {
                 let output = &self.outputs[index];
-                let identity = output.identity.clone();
-                let placement = crate::layout::Placement {
-                    mode: Some((output.size.0, output.size.1, output.refresh)),
-                    position: Some(output.position),
-                    scale_120: Some(output.scale_120),
-                };
-                self.layout.stage(&identity, placement);
+                self.layout.stage(&output.identity, self.layout.placement(output));
                 flushed_removed = true;
             } else {
                 self.layout.mark_pending(id);
@@ -105,6 +108,9 @@ impl State {
             self.cancel_timer(timer);
         }
         let output = self.outputs.remove(index);
+        if let Some(retry) = output.frame_retry {
+            self.cancel_timer(retry);
+        }
         self.clear_output_redraw(number);
         self.forget_output_first_draws(number);
         self.shares_display_removed(&output.name);
@@ -189,19 +195,158 @@ impl State {
 
     /// An output now shows another mode: width, height, and refresh in
     /// millihertz.
-    pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
+    pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32), requested_scale: Option<u32>) {
+        self.clear_frame_retry(number);
+        let scale = requested_scale.or_else(|| {
+            self.outputs
+                .iter()
+                .find(|output| output.number == number && !output.scale_explicit)
+                .map(|output| crate::default_scale::default_scale_120((mode.0, mode.1), output.physical_mm))
+        });
+        if let Some(scale) = scale {
+            self.load_cursors_for_scale(scale);
+        }
         self.reset_output_pacing(number);
         self.reshape_output(number, |output| {
             output.size = (mode.0, mode.1);
             output.refresh = mode.2;
+            if let Some(scale) = scale {
+                output.set_scale(scale, requested_scale.is_some());
+            }
         });
+    }
+
+    pub(crate) fn retake_output_modes(
+        &mut self,
+        backend: &mut dyn crate::state::Backend,
+        number: u64,
+        modes: impl IntoIterator<Item = (i32, i32, i32)>,
+    ) -> Vec<(i32, i32, i32)> {
+        if self
+            .outputs
+            .iter()
+            .any(|output| output.number == number && output.trial.is_some())
+        {
+            return Vec::new();
+        }
+        let mut attempts = modes.into_iter();
+        while let Some(mode) = attempts.next() {
+            match backend.set_mode(self, number, mode) {
+                Ok(()) => {
+                    self.set_output_mode(number, mode, None);
+                    return attempts.collect();
+                }
+                Err(error) => {
+                    self.preserve_saved_mode(number);
+                    crate::log::warning!("could not show output {number} in its new mode: {error}");
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn preserve_saved_mode(&mut self, number: u64) {
+        if let Some(output) = self.outputs.iter_mut().find(|o| o.number == number) {
+            output.mode_unconfirmed = true;
+        }
+    }
+
+    pub(crate) fn output_trial_active(&self) -> bool {
+        self.outputs.iter().any(|output| output.trial.is_some())
+    }
+
+    pub(crate) fn schedule_output_revert(&mut self, number: u64, after: Duration) {
+        let retry = self.set_timer(Instant::now() + after, TimerKey::OutputTrial(number));
+        if let Some(trial) = self
+            .outputs
+            .iter_mut()
+            .find(|o| o.number == number)
+            .and_then(|o| o.trial.as_mut())
+        {
+            trial.phase = TrialPhase::Restoring;
+            let previous = std::mem::replace(&mut trial.timer, retry);
+            self.cancel_timer(previous);
+        } else {
+            self.cancel_timer(retry);
+        }
+    }
+
+    pub(crate) fn schedule_frame_retry(&mut self, number: u64) {
+        if let Some(index) = self
+            .outputs
+            .iter()
+            .position(|output| output.number == number && output.frame_retry.is_none())
+        {
+            let at = Instant::now() + Duration::from_millis(100);
+            self.outputs[index].frame_retry = Some(self.set_timer(at, TimerKey::RetryFrame(number)));
+        }
+    }
+
+    pub(crate) fn retry_frame(&mut self, number: u64) {
+        if let Some(output) = self.outputs.iter().find(|output| output.number == number)
+            && output.frame_retry.is_some_and(|timer| !self.timer_is_set(timer))
+            && output.trial.as_ref().is_none_or(|trial| !trial.reverting())
+        {
+            self.queue_redraw(number);
+        }
+    }
+
+    fn clear_frame_retry(&mut self, number: u64) {
+        if let Some(retry) = self
+            .outputs
+            .iter_mut()
+            .find(|output| output.number == number)
+            .and_then(|output| output.frame_retry.take())
+        {
+            self.cancel_timer(retry);
+        }
+    }
+
+    pub(crate) fn output_mode_shown(&mut self, number: u64) {
+        self.clear_frame_retry(number);
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
+            && let Some(trial) = &output.trial
+            && trial.reverting()
+            && output.mode() != trial.applied
+        {
+            let restored = output.mode() == trial.previous;
+            output.mode_unconfirmed |= !restored;
+            self.finish_output_trial(number, restored);
+        }
+    }
+
+    pub(crate) fn finish_output_trial(&mut self, number: u64, restore_positions: bool) {
+        let Some(trial) = self
+            .outputs
+            .iter_mut()
+            .find(|output| output.number == number)
+            .and_then(|output| output.trial.take())
+        else {
+            return;
+        };
+        self.cancel_timer(trial.timer);
+        if restore_positions {
+            for (other, position) in trial.positions {
+                self.set_output_position(other, position);
+            }
+        }
     }
 
     /// Takes the modes an output's monitor offers now: width, height, and
     /// refresh in millihertz.
     pub fn set_output_modes(&mut self, number: u64, modes: Vec<(i32, i32, i32)>) {
-        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
-            output.modes = modes;
+        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
+            return;
+        };
+        output.modes = modes;
+        let Some(trial) = &output.trial else {
+            return;
+        };
+        if !output.modes.contains(&trial.previous) {
+            output.mode_unconfirmed = true;
+            self.finish_output_trial(number, false);
+        } else if !trial.reverting() && !output.modes.contains(&output.mode()) {
+            self.schedule_output_revert(number, Duration::ZERO);
         }
     }
 
@@ -231,6 +376,7 @@ impl State {
             return;
         };
         output.identity.clone_from(&key);
+        output.physical_mm = physical_mm;
         if !modes.is_empty() {
             output.modes = modes;
         }
@@ -238,13 +384,13 @@ impl State {
         let placement = self.layout.get(&key).cloned().unwrap_or_default();
         let mut kept = false;
         if let Some(scale) = placement.scale_120 {
-            match self.set_output_scale(number, scale) {
+            match self.apply_output_scale(number, scale, true) {
                 Ok(()) => kept = true,
                 Err(error) => crate::log::warning!("the layout's scale was not taken: {error}"),
             }
         }
         if !kept {
-            match self.set_output_scale(number, default) {
+            match self.apply_output_scale(number, default, false) {
                 Ok(()) => crate::log::info!(
                     "output scale from its density name={name} scale={default} physical={}x{}mm",
                     physical_mm.0,
@@ -324,16 +470,14 @@ impl State {
         }
         let mut staged = false;
         for number in pending {
-            let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+            let Some(output) = self
+                .outputs
+                .iter()
+                .find(|output| output.number == number && output.trial.is_none())
+            else {
                 continue;
             };
-            let identity = output.identity.clone();
-            let placement = crate::layout::Placement {
-                mode: Some((output.size.0, output.size.1, output.refresh)),
-                position: Some(output.position),
-                scale_120: Some(output.scale_120),
-            };
-            self.layout.stage(&identity, placement);
+            self.layout.stage(&output.identity, self.layout.placement(output));
             staged = true;
         }
         if staged {
@@ -374,6 +518,13 @@ impl State {
     /// Sets an output's scale, in 120ths: from 120 to 360 in steps of 6 (5%).
     /// The desktop it covers changes as a resize's does.
     pub fn set_output_scale(&mut self, number: u64, scale_120: u32) -> Result<(), String> {
+        if self.output_trial_active() {
+            return Err("confirm or revert the display mode first".into());
+        }
+        self.apply_output_scale(number, scale_120, true)
+    }
+
+    fn apply_output_scale(&mut self, number: u64, scale_120: u32, explicit: bool) -> Result<(), String> {
         if !valid_scale_120(scale_120) {
             return Err(format!(
                 "a scale is from 1 to 3 in steps of 0.05, not {}",
@@ -381,10 +532,7 @@ impl State {
             ));
         }
         self.load_cursors_for_scale(scale_120);
-        self.reshape_output(number, |output| {
-            output.scale_120 = scale_120;
-            output.scale = scale_120.div_ceil(SCALE_ONE) as i32;
-        });
+        self.reshape_output(number, |output| output.set_scale(scale_120, explicit));
         self.prune_cursors_to_active_scales();
         Ok(())
     }
@@ -409,6 +557,19 @@ impl State {
             if output.number != number && output.position.0 >= old.x + old.width {
                 output.position.0 += shift;
                 changed.push(output.number);
+            }
+        }
+        if shift != 0
+            && let Some(trial) = self
+                .outputs
+                .iter_mut()
+                .filter(|output| output.number != number)
+                .find_map(|output| output.trial.as_mut())
+        {
+            for (other, position) in &mut trial.positions {
+                if changed[1..].contains(other) {
+                    position.0 += shift;
+                }
             }
         }
         for number in &changed {

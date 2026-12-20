@@ -28,25 +28,27 @@ const SMALLEST_INCHES: f64 = 4.0;
 /// pixels, as a ratio of the two.
 const SHAPE_SLACK: f64 = 1.2;
 
+pub(crate) fn shape_matches(pixels: (i32, i32), mm: (u32, u32)) -> Option<bool> {
+    let (width_mm, height_mm) = (f64::from(mm.0), f64::from(mm.1));
+    if mm.0 == 0 || mm.1 == 0 || width_mm.hypot(height_mm) / MM_PER_INCH < SMALLEST_INCHES {
+        return None;
+    }
+    if pixels.0 <= 0 || pixels.1 <= 0 {
+        return Some(false);
+    }
+    let ratio = f64::from(pixels.0) / f64::from(pixels.1);
+    let near = |ratio: f64| ratio.max(1.0 / ratio) <= SHAPE_SLACK;
+    Some(near(ratio / (width_mm / height_mm)) || near(ratio / (height_mm / width_mm)))
+}
+
 /// The scale, in 120ths, a display of `pixels` starts at, given its
 /// physical size in millimetres, where (0, 0) is none reported.
 pub(crate) fn default_scale_120(pixels: (i32, i32), mm: (u32, u32)) -> u32 {
+    if shape_matches(pixels, mm) != Some(true) {
+        return SCALE_ONE;
+    }
     let (width, height) = (f64::from(pixels.0), f64::from(pixels.1));
-    let (width_mm, height_mm) = (f64::from(mm.0), f64::from(mm.1));
-    if width <= 0.0 || height <= 0.0 || width_mm <= 0.0 || height_mm <= 0.0 {
-        return SCALE_ONE;
-    }
-    let inches = width_mm.hypot(height_mm) / MM_PER_INCH;
-    if inches < SMALLEST_INCHES {
-        return SCALE_ONE;
-    }
-    // A display turned on its side reports its size the other way round.
-    let shape = (width / height) / (width_mm / height_mm);
-    let turned = (width / height) / (height_mm / width_mm);
-    let near = |ratio: f64| ratio.max(1.0 / ratio) <= SHAPE_SLACK;
-    if !near(shape) && !near(turned) {
-        return SCALE_ONE;
-    }
+    let inches = f64::from(mm.0).hypot(f64::from(mm.1)) / MM_PER_INCH;
     let density = width.hypot(height) / inches;
     let suits = if inches < PANEL_INCHES {
         PANEL_DENSITY

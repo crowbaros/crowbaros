@@ -23,7 +23,7 @@ crowbar-theme = { path = "../crowbar-theme", features = ["procedural", "validati
 fulcrum-wire = { path = "../../compositor/wire" }
 image = { workspace = true }
 libc = { workspace = true }
-rustix = { workspace = true, features = ["event", "fs", "pipe", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "pipe", "process", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

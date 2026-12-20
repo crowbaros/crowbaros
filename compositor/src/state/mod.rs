@@ -59,6 +59,16 @@ pub trait Backend {
         Err("this backend shows each output in one mode".into())
     }
 
+    /// Whether the backend has committed the requested mode to the display.
+    fn mode_ready(&self, _output: u64) -> bool {
+        true
+    }
+
+    /// The preferred mode the monitor advertises, for recovery after a refused rollback.
+    fn preferred_mode(&self, _output: u64) -> Option<(i32, i32, i32)> {
+        None
+    }
+
     /// Renders an offscreen capture scene using this backend's GPU renderer
     /// when available, so dma-buf surfaces capture cleanly. Returns `None` if
     /// no GPU renderer is active or rendering fails.

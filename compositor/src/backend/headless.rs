@@ -77,8 +77,7 @@ impl Headless {
 
 impl Backend for Headless {
     /// A headless output shows any mode it says it has.
-    fn set_mode(&mut self, state: &mut State, output: u64, mode: (i32, i32, i32)) -> Result<(), String> {
-        state.set_output_mode(output, mode);
+    fn set_mode(&mut self, _: &mut State, _: u64, _: (i32, i32, i32)) -> Result<(), String> {
         Ok(())
     }
 

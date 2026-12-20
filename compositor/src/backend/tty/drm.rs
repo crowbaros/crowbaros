@@ -35,15 +35,19 @@ pub(super) struct Props {
     pub(super) crtc_h: u32,
 }
 
+pub(super) struct Scanout {
+    connector: u32,
+    pub(super) crtc: u32,
+    pub(super) plane: u32,
+    pub(super) props: Props,
+}
+
 pub(super) struct Monitor {
     pub(super) output: u64,
     pub(super) name: String,
-    pub(super) connector: u32,
-    pub(super) crtc: u32,
-    pub(super) plane: u32,
+    pub(super) scanout: Scanout,
     pub(super) mode: ModeInfo,
     pub(super) mode_blob: u32,
-    pub(super) props: Props,
     pub(super) buffers: Buffers,
     /// Which buffer the display shows.
     pub(super) front: usize,
@@ -60,6 +64,7 @@ pub(super) struct Monitor {
     pub(super) frames: u64,
     /// The modes the monitor can show.
     pub(super) modes: Vec<ModeInfo>,
+    pub(super) initial_fallbacks: Vec<(i32, i32, i32)>,
     /// The buffers of the mode it showed before, until a commit of the new
     /// one has replaced them on the display.
     pub(super) retired: Option<Buffers>,
@@ -67,6 +72,44 @@ pub(super) struct Monitor {
 
 /// An image the cursor plane shows, and where its corner is.
 pub(super) type CursorShown = (Rc<CursorImage>, (i32, i32));
+
+pub(super) enum CursorState {
+    Active(Option<CursorShown>),
+    Disabling,
+    AwaitingDisableFlip,
+}
+
+impl CursorState {
+    pub(super) fn active(&self) -> bool {
+        matches!(self, Self::Active(_))
+    }
+
+    pub(super) fn shows(&self, wanted: Option<&CursorShown>) -> bool {
+        match (self, wanted) {
+            (Self::Active(None), None) => true,
+            (Self::Active(Some((image, at))), Some((wanted, wanted_at))) => {
+                Rc::ptr_eq(image, wanted) && at == wanted_at
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn committed(&mut self, wanted: Option<CursorShown>) {
+        *self = if self.active() {
+            Self::Active(wanted)
+        } else {
+            Self::AwaitingDisableFlip
+        };
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = if self.active() {
+            Self::Active(None)
+        } else {
+            Self::Disabling
+        };
+    }
+}
 
 /// The plane the display shows the pointer on, above the frame: moving the
 /// pointer moves the plane, and redraws no frame.
@@ -84,30 +127,28 @@ pub(super) struct CursorPlane {
     buffers: [DumbBuffer; 2],
     /// Which buffer it shows.
     pub(super) front: usize,
-    /// What it shows: none while it is off.
-    pub(super) showing: Option<CursorShown>,
+    pub(super) state: CursorState,
 }
 
 impl CursorPlane {
-    pub(super) fn shows(&self, wanted: Option<&CursorShown>) -> bool {
-        match (&self.showing, wanted) {
-            (None, None) => true,
-            (Some((image, at)), Some((wanted, wanted_at))) => Rc::ptr_eq(image, wanted) && at == wanted_at,
-            _ => false,
+    fn release(self, device: &Device) {
+        for buffer in self.buffers {
+            device.destroy(buffer);
         }
+    }
+
+    fn disable_changes(&self) -> [Change; 2] {
+        [(self.plane, self.fb, 0), (self.plane, self.crtc, 0)]
     }
 
     /// The changes that make it show what is wanted, on `crtc`. A new image
     /// is written into the buffer it does not show: true if one was.
     pub(super) fn changes(&mut self, crtc: u32, wanted: Option<&CursorShown>, changes: &mut Vec<Change>) -> bool {
         let Some((image, at)) = wanted else {
-            changes.extend([(self.plane, self.fb, 0), (self.plane, self.crtc, 0)]);
+            changes.extend(self.disable_changes());
             return false;
         };
-        let same_image = self
-            .showing
-            .as_ref()
-            .is_some_and(|(showing, _)| Rc::ptr_eq(showing, image));
+        let same_image = matches!(&self.state, CursorState::Active(Some((showing, _))) if Rc::ptr_eq(showing, image));
         let mut buffer = self.front;
         if !same_image {
             buffer = 1 - self.front;
@@ -167,7 +208,7 @@ impl Buffers {
 
 /// What a commit sets to show a monitor's primary plane on its CRTC, in a
 /// mode of `size` held by the blob `mode_blob`.
-pub(super) fn modeset(monitor: &Monitor, size: (u32, u32), mode_blob: u32) -> [Change; 12] {
+pub(super) fn modeset(monitor: &Scanout, size: (u32, u32), mode_blob: u32) -> [Change; 12] {
     let props = monitor.props;
     let (width, height) = (u64::from(size.0), u64::from(size.1));
     [
@@ -184,6 +225,17 @@ pub(super) fn modeset(monitor: &Monitor, size: (u32, u32), mode_blob: u32) -> [C
         (monitor.plane, props.crtc_w, width),
         (monitor.plane, props.crtc_h, height),
     ]
+}
+
+fn dumb_pair(device: &Device, width: u32, height: u32, format: u32) -> io::Result<[DumbBuffer; 2]> {
+    let first = device.dumb_buffer_in(width, height, format)?;
+    match device.dumb_buffer_in(width, height, format) {
+        Ok(second) => Ok([first, second]),
+        Err(error) => {
+            device.destroy(first);
+            Err(error)
+        }
+    }
 }
 
 pub(super) fn release(device: &Device, buffers: Buffers) {
@@ -296,7 +348,11 @@ impl Tty {
             .monitors
             .iter()
             .enumerate()
-            .filter(|(_, monitor)| !connected.iter().any(|connector| connector.id == monitor.connector))
+            .filter(|(_, monitor)| {
+                !connected
+                    .iter()
+                    .any(|connector| connector.id == monitor.scanout.connector)
+            })
             .map(|(index, _)| index)
             .rev()
             .collect();
@@ -307,15 +363,14 @@ impl Tty {
                 super::cancel_pending_commit(&mut self.fences, state, source);
             }
             self.turn_off(&monitor);
+            self.device.destroy_blob(monitor.mode_blob);
             state.remove_output(monitor.output);
             release(&self.device, monitor.buffers);
             if let Some(retired) = monitor.retired {
                 release(&self.device, retired);
             }
             if let Some(cursor) = monitor.cursor {
-                for buffer in cursor.buffers {
-                    self.device.destroy(buffer);
-                }
+                cursor.release(&self.device);
             }
         }
         let planes = self.device.planes().unwrap_or_default();
@@ -324,10 +379,10 @@ impl Tty {
             let lit = self
                 .monitors
                 .iter()
-                .position(|monitor| monitor.connector == connector.id);
+                .position(|monitor| monitor.scanout.connector == connector.id);
             let shown = lit.map(|index| (self.monitors[index].modes.as_slice(), self.monitors[index].mode));
             let key = state.layout_key(&identity, &connector.name());
-            let mode = match hotplug(shown, &connector.modes, state.saved_mode(&key)) {
+            let mode = match hotplug(shown, &connector.modes, state.saved_mode(&key), connector.mm_size) {
                 Hotplug::Keep => continue,
                 Hotplug::Retake(switch_to) => {
                     if let Some(index) = lit {
@@ -337,7 +392,7 @@ impl Tty {
                 }
                 Hotplug::Light(mode) => mode,
             };
-            let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.crtc).collect();
+            let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.scanout.crtc).collect();
             let possible = connector
                 .encoders
                 .iter()
@@ -379,9 +434,19 @@ impl Tty {
                             .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 2))
                 })
                 .map(|plane| plane.id);
-            match self.light(state, &connector, crtc, (plane.id, cursor), mode, &identity) {
-                Ok(monitor) => self.monitors.push(monitor),
-                Err(error) => log::warning!("could not light {}: {error}", connector.name()),
+            let mut attempts = initial_modes(&connector.modes, mode).into_iter();
+            while let Some(candidate) = attempts.next() {
+                match self.light(state, &connector, crtc, (plane.id, cursor), candidate, &identity) {
+                    Ok(mut monitor) => {
+                        if candidate != mode {
+                            state.preserve_saved_mode(monitor.output);
+                        }
+                        monitor.initial_fallbacks = attempts.map(|mode| mode_triple(&mode)).collect();
+                        self.monitors.push(monitor);
+                        break;
+                    }
+                    Err(error) => log::warning!("could not light {}: {error}", connector.name()),
+                }
             }
         }
     }
@@ -406,10 +471,16 @@ impl Tty {
         monitor.modes.clone_from(&connector.modes);
         let output = monitor.output;
         state.set_output_modes(output, connector.modes.iter().map(mode_triple).collect());
-        if let Some(mode) = switch_to
-            && let Err(error) = crate::state::Backend::set_mode(self, state, output, mode_triple(&mode))
-        {
-            log::warning!("could not show {} in its new mode: {error}", connector.name());
+        if let Some(mode) = switch_to {
+            let modes = initial_modes(&connector.modes, mode);
+            self.monitors[index].initial_fallbacks =
+                state.retake_output_modes(self, output, modes.iter().map(mode_triple));
+        } else if monitor.needs_modeset && !monitor.initial_fallbacks.is_empty() {
+            monitor.initial_fallbacks = initial_modes(&monitor.modes, monitor.mode)
+                .iter()
+                .skip(1)
+                .map(mode_triple)
+                .collect();
         }
     }
 
@@ -447,19 +518,14 @@ impl Tty {
             crtc_h: find(plane, OBJECT_PLANE, "CRTC_H")?,
         };
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
-        let gpu_buffers = self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height));
-        let buffers = match gpu_buffers {
-            Some(Ok(buffers)) => Buffers::Gpu(buffers),
-            other => {
-                if let Some(Err(error)) = other {
-                    log::warning!("the GPU cannot draw {}, so the CPU does: {error}", connector.name());
-                }
-                Buffers::Dumb([
-                    self.device.dumb_buffer(width, height)?,
-                    self.device.dumb_buffer(width, height)?,
-                ])
-            }
+        let name = connector.name();
+        let scanout = Scanout {
+            connector: connector.id,
+            crtc,
+            plane,
+            props,
         };
+        let (buffers, mode_blob) = self.prepare_mode(&scanout, &name, &mode, None)?;
         let cursor = match (cursor, &buffers) {
             (Some(id), Buffers::Gpu(_)) => match self.cursor_plane(id) {
                 Ok(plane) => Some(plane),
@@ -470,8 +536,6 @@ impl Tty {
             },
             _ => None,
         };
-        let mode_blob = self.device.mode_blob(&mode)?;
-        let name = connector.name();
         let refresh = mode.refresh_millihertz();
         let output = state.add_output(&name, (width as i32, height as i32), refresh);
         let modes = connector.modes.iter().map(mode_triple).collect();
@@ -481,12 +545,9 @@ impl Tty {
         Ok(Monitor {
             output,
             name,
-            connector: connector.id,
-            crtc,
-            plane,
+            scanout,
             mode,
             mode_blob,
-            props,
             buffers,
             front: 1,
             needs_modeset: true,
@@ -497,8 +558,51 @@ impl Tty {
             frames: 0,
             cursor,
             modes: connector.modes.clone(),
+            initial_fallbacks: Vec::new(),
             retired: None,
         })
+    }
+
+    pub(super) fn prepare_mode(
+        &self,
+        scanout: &Scanout,
+        name: &str,
+        mode: &ModeInfo,
+        cursor: Option<&CursorPlane>,
+    ) -> io::Result<(Buffers, u32)> {
+        let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
+        let gpu_buffers = self.gpu.as_ref().map(|gpu| gpu.buffers(&self.device, width, height));
+        let buffers = match gpu_buffers {
+            Some(Ok(buffers)) => Buffers::Gpu(buffers),
+            other => {
+                if let Some(Err(error)) = other {
+                    log::warning!("the GPU cannot draw {name}, so the CPU does: {error}");
+                }
+                Buffers::Dumb(dumb_pair(&self.device, width, height, FORMAT_XRGB8888)?)
+            }
+        };
+        let mode_blob = match self.device.mode_blob(mode) {
+            Ok(blob) => blob,
+            Err(error) => {
+                release(&self.device, buffers);
+                return Err(error);
+            }
+        };
+        let mut trial = vec![(scanout.plane, scanout.props.plane_fb, u64::from(buffers.framebuffer(0)))];
+        trial.extend(modeset(scanout, (width, height), mode_blob));
+        if let Some(cursor) = cursor
+            && !cursor.state.active()
+        {
+            trial.extend(cursor.disable_changes());
+        }
+        if let Err(error) = self.device.commit(&trial, true, true)
+            && error.kind() != io::ErrorKind::PermissionDenied
+        {
+            release(&self.device, buffers);
+            self.device.destroy_blob(mode_blob);
+            return Err(error);
+        }
+        Ok((buffers, mode_blob))
     }
 
     /// A cursor plane's properties and two buffers of the size it takes.
@@ -520,26 +624,24 @@ impl Tty {
             dst: [find("CRTC_X")?, find("CRTC_Y")?, find("CRTC_W")?, find("CRTC_H")?],
             hotspot: find("HOTSPOT_X").and_then(|x| Ok([x, find("HOTSPOT_Y")?])).ok(),
             size,
-            buffers: [
-                self.device.dumb_buffer_in(size.0, size.1, FORMAT_ARGB8888)?,
-                self.device.dumb_buffer_in(size.0, size.1, FORMAT_ARGB8888)?,
-            ],
+            buffers: dumb_pair(&self.device, size.0, size.1, FORMAT_ARGB8888)?,
             front: 0,
-            showing: None,
+            state: CursorState::Active(None),
         })
     }
 
     fn turn_off(&self, monitor: &Monitor) {
+        let scanout = &monitor.scanout;
         let mut changes: Vec<Change> = vec![
-            (monitor.connector, monitor.props.connector_crtc, 0),
-            (monitor.crtc, monitor.props.crtc_active, 0),
-            (monitor.crtc, monitor.props.crtc_mode, 0),
-            (monitor.plane, monitor.props.plane_fb, 0),
-            (monitor.plane, monitor.props.plane_crtc, 0),
+            (scanout.connector, scanout.props.connector_crtc, 0),
+            (scanout.crtc, scanout.props.crtc_active, 0),
+            (scanout.crtc, scanout.props.crtc_mode, 0),
+            (scanout.plane, scanout.props.plane_fb, 0),
+            (scanout.plane, scanout.props.plane_crtc, 0),
         ];
         // A plane may not stay on a CRTC that is off.
         if let Some(cursor) = &monitor.cursor {
-            changes.extend([(cursor.plane, cursor.fb, 0), (cursor.plane, cursor.crtc, 0)]);
+            changes.extend(cursor.disable_changes());
         }
         if let Err(error) = self.device.commit(&changes, true, false) {
             log::warning!("could not turn {} off: {error}", monitor.name);
@@ -548,7 +650,7 @@ impl Tty {
 }
 
 /// A mode's width, height, and refresh in millihertz.
-fn mode_triple(mode: &ModeInfo) -> (i32, i32, i32) {
+pub(super) fn mode_triple(mode: &ModeInfo) -> (i32, i32, i32) {
     (
         i32::from(mode.hdisplay),
         i32::from(mode.vdisplay),
@@ -556,20 +658,118 @@ fn mode_triple(mode: &ModeInfo) -> (i32, i32, i32) {
     )
 }
 
-/// The mode a monitor shows: the one saved for it, where it offers that
-/// (a saved refresh of 0 takes any), else the one it prefers, else its
-/// first.
-fn pick_mode(modes: &[ModeInfo], saved: Option<(i32, i32, i32)>) -> Option<ModeInfo> {
-    let saved = saved.and_then(|(width, height, refresh)| {
-        modes.iter().find(|mode| {
+fn pick_mode(modes: &[ModeInfo], saved: Option<(i32, i32, i32)>, mm: (u32, u32)) -> Option<ModeInfo> {
+    if let Some((width, height, refresh)) = saved
+        && let Some(mode) = modes.iter().find(|mode| {
             let (w, h, r) = mode_triple(mode);
             (w, h) == (width, height) && (refresh == 0 || r == refresh)
         })
-    });
-    saved
-        .or_else(|| modes.iter().find(|mode| mode.preferred()))
-        .or_else(|| modes.first())
-        .copied()
+    {
+        return Some(*mode);
+    }
+    let Some(preferred) = modes.iter().find(|mode| mode.preferred()) else {
+        return modes.first().copied();
+    };
+    let matches =
+        |mode: &ModeInfo| crate::default_scale::shape_matches((i32::from(mode.hdisplay), i32::from(mode.vdisplay)), mm);
+    if saved.is_none() && matches(preferred) == Some(false) {
+        return modes
+            .iter()
+            .filter(|mode| matches(mode) == Some(true))
+            .max_by_key(|mode| {
+                (
+                    u32::from(mode.hdisplay) * u32::from(mode.vdisplay),
+                    mode.refresh_millihertz(),
+                )
+            })
+            .or(Some(preferred))
+            .copied();
+    }
+    Some(*preferred)
+}
+
+fn initial_modes(modes: &[ModeInfo], picked: ModeInfo) -> Vec<ModeInfo> {
+    let mut attempts = vec![picked];
+    for mode in [modes.iter().find(|mode| mode.preferred()), modes.first()]
+        .into_iter()
+        .flatten()
+    {
+        if !attempts.contains(mode) {
+            attempts.push(*mode);
+        }
+    }
+    attempts
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CommitRecovery {
+    WaitForSession,
+    RecoverMode,
+    DrawCursor,
+    RetryFrame,
+}
+
+fn commit_recovery(
+    error: io::ErrorKind,
+    needs_modeset: bool,
+    can_switch: bool,
+    cursor: Option<&mut CursorState>,
+) -> CommitRecovery {
+    let active = cursor.filter(|cursor| cursor.active());
+    if error == io::ErrorKind::PermissionDenied {
+        CommitRecovery::WaitForSession
+    } else if needs_modeset && (can_switch || active.is_none()) {
+        CommitRecovery::RecoverMode
+    } else if let Some(cursor) = active {
+        *cursor = CursorState::Disabling;
+        CommitRecovery::DrawCursor
+    } else {
+        CommitRecovery::RetryFrame
+    }
+}
+
+impl Monitor {
+    pub(super) fn finish_flip(&mut self, device: &Device) {
+        self.flip_pending = false;
+        if let Some(cursor) = self
+            .cursor
+            .take_if(|cursor| matches!(cursor.state, CursorState::AwaitingDisableFlip))
+        {
+            cursor.release(device);
+        }
+    }
+
+    pub(super) fn commit_failed(&mut self, state: &State, error: &io::Error) {
+        log::warning!("could not show a frame on {}: {error}", self.name);
+        let output = self.output;
+        let trial = state
+            .outputs()
+            .iter()
+            .find(|o| o.number == output)
+            .and_then(|o| o.trial.as_ref());
+        let can_switch = trial.map_or(!self.initial_fallbacks.is_empty(), |trial| !trial.reverting());
+        let cursor = self.cursor.as_mut().map(|cursor| &mut cursor.state);
+        match commit_recovery(error.kind(), self.needs_modeset, can_switch, cursor) {
+            CommitRecovery::WaitForSession => {}
+            CommitRecovery::RetryFrame => {
+                state
+                    .remote()
+                    .send(Box::new(move |state| state.schedule_frame_retry(output)));
+            }
+            CommitRecovery::RecoverMode => {
+                let attempt = trial.map(|trial| trial.timer);
+                let failed = mode_triple(&self.mode);
+                let fallbacks = self.initial_fallbacks.clone();
+                state.remote().send(Box::new(move |state| {
+                    state.recover_failed_modeset(output, failed, attempt, &fallbacks);
+                }));
+            }
+            CommitRecovery::DrawCursor => {
+                log::warning!("the pointer is drawn with the frame on {}", self.name);
+                state.remote().send(Box::new(move |state| state.queue_redraw(output)));
+            }
+        }
+    }
 }
 
 /// What a hotplug does to a connected monitor.
@@ -587,8 +787,13 @@ enum Hotplug {
 /// What a hotplug does to a monitor that offers `offered`, where `shown`
 /// is the modes it offered and the mode it shows if it is lit, and `saved`
 /// is the mode the layout keeps for it.
-fn hotplug(shown: Option<(&[ModeInfo], ModeInfo)>, offered: &[ModeInfo], saved: Option<(i32, i32, i32)>) -> Hotplug {
-    let picked = pick_mode(offered, saved);
+fn hotplug(
+    shown: Option<(&[ModeInfo], ModeInfo)>,
+    offered: &[ModeInfo],
+    saved: Option<(i32, i32, i32)>,
+    mm: (u32, u32),
+) -> Hotplug {
+    let picked = pick_mode(offered, saved, mm);
     match (shown, picked) {
         (None, Some(mode)) => Hotplug::Light(mode),
         (None, None) => Hotplug::Keep,
@@ -612,32 +817,128 @@ mod tests {
     }
 
     #[test]
+    fn a_recoverable_modeset_refusal_keeps_the_cursor_plane() {
+        for needs_modeset in [false, true] {
+            for can_switch in [false, true] {
+                for has_cursor in [false, true] {
+                    let mut state = CursorState::Active(None);
+                    let mut cursor = has_cursor.then_some(&mut state);
+                    assert_eq!(
+                        commit_recovery(
+                            io::ErrorKind::PermissionDenied,
+                            needs_modeset,
+                            can_switch,
+                            cursor.as_deref_mut()
+                        ),
+                        CommitRecovery::WaitForSession
+                    );
+                    assert!(cursor.as_ref().is_none_or(|state| state.active()));
+                    let action = commit_recovery(io::ErrorKind::InvalidInput, needs_modeset, can_switch, cursor);
+                    if needs_modeset && (can_switch || !has_cursor) {
+                        assert_eq!(action, CommitRecovery::RecoverMode);
+                        assert!(state.active());
+                    } else if has_cursor {
+                        assert_eq!(action, CommitRecovery::DrawCursor);
+                        assert!(matches!(state, CursorState::Disabling));
+                    } else {
+                        assert_eq!(action, CommitRecovery::RetryFrame);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn software_cursor_fallback_keeps_the_plane_until_the_disable_flips() {
+        let image = Rc::new(CursorImage {
+            image: crate::image::Image::new(2, 2),
+            hotspot: (0, 0),
+        });
+        for shown in [None, Some((image, (12, 8)))] {
+            let mut cursor = CursorState::Active(shown.clone());
+            assert!(cursor.shows(shown.as_ref()));
+            let refused = io::ErrorKind::InvalidInput;
+            assert_eq!(
+                commit_recovery(refused, true, false, Some(&mut cursor)),
+                CommitRecovery::DrawCursor
+            );
+            assert!(!cursor.active());
+            assert!(!cursor.shows(None));
+            assert_eq!(
+                commit_recovery(refused, true, false, Some(&mut cursor)),
+                CommitRecovery::RecoverMode
+            );
+            assert_eq!(
+                commit_recovery(refused, false, false, Some(&mut cursor)),
+                CommitRecovery::RetryFrame
+            );
+            assert!(matches!(cursor, CursorState::Disabling));
+            cursor.committed(None);
+            assert!(matches!(cursor, CursorState::AwaitingDisableFlip));
+            cursor.reset();
+            assert!(matches!(cursor, CursorState::Disabling));
+            assert!(!cursor.shows(None));
+            cursor.committed(None);
+            assert!(matches!(cursor, CursorState::AwaitingDisableFlip));
+        }
+    }
+
+    #[test]
     fn a_monitor_shows_its_saved_mode_where_it_offers_it() {
         let modes = [mode(1920, 1080, 60, true), mode(1280, 720, 60, false)];
-        assert_eq!(pick_mode(&modes, Some((1280, 720, 60_000))), Some(modes[1]));
-        assert_eq!(pick_mode(&modes, Some((1280, 720, 0))), Some(modes[1]));
-        assert_eq!(pick_mode(&modes, Some((1280, 720, 75_000))), Some(modes[0]));
-        assert_eq!(pick_mode(&modes, Some((800, 600, 0))), Some(modes[0]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 60_000)), (0, 0)), Some(modes[1]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 0)), (0, 0)), Some(modes[1]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 75_000)), (0, 0)), Some(modes[0]));
+        assert_eq!(pick_mode(&modes, Some((800, 600, 0)), (0, 0)), Some(modes[0]));
     }
 
     #[test]
     fn a_monitor_with_no_saved_mode_shows_the_one_it_prefers_or_else_its_first() {
         let modes = [mode(1280, 720, 60, false), mode(1920, 1080, 60, true)];
-        assert_eq!(pick_mode(&modes, None), Some(modes[1]));
-        assert_eq!(pick_mode(&modes[..1], None), Some(modes[0]));
-        assert_eq!(pick_mode(&[], None), None);
+        assert_eq!(pick_mode(&modes, None, (0, 0)), Some(modes[1]));
+        assert_eq!(pick_mode(&modes[..1], None, (0, 0)), Some(modes[0]));
+        assert_eq!(pick_mode(&[], None, (0, 0)), None);
+    }
+
+    #[test]
+    fn a_compatibility_preference_yields_only_to_the_largest_matching_panel_mode() {
+        let small = mode(1920, 1080, 60, false);
+        let compatibility = mode(3840, 2160, 60, true);
+        let native = mode(6144, 2560, 120, false);
+        let modes = [
+            small,
+            compatibility,
+            mode(5120, 2160, 144, false),
+            native,
+            mode(6144, 2560, 60, false),
+            mode(7680, 4320, 240, false),
+        ];
+        let panel = (1210, 500);
+        for mm in [panel, (500, 1210)] {
+            assert_eq!(hotplug(None, &modes, None, mm), Hotplug::Light(native));
+            for saved in [small, compatibility] {
+                assert_eq!(pick_mode(&modes, Some(mode_triple(&saved)), mm), Some(saved));
+            }
+        }
+        assert_eq!(initial_modes(&modes, native), [native, compatibility, small]);
+        assert_eq!(initial_modes(&modes, compatibility), [compatibility, small]);
+        assert_eq!(initial_modes(&modes, small), [small, compatibility]);
+        assert_eq!(pick_mode(&modes[..2], None, panel), Some(compatibility));
+        for mm in [(0, 0), (1210, 0), (24, 10), (600, 338)] {
+            assert_eq!(pick_mode(&modes, None, mm), Some(compatibility));
+        }
     }
 
     #[test]
     fn a_monitor_not_yet_lit_is_lit_in_its_picked_mode() {
         let modes = [mode(1280, 720, 60, false), mode(1920, 1080, 60, true)];
-        assert_eq!(hotplug(None, &modes, None), Hotplug::Light(modes[1]));
+        assert_eq!(hotplug(None, &modes, None, (0, 0)), Hotplug::Light(modes[1]));
     }
 
     #[test]
     fn a_lit_monitor_that_offers_the_same_modes_is_left_alone() {
         let modes = [mode(1920, 1080, 60, true), mode(1280, 720, 60, false)];
-        assert_eq!(hotplug(Some((&modes, modes[1])), &modes, None), Hotplug::Keep);
+        assert_eq!(hotplug(Some((&modes, modes[1])), &modes, None, (0, 0)), Hotplug::Keep);
     }
 
     #[test]
@@ -645,7 +946,7 @@ mod tests {
         let before = [mode(1852, 1089, 120, true), mode(1280, 960, 60, false)];
         let after = [mode(2304, 1920, 120, true), mode(1280, 960, 60, false)];
         assert_eq!(
-            hotplug(Some((&before, before[0])), &after, None),
+            hotplug(Some((&before, before[0])), &after, None, (0, 0)),
             Hotplug::Retake(Some(after[0]))
         );
     }
@@ -655,7 +956,7 @@ mod tests {
         let before = [mode(1852, 1089, 120, true), mode(1280, 960, 60, false)];
         let after = [mode(2304, 1920, 120, true), mode(1280, 960, 60, false)];
         assert_eq!(
-            hotplug(Some((&before, before[1])), &after, Some((1280, 960, 0))),
+            hotplug(Some((&before, before[1])), &after, Some((1280, 960, 0)), (0, 0)),
             Hotplug::Retake(None)
         );
     }
