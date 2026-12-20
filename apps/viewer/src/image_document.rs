@@ -162,6 +162,9 @@ fn decode_raster(bytes: &[u8], dimensions: (u32, u32)) -> Result<LoadedImage, St
     if let Some(kind) = kind
         && let Some(animation) = crate::animation::decode(bytes, kind, limits())?
     {
+        if (animation.width, animation.height) != dimensions {
+            return Err("The image changed while opening.".into());
+        }
         return Ok(animated(animation, dimensions, format, bytes.len()));
     }
     let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
@@ -466,6 +469,20 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn animated_images_must_still_match_the_inspected_dimensions() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for pixel in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+                let data = image::RgbaImage::from_pixel(4, 3, image::Rgba(pixel));
+                encoder.encode_frame(image::Frame::new(data)).unwrap();
+            }
+        }
+        assert!(decode_raster(&bytes, (4, 3)).unwrap().animation.is_some());
+        assert!(decode_raster(&bytes, (3, 4)).unwrap_err().contains("changed"));
+    }
 
     #[test]
     fn dimension_gate_rejects_zero_area_and_overflow_sized_headers() {
