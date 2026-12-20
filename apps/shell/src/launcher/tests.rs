@@ -260,7 +260,7 @@ fn toggle_reuses_the_kept_window_resets_state_and_unmaps_on_close(cx: &mut gpui:
                     view.query.clone(),
                     view.input.read(cx).text().to_string(),
                     view.selected,
-                    view.apps.len(),
+                    view.items.len(),
                 )
             })
             .unwrap()
@@ -690,11 +690,8 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
         .read_with(cx, |view, _| {
             assert!(view.menu.is_none());
             assert_eq!(view.matches.len(), 1);
-            assert_eq!(view.selected_app().unwrap().name, "work/Books");
-            assert_eq!(
-                view.selected_app().unwrap().builtin_icon(),
-                Some(crowbar_ui::Icon::Pencil)
-            );
+            assert_eq!(view.selected_item().unwrap().title, "work/Books");
+            assert_eq!(view.selected_item().unwrap().kind.icon(), crowbar_ui::Icon::Pencil);
         })
         .unwrap();
     win.simulate_keystrokes("enter");
