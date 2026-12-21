@@ -149,7 +149,7 @@ impl LockedIndex {
     }
 }
 
-fn target(root: &Path, path: &Path, current: Option<Oid>) -> Result<FileTarget> {
+fn target(root: &Path, path: &Path, current: Option<Oid>) -> Result<(FileTarget, Option<Vec<u8>>)> {
     let mut directory = open_dir_beneath_nofollow(root, Path::new(""))?;
     for part in path.parent().ok_or_else(|| refused(INVALID_HOME))? {
         if current.is_none()
@@ -173,16 +173,30 @@ fn target(root: &Path, path: &Path, current: Option<Oid>) -> Result<FileTarget> 
     if dest.exists() != current.is_some() || dest.path() != full {
         return Err(refused(DIRTY));
     }
-    if let Some(id) = current {
-        let (file, meta) =
-            open_regular_beneath_nofollow(root, path, Some(MAX_DEFINITION_BYTES as u64)).map_err(|_| refused(DIRTY))?;
-        let mut contents = Vec::new();
-        file.take(MAX_DEFINITION_BYTES as u64 + 1).read_to_end(&mut contents)?;
-        if meta.nlink() != 1 || meta.mode() & 0o111 != 0 || Oid::hash_object(ObjectType::Blob, &contents)? != id {
-            return Err(refused(DIRTY));
-        }
+    let Some(id) = current else {
+        return Ok((dest, None));
+    };
+    let (file, meta) =
+        open_regular_beneath_nofollow(root, path, Some(MAX_DEFINITION_BYTES as u64)).map_err(|_| refused(DIRTY))?;
+    let mut contents = Vec::new();
+    file.take(MAX_DEFINITION_BYTES as u64 + 1).read_to_end(&mut contents)?;
+    if meta.nlink() != 1 || meta.mode() & 0o111 != 0 || Oid::hash_object(ObjectType::Blob, &contents)? != id {
+        return Err(refused(DIRTY));
     }
-    Ok(dest)
+    Ok((dest, Some(contents)))
+}
+
+fn replace(dest: &FileTarget, text: Option<&[u8]>) -> Result<FileTarget> {
+    if let Some(bytes) = text {
+        return Ok(dest.write(bytes)?);
+    }
+    dest.verify().map_err(|_| refused(DIRTY))?;
+    fs::remove_file(dest.path())?;
+    let removed = FileTarget::inspect(dest.path())?;
+    if removed.exists() || removed.path() != dest.path() {
+        return Err(refused(DIRTY));
+    }
+    Ok(removed)
 }
 
 pub(super) fn save(
@@ -202,7 +216,7 @@ pub(super) fn save(
         return Err(refused(CHANGED));
     }
     let (lock, mut index) = LockedIndex::acquire(repo, &relative, current)?;
-    let dest = target(repo.workdir().ok_or_else(|| refused(INVALID_HOME))?, &relative, current)?;
+    let (dest, original) = target(repo.workdir().ok_or_else(|| refused(INVALID_HOME))?, &relative, current)?;
     let baseline = match head {
         Some(parent) => parent.tree()?,
         None => repo.find_tree(repo.treebuilder(None)?.write()?)?,
@@ -236,18 +250,20 @@ pub(super) fn save(
     let message = format!("{action} {key}");
     let id = repo.commit(None, &author, &author, &message, &tree, head.as_slice())?;
     transaction.set_target(MAIN, id, Some(&author), &message)?;
-    match text {
-        Some(text) => {
-            dest.write(text.as_bytes())?;
+    let updated = replace(&dest, text.map(str::as_bytes))?;
+    if transaction.commit().is_err() {
+        let tip = history::head(repo)?.as_ref().map(Commit::id);
+        if tip == head.map(Commit::id) && replace(&updated, original.as_deref()).is_ok() {
+            return Err(refused(
+                "Git could not save the definition. Check the repository in ~/.crowbar-agent.",
+            ));
         }
-        None => {
-            dest.verify().map_err(|_| refused(DIRTY))?;
-            fs::remove_file(dest.path())?;
+        if tip != Some(id) {
+            return Err(refused(
+                "The file changed but Git could not record it. Check the Agent's home before retrying.",
+            ));
         }
     }
-    transaction.commit().map_err(|_| {
-        refused("The file changed but Git could not record it. Check the Agent's home before retrying.")
-    })?;
     lock.publish()?;
     Ok(id)
 }

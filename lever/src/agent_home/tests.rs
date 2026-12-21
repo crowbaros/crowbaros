@@ -285,6 +285,33 @@ fn invalid_updates_and_dirty_targets_cannot_replace_a_persons_work() {
 }
 
 #[test]
+fn a_failed_branch_update_leaves_the_file_index_and_saved_revision_intact() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Reviewed.");
+    let repo = home.repo();
+    let mut config = repo.config().unwrap();
+    config.set_str("core.logallrefupdates", "not-a-boolean").unwrap();
+    let index = home.root().join(".git/index");
+    let original = fs::read(&index).unwrap();
+    for request in [
+        edit(STYLE, Some(&first), "Replacement."),
+        edit(SKILL, None, CHECK),
+        Request::Remove {
+            path: key(STYLE),
+            expected: first.clone(),
+        },
+    ] {
+        assert!(home.request(request).is_err());
+        assert_eq!(fs::read_to_string(home.root().join(STYLE)).unwrap(), "Reviewed.");
+        assert!(!home.root().join(SKILL).exists());
+        assert_eq!(fs::read(&index).unwrap(), original);
+        assert_eq!(home.repo().head().unwrap().target().unwrap().to_string(), first);
+    }
+    config.set_bool("core.logallrefupdates", true).unwrap();
+    home.save(STYLE, Some(&first), "Replacement.");
+}
+
+#[test]
 fn links_and_git_locks_do_not_redirect_or_partially_publish_an_edit() {
     let home = Home::new();
     let guidance = home.0.join("AGENTS.md");
