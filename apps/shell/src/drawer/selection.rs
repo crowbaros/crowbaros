@@ -234,6 +234,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
     pub(crate) comment_blur: Option<Subscription>,
+    pub(super) save_after_paste: Option<Subscription>,
     /// The sent quotes whose places the person opened to read in full.
     pub(crate) details_shown: std::collections::HashSet<String>,
     /// Ends the offer to put removed quotes back.
@@ -263,6 +264,7 @@ impl QuoteSelection {
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
+            save_after_paste: None,
             details_shown: std::collections::HashSet::new(),
             undo_lapse: None,
             undo_focus: cx.focus_handle().tab_stop(true),

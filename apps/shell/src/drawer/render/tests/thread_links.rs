@@ -1262,6 +1262,144 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn leaving_a_quote_edit_keeps_the_whole_comment_before_changing_threads(cx: &mut TestAppContext) {
+    for paste in [false, true] {
+        let (view, win) = editing_schedule(cx, paste);
+        click_drawer_control(&view, win, "threads");
+        if paste {
+            assert!(view.read_with(win, |v, cx| !v.model.read(cx).agent.state().list_view()));
+            assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+            win.executor().advance_clock(std::time::Duration::from_secs(3));
+            win.run_until_parked();
+            click_drawer_control(&view, win, "threads");
+        }
+        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().list_view()));
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert_schedule_saved(&view, win);
+    }
+}
+
+fn editing_schedule(cx: &mut TestAppContext, paste: bool) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    let (view, win) = selected_link(cx, 380., 800.);
+    win.update(|w, _| w.activate_window());
+    win.run_until_parked();
+    start_comment(win);
+    win.simulate_input("See");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let id = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().staged_quotes[0].id
+    });
+    click_drawer_control(&view, win, &format!("staged-quote:{id}"));
+    win.simulate_input(" page ");
+    if paste {
+        let field = view.read_with(win, |v, _| v.quote_comment_entity());
+        field.update(win, |field, cx| {
+            let delay = cx.background_executor().timer(std::time::Duration::from_secs(2));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Some("three".into())
+            });
+            field.receive_comment_paste(read, cx);
+        });
+    } else {
+        win.simulate_input("three");
+    }
+    win.run_until_parked();
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    (view, win)
+}
+
+fn assert_schedule_saved(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(!agent.state().list_view());
+        assert_eq!(agent.state().thread(), Some("parent"));
+        assert!(!v.has_quote_popover());
+        assert_eq!(agent.render_snapshot().staged_quotes[0].comment, "See page three");
+        assert_eq!(agent.current_draft(), "Keep this draft");
+        assert!(!agent.state().sending());
+    });
+}
+
+#[gpui::test]
+fn selecting_text_while_editing_a_quote_keeps_the_comment(cx: &mut TestAppContext) {
+    let (view, win) = editing_schedule(cx, false);
+    select_schedule(&view, win);
+    assert_schedule_saved(&view, win);
+}
+
+#[gpui::test]
+fn leaving_a_quote_edit_in_the_middle_of_a_paste_saves_it_when_complete(cx: &mut TestAppContext) {
+    let (view, win) = editing_schedule(cx, true);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.executor().advance_clock(std::time::Duration::from_secs(3));
+    win.run_until_parked();
+    assert_schedule_saved(&view, win);
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn returning_to_a_quote_before_the_paste_finishes_keeps_it_editable(cx: &mut TestAppContext) {
+    for (cancel, key) in [(true, "shift-tab"), (false, "tab")] {
+        let (view, win) = editing_schedule(cx, true);
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+        if cancel {
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+        }
+        win.executor().advance_clock(std::time::Duration::from_secs(3));
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.has_quote_popover(), !cancel);
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes[0].comment, "See");
+            assert_eq!(snap.draft, "Keep this draft");
+            assert!(!snap.state.sending());
+        });
+        if !cancel {
+            assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            assert_schedule_saved(&view, win);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_paste_that_cannot_replace_a_new_selection_leaves_the_comment_for_review(cx: &mut TestAppContext) {
+    let (view, win) = editing_schedule(cx, true);
+    win.simulate_keystrokes("ctrl-a");
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    win.executor().advance_clock(std::time::Duration::from_secs(3));
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(v.has_quote_popover());
+        let field = v.quote_comment_entity();
+        assert_eq!(field.read(cx).comment_paste_status(), Some("Couldn’t paste here."));
+        assert_eq!(field.read(cx).text(), "See page ");
+        assert_eq!(v.model.read(cx).agent.render_snapshot().staged_quotes[0].comment, "See");
+    });
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    win.simulate_input("See page three");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_schedule_saved(&view, win);
+}
+
+#[gpui::test]
 fn confirming_a_quote_after_the_destination_changes_never_stages_it_elsewhere(cx: &mut TestAppContext) {
     let (view, win) = quote_exhibition_link(cx);
     win.simulate_input("For the exhibition");

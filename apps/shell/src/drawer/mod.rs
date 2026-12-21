@@ -1090,6 +1090,9 @@ impl AgentSurface {
             _ => false,
         };
         if leaving {
+            if !self.leave_quote_edit(window, cx) {
+                return false;
+            }
             if !self.navigation().choosing_request() && self.model.read(cx).agent.state().list_view() {
                 self.remember_list(Some(window), cx);
             }
@@ -1734,7 +1737,9 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.take_comment(cx);
+        if !self.leave_quote_edit(window, cx) {
+            return;
+        }
         self.quotes.copied = None;
         self.quotes.drag_origin = Some(start.position);
         self.quotes.selecting = true;
@@ -2036,11 +2041,8 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.quote_editing_id().is_some() {
-            if self.pasting_comment(cx) {
-                return;
-            }
-            self.confirm_quote_popover(window, cx);
+        if !self.leave_quote_edit(window, cx) {
+            return;
         }
         self.close_picker(false, window, cx);
         self.quotes.popover = Some(selection::QuotePopoverState {
@@ -2054,6 +2056,7 @@ impl AgentSurface {
             anchor: None,
         });
         self.quotes.card.begin(quote.comment.clone(), cx);
+        self.input.update(cx, |input, _| input.trap_tab = true);
         if self.quotes.comment_blur.is_none() {
             let card = self.quotes.card.card_focus().clone();
             self.quotes.comment_blur = Some(cx.on_focus_out(&card, window, |this, _, window, cx| {
@@ -2149,8 +2152,37 @@ impl AgentSurface {
 
     fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<(selection::QuotePopoverState, String)> {
         let popover = self.quotes.popover.take()?;
+        self.quotes.save_after_paste = None;
+        self.input.update(cx, |input, _| input.trap_tab = false);
         let comment = self.quotes.card.take_comment(cx);
         Some((popover, comment))
+    }
+
+    fn leave_quote_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.quote_editing_id().is_none() {
+            return true;
+        }
+        if self.pasting_comment(cx) {
+            self.quotes.card.focus_comment(window, cx);
+            return false;
+        }
+        self.finish_quote_popover(false, window, cx);
+        true
+    }
+
+    fn save_after_comment_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quotes.save_after_paste = Some(cx.observe_in(self.quotes.card.comment(), window, |this, field, w, cx| {
+            if field.read(cx).pasting_comment() {
+                return;
+            }
+            this.quotes.save_after_paste = None;
+            if field.read(cx).comment_paste_status().is_none()
+                && !this.has_lightbox()
+                && !this.quotes.card.card_focus().contains_focused(w, cx)
+            {
+                this.finish_quote_popover(false, w, cx);
+            }
+        }));
     }
 
     /// Confirms the Quote popover, staging or updating the quote card and returning focus.
@@ -2164,6 +2196,8 @@ impl AgentSurface {
         if self.pasting_comment(cx) {
             if refocus {
                 self.quotes.card.focus_comment(window, cx);
+            } else {
+                self.save_after_comment_paste(window, cx);
             }
             return;
         }

@@ -829,10 +829,15 @@ historical behavior evidence, not a current Fedora workflow.
   button to leave it out. Enter and Space activate the focused button.
   Focus a quote to edit its comment with Enter. In the comment, press
   Enter to save or Escape to cancel. Tab and Shift+Tab move between
-  the comment and its actions, and, for a quote from a thread, the link
-  to its message, which Enter opens after saving the comment. While a
-  paste into the comment is on the way the link waits with Save.
-  Leaving the card saves the edit.
+  the comment, its actions and the link to the original message for a
+  quote from a thread. Enter on the link saves the comment and opens
+  the message. The link and Save wait for any paste to finish.
+  Leaving the card saves the edit, including
+  when you go to **Threads** or select another passage. If a paste is
+  still in progress, finish it or cancel before switching threads.
+  You can keep writing your message while you wait. A successful paste
+  saves the comment without moving the keyboard. If the paste fails,
+  Tab returns to the comment so you can try again.
   Adding a quote from a reply returns the keyboard to the message.
   If a question is waiting, you can keep drafting. Choose **Answer**
   to return to the question before sending the message.
