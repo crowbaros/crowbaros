@@ -38,6 +38,7 @@ mod quick_status;
 mod quick_timer;
 mod quote_card;
 mod quote_intake;
+mod result_card;
 mod screenshot;
 mod symbols;
 mod theme;
