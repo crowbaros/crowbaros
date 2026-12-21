@@ -87,7 +87,11 @@ impl GlobalQuotePopover {
 
     pub(super) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
-        self.card.focus_comment(window, cx);
+        if std::mem::take(&mut self.chosen_from_destination) {
+            window.focus(&self.card.handle(super::Stop::Destination, cx), cx);
+        } else {
+            self.card.focus_comment(window, cx);
+        }
         cx.notify();
     }
 

@@ -11,8 +11,7 @@ pub(super) const EXCERPT_LINE: f32 = 18.;
 pub(super) const EXCERPT_INSET: f32 = 6.;
 pub(super) const LINE: f32 = 18.;
 pub(super) const DESTINATION: f32 = 52.;
-/// Below this much room the excerpt shows two lines and the comment field
-/// tightens its inset.
+pub(super) const HINT_LINE: f32 = 14.;
 const SHORT: f32 = 288.;
 
 /// How a card fits the room below its top.

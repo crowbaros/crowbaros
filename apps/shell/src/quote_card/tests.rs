@@ -18,13 +18,15 @@ fn parts() -> impl Strategy<Value = Parts> {
         proptest::collection::btree_set(0_u64..64, 0..5),
         any::<bool>(),
         any::<bool>(),
+        any::<bool>(),
     )
-        .prop_map(|(destination, attach, pictures, remove, open)| Parts {
+        .prop_map(|(destination, attach, pictures, remove, open, disabled)| Parts {
             destination,
             attach,
             pictures: pictures.into_iter().collect(),
             remove,
             open,
+            disabled,
         })
 }
 
@@ -39,8 +41,8 @@ proptest! {
             (Stop::Comment, true),
             (Stop::Remove, parts.remove),
             (Stop::Cancel, true),
-            (Stop::Confirm, true),
-            (Stop::Open, parts.open),
+            (Stop::Confirm, !parts.disabled),
+            (Stop::Open, parts.open && !parts.disabled),
         ] {
             prop_assert_eq!(stops.iter().filter(|s| **s == stop).count(), usize::from(shown));
         }
@@ -54,10 +56,11 @@ proptest! {
             prop_assert!(place(before).is_none_or(|at| at < comment));
         }
         let cancel = place(Stop::Cancel).unwrap();
-        let confirm = place(Stop::Confirm).unwrap();
         prop_assert!(place(Stop::Remove).is_none_or(|at| comment < at && at < cancel));
-        prop_assert!(comment < cancel && cancel < confirm);
-        prop_assert!(place(Stop::Open).is_none_or(|at| at == confirm + 1 && at == stops.len() - 1));
+        prop_assert!(comment < cancel);
+        prop_assert!(place(Stop::Confirm).is_none_or(|at| at == cancel + 1));
+        prop_assert!(place(Stop::Open).is_none_or(|at| Some(at) == place(Stop::Confirm).map(|c| c + 1)));
+        prop_assert_eq!(stops.last().copied(), [Stop::Open, Stop::Confirm, Stop::Cancel].into_iter().find(|s| place(*s).is_some()));
     }
 
     #[test]

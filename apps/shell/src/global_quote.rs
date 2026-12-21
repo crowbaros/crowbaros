@@ -21,7 +21,7 @@ use crate::{
     compositor::{self, QuoteGesture},
     drawer,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    quote_card::{self, Actions, Attach, Card, CardEvent, Destination, Excerpt, Picture, QuoteCard, Report},
+    quote_card::{self, Actions, Attach, Card, CardEvent, Destination, Excerpt, Picture, QuoteCard, Report, Stop},
     quote_intake::{OfferedImage, PreparedQuote, QuoteIntake},
     theme::Palette,
     ui::{Close, icon, layer, with_margin},
@@ -82,6 +82,7 @@ struct GlobalQuotePopover {
     picker: Option<destination::Picker>,
     notice: Option<&'static str>,
     card: QuoteCard,
+    chosen_from_destination: bool,
 }
 
 impl Popover for GlobalQuotePopover {
@@ -172,12 +173,13 @@ impl GlobalQuotePopover {
             CardEvent::Confirm { open } => self.confirm(open, window, cx),
             CardEvent::Cancel => self.close(window, cx),
             CardEvent::Destination if self.picker.is_some() => self.close_picker(window, cx),
-            CardEvent::Destination => self.open_picker(window, cx),
-            CardEvent::Attach => self.toggle_snapshot(window, cx),
-            CardEvent::RemovePicture(id) => {
-                self.remove_image(id, window, cx);
-                self.card.focus_comment(window, cx);
+            CardEvent::Destination => {
+                let from_destination = self.card.handle(Stop::Destination, cx).is_focused(window);
+                self.open_picker(window, cx);
+                self.chosen_from_destination = from_destination && self.picker.is_some();
             }
+            CardEvent::Attach => self.toggle_snapshot(window, cx),
+            CardEvent::RemovePicture(id) => self.remove_image(id, window, cx),
             CardEvent::Remove => {}
         }
     }
@@ -822,6 +824,7 @@ fn open_quote_popover(
                     picker: None,
                     notice,
                     card,
+                    chosen_from_destination: false,
                 }
             })
         },

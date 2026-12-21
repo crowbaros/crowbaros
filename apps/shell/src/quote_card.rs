@@ -46,6 +46,10 @@ pub(crate) enum CardEvent {
 /// Where a host hears what the person did in its card.
 pub(crate) type Report = Rc<dyn Fn(&CardEvent, &mut Window, &mut App)>;
 
+/// What a host adds to each of the card's action buttons, given the
+/// button's id, to keep track of where its buttons are.
+pub(crate) type Mark = Rc<dyn Fn(SharedString) -> AnyElement>;
+
 /// Where a quote from outside the drawer goes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Destination {
@@ -122,6 +126,7 @@ pub(crate) struct Card {
     pub(crate) attach: Option<Attach>,
     pub(crate) pictures: Vec<Picture>,
     pub(crate) actions: Actions,
+    pub(crate) mark: Option<Mark>,
     pub(crate) width: f32,
     /// The height from the card's top to the edge it must stay inside.
     pub(crate) room: f32,
@@ -134,13 +139,15 @@ impl Card {
     /// comment and actions.
     pub(crate) fn parts_height(&self) -> f32 {
         let row = |shown: bool, height: f32| if shown { height + fit::GAP } else { 0. };
-        let mut height = row(self.source.is_some(), 2. * fit::LINE)
+        let source_lines = self.source.as_deref().map_or(0, |label| label.lines().count() + 1);
+        let mut height = row(self.source.is_some(), source_lines as f32 * fit::LINE)
             + row(self.destination.is_some(), fit::DESTINATION)
             + row(self.notice.is_some(), 2. * fit::LINE);
         if self.chooser.is_none() {
             let ((_, picture), lines) = fit::pictures(self.pictures.len(), self.width, self.tallest);
             height += row(self.attach.is_some(), tokens::CONTROL)
-                + row(!self.pictures.is_empty(), lines as f32 * (picture + 6.) - 6.);
+                + row(!self.pictures.is_empty(), lines as f32 * (picture + 6.) - 6.)
+                + row(self.actions.hint_apart(), 2. * fit::HINT_LINE);
         }
         height
     }
@@ -164,6 +171,12 @@ impl Card {
 
     fn parts(&self) -> Parts {
         let body = self.chooser.is_none();
+        if !body {
+            return Parts {
+                destination: self.destination.is_some(),
+                ..Parts::default()
+            };
+        }
         Parts {
             destination: self.destination.is_some(),
             attach: body && self.attach.as_ref().is_some_and(|a| !a.busy),
@@ -174,7 +187,16 @@ impl Card {
             },
             remove: false,
             open: self.actions.open.is_some(),
+            disabled: !self.actions.enabled,
         }
+    }
+}
+
+impl Actions {
+    /// Whether the hint takes a line of its own above the actions, as it
+    /// does beside three buttons, where it would not fit.
+    pub(crate) fn hint_apart(&self) -> bool {
+        self.open.is_some()
     }
 }
 
@@ -182,6 +204,8 @@ impl Card {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Keys {
     pub(crate) order: Vec<Stop>,
+    /// Enter confirms.
+    pub(crate) confirm: bool,
     /// Ctrl+Enter confirms and opens.
     pub(crate) open: bool,
     /// Ctrl+P opens the list of destinations.
@@ -199,7 +223,8 @@ impl Keys {
     pub(crate) fn for_parts(parts: &Parts) -> Self {
         Self {
             order: order::order(parts),
-            open: parts.open,
+            confirm: !parts.disabled,
+            open: parts.open && !parts.disabled,
             ..Self::default()
         }
     }
@@ -312,10 +337,20 @@ impl QuoteCard {
 
     /// Gives `element` the card's keys: Tab and Shift+Tab through `keys.order`,
     /// Enter to confirm, Ctrl+Enter to confirm and open, Escape to cancel,
-    /// and Ctrl+P and Ctrl+I for the parts that have them.
-    pub(crate) fn keys(&self, element: Stateful<Div>, keys: Keys, report: Report, cx: &App) -> Stateful<Div> {
+    /// and Ctrl+P and Ctrl+I for the parts that have them. When the stop
+    /// that has the keyboard is no longer in the order, the comment takes it.
+    pub(crate) fn keys(
+        &self,
+        element: Stateful<Div>,
+        keys: Keys,
+        report: Report,
+        window: &Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        self.keep_focus(&keys.order, window, cx);
         let Keys {
             order,
+            confirm,
             open,
             destination,
             attach,
@@ -390,7 +425,7 @@ impl QuoteCard {
                     }
                     "enter" if !mods.shift && !choosing => {
                         cx.stop_propagation();
-                        if !event.is_held && (open || !mods.control) {
+                        if !event.is_held && confirm && (open || !mods.control) {
                             report(&CardEvent::Confirm { open: mods.control }, window, cx);
                         }
                     }
@@ -409,6 +444,33 @@ impl QuoteCard {
                     _ => {}
                 }
             })
+    }
+
+    fn keep_focus(&self, order: &[Stop], window: &Window, cx: &mut App) {
+        let mut pictures = self.pictures.borrow_mut();
+        let own = [
+            (Stop::Destination, &self.destination),
+            (Stop::Attach, &self.attach),
+            (Stop::Remove, &self.remove),
+            (Stop::Cancel, &self.cancel),
+            (Stop::Confirm, &self.confirm),
+            (Stop::Open, &self.open),
+        ]
+        .into_iter()
+        .chain(pictures.iter().map(|(&id, handle)| (Stop::Picture(id), handle)));
+        let lost = own
+            .filter(|(stop, handle)| !order.contains(stop) && handle.is_focused(window))
+            .map(|(_, handle)| handle.clone())
+            .next();
+        if let Some(lost) = lost {
+            let comment = self.comment.focus_handle(cx);
+            window.defer(cx, move |window, cx| {
+                if lost.is_focused(window) {
+                    window.focus(&comment, cx);
+                }
+            });
+        }
+        pictures.retain(|&id, _| order.contains(&Stop::Picture(id)));
     }
 
     /// The comment field, without the size and corners its card gives it.
@@ -443,7 +505,6 @@ impl QuoteCard {
             .debug_selector(move || selector.to_string())
             .role(Role::Button)
             .aria_label(label.clone())
-            .track_focus(&self.handle(stop, cx))
             .relative()
             .flex_none()
             .h(px(tokens::CONTROL))
@@ -458,7 +519,11 @@ impl QuoteCard {
             .focus(tokens::button_focus(p))
             .child(label);
         if enabled {
-            activate(button.cursor_pointer(), event_for(stop), report)
+            activate(
+                button.track_focus(&self.handle(stop, cx)).cursor_pointer(),
+                event_for(stop),
+                report,
+            )
         } else {
             button.aria_disabled(true).opacity(0.5)
         }
@@ -470,7 +535,7 @@ impl QuoteCard {
         mut card: Card,
         p: Palette,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
         report: Report,
     ) -> Stateful<Div> {
         if let Some(status) = self.comment.read(cx).comment_paste_status() {
@@ -485,6 +550,7 @@ impl QuoteCard {
             choosing: card.chooser.is_some(),
             ..Keys::for_parts(&parts)
         };
+        let hint_apart = card.actions.hint_apart();
         let Card {
             excerpt,
             code_language,
@@ -495,6 +561,7 @@ impl QuoteCard {
             attach,
             pictures,
             actions,
+            mark,
             width,
             room,
             tallest,
@@ -548,9 +615,10 @@ impl QuoteCard {
                         .max_h(px(fit.comment + fit.field_frame()))
                         .rounded(px(tokens::RADIUS_M)),
                 )
-                .child(self.footer(actions, p, &report, cx));
+                .when(hint_apart, |body| body.child(hint(actions.hint.clone(), true, p)))
+                .child(self.footer(actions, mark.as_ref(), p, &report, cx));
         }
-        self.keys(body, keys, report, cx)
+        self.keys(body, keys, report, window, cx)
     }
 
     fn destination_row(&self, to: Destination, p: Palette, report: &Report) -> Stateful<Div> {
@@ -696,28 +764,34 @@ impl QuoteCard {
             }))
     }
 
-    fn footer(&self, actions: Actions, p: Palette, report: &Report, cx: &App) -> Div {
+    fn footer(&self, actions: Actions, mark: Option<&Mark>, p: Palette, report: &Report, cx: &App) -> Div {
+        let apart = actions.hint_apart();
         let Actions {
             confirm,
             open,
             enabled,
-            hint,
+            hint: words,
         } = actions;
-        let primary = |button: Stateful<Div>| {
+        let marked = |button: Stateful<Div>, id: &'static str| button.children(mark.map(|mark| mark(id.into())));
+        let primary = |button: Stateful<Div>, live: bool| {
             button
                 .px(px(11.))
                 .bg(rgb(p.accent))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.on_accent))
                 .focus(move |s| s.border_dashed().border_color(rgb(p.on_accent)))
-                .hover(|s| s.opacity(0.9))
+                .when(live, |button| button.hover(|s| s.opacity(0.9)))
         };
-        let quiet = |button: Stateful<Div>| {
+        let outlined = |button: Stateful<Div>, live: bool| {
             button
                 .border_color(rgb(p.line))
                 .text_color(rgb(p.text))
-                .hover(move |s| s.bg(rgb(tokens::hover_fill(p))))
+                .when(live, |button| button.hover(move |s| s.bg(rgb(tokens::hover_fill(p)))))
         };
+        let cancel = outlined(
+            self.action(Button::new(Stop::Cancel, "quote-card-cancel", "Cancel"), p, report, cx),
+            true,
+        );
         let confirm = self.action(
             Button::new(Stop::Confirm, "quote-card-confirm", confirm).enabled(enabled),
             p,
@@ -725,12 +799,9 @@ impl QuoteCard {
             cx,
         );
         let confirm = if open.is_some() {
-            confirm
-                .bg(rgb(tokens::block_fill(p)))
-                .text_color(rgb(p.text))
-                .hover(move |s| s.bg(rgb(tokens::hover_fill(p))))
+            outlined(confirm, enabled)
         } else {
-            primary(confirm)
+            primary(confirm, enabled)
         };
         div()
             .w_full()
@@ -738,44 +809,42 @@ impl QuoteCard {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(
-                div()
-                    .id("quote-card-hint")
-                    .role(Role::Status)
-                    .aria_label(hint.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(tokens::META))
-                    .line_height(px(14.))
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .text_color(rgb(p.muted))
-                    .child(hint),
-            )
+            .when(!apart, |row| row.child(hint(words, false, p)))
+            .when(apart, Styled::justify_end)
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(quiet(self.action(
-                        Button::new(Stop::Cancel, "quote-card-cancel", "Cancel"),
-                        p,
-                        report,
-                        cx,
-                    )))
-                    .child(confirm.aria_keyshortcuts("Enter"))
+                    .child(marked(cancel, "quote-card-cancel"))
+                    .child(marked(confirm, "quote-card-confirm").aria_keyshortcuts("Enter"))
                     .children(open.map(|label| {
-                        primary(self.action(
+                        let button = self.action(
                             Button::new(Stop::Open, "quote-card-open", label).enabled(enabled),
                             p,
                             report,
                             cx,
-                        ))
-                        .aria_keyshortcuts("Control+Enter")
+                        );
+                        marked(primary(button, enabled), "quote-card-open").aria_keyshortcuts("Control+Enter")
                     })),
             )
     }
+}
+
+fn hint(words: SharedString, apart: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id("quote-card-hint")
+        .debug_selector(|| "quote-card-hint".into())
+        .role(Role::Status)
+        .aria_label(words.clone())
+        .min_w_0()
+        .when(apart, Styled::w_full)
+        .when(!apart, |hint| hint.flex_1().line_clamp(2).text_ellipsis())
+        .text_size(px(tokens::META))
+        .line_height(px(fit::HINT_LINE))
+        .text_color(rgb(p.muted))
+        .child(words)
 }
 
 fn header(code_language: Option<String>, p: Palette, report: &Report) -> Div {
@@ -802,7 +871,7 @@ fn header(code_language: Option<String>, p: Palette, report: &Report) -> Div {
                     div()
                         .px(px(5.))
                         .py(px(1.))
-                        .rounded(px(4.))
+                        .rounded(px(tokens::RADIUS_S))
                         .bg(rgb(tokens::block_fill(p)))
                         .font(literal_font(p.mono))
                         .text_size(p.mono.px(tokens::META))
@@ -835,9 +904,8 @@ fn source_line(label: String, p: Palette) -> Stateful<Div> {
         .flex_none()
         .text_size(px(tokens::SMALL))
         .line_height(px(fit::LINE))
-        .line_clamp(2)
-        .text_ellipsis()
         .text_color(rgb(p.muted))
+        .debug_selector(|| "quote-card-source".into())
         .child(format!("From {label}"))
 }
 

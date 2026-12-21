@@ -650,26 +650,53 @@ fn pictured(cx: &mut TestAppContext, text: &str) -> (Entity<Model>, VisualTestCo
     (model, win)
 }
 
+fn focused(win: &mut VisualTestContext, stop: crate::quote_card::Stop) -> bool {
+    win.update(|w, cx| {
+        let view = w.root::<GlobalQuotePopover>().unwrap().unwrap();
+        view.read(cx).card.handle(stop, cx).is_focused(w)
+    })
+}
+
+fn popover<R>(
+    win: &mut VisualTestContext,
+    change: impl FnOnce(&mut GlobalQuotePopover, &mut gpui::Window, &mut gpui::Context<GlobalQuotePopover>) -> R,
+) -> R {
+    let result = win.update(|w, cx| {
+        let view = w.root::<GlobalQuotePopover>().unwrap().unwrap();
+        view.update(cx, |popover, cx| {
+            let result = change(popover, w, cx);
+            cx.notify();
+            result
+        })
+    });
+    win.run_until_parked();
+    result
+}
+
+fn offering(win: &mut VisualTestContext) {
+    popover(win, |popover, _, _| {
+        popover.snapshot = Some(super::OfferedSnapshot::Attached(
+            crowbar_protocol::quote::QuoteOffer::VisibleImage,
+        ));
+    });
+}
+
 #[gpui::test]
 fn tab_and_shift_tab_reach_the_comment_and_every_action_of_the_quote_window(cx: &mut TestAppContext) {
     use crate::quote_card::Stop;
     let (model, mut win) = pictured(cx, "Selected passage");
+    offering(&mut win);
     let order = [
         Stop::Comment,
         Stop::Cancel,
         Stop::Confirm,
         Stop::Open,
         Stop::Destination,
+        Stop::Attach,
         Stop::Picture(1),
         Stop::Picture(2),
         Stop::Comment,
     ];
-    let focused = |win: &mut VisualTestContext, stop: Stop| {
-        win.update(|w, cx| {
-            let view = w.root::<GlobalQuotePopover>().unwrap().unwrap();
-            view.read(cx).card.handle(stop, cx).is_focused(w)
-        })
-    };
     assert!(focused(&mut win, Stop::Comment));
     for stop in &order[1..] {
         win.simulate_keystrokes("tab");
@@ -684,6 +711,112 @@ fn tab_and_shift_tab_reach_the_comment_and_every_action_of_the_quote_window(cx: 
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 1);
+}
+
+#[gpui::test]
+fn the_comment_takes_the_keys_back_when_the_focused_attach_row_goes_away(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (model, mut win) = pictured(cx, "Selected passage");
+    offering(&mut win);
+    win.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    assert!(focused(&mut win, Stop::Attach));
+    popover(&mut win, |popover, _, _| popover.snapshot = None);
+    assert!(focused(&mut win, Stop::Comment));
+    win.simulate_input("Still here");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+}
+
+#[gpui::test]
+fn stage_and_open_leave_the_keyboard_while_there_is_nothing_to_stage(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (model, mut win) = pictured(cx, "");
+    win.simulate_keystrokes("tab tab");
+    assert!(focused(&mut win, Stop::Confirm));
+    popover(&mut win, |popover, w, cx| {
+        popover.remove_image(1, w, cx);
+        popover.remove_image(2, w, cx);
+    });
+    assert!(focused(&mut win, Stop::Comment));
+    for stop in [Stop::Cancel, Stop::Destination, Stop::Comment] {
+        win.simulate_keystrokes("tab");
+        assert!(focused(&mut win, stop), "Tab reaches {stop:?}");
+    }
+    win.simulate_keystrokes("enter ctrl-enter");
+    win.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+}
+
+#[gpui::test]
+fn escape_from_the_destinations_returns_to_where_they_were_opened(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (_, mut win) = opened(cx);
+    win.simulate_keystrokes("shift-tab");
+    assert!(focused(&mut win, Stop::Destination));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(focused(&mut win, Stop::Destination));
+    win.simulate_keystrokes("tab ctrl-p");
+    win.run_until_parked();
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(focused(&mut win, Stop::Comment));
+}
+
+#[gpui::test]
+fn a_narrow_quote_window_gives_its_hint_a_line_above_the_actions(cx: &mut TestAppContext) {
+    let (_, mut win) = pictured(cx, "Selected passage");
+    win.simulate_resize(size(px(360.), px(575.)));
+    win.run_until_parked();
+    let hint = win.debug_bounds("quote-card-hint").unwrap();
+    let field = win.debug_bounds("quote-card-comment").unwrap();
+    let cancel = win.debug_bounds("quote-card-cancel").unwrap();
+    assert!(hint.bottom() <= cancel.top(), "{hint:?} beside {cancel:?}");
+    assert!(
+        (hint.size.width - field.size.width).abs() < px(1.),
+        "{hint:?} narrower than {field:?}"
+    );
+}
+
+#[gpui::test]
+fn the_from_line_shows_a_long_path_with_its_lines_in_full(cx: &mut TestAppContext) {
+    let model = with_draft(cx);
+    let source = QuoteSource {
+        app_id: Some("com.crowbaros.Editor".into()),
+        file_path: Some("/work/Manuscript/drafts/part-two/chapters/the-long-way-round/chapter-eleven.txt".into()),
+        line_start: Some(12),
+        line_end: Some(14),
+        ..Default::default()
+    };
+    assert!(cx.update(|cx| open_quote_popover(
+        &model,
+        "Virtual-1".into(),
+        (0, 0),
+        super::QuoteContent {
+            destination: None,
+            text: "Selected passage".into(),
+            source,
+            images: Vec::new(),
+            offer: None
+        },
+        cx
+    )));
+    let handle = cx
+        .windows()
+        .into_iter()
+        .find(|w| w.downcast::<GlobalQuotePopover>().is_some())
+        .unwrap();
+    let mut win = VisualTestContext::from_window(handle, cx);
+    win.simulate_resize(size(px(360.), px(575.)));
+    win.run_until_parked();
+    let from = win.debug_bounds("quote-card-source").unwrap();
+    assert!(from.size.height >= px(3. * 18. - 0.5), "{from:?}");
 }
 
 #[gpui::test]

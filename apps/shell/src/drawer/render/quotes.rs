@@ -195,8 +195,6 @@ impl AgentSurface {
         }
     }
 
-    /// One of the actions of a staged quote opened in the tray, which keeps
-    /// itself in view in the tray's scroll while it has the keyboard.
     fn edit_action(
         &self,
         button: Button,
@@ -484,6 +482,7 @@ impl AgentSurface {
                 }
                 .into(),
             },
+            mark: Some(self.control_mark()),
             width,
             room: available,
             tallest: within.1 - 2. * PILL_MARGIN,
@@ -986,6 +985,7 @@ impl AgentSurface {
         let report = self.quote_card_report(cx);
         let parts = Parts {
             remove: true,
+            disabled: self.quote_card().pasting(cx),
             ..Parts::default()
         };
         let keys = Keys {
@@ -1113,7 +1113,7 @@ impl AgentSurface {
                             ),
                     ),
             );
-        self.quote_card().keys(card, keys, report, cx)
+        self.quote_card().keys(card, keys, report, window, cx)
     }
 
     /// Full-size in-shell image lightbox when clicking a thumbnail in the tray or thread.

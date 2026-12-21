@@ -15,8 +15,8 @@ pub(crate) enum Stop {
     Open,
 }
 
-/// The parts a card shows that the keyboard can reach besides its comment,
-/// Cancel and confirm.
+/// The parts a card shows that the keyboard can reach besides its comment
+/// and Cancel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parts {
     pub(crate) destination: bool,
@@ -24,6 +24,9 @@ pub(crate) struct Parts {
     pub(crate) pictures: Vec<u64>,
     pub(crate) remove: bool,
     pub(crate) open: bool,
+    /// The confirm and open buttons can't be pressed, so the keyboard skips
+    /// them.
+    pub(crate) disabled: bool,
 }
 
 /// The card's stops in the order they read: what it quotes and where it
@@ -41,9 +44,12 @@ pub(crate) fn order(parts: &Parts) -> Vec<Stop> {
     if parts.remove {
         stops.push(Stop::Remove);
     }
-    stops.extend([Stop::Cancel, Stop::Confirm]);
-    if parts.open {
-        stops.push(Stop::Open);
+    stops.push(Stop::Cancel);
+    if !parts.disabled {
+        stops.push(Stop::Confirm);
+        if parts.open {
+            stops.push(Stop::Open);
+        }
     }
     stops
 }

@@ -861,6 +861,12 @@ fn tab_walks_a_thread_quote_from_its_comment_through_cancel_and_add(cx: &mut Tes
     use crate::quote_card::Stop;
     let (view, win) = selected_link(cx, 342., 800.);
     start_comment(win);
+    for control in ["quote-card-cancel", "quote-card-confirm"] {
+        assert!(
+            super::projects::control_bounds(&view, win, control).is_some(),
+            "{control}"
+        );
+    }
     let focused = |win: &mut VisualTestContext, stop: Stop| {
         win.update(|w, cx| view.read(cx).quote_card().handle(stop, cx).is_focused(w))
     };
