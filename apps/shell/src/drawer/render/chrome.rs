@@ -882,7 +882,9 @@ impl AgentSurface {
                             .line_height(p.interface.line(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
-                            .when(origin.is_none() && folder.is_none(), |d| d.line_clamp(2))
+                            .when(!narrow_thread && origin.is_none() && folder.is_none(), |d| {
+                                d.line_clamp(2)
+                            })
                             .when(asked.is_some() || state.thread().is_some(), |d| {
                                 let tip = style::Tip::new(title.clone(), p).live("thread-title-tip", window, cx);
                                 d.tooltip(move |_, _| tip.clone().into())
@@ -1341,6 +1343,8 @@ impl AgentSurface {
         }
         let [_, can_root, can_project] = self.header_menu_takes(controller);
         let why_not = header_action_off(state.connected());
+        let viewport = window.viewport_size();
+        let tiny = tiny_display(window, p);
         let focus = keys.items.clone();
         let item = move |index: usize,
                          id: &'static str,
@@ -1360,15 +1364,17 @@ impl AgentSurface {
                 })
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .relative()
+                .flex_none()
                 .w_full()
-                .min_h(p.grow(32.))
+                .min_h(p.grow(if tiny { 28. } else { 32. }))
                 .px(px(10.))
-                .py(px(6.))
+                .py(px(if tiny { 2. } else { 6. }))
                 .rounded(px(style::RADIUS_S))
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .text_size(p.interface.px(style::UI))
+                .when(tiny, |d| d.line_height(p.interface.line(17.)))
                 .text_color(rgb(if enabled { p.text } else { p.muted }))
                 .when(enabled, |row| {
                     row.cursor_pointer()
@@ -1390,10 +1396,9 @@ impl AgentSurface {
         };
         let mut menu = div()
             .id("agent-thread-menu")
-            .absolute()
-            .top(header_height(window, p) - px(6.))
-            .right(px(44.))
-            .w(p.grow(248.))
+            .w(p.grow(248.).min((viewport.width - px(8.)).max(px(0.))))
+            .max_h((viewport.height - px(8.)).max(px(0.)))
+            .overflow_y_scroll()
             .p(px(4.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(p.elevated()))
@@ -1486,7 +1491,13 @@ impl AgentSurface {
                             }
                         }),
                     )
-                    .child(menu),
+                    .child(
+                        gpui::anchored()
+                            .anchor(gpui::Anchor::TopRight)
+                            .position(point(viewport.width - px(44.), header_height(window, p) - px(6.)))
+                            .snap_to_window_with_margin(px(4.))
+                            .child(menu),
+                    ),
             )
             .with_priority(2),
         )

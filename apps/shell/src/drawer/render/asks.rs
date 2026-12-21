@@ -7,6 +7,7 @@ use std::sync::Arc;
 struct QuestionDismiss {
     request: String,
     interactive: bool,
+    short_label: bool,
 }
 
 struct DockedAskHeader {
@@ -712,7 +713,12 @@ impl AgentSurface {
                     .child(badge),
             );
         }
-        if let Some(QuestionDismiss { request, interactive }) = dismiss {
+        if let Some(QuestionDismiss {
+            request,
+            interactive,
+            short_label,
+        }) = dismiss
+        {
             let id = format!("pending-question-dismiss:{request}");
             let decline = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
                 if this.reachable && this.answering_question(cx) {
@@ -752,7 +758,7 @@ impl AgentSurface {
                             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.08))))
                     })
                     .when(!interactive, |d| d.opacity(0.45))
-                    .child("Decline to answer")
+                    .child(if short_label { "Decline" } else { "Decline to answer" })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Send no answer to this request", p)).into())
                     .when(interactive, |button| activate_once(button, decline, cx)),
             );
@@ -1115,7 +1121,7 @@ impl AgentSurface {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .line_clamp(if compact { 1 } else { 2 })
+                            .when_else(compact, gpui::Styled::text_ellipsis, |d| d.line_clamp(2))
                             .child(prompt.clone()),
                     )
                     .child(
@@ -1570,6 +1576,7 @@ impl AgentSurface {
         let dismiss = pq.dismissible.then(|| QuestionDismiss {
             request: pq.request_id.clone(),
             interactive,
+            short_label: window.viewport_size().width < p.grow(320.),
         });
 
         let mut panel = div()
@@ -1599,7 +1606,7 @@ impl AgentSurface {
                     cx,
                 )
                 .when(tight, |d| d.py(px(2.)))
-                .when(tiny, |d| d.py_0().px(px(4.))),
+                .when(tiny, |d| d.py_0().px(px(4.)).gap(px(4.))),
             );
 
         if pq.collapsed {

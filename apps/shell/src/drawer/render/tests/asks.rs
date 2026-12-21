@@ -2773,6 +2773,12 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
         assert!(labels.contains(&"Collapse Question · Safeguards"), "{labels:?}");
         assert!(!labels.contains(&"Waiting for you"), "{labels:?}");
         if !whole_option {
+            let title = bounds("Collapse Question · Safeguards");
+            let decline = bounds("Decline to answer");
+            assert!(
+                title.width() >= 96. * scale && title.x1 < decline.x0 && decline.x1 <= f64::from(width) * scale,
+                "heading {title:?}, decline {decline:?}"
+            );
             assert!(viewport.height() >= 30. * scale, "{viewport:?}");
             let field = tree
                 .nodes

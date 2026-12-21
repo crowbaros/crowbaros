@@ -185,7 +185,12 @@ impl AgentSurface {
                 .gap(px(2.))
                 .child(self.copy_reply_button(&current.thread, turn, p, window, cx))
                 .child(self.message_menu_button(source, point, view, window, cx));
-            div().w_full().flex().flex_col().gap(px(6.)).child(row).child(tools)
+            let reply = div().w_full().flex().flex_col().gap(px(6.));
+            if chrome::tiny_display(window, p) {
+                reply.child(tools).child(row)
+            } else {
+                reply.child(row).child(tools)
+            }
         } else {
             row
         };

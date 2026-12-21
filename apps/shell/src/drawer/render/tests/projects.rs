@@ -141,6 +141,81 @@ fn a_small_screen_keeps_the_draft_and_the_last_reply_together_after_a_decision()
 }
 
 #[test]
+fn a_short_thread_lands_on_the_reply_and_reveals_its_actions_by_keyboard() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    bind(&mut cx);
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","cwd":"/studio/Books","turns":[
+                    {"turn":1,"state":"done","ended":2,"message":"Prepare the exhibit","answer":"Night watch is ready."}
+                ]
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_intent(AgentIntent::DraftChanged("Keep the map".into()));
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    for (width, height) in [(213., 133.), (256., 160.), (320., 200.), (342., 320.), (213., 133.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let field = win.debug_bounds("composer-surround").unwrap();
+        let fade = win.debug_bounds("drawer-top-fade");
+        view.read_with(win, |v, _| {
+            let area = v.scroll.active.bounds();
+            let frame = v.quotes.last_frame.borrow();
+            let line = frame.scope_segments("md-1")[0];
+            assert_eq!(line.display_text, "Night watch is ready.");
+            let rows = crate::drawer::selection::selection_rects(&line.layout, 0..line.display_text.len());
+            let last = rows.last().unwrap();
+            assert!(
+                last.top() >= area.top()
+                    && last.bottom() <= area.bottom()
+                    && last.bottom() <= field.top()
+                    && fade.is_none_or(|fade| last.top() >= fade.bottom()),
+                "{width} × {height}, line {last:?}, area {area:?}, fade {fade:?}, field {field:?}"
+            );
+        });
+    }
+    for (label, id) in [
+        ("More for reply 1", "message-menu:1:reply"),
+        ("Copy reply", "reply-copy:1"),
+    ] {
+        super::focus_button(win, label);
+        let target = control_bounds(&view, win, id).unwrap();
+        let area = view.read_with(win, |v, _| v.scroll.active.bounds());
+        assert!(
+            target.top() >= area.top() && target.bottom() <= area.bottom(),
+            "{label} {target:?} in {area:?}"
+        );
+    }
+}
+
+#[test]
+fn the_smallest_header_keeps_a_long_title_on_one_line_and_exposes_its_full_name() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let title = "Lighthouse exhibition";
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event":"threads","threads":[{"thread":"parent","project":"one","title":title,"cwd":"/studio/Books"}]
+            }))
+            .unwrap(),
+        );
+    });
+    let (_view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.run_until_parked();
+    assert!(has(win, Role::Heading, title));
+    let name = win.debug_bounds("current-thread-title").unwrap();
+    assert!(name.size.width >= px(52.) && name.size.height <= px(17.), "{name:?}");
+}
+
+#[test]
 fn a_folded_request_keeps_its_heading_and_project_above_the_draft() {
     let (mut cx, model) = super::large_text_drawer(small_project_thread);
     let mut request = super::asks::compact_permission(false);
