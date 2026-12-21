@@ -89,12 +89,14 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   An app that runs already passes the token to the process that answers, which
   may be a thread's. The window it activates with the token leaves its Agent's
   workspace for the person's, on the display the pointer is on, and takes the
-  keyboard. A window that is not mapped yet opens there instead. One in a
-  workspace on view stays where it is, and one on another of the nine is
-  shown there. A thread's window stays the thread's. A token works once, for
-  60 s. While the desktop is locked the window comes without the keyboard and
-  wants attention. A client that asks for a token is given one that activates nothing,
-  so neither an app nor a thread can move the person's keyboard with it.
+  keyboard. A window that is not mapped yet opens there instead. One the
+  person can already see stays where it is, and one on another of the nine is
+  shown there. A visit to an Agent's workspace on the window's display ends.
+  A thread's window stays the thread's. A token works once, for 60 s. While
+  the desktop is locked the window comes without the keyboard and wants
+  attention. A client that asks for a token is given one that activates
+  nothing, so neither an app nor a thread can move the person's keyboard with
+  it.
 - **xdg-foreign**, version 1 of `zxdg_exporter_v2` and `zxdg_importer_v2`:
   one client exports a window and is sent a handle of 128 random bits.
   Another imports the handle and makes the window its dialog's parent, as a

@@ -188,6 +188,18 @@ impl State {
         self.output_of_window(surface)
     }
 
+    /// Whether the person can see some of the window itself, and not its
+    /// shadow alone, on the display it is said to be on.
+    pub(crate) fn window_is_in_view(&self, surface: SurfaceId) -> bool {
+        let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
+            return false;
+        };
+        let display = self.display_of_window(surface);
+        self.outputs
+            .iter()
+            .any(|output| Some(output.number) == display && intersects(&output.rect(), &self.window_rect(window)))
+    }
+
     /// The display name and workspace of `surface` for `use_display` checks.
     /// Unlike `output_of_window`, this never falls back to the first output when
     /// a window sits completely off every display.

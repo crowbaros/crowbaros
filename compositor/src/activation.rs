@@ -100,13 +100,13 @@ impl State {
         self.unminimize_window(surface);
         if let Some(from) = self.workspace_of(surface)
             && is_agent_workspace(from)
-            && !self.window_is_shown(surface)
+            && !self.window_is_in_view(surface)
         {
             self.bring_from_agent_workspace(surface, from, output);
         }
         if let Some(workspace) = self.workspace_of(surface)
             && let Some(output) = self.output_of_window(surface)
-            && !is_agent_workspace(workspace)
+            && workspace == self.workspace()
             && is_agent_workspace(self.workspace_on_output(output))
         {
             self.end_agent_workspace_visit();

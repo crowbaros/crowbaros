@@ -8,10 +8,11 @@ use fulcrum_wire::{
     protocol::{
         wayland::wl_surface,
         xdg_activation_v1::{xdg_activation_token_v1, xdg_activation_v1},
-        xdg_shell::xdg_toplevel,
+        xdg_shell::{xdg_surface, xdg_toplevel},
     },
 };
 
+use super::focus::configure_activated_states;
 use crate::common::{
     self, Compositor, OUTPUT_SIZE,
     agent_ops::LeverOpsHarness,
@@ -326,10 +327,25 @@ fn a_launched_window_comes_to_the_display_the_pointer_is_on() {
 }
 
 /// A small display and one beside it, with the pointer on the small one and
-/// Page out past its right edge in the Agent's workspace.
-fn small_desk() -> Desk {
+/// Page, which has a shadow of 10, dragged to `to_x` in the Agent's workspace.
+fn small_desk(to_x: i32) -> Desk {
     let mut desk = desk();
-    drag_page(&mut desk, 1100);
+    desk.agents
+        .request(
+            desk.page.xdg_surface,
+            xdg_surface::Request::SetWindowGeometry {
+                x: 10,
+                y: 10,
+                width: 380,
+                height: 280,
+            },
+        )
+        .unwrap();
+    desk.agents
+        .request(desk.page.surface, wl_surface::Request::Commit)
+        .unwrap();
+    desk.agents.roundtrip().unwrap();
+    drag_page(&mut desk, to_x);
     desk.compositor.with(|state| {
         let first = state.outputs()[0].number;
         state.add_output("SMALL", (800, 600), 60_000);
@@ -343,22 +359,45 @@ fn small_desk() -> Desk {
 
 #[test]
 fn a_launched_window_out_of_view_in_a_visited_workspace_is_brought_into_view() {
-    let mut desk = small_desk();
-    let token = launch(&mut desk.control);
-    answer(&mut desk.agents, &token, &desk.page);
+    for (to_x, in_view) in [(1100, false), (825, false), (700, true)] {
+        let mut desk = small_desk(to_x);
+        let token = launch(&mut desk.control);
+        answer(&mut desk.agents, &token, &desk.page);
 
-    let now = windows(&mut desk.control);
-    is_at(&now, "Page", 1);
-    is_at(&now, "Other", 0);
-    assert_eq!(now.field("visiting"), &Json::Null);
-    assert_eq!(window(&now, "Page").field("output").text(), "SMALL");
-    assert_eq!(&active(&now), window(&now, "Page").field("id"));
-    assert!(has_colour(&desk.compositor.screen(0), LAUNCHED));
+        let now = windows(&mut desk.control);
+        is_at(&now, "Page", if in_view { 0 } else { 1 });
+        is_at(&now, "Other", 0);
+        assert_eq!(now.field("visiting") == &Json::Null, !in_view, "{to_x}");
+        assert_eq!(window(&now, "Page").field("output").text(), "SMALL", "{to_x}");
+        assert_eq!(&active(&now), window(&now, "Page").field("id"), "{to_x}");
+        assert!(has_colour(&desk.compositor.screen(0), LAUNCHED), "{to_x}");
+    }
+}
+
+#[test]
+fn a_launched_windows_first_configure_says_whether_it_will_have_the_keyboard() {
+    for locked in [false, true] {
+        let mut desk = desk();
+        let token = launch(&mut desk.control);
+        if locked {
+            desk.compositor.with(|state| state.lock("test"));
+        }
+        let new = desk
+            .agents
+            .open_toplevel_then("New", APP, (400, 300), LAUNCHED, |client, window| {
+                activate(client, &token, window)
+            })
+            .unwrap();
+        desk.agents.roundtrip().unwrap();
+        let activated = configure_activated_states(&mut desk.agents, new.toplevel);
+        assert!(!activated.is_empty());
+        assert!(activated.iter().all(|state| *state != locked), "{activated:?}");
+    }
 }
 
 #[test]
 fn a_launched_window_that_reaches_another_display_still_ends_the_visit_over_it() {
-    let mut desk = small_desk();
+    let mut desk = small_desk(1100);
     let token = launch(&mut desk.control);
     desk.agents
         .open_toplevel_then("New", APP, (1100, 500), LAUNCHED, |client, window| {
