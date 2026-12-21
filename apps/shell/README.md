@@ -316,8 +316,9 @@ historical behavior evidence, not a current Fedora workflow.
   and harness together.
   Each result shows the current activity or how the turn ended, such as
   **Waiting for you**, **Stopping**, **Failed** or **Done**. Enter opens
-  the thread in the Agent's surface. A new title can reorder search
-  results. Your highlighted thread, project or project action stays
+  the thread in the Agent's surface. You can start typing your reply
+  as the thread opens. A new title can reorder search results.
+  Your highlighted thread, project or project action stays
   selected while it still matches. Editing the search selects the best
   match again. If a thread finishes while its Tab menu is open,
   **Open thread in Agent** still opens that thread.
@@ -338,6 +339,7 @@ historical behavior evidence, not a current Fedora workflow.
   opens that draft. Use Ctrl+Enter to send or edit the search again.
 - To edit before sending, press Shift+Ctrl+Enter. On **Ask Agent** you
   can also press Shift+Enter or choose **Draft in Agent…** from Tab.
+  Keep typing to add to the draft or press Backspace to correct it.
   If Lever is offline or a harness needs setup, the text stays unsent.
   Tab on an app, window or Settings page offers **Ask Agent about…**.
   Its draft includes the name alone. Choose what to share in the
@@ -368,11 +370,11 @@ historical behavior evidence, not a current Fedora workflow.
   the launcher, search for `>default opening` or `>default for focused app`.
 - For a Settings result, open the page or copy its
   URI to the clipboard. A project's actions open the project or a new
-  thread in it, show its primary folder in Files, or open the project's
-  page in Lever Settings. Search for a named project action like
-  **Build PDF**, review the project, folder and command, then choose
-  **Run action**. On a small display, page through the entire command
-  to reach **Run action**. Apps can offer extra actions such as
+  thread in it, show its primary folder or a matching folder in Files,
+  or open the project's page in Lever Settings. Search for a named
+  project action like **Build PDF**. Review the project, folder and
+  command, then choose **Run action**. On a small display, page through
+  the entire command to reach **Run action**. Apps can offer extra actions such as
   **New Incognito Window**. Search for these by name or choose them
   from the app's actions. Base reads the declared action from the app's
   desktop entry and runs it through GIO.

@@ -1056,10 +1056,11 @@ first-pass CI and human corrections with each confirmed recurrence.
 only the local scripted Model. Check that typing a question makes no
 request. Enter on **Ask Agent** and Ctrl+Enter on **Editor** each send
 one prompt in a fresh thread. Shift+Ctrl+Enter should leave the question
-in a new draft. The check types a space and `t` immediately after the
-shortcut. The draft should end in ` today` once typing finishes, with no
-click or send. Check the **Done** badges under `@done` and the thread that Enter
-opens. Under `@build proof`, Tab should show the command and its folder.
+in a new draft. The check types a space and `tx` immediately after the
+shortcut, then presses Backspace to correct the typo. The draft should
+end in ` today` once typing finishes, with no click or send. Check the
+**Done** badges under `@done` and the thread that Enter opens. Under
+`@build proof`, Tab should show the command and its folder.
 Only **Run action** should write the proof in LauncherBook. Check for
 **Succeeded** on the action. A thread with a pending command should appear
 on Home and under `@waiting`. Enter returns to the request so the person

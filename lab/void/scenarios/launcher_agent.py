@@ -29,7 +29,7 @@ def run(session):
 
         session.key(*AGENT_SUMMON)
         session.wait('the Agent reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
-        session.wait('the first drawer paints controls before a Model starts', lambda: session.agent_view()['controls'])
+        session.wait('the first drawer paints controls before a Model starts', lambda: session.agent_view().get('controls'))
         stub.write_opencode_cfg(include_spare=False, allow_spare=True)
         stub.refresh_lever_models()
         session.wait('only the local stub Model is available to send to',
@@ -63,7 +63,9 @@ def run(session):
         session.tap('ctrl', 'shift', 'ret')
         session.tap('spc')
         session.tap('t')
-        view = session.wait('the composer keeps the first keys typed after the shortcut',
+        session.tap('x')
+        session.tap('backspace')
+        view = session.wait('the composer keeps the first letters and correction after the shortcut',
                             lambda: (v := session.agent_view()) and v['drawer_up'] and v['draft'] == draft + ' t' and v)
         session.check('Shift+Ctrl+Enter starts a draft without sending',
                       len(sends()) == 2 and not view['state']['thread'] and not view['state']['turns'])
