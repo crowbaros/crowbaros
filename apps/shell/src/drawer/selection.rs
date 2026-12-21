@@ -789,12 +789,17 @@ impl<'a> SelectionRenderCtx<'a> {
 
     /// Wraps a `StyledText` element so it participates in thread text selection.
     pub(crate) fn selectable(&self, spec: SelectableSegmentSpec) -> AnyElement {
+        self.selectable_with_padding(spec, px(0.))
+    }
+
+    pub(crate) fn selectable_with_padding(&self, spec: SelectableSegmentSpec, padding: Pixels) -> AnyElement {
         let segment_ix = self.next_segment(&spec.scope);
         let active_range = self
             .active
             .and_then(|sel| sel.range_for_segment(&spec.scope, segment_ix, &spec.display_text));
         SelectableText {
             text: spec.text,
+            padding,
             scope: spec.scope,
             segment_ix,
             display_text: spec.display_text,
@@ -844,6 +849,7 @@ pub(crate) struct SelectionStart {
 /// Custom GPUI element wrapping `StyledText` with selection highlight painting and pointer hit-testing.
 pub(crate) struct SelectableText {
     text: StyledText,
+    padding: Pixels,
     scope: String,
     segment_ix: usize,
     display_text: String,
@@ -956,7 +962,10 @@ impl Element for SelectableText {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.text.prepaint(None, inspector_id, bounds, state, window, cx);
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let mut target = bounds;
+        target.origin.x -= self.padding;
+        target.size.width += self.padding * 2.;
+        let hitbox = window.insert_hitbox(target, HitboxBehavior::Normal);
         self.frame.borrow_mut().segments.push(SegmentMeta {
             scope: self.scope.clone(),
             segment_ix: self.segment_ix,

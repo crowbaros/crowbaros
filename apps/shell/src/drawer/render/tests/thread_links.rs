@@ -767,6 +767,80 @@ fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<Ag
     (view, win)
 }
 
+#[gpui::test]
+fn a_drag_from_either_inside_edge_of_a_message_selects_the_whole_passage(cx: &mut TestAppContext) {
+    for text in [
+        "Where are the dates?",
+        "Départ at dawn\nKeep the map",
+        "At the lighthouse a visitor carrying a lantern sees the last of the boats returning to the harbour.",
+    ] {
+        for reverse in [false, true] {
+            let (view, win) = drawer_with_turn(
+                cx,
+                json!({
+                    "turn":1, "state":"done", "message":text, "answer":"Friday."
+                }),
+            );
+            let (left, right) = view.read_with(win, |v, _| {
+                let frame = v.quotes.last_frame.borrow();
+                let lines = frame.scope_segments("turn-user-1");
+                let first = lines[0];
+                let last = lines.last().unwrap();
+                let left = gpui::point(
+                    first.bounds.left() - px(7.),
+                    first.bounds.top() + first.layout.line_height() / 2.,
+                );
+                let right = gpui::point(
+                    last.bounds.right() + px(7.),
+                    last.bounds.bottom() - last.layout.line_height() / 2.,
+                );
+                (left, right)
+            });
+            let (start, end) = if reverse { (right, left) } else { (left, right) };
+            win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+            win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            win.run_until_parked();
+            let selected = view.read_with(win, |v, _| v.selection_pill_snapshot().map(|p| p.extracted.plain));
+            assert_eq!(selected.as_deref(), Some(text), "reverse={reverse}");
+            assert!(super::projects::control_bounds(&view, win, "selection-quote").is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn the_margin_of_a_message_never_follows_a_link_or_reaches_another_row(cx: &mut TestAppContext) {
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({
+            "turn":1, "state":"done", "message":"crowbar-thread://t-abc\n\nSecond line", "answer":"Friday."
+        }),
+    );
+    let (one, two) = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let lines = frame.scope_segments("turn-user-1");
+        (lines[0].bounds, lines[1].bounds)
+    });
+    for x in [one.left() - px(7.), one.right() + px(7.)] {
+        win.simulate_click(gpui::point(x, one.center().y), Default::default());
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(!v.has_selection());
+            assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+        });
+    }
+    for start in [
+        gpui::point(one.left() - px(17.), one.center().y),
+        gpui::point(one.left() - px(7.), (one.bottom() + two.top()) / 2.),
+    ] {
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(two.center(), MouseButton::Left, Default::default());
+        win.simulate_mouse_up(two.center(), MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert!(!view.read_with(win, |v, _| v.has_selection()));
+    }
+}
+
 fn select_schedule(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
     let bounds = view.read_with(win, |v, _| {
         v.frame
