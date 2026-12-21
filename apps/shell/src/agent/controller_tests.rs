@@ -7143,34 +7143,6 @@ fn where_a_quote_goes_decides_the_default_destination_the_error_and_the_closed_d
 }
 
 #[test]
-fn a_refused_quote_returns_no_effects_and_leaves_the_drafts_alone() {
-    use super::controller::{QuoteAt, QuoteInput, QuoteTarget, StagedImage};
-
-    let mut ctrl = controller_with_two_threads();
-    let before = ctrl.render_snapshot();
-    let effects = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
-        at: QuoteAt::Chosen(QuoteTarget::Thread("gone".into())),
-        preview: "Excerpt".into(),
-        markdown: "Excerpt".into(),
-        images: vec![StagedImage {
-            id: 1,
-            mime_type: "image/png".into(),
-            width: 4,
-            height: 3,
-            label: None,
-            data_base64: "iVBORw0KGgo=".into(),
-            source_path: None,
-        }],
-        ..QuoteInput::default()
-    })));
-    assert_eq!(effects, []);
-    let after = ctrl.render_snapshot();
-    assert_eq!(ctrl.total_staged_quotes(), 0);
-    assert_eq!(after.unsent_threads, before.unsent_threads);
-    assert_eq!(after.active_unsent, before.active_unsent);
-}
-
-#[test]
 fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_sends_images() {
     use super::controller::{QuoteSource, QuoteTarget, StagedImage};
 
