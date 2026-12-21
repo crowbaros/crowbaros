@@ -172,6 +172,11 @@ specification as carefully as the implementation.
   own tests (`cargo test` in its directory, or the `test_*.py` beside a
   script), and a lab check with `--no-build` when only the check itself
   changed ([the lab guide](lab/void/README.md)).
+- When developing on a running CrowbarOS machine, use `base/crowbar_dev.py`
+  to bootstrap the native toolchain and live-apply changes without rebuilding
+  an image ([Developing CrowbarOS on CrowbarOS](base/README.md#developing-crowbaros-on-crowbaros)).
+  Use `base/crowbar_dev.py nested` or a local VM to test Fulcrum changes
+  without disrupting the active session.
 
 ## Hone research
 
