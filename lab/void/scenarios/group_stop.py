@@ -37,14 +37,20 @@ def in_terminal(text, expected):
 def run(session):
     with side.scripted_codex(session) as stub:
         drafts.open_drawer(session)
-        parent = side.send(stub, 'Review the chapter')
-        side.person(stub, op='instances')
-        side.person(stub, op='models', instance='fixture', cwd='/tmp')
-        if not session.agent_view()['state']['list_view']:
-            session.key('ctrl', 'l')
-        stub.click_control('thread:' + parent, click=session.click)
-        session.wait('the parent opens', lambda: side.visible(session.agent_view(), parent))
-        exercise(stub, parent)
+        exercise(stub, open_parent(stub, 'Review the chapter'))
+        cancel_report(stub)
+
+
+def open_parent(stub, message):
+    session = stub.session
+    parent = side.send(stub, message)
+    side.person(stub, op='instances')
+    side.person(stub, op='models', instance='fixture', cwd='/tmp')
+    if not session.agent_view()['state']['list_view']:
+        session.key('ctrl', 'l')
+    stub.click_control('thread:' + parent, click=session.click)
+    session.wait('the parent opens', lambda: side.visible(session.agent_view(), parent))
+    return parent
 
 
 def exercise(stub, parent):
@@ -104,3 +110,47 @@ def exercise(stub, parent):
     check_clients(final)
     session.check('restart and retry preserve one return and every result', returned_once() and outcomes(tasks()) == final)
     drawer.frame(session, 'group-04-restart', min_canvas=0.20)
+
+
+def pending_only(view, parent, receipt, stopped):
+    if not side.visible(view, parent):
+        return False
+    tasks = [t for turn in view['state']['turns'] for t in turn.get('tasks', [])]
+    if len(tasks) != 1:
+        return False
+    task = tasks[0]
+    button = 'stop-group:' + receipt['group']
+    return (task['id'] == receipt['task'] and task['group'] == receipt['group']
+            and task['state'] == 'working' and task.get('independent', False)
+            and task.get('group_stopped', False) == stopped and task.get('return_pending', False) != stopped
+            and (button in side.controls(view)) != stopped)
+
+
+def cancel_report(stub):
+    session = stub.session
+    parent = open_parent(stub, 'Review the notes')
+    receipt = side.person(stub, op='review', thread=parent, turn=1, key='notes', brief='part 1',
+                          instance='fixture', model='fixture', effort='high')
+    session.wait('the reviewer is working', lambda: 'part 1' in side.read(stub, 'reviews').splitlines())
+    promoted = side.person(stub, op='promote', thread=receipt['child'], task=receipt['task'])
+    session.check('the person makes the reviewer independent', promoted['reply'] == 'ok')
+    session.wait('only the report can be stopped', lambda: pending_only(session.agent_view(), parent, receipt, False))
+    before = stub.crowbar_agent('tasks ' + parent)
+    session.check('the terminal shows a pending return', 'Return pending' in before and ' · independent' in before)
+    drawer.frame(session, 'group-05-pending', min_canvas=0.20)
+    stub.click_control('stop-group:' + receipt['group'], click=session.click)
+    session.wait('the report stops and the reviewer works on',
+                 lambda: pending_only(session.agent_view(), parent, receipt, True))
+    after = stub.crowbar_agent('tasks ' + parent)
+    session.check('the terminal shows the reviewer still working',
+                  in_terminal(after, {receipt['task']: (receipt['group'], 'working', True, None)})
+                  and ' · independent' in after and 'Return pending' not in after)
+    drawer.frame(session, 'group-06-independent', min_canvas=0.20)
+    side.fixture_file(stub, 'release-1', '')
+    expected = {receipt['task']: (receipt['group'], 'done', True, 'Finding 1')}
+    session.wait('the independent answer arrives', lambda: in_drawer(session.agent_view(), parent, expected))
+    saved = side.record(stub, parent)
+    session.check('the independent reviewer finishes without a return',
+                  len(saved['turns']) == 1 and in_terminal(stub.crowbar_agent('tasks ' + parent), expected)
+                  and side.record(stub, receipt['child'])['turns'][0]['answer'] == 'Finding 1')
+    drawer.frame(session, 'group-07-finished', min_canvas=0.20)

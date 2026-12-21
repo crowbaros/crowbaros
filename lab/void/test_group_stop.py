@@ -38,3 +38,21 @@ g-10 · turn 1
         self.assertFalse(matches([task, task]))
         self.assertFalse(matches([dict(task, excerpt='')]))
         self.assertFalse(matches([dict(task, group_stopped=False)]))
+
+    def test_stopping_only_the_return_keeps_the_independent_reviewer_working(self):
+        receipt = dict(task='assignment', group='group')
+        for stopped in [False, True]:
+            task = dict(id=receipt['task'], group=receipt['group'], state='working', independent=True,
+                        group_stopped=stopped, return_pending=not stopped)
+            controls = [] if stopped else [dict(id='stop-group:group')]
+
+            def matches(items, buttons, stopped=stopped):
+                state = dict(list_view=False, loading=False, thread='parent', turns=[{'tasks': items}])
+                return group_stop.pending_only(dict(state=state, controls=buttons), 'parent', receipt, stopped)
+
+            self.assertTrue(matches([task], controls))
+            for change in [dict(id='other'), dict(group='other'), dict(state='stopped'), dict(independent=False),
+                           dict(group_stopped=not stopped), dict(return_pending=stopped)]:
+                self.assertFalse(matches([dict(task, **change)], controls))
+            self.assertFalse(matches([task, task], controls))
+            self.assertFalse(matches([task], [dict(id='stop-group:group')] if stopped else []))
