@@ -2,7 +2,7 @@
 
 use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint, menu_item};
 use crate::screenshot::{
-    editor::{COLORS, Editor},
+    editor::Editor,
     menu::{Choice, EditMenu},
 };
 use crowbar_ui::Icon;
@@ -22,35 +22,6 @@ impl EditMenu {
     }
 }
 
-fn swatch(color: u32, editor: &Editor, p: Palette) -> Stateful<Div> {
-    let current = editor.current_color() == color;
-    let (index, name) = COLORS
-        .iter()
-        .position(|&value| color == value)
-        .map_or((COLORS.len(), "Sampled color".to_owned()), |index| {
-            (index, format!("Color {}", index + 1))
-        });
-    let ink = if crowbar_theme::contrast_ratio(color, 0) > 4.5 {
-        0
-    } else {
-        0xffffff
-    };
-    button(("ink", index), name, p, false)
-        .role(Role::MenuItemRadio)
-        .aria_toggled(current.into())
-        .aria_description(format!("#{color:06X}"))
-        .when(index < COLORS.len(), |el| el.aria_keyshortcuts((index + 1).to_string()))
-        .child(
-            crowbar_ui::compact::color_sample(p.ui, color)
-                .size(px(18.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(current, |el| el.child(p.icon(Icon::Check, ink, 13.))),
-        )
-}
-
 impl Choice {
     fn tile(self, editor: &Editor, p: Palette, labels: bool) -> Stateful<Div> {
         match self {
@@ -68,7 +39,7 @@ impl Choice {
                     ))
                     .when(labels, |el| el.flex_col().gap(px(2.)).text_size(px(11.5)).child(name))
             }
-            Self::Color(color) => swatch(color, editor, p),
+            Self::Color(color) => super::edit::swatch(color, editor, p).role(Role::MenuItemRadio),
             Self::Size(up) => {
                 let name = if up { "Increase size" } else { "Decrease size" };
                 button(name, name, p, false)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod toolbar;
 
 use super::{BASE, LauncherClient, Overlay, Pt, Screen, Tool, click, clipboard, drag, editing, show, test_model};
 use crate::screenshot::editor::{COLORS, TOOLS, canvas};
@@ -54,6 +55,9 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
         (320., 200., 130.),
         (426., 266., 150.),
         (480., 400., 275.),
+        (639., 400., 275.),
+        (640., 191., 125.),
+        (640., 192., 68.),
         (640., 400., 275.),
         (800., 600., 450.),
         (1280., 800., 650.),
@@ -68,8 +72,16 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
             (view, editor.crop_handles(view))
         });
         assert!(view.size().y >= min_h, "{:?} on {width} × {height}", view.size());
-        let mut buttons = vec!["Drawing tools", "Color and size", "Undo", "Redo"];
-        if height < 250. || width < 360. {
+        let mut buttons = vec!["Undo", "Redo"];
+        let inline = width >= 640. && height >= 192.;
+        if inline {
+            buttons.extend(TOOLS.map(|tool| tool.details().0));
+            assert!(win.debug_bounds("Drawing tools").is_none());
+            assert!(win.debug_bounds("Color and size").is_none());
+        } else {
+            buttons.extend(["Drawing tools", "Color and size"]);
+        }
+        if !inline && (height < 250. || width < 360.) {
             buttons.push("Finish");
         } else {
             buttons.extend([
