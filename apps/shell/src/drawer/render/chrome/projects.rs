@@ -825,7 +825,7 @@ impl AgentSurface {
                     let name = div()
                         .w_full()
                         .text_size(p.interface.px(style::BODY))
-                        .line_height(p.interface.px(20.))
+                        .line_height(p.interface.line(20.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .text_ellipsis();

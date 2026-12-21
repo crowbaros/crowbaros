@@ -912,7 +912,7 @@ impl AgentSurface {
             .border_color(transparent_black())
             .rounded(px(style::RADIUS_S))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(20.))
+            .line_height(p.interface.line(20.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(style::accent_ink(p)))
             .child("Show window")
@@ -920,7 +920,7 @@ impl AgentSurface {
                 div()
                     .debug_selector(|| "window-return-shortcut".into())
                     .text_size(p.interface.px(style::META))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(p.muted))
                     .child("Super+L to return"),
@@ -1305,7 +1305,7 @@ impl AgentSurface {
                             .role(Role::Label)
                             .aria_label(scope)
                             .text_size(p.interface.px(style::SMALL))
-                            .line_height(p.interface.px(18.))
+                            .line_height(p.interface.line(18.))
                             .text_color(rgb(p.muted))
                             .child(scope),
                     );
