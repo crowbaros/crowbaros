@@ -259,6 +259,7 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
         | ("clipboard", Event::Picker(Kind::History))
         | ("characters", Event::Picker(Kind::Characters))
         | ("terminal", Event::Terminal)
+        | ("browser", Event::Browser)
         | ("theme_switcher", Event::ThemeSwitcher)
         | ("background_switcher", Event::BackgroundSwitcher)
         | ("appearance_settings", Event::AppearanceSettings)
@@ -352,6 +353,7 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "clipboard",
         "characters",
         "terminal",
+        "browser",
         "theme_switcher",
         "background_switcher",
         "appearance_settings",

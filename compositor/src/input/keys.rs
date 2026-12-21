@@ -275,6 +275,7 @@ impl State {
     /// | Super+M | Minimizes the window with the keyboard |
     /// | Super+L | The summon gesture: tells the shell (see `agent.rs`) |
     /// | Super+Enter | Asks the shell to open the person's default terminal |
+    /// | Super+Shift+Enter | Asks the shell for a new window of the person's default browser |
     /// | Super+Q | Quotes the focused window's selection or clipboard into the Agent's surface |
     /// | Super+V | Toggles the shell clipboard history |
     /// | Super+. | Toggles the shell character picker |
@@ -287,7 +288,7 @@ impl State {
     pub(crate) fn compositor_key(&mut self, key: u32, shift: bool) {
         use crate::model::modes::Mode;
         if ENTER.contains(&key) {
-            return self.control_event("terminal");
+            return self.control_event(if shift { "browser" } else { "terminal" });
         }
         match key {
             KEY_ESC => return self.trigger_global_stop_from_key(),

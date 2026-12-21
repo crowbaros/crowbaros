@@ -877,7 +877,8 @@ time it starts. In a small window, look for this status beside **Refresh**.
 
 Choose which apps open web links, folders, text files, images, PDFs,
 audio and video. **Terminal** sets the app that opens with
-**Super+Enter**. With no terminal set, the shortcut opens foot. The
+**Super+Enter**. With no terminal set, the shortcut opens foot.
+**Web Browser** sets the one **Super+Shift+Enter** opens a new window of. The
 Agent can read text in foot. In other terminals it sees pictures.
 
 Click a row with a chevron, or Tab to it and press Enter or Space.

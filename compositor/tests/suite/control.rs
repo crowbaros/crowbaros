@@ -638,28 +638,26 @@ fn recovery_requires_the_persons_whole_chord_on_an_unlocked_desktop() {
 }
 
 #[test]
-fn clipboard_character_and_terminal_chords_reach_only_the_unlocked_shell() {
+fn clipboard_character_terminal_and_browser_chords_reach_only_the_unlocked_shell() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    for (key, event) in [
-        (47, "clipboard"),
-        (52, "characters"),
-        (28, "terminal"),
-        (96, "terminal"),
-    ] {
-        compositor.key(KEY_LEFTMETA, true);
-        compositor.key(key, true);
-        compositor.key(key, false);
-        compositor.key(KEY_LEFTMETA, false);
+    let chords: [(&[u32], &str); 7] = [
+        (&[KEY_LEFTMETA, 47], "clipboard"),
+        (&[KEY_LEFTMETA, 52], "characters"),
+        (&[KEY_LEFTMETA, 28], "terminal"),
+        (&[KEY_LEFTMETA, 96], "terminal"),
+        (&[KEY_LEFTMETA, 42, 28], "browser"),
+        (&[KEY_LEFTMETA, 54, 96], "browser"),
+        (&[42, KEY_LEFTMETA, 28], "browser"),
+    ];
+    for (chord, event) in chords {
+        compositor.chord(chord);
         assert_eq!(control.message(), format!("{{\"event\":\"{event}\"}}"));
     }
     compositor.with(|s| s.lock("test"));
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
-    for key in [47, 52, 28, 96] {
-        compositor.key(KEY_LEFTMETA, true);
-        compositor.key(key, true);
-        compositor.key(key, false);
-        compositor.key(KEY_LEFTMETA, false);
+    for (chord, _) in chords {
+        compositor.chord(chord);
     }
     assert!(
         control

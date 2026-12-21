@@ -130,13 +130,17 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh |= apply_appearance(model, safe, cx);
             }
             Event::Toggle => launcher::toggle(model.clone(), cx),
-            Event::Terminal => {
+            opened @ (Event::Terminal | Event::Browser) => {
                 close_active_popover(model, cx);
                 let (launcher, compositor, tx) = {
                     let m = model.read(cx);
                     (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
                 };
-                launcher.open_terminal(compositor, tx);
+                if matches!(opened, Event::Terminal) {
+                    launcher.open_terminal(compositor, tx);
+                } else {
+                    launcher.open_browser(compositor, tx);
+                }
             }
             Event::Summon(summon) => {
                 drawer::summoned(model, summon, cx);
@@ -396,6 +400,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::TerminalLaunch(result) => match result {
                 Ok(()) => log::info!("SHELL terminal launched=true"),
                 Err(error) => log::warn!("SHELL terminal launched=false error={error}"),
+            },
+            Event::BrowserLaunch(result) => match result {
+                Ok(()) => log::info!("SHELL browser launched=true"),
+                Err(error) => log::warn!("SHELL browser launched=false error={error}"),
             },
             Event::SettingsLaunch(result) => match result {
                 Ok(()) => log::info!("SHELL settings launched=true"),

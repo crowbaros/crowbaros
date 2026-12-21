@@ -221,7 +221,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   saved appearance. Press the whole chord on a physical keyboard. Either
   side works. The gesture is inactive while locked or an ask is showing.
 - Super+Enter sends the shell a `terminal` event, for it to open the
-  person's default terminal. Locked, it is taken and nothing is sent.
+  person's default terminal, and Super+Shift+Enter a `browser` event, for a
+  new window of their default browser. Locked, both are taken and nothing is
+  sent.
 - **The summon gesture and the Agent's surface**:
   Super+L sends the shell a `summon` event, and no client hears the
   Space. Locked, the gesture is dropped. The Agent's surface is the shell's
@@ -785,6 +787,7 @@ Clipboard history adds shell-only messages on the existing control channel:
 | `{"event":"clipboard"}` | Super+V, while unlocked |
 | `{"event":"characters"}` | Super+., while unlocked |
 | `{"event":"terminal"}` | Super+Enter, while unlocked |
+| `{"event":"browser"}` | Super+Shift+Enter, while unlocked |
 | `{"event":"theme_switcher"}` | Super+Shift+T, while unlocked with no ask showing |
 | `{"event":"background_switcher"}` | Super+Shift+B, while unlocked with no ask showing |
 | `{"event":"appearance_settings"}` | Super+Shift+A, while unlocked with no ask showing |

@@ -970,6 +970,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (None, None) => true,
         (Some(Event::Toggle), Some(Event::Toggle))
         | (Some(Event::Terminal), Some(Event::Terminal))
+        | (Some(Event::Browser), Some(Event::Browser))
         | (Some(Event::ThemeSwitcher), Some(Event::ThemeSwitcher))
         | (Some(Event::BackgroundSwitcher), Some(Event::BackgroundSwitcher))
         | (Some(Event::AppearanceSettings), Some(Event::AppearanceSettings))
@@ -1142,6 +1143,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
+        ("browser.event.json", Event::Browser),
         ("theme_switcher.event.json", Event::ThemeSwitcher),
         ("background_switcher.event.json", Event::BackgroundSwitcher),
         ("appearance_settings.event.json", Event::AppearanceSettings),
