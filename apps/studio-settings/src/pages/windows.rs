@@ -72,7 +72,7 @@ impl Backend {
 }
 
 fn app_icon(id: &str) -> Option<Icon> {
-    match id {
+    match id.to_ascii_lowercase().as_str() {
         "" => None,
         "foot" | "footclient" | "foot-server" | "com.mitchellh.ghostty" | "utilities-terminal" => Some(Icon::Terminal),
         "chromium" | "chromium-browser" | "firefox" | "web-browser" => Some(Icon::Browser),
@@ -672,8 +672,11 @@ mod tests {
             "en",
         )
         .unwrap();
-        let labels = Desktop::app_labels(vec![entry], ["Writer".into(), "Unlisted".into()].into());
+        let known = ["Writer".into(), "Foot".into(), "Firefox".into(), "Unlisted".into()];
+        let labels = Desktop::app_labels(vec![entry], known.into());
         assert_eq!(labels["Writer"].icon, Icon::Pencil);
+        assert_eq!(labels["Foot"].icon, Icon::Terminal);
+        assert_eq!(labels["Firefox"].icon, Icon::Browser);
         assert_eq!(labels["Unlisted"].icon, Icon::Application);
     }
 }
