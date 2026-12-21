@@ -16,7 +16,11 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use gpui::{prelude::*, *};
 
 #[cfg(test)]
-pub(crate) use excerpt::fit_words;
+pub(crate) use excerpt::drawn;
+#[cfg(test)]
+pub(crate) mod excerpt_shown {
+    pub(crate) use super::excerpt::Shown;
+}
 pub(crate) use excerpt::{
     Excerpt, Fit as ExcerptFit, around_runs, fitted as quote_words, preview_snippet, quote_preview,
 };

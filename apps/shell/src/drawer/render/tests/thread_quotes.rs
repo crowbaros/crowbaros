@@ -1638,6 +1638,14 @@ fn following_a_source_in_another_thread_waits_for_the_comments_paste(cx: &mut Te
         }
         paste_later(&view, win, " this");
         if by_key {
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            win.update(|w, cx| {
+                assert!(
+                    view.read(cx).quotes.card.comment_focused(w, cx),
+                    "the comment takes the keyboard"
+                );
+            });
             win.simulate_keystrokes("enter");
         } else {
             win.simulate_click(link, gpui::Modifiers::none());
@@ -1726,59 +1734,60 @@ fn quoted_words_read_at_four_and_a_half_to_one_on_every_surface_in_every_theme()
     eprintln!("lowest {:.2} on {}", lowest.0, lowest.1);
 }
 
-#[gpui::test]
-fn a_long_selection_keeps_the_text_after_it_in_view(cx: &mut TestAppContext) {
-    use crate::quote_card::{ExcerptFit, preview_snippet};
+fn drawn_excerpts(win: &mut VisualTestContext) -> Vec<(String, crate::quote_card::excerpt_shown::Shown, usize, usize)> {
+    crate::quote_card::drawn::take();
+    win.update(|w, _| w.refresh());
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    crate::quote_card::drawn::take()
+        .into_iter()
+        .filter_map(|(layout, shown, lines)| {
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let used: usize = layout
+                    .line_layouts()
+                    .iter()
+                    .map(|line| line.wrap_boundaries.len() + 1)
+                    .sum();
+                (layout.text(), used)
+            }));
+            read.ok().map(|(text, used)| (text, shown, lines, used))
+        })
+        .collect()
+}
 
-    let text = format!(
-        "Before the quoted words. {} After the quoted words.",
-        "a long run of quoted words that keeps on going ".repeat(12)
-    );
-    let start = text.find("a long run").unwrap();
-    let end = text.find(" After").unwrap();
-    let place = QuotePlace::record(&text, start..end, THREAD, reply_point(1), "Release plan").unwrap();
-    let words = preview_snippet(&text[start..end], usize::MAX);
-    let (_view, win) = drawer(cx);
+#[gpui::test]
+fn a_mixed_font_code_quote_draws_the_text_after_its_words_on_every_card(cx: &mut TestAppContext) {
+    let line = format!("{} {} {}", "l".repeat(30), "x".repeat(50), "l".repeat(30));
+    let answer = format!("Run this:\n\n```sh\n{line}\n```");
+    let (view, win) = drawer_with(cx, json!([{"turn":1,"message":"How?","state":"done","answer":answer}]));
     win.simulate_resize(size(px(360.), px(800.)));
     win.run_until_parked();
-    let p = crate::theme::Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral());
-    for (surface, width, lines) in [
-        (
-            "staged row at 360",
-            crate::drawer::render::quotes::staged_words_width(328.),
-            3,
-        ),
-        ("comment card at 360", 336. - 26. - 20., 2),
-        ("edit card at 360", 328. - 8. - 16. - 12., 4),
-    ] {
-        let fit = ExcerptFit {
-            ground: crate::tokens::block_fill(p),
-            size: p.interface.px(crate::tokens::SMALL),
-            width,
-            lines,
-        };
-        win.update(|w, _| {
-            let shown = crate::quote_card::fit_words(&place, &words, false, fit, p, w);
-            assert!(shown.len() < words.len(), "{surface}: {shown}");
-            assert!(shown.starts_with("a long run"), "{surface}: {shown}");
-            assert!(shown.ends_with("keeps on going"), "{surface}: {shown}");
-            assert!(shown.contains('…'), "{surface}: {shown}");
-            let all = format!("{}{shown}{}", place.shown_before(), place.shown_after());
-            assert!(all.ends_with("After the quoted words."), "{surface}: {all}");
-            let runs = [gpui::TextRun {
-                len: all.len(),
-                font: crate::theme::literal_font(p.interface),
-                color: gpui::rgb(p.text).into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }];
-            let laid = w
-                .text_system()
-                .shape_text(all.into(), fit.size, &runs, Some(px(width)), None)
-                .unwrap();
-            let used: usize = laid.iter().map(|line| line.wrap_boundaries.len() + 1).sum();
-            assert!(used <= lines, "{surface}: {used} lines");
-        });
-    }
+    let check = |win: &mut VisualTestContext, surface: &str| {
+        let drawn = drawn_excerpts(win);
+        assert!(!drawn.is_empty(), "{surface}: no excerpt drawn");
+        for (text, shown, lines, used) in drawn {
+            let fitted = format!("{}{}{}", shown.before, shown.words, shown.after);
+            assert_eq!(text, fitted, "{surface}: the drawn excerpt was cut again");
+            assert!(shown.after.contains("lll"), "{surface}: {shown:?}");
+            assert!(
+                shown.words.starts_with('x') && shown.words.ends_with('x'),
+                "{surface}: {shown:?}"
+            );
+            assert!(used <= lines, "{surface}: {used} of {lines} lines");
+        }
+    };
+    select_in(&view, win, "md-1", &"x".repeat(50));
+    win.update(|w, cx| view.update(cx, |v, cx| assert!(v.open_quote_popover_from_selection(w, cx))));
+    win.run_until_parked();
+    check(win, "comment card");
+    win.update(|w, cx| view.update(cx, |v, cx| v.confirm_quote_popover(w, cx)));
+    win.run_until_parked();
+    let quote = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().staged_quotes[0].clone()
+    });
+    assert!(quote.is_code);
+    check(win, "staged row");
+    win.update(|w, cx| view.update(cx, |v, cx| v.edit_staged_quote(&quote, w, cx)));
+    win.run_until_parked();
+    check(win, "edit card");
 }

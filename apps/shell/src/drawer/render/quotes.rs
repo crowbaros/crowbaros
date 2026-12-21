@@ -182,13 +182,14 @@ pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
     writing && !lightbox
 }
 
-/// A fill over the message box's own, towards the theme's line colour.
 /// The width a staged row's quoted words wrap in, in a tray `width` wide:
-/// what its insets, picture, pencil and Remove button leave.
+/// what its insets, picture, pencil, Remove button and the edit button's
+/// border leave.
 pub(crate) fn staged_words_width(width: f32) -> f32 {
-    width - 2. * TRAY_INSET - 4. - 3. - 26. - 2. - (2. * 3. + TILE + 8. + 8. + 14.)
+    width - 2. * TRAY_INSET - 4. - 3. - 26. - 2. - (2. + 2. * 3. + TILE + 8. + 8. + 14.)
 }
 
+/// A fill over the message box's own, towards the theme's line colour.
 pub(super) fn tray_fill(p: Palette, strength: f32) -> u32 {
     style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
 }
@@ -484,7 +485,11 @@ impl AgentSurface {
         let available = within.1 - top - PILL_MARGIN;
         let card = Card {
             excerpt: Excerpt {
-                text: preview_snippet(&popover.preview, if popover.place.is_some() { usize::MAX } else { 220 }),
+                text: if popover.place.is_some() {
+                    popover.preview.clone()
+                } else {
+                    preview_snippet(&popover.preview, 220)
+                },
                 place: popover.place.clone(),
                 code: popover.is_code,
             },
@@ -710,10 +715,13 @@ impl Tray<'_, '_> {
             .as_ref()
             .and_then(|source| source.thread.as_ref())
             .filter(|_| wraps)
-            .map(|place| (place, quote_preview(&quote.preview, None, usize::MAX)));
+            .map(|place| (place, quote.preview.as_str()));
         let shown = around.as_ref().map_or_else(
             || words.clone(),
-            |(place, quoted)| format!("{}{quoted}{}", place.shown_before(), place.shown_after()),
+            |(place, _)| {
+                let quoted = quote_preview(&quote.preview, None, 240);
+                format!("{}{quoted}{}", place.shown_before(), place.shown_after())
+            },
         );
         let description = comment
             .as_deref()
@@ -744,8 +752,8 @@ impl Tray<'_, '_> {
                     .child(
                         div()
                             .w_full()
-                            .text_ellipsis()
-                            .when(wraps, |d| d.line_clamp(if around.is_some() { 3 } else { 2 }))
+                            .when(around.is_none(), gpui::Styled::text_ellipsis)
+                            .when(wraps && around.is_none(), |d| d.line_clamp(2))
                             .text_size(p.interface.px(style::SMALL))
                             .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
                             .line_height(px(16.))
@@ -904,11 +912,7 @@ impl AgentSurface {
                 )
                 .into_any_element(),
         };
-        let words = quote_preview(
-            &quote.preview,
-            quote.source.as_ref(),
-            if place.is_some() { usize::MAX } else { 420 },
-        );
+        let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
         let beside = height >= 100.
             && words.is_empty()
             && matches!(quote.images.as_slice(), [image]
@@ -1116,8 +1120,7 @@ impl AgentSurface {
                         })
                         .line_height(px(18.))
                         .text_color(rgb(p.text))
-                        .line_clamp(4)
-                        .text_ellipsis()
+                        .when(place.is_none(), |d| d.line_clamp(4).text_ellipsis())
                         .child(match place {
                             Some(place) => {
                                 let fit = ExcerptFit {
@@ -1130,7 +1133,7 @@ impl AgentSurface {
                                     width: width - 2. * OPEN_INSET - 12.,
                                     lines: 4,
                                 };
-                                quote_words(place, &words, quote.is_code, fit, p, window).into_any_element()
+                                quote_words(place, &quote.preview, quote.is_code, fit, p, window).into_any_element()
                             }
                             None => words.into_any_element(),
                         }),

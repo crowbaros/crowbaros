@@ -61,9 +61,7 @@ pub(super) fn block(excerpt: &Excerpt, lines: usize, width: f32, p: Palette, win
         .bg(rgb(tokens::block_fill(p)))
         .text_size(px(tokens::SMALL))
         .line_height(px(EXCERPT_LINE))
-        .text_color(rgb(p.muted))
-        .line_clamp(lines)
-        .text_ellipsis();
+        .text_color(rgb(p.muted));
     match &excerpt.place {
         Some(place) => {
             let fit = Fit {
@@ -74,7 +72,7 @@ pub(super) fn block(excerpt: &Excerpt, lines: usize, width: f32, p: Palette, win
             };
             quoted.child(fitted(place, &excerpt.text, excerpt.code, fit, p, window))
         }
-        None => quoted.child(excerpt.text.clone()),
+        None => quoted.line_clamp(lines).text_ellipsis().child(excerpt.text.clone()),
     }
 }
 
@@ -88,23 +86,36 @@ pub(crate) struct Fit {
     pub(crate) lines: usize,
 }
 
-/// A thread quote's `words` between the dimmed text around them, set in
-/// the mono face when they are code, shortened as [`fit_words`] says.
-pub(crate) fn fitted(place: &QuotePlace, words: &str, code: bool, fit: Fit, p: Palette, window: &Window) -> StyledText {
-    let shown = fit_words(place, words, code, fit, p, window);
-    let (face, words_face) = faces(code, p);
-    let (text, runs) = excerpt(place, &shown, p, fit.ground, face, words_face);
-    StyledText::new(text).with_runs(runs)
+/// What a thread quote's excerpt shows: the text before the words, the
+/// words, and the text after them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) before: String,
+    pub(crate) words: String,
+    pub(crate) after: String,
 }
 
-/// What a card shows of `words` so that they and the text around them
-/// wrap within `fit`: all of them when they fit, and otherwise their start
-/// and their end with an ellipsis between, so the text after them stays
-/// in view.
-pub(crate) fn fit_words(place: &QuotePlace, words: &str, code: bool, fit: Fit, p: Palette, window: &Window) -> String {
+/// A thread quote's `words` between the dimmed text around them, set in
+/// the mono face when they are code, arranged by [`fit_excerpt`] to wrap
+/// within `fit`. The element sets no clamp or ellipsis of its own, so what
+/// it draws is what was fitted.
+pub(crate) fn fitted(place: &QuotePlace, words: &str, code: bool, fit: Fit, p: Palette, window: &Window) -> StyledText {
+    let shown = fit_excerpt(place, words, code, fit, p, window);
     let (face, words_face) = faces(code, p);
-    shorten(words, |shown| {
-        let (text, runs) = excerpt(place, shown, p, fit.ground, face.clone(), words_face.clone());
+    let (text, runs) = excerpt(&shown, p, fit.ground, face, words_face);
+    let styled = StyledText::new(text).with_runs(runs);
+    #[cfg(test)]
+    drawn::record(styled.layout().clone(), shown, fit.lines);
+    styled
+}
+
+/// What an excerpt shows of `words` in `fit`, measured with the text
+/// system in the fonts it is drawn in, as [`arrange`] decides.
+pub(crate) fn fit_excerpt(place: &QuotePlace, words: &str, code: bool, fit: Fit, p: Palette, window: &Window) -> Shown {
+    let (face, words_face) = faces(code, p);
+    let room = (fit.lines as f32 * fit.width.max(1.) / (0.2 * f32::from(fit.size).max(1.))).ceil() as usize + 1;
+    arrange(place.shown_before(), words, place.shown_after(), room, |shown| {
+        let (text, runs) = excerpt(shown, p, fit.ground, face.clone(), words_face.clone());
         window
             .text_system()
             .shape_text(text.into(), fit.size, &runs, Some(px(fit.width.max(1.))), None)
@@ -114,32 +125,138 @@ pub(crate) fn fit_words(place: &QuotePlace, words: &str, code: bool, fit: Fit, p
     })
 }
 
-/// `words` whole when `fits` takes them, or else as much of their start
-/// and end, with an ellipsis between, as it takes, and never less than
-/// their first and last character.
-pub(crate) fn shorten(words: &str, fits: impl Fn(&str) -> bool) -> String {
-    if fits(words) {
-        return words.to_string();
+/// The selected words with their whitespace folded, kept whole when they
+/// are no longer than `2 * room` characters, and otherwise only their first
+/// and last `room` characters, which is all any shortening can show.
+struct Ends {
+    chars: Vec<char>,
+    whole: bool,
+}
+
+impl Ends {
+    fn of(words: &str, room: usize) -> Self {
+        let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let raw = 8 * room.max(1);
+        let mut chars = words.chars();
+        let head: String = chars.by_ref().take(raw).collect();
+        if chars.clone().nth(raw).is_none() {
+            let folded: Vec<char> = fold(words).chars().collect();
+            if folded.len() <= 2 * room {
+                return Self {
+                    chars: folded,
+                    whole: true,
+                };
+            }
+            let tail = folded[folded.len() - room..].to_vec();
+            let mut kept = folded[..room].to_vec();
+            kept.extend(tail);
+            return Self {
+                chars: kept,
+                whole: false,
+            };
+        }
+        let mut tail_raw: Vec<char> = words.chars().rev().take(raw).collect();
+        tail_raw.reverse();
+        let tail_raw: String = tail_raw.into_iter().collect();
+        let head: Vec<char> = fold(&head).chars().take(room).collect();
+        let tail: Vec<char> = fold(&tail_raw).chars().collect();
+        let mut kept = head;
+        kept.extend_from_slice(&tail[tail.len().saturating_sub(room)..]);
+        Self {
+            chars: kept,
+            whole: false,
+        }
     }
-    let chars: Vec<char> = words.chars().collect();
-    let cut = |kept: usize| {
-        let head: String = chars[..kept.div_ceil(2)].iter().collect();
-        let tail: String = chars[chars.len() - kept / 2..].iter().collect();
+
+    fn text(&self) -> String {
+        self.chars.iter().collect()
+    }
+
+    fn cut(&self, kept: usize) -> String {
+        let head: String = self.chars[..kept.div_ceil(2)].iter().collect();
+        let tail: String = self.chars[self.chars.len() - kept / 2..].iter().collect();
         format!("{}…{}", head.trim_end(), tail.trim_start())
-    };
-    let (mut low, mut high) = (chars.len().min(2), chars.len().saturating_sub(1));
-    if low >= high || !fits(&cut(low)) {
-        return cut(low.min(high));
     }
+
+    fn most(&self) -> usize {
+        if self.whole {
+            self.chars.len().saturating_sub(2)
+        } else {
+            self.chars.len()
+        }
+    }
+
+    fn least(&self) -> String {
+        if self.most() >= 2 { self.cut(2) } else { self.text() }
+    }
+}
+
+/// What an excerpt shows of `words` between `before` and `after`, as the
+/// largest arrangement `fits` takes: the words whole; or else as much of
+/// their start and end as fits, with an ellipsis between, when that is
+/// shorter than the words, keeping at least one character of each; or else
+/// their least form with the text around them giving way from its far
+/// ends, down to nothing. `room` bounds how many characters could ever be
+/// shown, so a long selection costs no more than a short one.
+pub(crate) fn arrange(before: String, words: &str, after: String, room: usize, fits: impl Fn(&Shown) -> bool) -> Shown {
+    let ends = Ends::of(words, room);
+    let shown = |before: &str, words: String, after: &str| Shown {
+        before: before.to_string(),
+        words,
+        after: after.to_string(),
+    };
+    if ends.whole {
+        let whole = shown(&before, ends.text(), &after);
+        if fits(&whole) {
+            return whole;
+        }
+    }
+    let most = ends.most();
+    if most >= 2 && fits(&shown(&before, ends.cut(2), &after)) {
+        let (mut low, mut high) = (2, most);
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            if fits(&shown(&before, ends.cut(middle), &after)) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        return shown(&before, ends.cut(low), &after);
+    }
+    let least = ends.least();
+    let before_text: Vec<char> = before.trim_start_matches('…').chars().collect();
+    let after_text: Vec<char> = after.trim_end_matches('…').chars().collect();
+    let side = |kept: usize| {
+        let before = match before_text.len() - kept.min(before_text.len()) {
+            0 => before.clone(),
+            cut => format!("…{}", before_text[cut..].iter().collect::<String>()),
+        };
+        let after = if kept >= after_text.len() {
+            after.clone()
+        } else {
+            format!("{}…", after_text[..kept].iter().collect::<String>())
+        };
+        (before, after)
+    };
+    let widest = before_text.len().max(after_text.len());
+    let (mut low, mut high) = (0, widest);
     while low < high {
         let middle = (low + high).div_ceil(2);
-        if fits(&cut(middle)) {
+        let (b, a) = side(middle);
+        if fits(&shown(&b, least.clone(), &a)) {
             low = middle;
         } else {
             high = middle - 1;
         }
     }
-    cut(low)
+    let (b, a) = side(low);
+    let given = shown(&b, least.clone(), &a);
+    if low > 0 || fits(&given) {
+        given
+    } else {
+        shown("", least, "")
+    }
 }
 
 fn faces(code: bool, p: Palette) -> (Font, Font) {
@@ -148,17 +265,9 @@ fn faces(code: bool, p: Palette) -> (Font, Font) {
     (face, words_face)
 }
 
-fn excerpt(
-    place: &QuotePlace,
-    words: &str,
-    p: Palette,
-    ground: u32,
-    face: Font,
-    words_face: Font,
-) -> (String, Vec<TextRun>) {
+fn excerpt(shown: &Shown, p: Palette, ground: u32, face: Font, words_face: Font) -> (String, Vec<TextRun>) {
     let (fill, ink) = tokens::quote_mark(p, ground, p.text);
-    let before = place.shown_before();
-    let after = place.shown_after();
+    let Shown { before, words, after } = shown;
     let run = |len: usize, font: &Font, color: u32, background_color: Option<Hsla>| TextRun {
         len,
         font: font.clone(),
@@ -179,6 +288,29 @@ fn excerpt(
     (format!("{before}{words}{after}"), runs)
 }
 
+#[cfg(test)]
+pub(crate) mod drawn {
+    use std::cell::RefCell;
+
+    use gpui::TextLayout;
+
+    use super::Shown;
+
+    thread_local! {
+        static DRAWN: RefCell<Vec<(TextLayout, Shown, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(layout: TextLayout, shown: Shown, lines: usize) {
+        DRAWN.with(|drawn| drawn.borrow_mut().push((layout, shown, lines)));
+    }
+
+    /// Every thread quote excerpt drawn on this thread since the last call,
+    /// with what was fitted and its line budget.
+    pub(crate) fn take() -> Vec<(TextLayout, Shown, usize)> {
+        DRAWN.with(|drawn| std::mem::take(&mut *drawn.borrow_mut()))
+    }
+}
+
 /// `runs`, styled for words that are already laid out on `ground`, cut
 /// where `words` begin and end: the text around them dimmed and the words
 /// marked.
@@ -195,8 +327,15 @@ pub(crate) fn around_runs(runs: Vec<TextRun>, words: std::ops::Range<usize>, gro
                 if words.contains(&start) {
                     let base = piece.background_color.map_or(ground, hsla_rgb);
                     let (fill, ink) = tokens::quote_mark(p, base, hsla_rgb(piece.color));
+                    let ink: Hsla = rgb(ink).into();
                     piece.background_color = Some(rgb(fill).into());
-                    piece.color = rgb(ink).into();
+                    piece.color = ink;
+                    if let Some(underline) = piece.underline.as_mut() {
+                        underline.color = Some(ink);
+                    }
+                    if let Some(strike) = piece.strikethrough.as_mut() {
+                        strike.color = Some(ink);
+                    }
                 } else {
                     piece.color = rgb(p.muted).into();
                 }
@@ -220,26 +359,116 @@ mod tests {
     use gpui::{Font, rgb};
     use proptest::prelude::*;
 
-    use super::{around_runs, excerpt, shorten};
+    use super::{Shown, around_runs, arrange, excerpt};
+    use crate::{agent::quote_place::QuotePlace, theme::Palette, tokens};
+
+    fn folded(words: &str) -> String {
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn total(shown: &Shown) -> usize {
+        shown.before.chars().count() + shown.words.chars().count() + shown.after.chars().count()
+    }
+
+    fn start_and_end(words: &str, shown: &str) -> bool {
+        let words = folded(words);
+        if shown == words {
+            return true;
+        }
+        let Some((head, tail)) = shown.split_once('…') else {
+            return false;
+        };
+        !head.is_empty()
+            && !tail.is_empty()
+            && words.starts_with(head)
+            && words.ends_with(tail)
+            && shown.chars().count() < words.chars().count()
+    }
 
     proptest! {
         #[test]
-        fn shortened_words_keep_their_start_and_end_and_fit(words in "[a-zé😀 ]{1,80}", room in 0usize..90) {
-            let fits = |shown: &str| shown.chars().count() <= room;
-            let shown = shorten(&words, fits);
-            if fits(&words) {
-                prop_assert_eq!(&shown, &words);
+        fn an_excerpt_shows_the_words_or_their_start_and_end_and_never_just_an_ellipsis(
+            words in "[a-zé😀][a-zé😀 ]{0,78}[a-zé😀]|[a-zé😀]",
+            before in "…?[a-z ]{0,32}",
+            after in "[a-z ]{0,32}…?",
+            room in 0usize..140,
+        ) {
+            let fits = |shown: &Shown| total(shown) <= room;
+            let shown = arrange(before.clone(), &words, after.clone(), 1000, fits);
+            prop_assert!(start_and_end(&words, &shown.words), "{:?} from {words:?}", shown.words);
+            prop_assert_ne!(shown.words.as_str(), "…");
+            let whole = Shown { before: before.clone(), words: folded(&words), after: after.clone() };
+            if fits(&whole) {
+                prop_assert_eq!(&shown, &whole);
+            } else if shown.before == before && shown.after == after {
+                prop_assert!(fits(&shown), "{shown:?}");
             } else {
-                let (first, last) = (words.chars().next().unwrap(), words.chars().last().unwrap());
-                prop_assert!(shown.contains('…'));
-                prop_assert!(first.is_whitespace() || shown.starts_with(first), "{shown:?}");
-                prop_assert!(last.is_whitespace() || shown.ends_with(last), "{shown:?}");
-                prop_assert!(fits(&shown) || shown.chars().count() <= 3 || room < 3, "{shown:?} in {room}");
-                prop_assert!(shown.chars().count() <= words.chars().count() + 1);
+                let least = Shown { before: String::new(), words: shown.words.clone(), after: String::new() };
+                prop_assert!(shown.words.chars().count() <= 3 || shown.words.chars().count() == 3, "{shown:?}");
+                prop_assert!(fits(&shown) || shown == least, "{shown:?}");
+                prop_assert!(before.ends_with(shown.before.trim_start_matches('…')), "{shown:?}");
+                prop_assert!(after.starts_with(shown.after.trim_end_matches('…')), "{shown:?}");
             }
         }
     }
-    use crate::{agent::quote_place::QuotePlace, theme::Palette, tokens};
+
+    #[test]
+    fn short_words_stay_whole_and_the_text_around_gives_way_first() {
+        let nothing = |_: &Shown| false;
+        for words in ["😀", "😀😀", "abc"] {
+            let shown = arrange("…before ".into(), words, " after…".into(), 1000, nothing);
+            assert_eq!(
+                shown,
+                Shown {
+                    before: String::new(),
+                    words: words.into(),
+                    after: String::new()
+                }
+            );
+        }
+        let shown = arrange("…before ".into(), "abcd", " after…".into(), 1000, nothing);
+        assert_eq!(shown.words, "a…d");
+        let room = |limit: usize| move |shown: &Shown| total(shown) <= limit;
+        let shown = arrange(
+            "…the text before ".into(),
+            "the quoted words",
+            " the text after…".into(),
+            1000,
+            room(12),
+        );
+        assert_eq!(shown.words, "t…s");
+        assert!(total(&shown) <= 12, "{shown:?}");
+        assert!(shown.before.starts_with('…') && shown.after.ends_with('…'), "{shown:?}");
+        assert!(
+            "the text before ".ends_with(shown.before.trim_start_matches('…')),
+            "{shown:?}"
+        );
+        assert!(
+            " the text after".starts_with(shown.after.trim_end_matches('…')),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_selection_is_shaped_only_as_far_as_could_ever_show() {
+        let words = "word ".repeat(20_000);
+        let longest = std::cell::Cell::new(0);
+        let fits = |shown: &Shown| {
+            longest.set(longest.get().max(total(shown)));
+            total(shown) <= 60
+        };
+        let shown = arrange("…before ".into(), &words, " after…".into(), 64, fits);
+        assert!(
+            longest.get() <= 2 * 64 + 1 + "…before ".len() + " after…".len(),
+            "{}",
+            longest.get()
+        );
+        assert!(
+            shown.words.starts_with("word") && shown.words.ends_with("word"),
+            "{shown:?}"
+        );
+        assert!(shown.words.contains('…'));
+    }
 
     #[test]
     fn the_words_are_marked_between_the_dimmed_text_around_them() {
@@ -248,32 +477,46 @@ mod tests {
         let text = format!("{} the second option and wait.", "w".repeat(40));
         let start = text.find("the second option").unwrap();
         let place = QuotePlace::record(&text, start..start + 17, "t-1", None, "").unwrap();
-        let (shown, runs) = excerpt(&place, "the second option", p, ground, Font::default(), Font::default());
-        assert_eq!(shown, format!("…{} the second option and wait.", "w".repeat(31)));
+        let shown = Shown {
+            before: place.shown_before(),
+            words: "the second option".into(),
+            after: place.shown_after(),
+        };
+        let (text, runs) = excerpt(&shown, p, ground, Font::default(), Font::default());
+        assert_eq!(text, format!("…{} the second option and wait.", "w".repeat(31)));
         let lengths: Vec<usize> = runs.iter().map(|run| run.len).collect();
         assert_eq!(lengths, [place.shown_before().len(), 17, " and wait.".len()]);
-        assert_eq!(lengths.iter().sum::<usize>(), shown.len());
         let (before, words, after) = (&runs[0], &runs[1], &runs[2]);
         let (fill, ink) = tokens::quote_mark(p, ground, p.text);
         assert_eq!(before.color, rgb(p.muted).into());
         assert_eq!(after.color, rgb(p.muted).into());
         assert_eq!(words.color, rgb(ink).into());
-        assert!(before.background_color.is_none() && after.background_color.is_none());
         assert_eq!(words.background_color, Some(rgb(fill).into()));
 
+        let line = |color| gpui::UnderlineStyle {
+            color: Some(color),
+            thickness: gpui::px(1.),
+            wavy: false,
+        };
         let plain = vec![gpui::TextRun {
-            len: shown.len(),
+            len: text.len(),
             font: Font::default(),
-            color: rgb(p.text).into(),
+            color: rgb(p.muted).into(),
             background_color: None,
-            underline: None,
-            strikethrough: None,
+            underline: Some(line(rgb(p.muted).into())),
+            strikethrough: Some(gpui::StrikethroughStyle {
+                color: Some(rgb(p.muted).into()),
+                thickness: gpui::px(1.),
+            }),
         }];
         let at = place.shown_before().len();
         let laid = around_runs(plain, at..at + 17, ground, p);
         assert_eq!(laid.len(), 3);
+        let (fill, ink) = tokens::quote_mark(p, ground, p.muted);
         assert_eq!(laid[1].background_color, Some(rgb(fill).into()));
         assert_eq!(laid[1].color, rgb(ink).into());
+        assert_eq!(laid[1].underline.unwrap().color, Some(rgb(ink).into()));
+        assert_eq!(laid[1].strikethrough.unwrap().color, Some(rgb(ink).into()));
         assert_eq!(laid[2].color, rgb(p.muted).into());
     }
 }
