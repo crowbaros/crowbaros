@@ -490,6 +490,7 @@ fn model_preferences(
             .aria_value(summary.clone())
             .aria_expanded(expanded)
             .h(px(28.))
+            .min_w_0()
             .px(px(6.))
             .mx(px(10.))
             .rounded(px(6.))
@@ -501,7 +502,7 @@ fn model_preferences(
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
             .child(Icon::Disclosure(expanded).draw(12., palette.muted))
-            .child(summary),
+            .child(div().min_w_0().truncate().child(summary)),
         &focus,
         focus.is_focused(window),
         true,
@@ -520,6 +521,7 @@ fn model_preferences(
         .flex()
         .items_center()
         .justify_between()
+        .gap(px(8.))
         .child(button)
         .when_some(toggle_all_models(view, state, id, palette, window, cx), Div::child);
     let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(header);
@@ -566,9 +568,13 @@ fn toggle_all_models(
     if state.chooses_own_model(id) {
         return None;
     }
-    let all_hidden = state.all_listed_models_hidden(id)?;
-    let label = if all_hidden { "Enable all" } else { "Disable all" };
-    let enabled = state.connected;
+    let hide = !state.all_listed_models_hidden(id)?;
+    let (label, name) = if hide {
+        ("Disable all", "Disable all listed Models")
+    } else {
+        ("Enable all", "Enable all listed Models")
+    };
+    let enabled = state.connected && state.snapshot().settings_error.is_none();
     let key = format!("models-toggle-all-{id}");
     let focus = view.focus_for(&key, cx);
     let instance = id.to_owned();
@@ -576,7 +582,7 @@ fn toggle_all_models(
         div()
             .id(key)
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(name)
             .flex_none()
             .h(px(28.))
             .px(px(8.))
@@ -589,7 +595,7 @@ fn toggle_all_models(
                 d.cursor_pointer()
                     .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
             })
-            .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+            .when(!enabled, |d| d.opacity(0.38))
             .child(label),
         &focus,
         focus.is_focused(window),
@@ -597,7 +603,8 @@ fn toggle_all_models(
         false,
         palette,
         view.action_cb(cx, move |this, _, cx| {
-            this.state.toggle_all_models_hidden(&instance, this.backend.as_ref());
+            this.state
+                .set_listed_models_hidden(&instance, hide, this.backend.as_ref());
             cx.notify();
         }),
     ))
