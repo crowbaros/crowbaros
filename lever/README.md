@@ -4684,8 +4684,17 @@ results. Their visible replies remain searchable.
 
 Omit `project` for all local work. Use up to 512 UTF-8 bytes of literal
 text. Matching ignores case. The newest search supersedes earlier
-requests on the same connection. Empty text cancels a scan. Only the
-current search needs an answer.
+searches on the same connection. Empty text cancels a scan and gets
+an empty page. A refused query leaves the accepted search in place.
+
+Lever keeps reading the connection during a scan. Status, answers and
+Stop can go through before the search finishes. A `history-results`
+reply can therefore follow replies to later requests. Use a new request
+number for each search and ignore results for older numbers. Only the
+current search needs an answer. An ordinary request waiting on its
+reply still holds subsequent requests. A completed search waits for
+that reply and for room in the output buffer. A peer that closes
+only its sending side still gets the last search result.
 
 The `history-results` reply echoes `request`. Its `page.matches` holds
 up to 32 excerpts and links. For another page, send the same text and

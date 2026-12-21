@@ -1,4 +1,10 @@
 use super::*;
+use crowbar_ipc::frames;
+use crowbar_lever::channel::{Channel, Peer};
+use std::io::Write;
+use std::net::Shutdown;
+use std::os::fd::RawFd;
+use std::os::unix::net::UnixStream;
 
 fn fixture(db: &Connection) {
     db.execute_batch(
@@ -243,6 +249,10 @@ fn a_cursor_visits_each_matching_message_once_across_page_and_turn_boundaries() 
 fn finish_scan(svc: &mut Service, log: &mut Log, query: &Value) {
     let before = svc.wait_poll_fds();
     assert!(svc.handle_request(3, false, false, query, log).reply.is_none());
+    wait_for_scan(svc, &before);
+}
+
+fn wait_for_scan(svc: &Service, before: &[RawFd]) {
     let fd = svc.wait_poll_fds().into_iter().find(|fd| !before.contains(fd)).unwrap();
     let mut worker = [libc::pollfd {
         fd,
@@ -381,6 +391,131 @@ fn the_drawer_alone_can_search_and_follow_links() {
     assert_eq!(handle.spawns(), 0);
 }
 
+struct Surface {
+    peer: Peer,
+    client: UnixStream,
+}
+
+impl Surface {
+    fn connect(svc: &mut Service, log: &mut Log) -> Self {
+        let (server, client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let channel = Channel {
+            peer: "surface",
+            whose: "surface",
+            uid: crowbar_ipc::current_euid(),
+            is_person: false,
+            is_tool: false,
+        };
+        let mut surface = Self {
+            peer: Peer::new(3, server, channel),
+            client,
+        };
+        let hello = json!({"version":frames::VERSION_1});
+        surface.send(svc, log, [hello.clone()]);
+        assert_eq!(surface.read(), hello);
+        surface
+    }
+
+    fn send(&mut self, svc: &mut Service, log: &mut Log, requests: impl IntoIterator<Item = Value>) {
+        assert!(self.peer.wants_read());
+        let frames = requests
+            .into_iter()
+            .flat_map(|r| frames::encode_frame(&r))
+            .collect::<Vec<_>>();
+        assert!(frames.len() < 8192);
+        self.client.write_all(&frames).unwrap();
+        assert!(self.peer.on_readable(svc, log).0);
+        while self.peer.is_held() {
+            self.peer.dispatch(svc, log);
+            assert!(self.peer.on_writable());
+        }
+    }
+
+    fn read(&mut self) -> Value {
+        frames::read_frame(&mut self.client, frames::DEFAULT_MAX_FRAME).unwrap()
+    }
+
+    fn finish(&mut self, svc: &mut Service, log: &mut Log) -> bool {
+        assert!(self.peer.wants_read());
+        self.client.shutdown(Shutdown::Write).unwrap();
+        self.peer.on_readable(svc, log).0
+    }
+
+    fn deliver_last_search(&mut self, svc: &mut Service, log: &mut Log) -> Value {
+        let replies = svc.frames_on_wake(log).replies;
+        let [reply] = replies.as_slice() else {
+            panic!("expected one search reply")
+        };
+        assert_eq!(reply.peer_id, self.peer.id());
+        self.peer.deliver_reply(&reply.message, reply.subscribe.clone());
+        if self.peer.is_held() {
+            self.peer.dispatch(svc, log);
+        }
+        assert!(!self.peer.on_writable());
+        assert!(self.peer.is_done());
+        self.read()
+    }
+}
+
+#[test]
+fn cancelling_a_scan_on_the_same_peer_does_not_keep_half_closed_input_alive() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    fixture(&Connection::open(path).unwrap());
+    let mut surface = Surface::connect(&mut svc, &mut log);
+    let idle = svc.wait_poll_fds();
+    surface.send(
+        &mut svc,
+        &mut log,
+        [json!({"op":"search-history","request":1,"text":"page"})],
+    );
+    wait_for_scan(&svc, &idle);
+    surface.send(
+        &mut svc,
+        &mut log,
+        [
+            json!({"op":"search-history","request":2,"text":""}),
+            json!({"op":"status"}),
+        ],
+    );
+    assert_eq!(
+        surface.read(),
+        json!({"reply":"history-results","request":2,"page":{"matches":[],"next":null}})
+    );
+    assert_eq!(surface.read()["reply"], "status");
+    assert!(!surface.finish(&mut svc, &mut log));
+    assert!(svc.frames_on_wake(&mut log).replies.is_empty());
+    assert_eq!(svc.wait_poll_fds(), idle);
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn a_refused_search_does_not_cancel_the_reply_a_half_closed_peer_is_owed() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    fixture(&Connection::open(path).unwrap());
+    let mut surface = Surface::connect(&mut svc, &mut log);
+    let idle = svc.wait_poll_fds();
+    surface.send(
+        &mut svc,
+        &mut log,
+        [
+            json!({"op":"search-history","request":1,"text":"rests"}),
+            json!({"op":"search-history","request":2,"text":"a".repeat(513)}),
+        ],
+    );
+    assert!(surface.peer.wants_read());
+    assert_eq!(surface.read()["reply"], "error");
+    assert!(surface.finish(&mut svc, &mut log));
+    wait_for_scan(&svc, &idle);
+    let reply = surface.deliver_last_search(&mut svc, &mut log);
+    assert_eq!(reply["request"], 1);
+    assert_eq!(reply["page"]["matches"][0]["link"]["thread"], "t-book");
+    assert_eq!(handle.spawns(), 0);
+}
+
 #[test]
 fn repeated_searches_share_one_worker_and_leave_requests_and_stop_available() {
     let dir = TempDir::new();
@@ -414,31 +549,31 @@ fn repeated_searches_share_one_worker_and_leave_requests_and_stop_available() {
         .find(|b| b.message["event"] == "request")
         .unwrap()
         .message["request"];
-    let idle = svc.wait_poll_fds().len();
-    finish_scan(
+    let mut surface = Surface::connect(&mut svc, &mut log);
+    let idle = svc.wait_poll_fds();
+    surface.send(
         &mut svc,
         &mut log,
-        &json!({"op":"search-history","request":0,"text":"Page"}),
+        [json!({"op":"search-history","request":0,"text":"Page"})],
     );
-    for n in 1..=40 {
-        let query = json!({"op":"search-history","request":n,"text":"heron"});
-        assert!(svc.handle_request(3, false, false, &query, &mut log).reply.is_none());
-        assert_eq!(svc.wait_poll_fds().len(), idle + 1);
-    }
-    let visit = json!({"op":"open-request","link":{"thread":tid,"turn":1,"request":request,"share":false}});
-    assert_eq!(
-        svc.handle_request(3, false, false, &visit, &mut log).subscribe.as_ref(),
-        Some(&tid)
+    wait_for_scan(&svc, &idle);
+    let queries = (1..=40).map(|n| json!({"op":"search-history","request":n,"text":"heron"}));
+    surface.send(
+        &mut svc,
+        &mut log,
+        queries.chain([
+            json!({"op":"status"}),
+            json!({"op":"open-request","link":{"thread":tid,"turn":1,"request":request,"share":false}}),
+            json!({"op":"answer","thread":tid,"request":request,"answer":"once"}),
+            json!({"op":"stop-all"}),
+        ]),
     );
-    for action in [
-        json!({"op":"answer","thread":tid,"request":request,"answer":"once"}),
-        json!({"op":"stop","thread":tid}),
-    ] {
-        assert_eq!(
-            svc.handle_request(3, false, false, &action, &mut log).reply.unwrap()["reply"],
-            "ok"
-        );
-    }
+    assert_eq!(svc.wait_poll_fds().len(), idle.len() + 1);
+    assert!(surface.peer.is_subscribed(&tid));
+    assert_eq!(surface.read()["reply"], "status");
+    assert_eq!(surface.read()["reply"], "request-source");
+    assert_eq!(surface.read()["reply"], "ok");
+    assert_eq!(surface.read(), json!({"reply":"ok","stopped":[tid]}));
     let calls = handle.take_calls();
     assert!(
         calls
@@ -446,7 +581,11 @@ fn repeated_searches_share_one_worker_and_leave_requests_and_stop_available() {
             .any(|c| matches!(c, RecordedCall::AnswerPermission { handle: 42, .. }))
     );
     assert!(calls.iter().any(|c| matches!(c, RecordedCall::CancelSession { .. })));
-    let reply = project_reply(&mut svc, &mut log, 3);
+    assert!(surface.finish(&mut svc, &mut log));
+    assert!(svc.frames_on_wake(&mut log).replies.is_empty());
+    wait_for_scan(&svc, &idle);
+    let reply = surface.deliver_last_search(&mut svc, &mut log);
+    assert_eq!(reply["reply"], "history-results");
     assert_eq!(reply["request"], 40);
     assert_eq!(reply["page"]["matches"].as_array().unwrap().len(), 4);
 }
