@@ -1193,3 +1193,40 @@ fn project_preferences_and_first_send_receipts_require_the_current_folder_and_an
         }
     }
 }
+
+#[test]
+fn a_hidden_owner_never_makes_a_shared_folder_unique_for_launch_or_send() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let art = TempDir::new();
+    let (mut svc, _handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let first = register(&mut svc, &mut log, &book);
+    let second = register(&mut svc, &mut log, &art);
+    let mut request = |msg: Value| {
+        svc.handle_request(1, true, false, &msg, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1))
+    };
+    assert_eq!(
+        request(json!({"op":"add-project-folder","project":second,"path":book.0}))["reply"],
+        "project-saved"
+    );
+    assert_eq!(request(json!({"op":"remove-project","project":first}))["reply"], "ok");
+    let ambiguous = request(json!({"op":"launch-thread","cwd":book.0,"instance":"fake"}));
+    assert_eq!(
+        ambiguous["message"], "Several projects match. Choose one by its project ID.",
+        "{ambiguous}"
+    );
+    let sent = request(json!({"op":"send","text":"Look at this","cwd":book.0,"instance":"fake"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let list = request(json!({"op":"list"}));
+    let row = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["thread"] == sent["thread"])
+        .unwrap();
+    assert!(row["project"].is_null());
+    let choices = row["project_choices"].as_array().unwrap();
+    assert!(choices.contains(&first) && choices.contains(&second));
+}

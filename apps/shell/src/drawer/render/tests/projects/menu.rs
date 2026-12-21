@@ -546,3 +546,49 @@ fn a_removed_project_leaves_its_threads_in_reach_without_a_stale_heading(cx: &mu
     assert!(has(win, Role::Button, "Other threads"));
     assert!(control_bounds(&view, win, "thread:kept").is_some());
 }
+
+#[gpui::test]
+fn a_hidden_choice_requires_a_fresh_selection_before_enter(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    deliver(&view, win, json!({"reply":"sent","thread":"first","turn":1}));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"first","title":"Shared","cwd":"/shared","project_choices":["one","two"]}]}),
+    );
+    win.simulate_keystrokes("ctrl-shift-p down up");
+    assert!(has(win, Role::Dialog, "Choose project"));
+    let mut list = projects();
+    let removed = list["projects"].as_array_mut().unwrap().remove(0);
+    list["hidden"] = json!([removed]);
+    deliver(&view, win, list);
+    win.simulate_keystrokes("enter");
+    assert!(has(
+        win,
+        Role::Status,
+        "The selected project is no longer listed. Choose another."
+    ));
+    assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving));
+    win.simulate_keystrokes("down enter");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving));
+}
+
+#[gpui::test]
+fn a_hidden_project_keeps_its_recovery_button_on_existing_threads(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    deliver(&view, win, json!({"reply":"sent","thread":"first","turn":1}));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"first","title":"Kept","cwd":"/work/Books","project":"one"}]}),
+    );
+    let mut list = projects();
+    let mut removed = list["projects"].as_array_mut().unwrap().remove(0);
+    removed["folder_identities"] = json!({"/work/Books":"1:3"});
+    list["hidden"] = json!([removed]);
+    deliver(&view, win, list);
+    assert!(has(win, Role::Button, "Project Books, /work/Books"));
+    click_drawer_control(&view, win, "project:one");
+    assert!(has(win, Role::Button, "Recover folder, /work/Books"));
+    assert!(!has(win, Role::Button, "New thread in Books, /work/Books"));
+}

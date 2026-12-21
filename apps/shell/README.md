@@ -1454,7 +1454,9 @@ historical behavior evidence, not a current Fedora workflow.
   **Remove from Lever**. Escape cancels. The project leaves the drawer,
   launcher and Lever Settings. Files stay in place and work continues.
   Find its conversations and drafts under **Other threads**. Reopen the
-  original primary folder to bring the project back.
+  original primary folder or an additional folder that only this project
+  uses to bring it back. In an existing thread, choose the project name
+  to see its recovery options.
 - A project also leaves the lists when all its folders disappear. It
   returns automatically when an original folder is back in place, unless
   you removed the project yourself.

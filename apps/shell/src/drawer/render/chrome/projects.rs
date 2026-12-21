@@ -109,6 +109,7 @@ impl ProjectCursor {
             let found = action.and_then(|target| items.iter().position(|item| item.matches(target)));
             let index = match (found, action) {
                 (Some(index), _) => index,
+                (None, Some(ThreadAction::ChooseProject(Some(_)))) => return None,
                 (None, Some(ThreadAction::SetDestination(Some(_)))) => {
                     if !query.trim().is_empty() {
                         return None;
@@ -479,7 +480,7 @@ impl AgentSurface {
                     .tooltip(move |_, _| tip.clone().into()),
                 )
                 .children(self.draft_folder_activity(controller, p, window, cx));
-        } else if let Some(project) = project_id.and_then(|id| proj.get(id)) {
+        } else if let Some(project) = project_id.and_then(|id| proj.recoverable(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());
             let name = rows::project_name(project, &proj.saved);
             let label = format!("Project {}, {}", project.name, project.primary);
@@ -797,13 +798,18 @@ impl AgentSurface {
                         card = card.child(div().p(px(14.)).child("Waiting for the project list…"));
                     }
                 }
-                if let ProjectPanel::Choose { thread, .. } = &proj.panel
+                if let ProjectPanel::Choose { thread, choices } = &proj.panel
                     && let Some(t) = state.threads().iter().find(|t| t.thread == *thread)
                 {
-                    card = card.child(div().px(px(14.)).py(px(6.)).text_color(rgb(p.muted)).child(format!(
-                        "Which project does this thread belong to? Its folder stays at {}.",
-                        display_folder_path(&t.cwd, home)
-                    )));
+                    let folder = display_folder_path(&t.cwd, home);
+                    let question = if choices.iter().any(|id| proj.get(id).is_none()) {
+                        format!(
+                            "Some projects for {folder} are hidden. To restore one, press Esc, then Ctrl+P and choose Recover projects."
+                        )
+                    } else {
+                        format!("Which project does this thread belong to? Its folder stays at {folder}.")
+                    };
+                    card = card.child(div().px(px(14.)).py(px(6.)).text_color(rgb(p.muted)).child(question));
                 }
                 if proj.picking_destination() {
                     card = card.child(div().px(px(12.)).pb(px(6.)).child(field(
@@ -814,7 +820,7 @@ impl AgentSurface {
                 }
                 let items = project_items(proj, &query);
                 let on = self.project_row.highlighted(&items, &query);
-                if proj.picking_destination() && on.is_none() {
+                if (proj.picking_destination() || matches!(proj.panel, ProjectPanel::Choose { .. })) && on.is_none() {
                     let notice = if items.is_empty() {
                         source_keys = &["Esc close"];
                         "No matching project. Try a name or folder path."

@@ -302,7 +302,7 @@ impl AgentController {
                     .flatten();
                 self.in_hand
                     .forks
-                    .folder_action(action, key, &self.state, &self.project.saved, effects);
+                    .folder_action(action, key, &self.state, &self.project, effects);
             }
             ThreadAction::List => {
                 let previous = self.current_destination();

@@ -97,7 +97,7 @@ fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<
             0 => {}
             _ => {
                 return Err(ProjectError::Invalid(
-                    "Several projects share this folder. Choose one in the list or in Recover projects.".into(),
+                    "Several projects share this folder. Choose a listed project or use Recover projects to restore a hidden one.".into(),
                 ));
             }
         }
@@ -477,17 +477,16 @@ impl Store {
     ) -> Result<LaunchProject, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT p.id,p.name,f.path,f.identity,p.default_instance,p.default_model,p.default_effort,
-                    p.default_mode,p.default_workspace
+                    p.default_mode,p.default_workspace,p.visibility='visible' OR p.id IS ?3
              FROM projects p JOIN project_folders f ON p.id=f.project
-             WHERE (p.visibility='visible' OR p.id=?3) AND (((p.id=?1 OR (p.name=?1 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1)))
-                    AND ((?2 IS NULL AND f.main=1) OR f.path=?2)) OR (?1 IS NULL AND f.path=?2)) LIMIT 2",
+             WHERE ((p.id=?1 OR (p.name=?1 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1)))
+                    AND ((?2 IS NULL AND f.main=1) OR f.path=?2)) OR (?1 IS NULL AND f.path=?2) LIMIT 2",
         )?;
         let mut rows = query.query(params![project, path, owner])?;
-        let Some(row) = rows.next()? else {
-            return Err(ProjectError::Invalid(
-                "Choose an existing project or one of its registered folders.".into(),
-            ));
-        };
+        let unavailable =
+            || ProjectError::Invalid("Choose an existing project or one of its registered folders.".into());
+        let row = rows.next()?.ok_or_else(unavailable)?;
+        let available: bool = row.get(9)?;
         let start = LaunchProject {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -502,6 +501,9 @@ impl Store {
             return Err(ProjectError::Invalid(
                 "Several projects match. Choose one by its project ID.".into(),
             ));
+        }
+        if !available {
+            return Err(unavailable());
         }
         if Path::new(&start.folder.path).starts_with(self.copies_directory()?) {
             return Err(ProjectError::Invalid(

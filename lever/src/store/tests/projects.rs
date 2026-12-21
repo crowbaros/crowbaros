@@ -787,6 +787,10 @@ fn reopening_a_removed_primary_folder_shared_with_another_project_restores_only_
     let b = store.open_project(&folder(&other), None).unwrap();
     store.open_project(&folder(&book), Some(&b)).unwrap();
     store.remove_project(&a).unwrap();
+    let path = book.to_str();
+    assert!(store.launch_project(None, path).is_err());
+    assert_eq!(store.launch_project(Some(&b), path).unwrap().id, b);
+    assert!(store.launch_project(Some(&a), path).is_err());
     store.remove_project(&b).unwrap();
     assert!(store.launch_project(Some(&a), None).is_err());
     assert_eq!(store.open_project(&folder(&book), None).unwrap(), a);
