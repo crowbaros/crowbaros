@@ -125,6 +125,12 @@ fn a_match_many_screens_down_the_same_paragraph_is_in_view(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_match_after_a_long_plain_paragraph_opens_in_the_reply(cx: &mut TestAppContext) {
+    let before = format!("{}\n\nSecond: ", FILLER.repeat(60).trim_end());
+    visit(cx, "done", &before, "", false, false);
+}
+
+#[gpui::test]
 fn a_match_in_an_incomplete_reply_is_in_view(cx: &mut TestAppContext) {
     for state in ["stopped", "failed", "interrupted", "working"] {
         visit(cx, state, &FILLER.repeat(90), &FILLER.repeat(40), false, false);
@@ -138,14 +144,25 @@ fn an_older_reply_with_its_only_match_past_the_text_cutoff_opens_at_that_passage
 
 #[gpui::test]
 fn markdown_that_hides_the_literal_opens_at_a_labelled_slice_of_the_message(cx: &mut TestAppContext) {
+    check_markdown_passage(cx, "Read the ", "**blue heron**");
+}
+
+#[gpui::test]
+fn a_rendered_lookalike_before_the_literal_does_not_take_its_highlight(cx: &mut TestAppContext) {
+    let before = format!("First: blue **heron**\n\n{}\n\nSecond: ", FILLER.repeat(90));
+    check_markdown_passage(cx, &before, NEEDLE);
+}
+
+fn check_markdown_passage(cx: &mut TestAppContext, before: &str, literal: &str) {
     let model = model(cx);
     let (view, win, commands) = setup(cx, model, 360.);
-    let literal = "**blue heron**";
     win.simulate_keystrokes("ctrl-k");
     win.simulate_input(literal);
-    let text = format!("Read the {literal} notes.");
-    let mut hit = hit("old", "one", 2, &text);
-    hit["link"]["position"] = json!({"offset":9,"text":literal});
+    let text = format!("{before}{literal} notes.");
+    let start = before.len().saturating_sub(192);
+    let passage = &text[start..];
+    let mut hit = hit("old", "one", 2, &text[before.len().saturating_sub(12)..]);
+    hit["link"]["position"] = json!({"offset":before.len(),"text":literal});
     deliver(&view, win, results(query(&commands).request, &[hit]));
     win.simulate_keystrokes("enter");
     let (request, _) = open(&commands);
@@ -155,7 +172,7 @@ fn markdown_that_hides_the_literal_opens_at_a_labelled_slice_of_the_message(cx: 
         &view,
         win,
         json!({"reply":"history-source","request":request,"passage":{
-        "text":text,"offset":0,"bytes":text.len()},"source":{"thread":"old","turns":data}}),
+        "text":passage,"offset":start,"bytes":text.len()},"source":{"thread":"old","turns":data}}),
     );
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
@@ -164,8 +181,21 @@ fn markdown_that_hides_the_literal_opens_at_a_labelled_slice_of_the_message(cx: 
         let area = v.scroll.active.bounds();
         let frame = v.quotes.last_frame.borrow();
         let segment = frame.segments.iter().find(|s| s.scope == "search-passage-2").unwrap();
-        assert_eq!(segment.display_text, text);
-        assert!(segment.bounds.top() >= area.top() && segment.bounds.bottom() <= area.bottom());
+        let prefix = if start == 0 { "" } else { "…" };
+        assert_eq!(segment.display_text, format!("{prefix}{passage}"));
+        let at = prefix.len() + before.len() - start;
+        let rows = crate::drawer::selection::selection_rects(&segment.layout, at..at + literal.len());
+        assert!(
+            !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| r.top() >= area.top() && r.bottom() <= area.bottom()),
+            "{rows:?} in {area:?} with passage {:?}",
+            segment.bounds
+        );
+        if start == 0 {
+            assert!(segment.bounds.top() >= area.top() && segment.bounds.bottom() <= area.bottom());
+        }
     });
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();

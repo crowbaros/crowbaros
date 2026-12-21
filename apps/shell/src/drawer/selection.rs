@@ -700,7 +700,7 @@ pub(crate) struct SelectionRenderCtx<'a> {
     pub(crate) highlight_bg: Hsla,
     counts: RefCell<HashMap<String, usize>>,
     search: Option<(&'a SearchHit, &'a Reading)>,
-    match_scope: RefCell<Option<String>>,
+    match_scope: RefCell<Option<(String, &'a str)>>,
     matched: Cell<bool>,
 }
 
@@ -755,8 +755,9 @@ impl<'a> SelectionRenderCtx<'a> {
             && let Ok(at) = usize::try_from(hit.position.offset)
             && range.start <= at
             && at.saturating_add(hit.position.text.len()) <= range.end
+            && let Some(before) = self.message_text(point).and_then(|text| text.get(range.start..at))
         {
-            self.match_scope.replace(Some(scope.to_owned()));
+            self.match_scope.replace(Some((scope.to_owned(), before)));
         }
     }
 
@@ -767,27 +768,40 @@ impl<'a> SelectionRenderCtx<'a> {
         }
         let scope = format!("search-passage-{turn}");
         self.mark_message(&scope, self.state.thread(), hit.point);
-        self.match_scope.replace(Some(scope.clone()));
-        Some((hit.point, self.selectable_plain(&scope, hit.excerpt(), "")))
+        self.match_scope
+            .replace(Some((scope.clone(), hit.excerpt_before_match())));
+        Some((hit.point, self.selectable_plain(&scope, hit.excerpt().to_owned(), "")))
     }
 
     fn highlight(&self, spec: &SelectableSegmentSpec) -> Option<Highlight> {
         let (hit, reading) = self.search?;
-        if self.matched.get() || self.match_scope.borrow().as_deref() != Some(&spec.scope) {
+        if self.matched.get() {
             return None;
         }
-        let at = spec.display_text.find(&hit.position.text)?;
+        let (scope, before) = self.match_scope.borrow_mut().take_if(|(name, _)| *name == spec.scope)?;
+        let before = before.strip_prefix(spec.join_plain.as_ref())?;
+        if let Some(rest) = before.strip_prefix(spec.display_text.as_str()) {
+            self.match_scope.replace(Some((scope, rest)));
+            return None;
+        }
+        if !spec.display_text.strip_prefix(before)?.starts_with(&hit.position.text) {
+            return None;
+        }
+        let at = before.len();
         self.matched.set(true);
         Some(reading.highlight(hit.point, at..at + hit.position.text.len()))
     }
 
     pub(super) fn quoted_message(&self, place: &QuotePlace) -> Option<&str> {
-        use crowbar_protocol::lever::ForkMessage;
-
-        let point = place.point?;
         if self.state.thread()? != place.thread {
             return None;
         }
+        self.message_text(place.point?)
+    }
+
+    fn message_text(&self, point: ForkPoint) -> Option<&'a str> {
+        use crowbar_protocol::lever::ForkMessage;
+
         let turn = self.state.turns().iter().rev().find(|t| t.turn == point.turn)?;
         match point.message {
             ForkMessage::Message => Some(&turn.message),
@@ -814,8 +828,10 @@ impl<'a> SelectionRenderCtx<'a> {
             if let Some((hit, _)) = self.search
                 && hit.point == point
                 && point.message != crowbar_protocol::lever::ForkMessage::Reply
+                && let Ok(at) = usize::try_from(hit.position.offset)
+                && let Some(before) = self.message_text(point).and_then(|text| text.get(..at))
             {
-                self.match_scope.replace(Some(scope.to_owned()));
+                self.match_scope.replace(Some((scope.to_owned(), before)));
             }
             let mut frame = self.frame.borrow_mut();
             let order = frame.messages.len();

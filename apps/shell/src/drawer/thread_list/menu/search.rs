@@ -33,34 +33,40 @@ impl Target {
 pub(in crate::drawer) struct SearchHit {
     pub(in crate::drawer) point: ForkPoint,
     pub(in crate::drawer) position: HistoryPosition,
-    passage: HistoryPassage,
+    excerpt: String,
+    excerpt_at: usize,
 }
 
 impl SearchHit {
     fn new(link: &HistoryLink, passage: Option<HistoryPassage>) -> Option<Self> {
         let position = link.position.as_ref()?;
         let passage = passage?;
-        let at = usize::try_from(position.offset.checked_sub(passage.offset)?).ok()?;
+        let mut at = usize::try_from(position.offset.checked_sub(passage.offset)?).ok()?;
         if position.text.is_empty() || !passage.text.get(at..)?.starts_with(&position.text) {
             return None;
+        }
+        let mut excerpt = passage.text;
+        if passage.bytes.saturating_sub(passage.offset) > excerpt.len() as u64 {
+            excerpt.push('…');
+        }
+        if passage.offset > 0 {
+            excerpt.insert(0, '…');
+            at += '…'.len_utf8();
         }
         Some(Self {
             point: link.point?,
             position: position.clone(),
-            passage,
+            excerpt,
+            excerpt_at: at,
         })
     }
 
-    pub(in crate::drawer) fn excerpt(&self) -> String {
-        let mut text = String::new();
-        if self.passage.offset != 0 {
-            text.push('…');
-        }
-        text.push_str(&self.passage.text);
-        if self.passage.bytes.saturating_sub(self.passage.offset) > self.passage.text.len() as u64 {
-            text.push('…');
-        }
-        text
+    pub(in crate::drawer) fn excerpt(&self) -> &str {
+        &self.excerpt
+    }
+
+    pub(in crate::drawer) fn excerpt_before_match(&self) -> &str {
+        &self.excerpt[..self.excerpt_at]
     }
 }
 
@@ -87,7 +93,7 @@ pub(in crate::drawer::thread_list) struct Search {
     opening: Option<(u64, HistoryLink)>,
     selected: Option<Target>,
     unavailable: bool,
-    disconnected: bool,
+    needs_scan: bool,
     busy: bool,
     stale: bool,
     scroll: ScrollHandle,
@@ -156,7 +162,7 @@ impl Search {
         let request = next_request();
         self.pending = Some(request);
         self.unavailable = false;
-        self.disconnected = false;
+        self.needs_scan = false;
         self.page = HistoryPage::default();
         AgentCommand::SearchHistory(HistoryQuery {
             request,
@@ -291,7 +297,10 @@ impl AgentSurface {
             .search
             .take()
             .filter(|s| s.visit.is_some())
-            .map(Box::new);
+            .map(|mut search| {
+                search.needs_scan |= search.pending.take().is_some();
+                Box::new(search)
+            });
         self.navigation_mut().search = Some(Search {
             field,
             _changes: changes,
@@ -308,7 +317,7 @@ impl AgentSurface {
             selected: None,
             stale: false,
             unavailable: false,
-            disconnected: false,
+            needs_scan: false,
             busy: false,
             suspended,
             scroll: ScrollHandle::new(),
@@ -342,7 +351,7 @@ impl AgentSurface {
         let text = search.field.read(cx).text().trim().to_owned();
         let scan = !text.is_empty() && connected && !search.missing_project();
         search.page = HistoryPage::default();
-        search.disconnected = !connected;
+        search.needs_scan = !connected;
         let cancel = search.pending.take().is_some();
         if scan {
             let command = search.scan(text);
@@ -538,7 +547,7 @@ impl Navigation {
             search.busy = false;
         }
         if !state.connected() {
-            search.disconnected = true;
+            search.needs_scan = true;
             search.pending = None;
             search.opening = None;
             search.page = HistoryPage::default();
@@ -566,7 +575,7 @@ impl Navigation {
             }
         }
         let waiting = matches!(key, Target::Work(HistoryLink { point: Some(_), .. }))
-            && (search.disconnected
+            && (search.needs_scan
                 || search.pending.is_some()
                 || (search.page.matches.is_empty() && search.page.next.is_some()));
         if index.is_none() && !waiting {
@@ -588,8 +597,8 @@ impl Navigation {
         if !agent.state().connected() || search.pending.is_some() || search.missing_project() {
             return None;
         }
-        if search.disconnected {
-            search.disconnected = false;
+        if search.needs_scan {
+            search.needs_scan = false;
             if text.is_empty() {
                 return None;
             }

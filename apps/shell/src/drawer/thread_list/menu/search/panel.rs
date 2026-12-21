@@ -179,7 +179,7 @@ impl Search {
     fn status(&self, empty: bool, cx: &App) -> Option<&'static str> {
         if self.missing_project() {
             Some("This project is no longer available. Press Tab to search all projects.")
-        } else if self.unavailable || self.disconnected {
+        } else if self.unavailable || self.needs_scan {
             Some("Saved messages are unavailable on this machine.")
         } else if self.busy {
             Some("The drawer is busy. Try again in a moment.")

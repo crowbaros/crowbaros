@@ -124,14 +124,28 @@ fn a_busy_drawer_keeps_the_result_until_it_can_be_opened(cx: &mut TestAppContext
 
 #[gpui::test]
 fn dismissing_another_palette_inside_a_visit_keeps_back_to_the_original_results(cx: &mut TestAppContext) {
+    check_nested_search(cx, false);
+}
+
+#[gpui::test]
+fn back_restarts_a_message_scan_superseded_by_a_nested_search(cx: &mut TestAppContext) {
+    check_nested_search(cx, true);
+}
+
+fn check_nested_search(cx: &mut TestAppContext, pending: bool) {
     let model = model(cx);
     let (view, win, commands) = setup(cx, model, 360.);
     win.simulate_keystrokes("end shift-left ctrl-k tab");
-    win.simulate_input("blue heron");
-    deliver(&view, win, results(query(&commands).request, &[old()]));
+    win.simulate_input(if pending { "Manuscript" } else { "blue heron" });
+    let first = query(&commands);
+    if !pending {
+        deliver(&view, win, results(first.request, &[old()]));
+    }
     let title = selected(win);
     win.simulate_keystrokes("enter");
     let (request, link) = open(&commands);
+    assert_eq!(link.thread, "old");
+    assert_eq!(link.point.is_none(), pending);
     deliver(
         &view,
         win,
@@ -148,6 +162,19 @@ fn dismissing_another_palette_inside_a_visit_keeps_back_to_the_original_results(
     deliver(&view, win, results(nested.request, &[other()]));
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();
+    if pending {
+        let resumed = query(&commands);
+        assert_ne!(resumed.request, first.request);
+        assert_eq!(resumed.text, first.text);
+        assert_eq!(resumed.project, first.project);
+        assert_eq!(resumed.cursor, first.cursor);
+        deliver(&view, win, results(first.request, &[]));
+        assert!(has(win, Role::Status, "Searching saved messages…"));
+        let manuscript = hit("old", "one", 2, "Read the manuscript.");
+        deliver(&view, win, results(resumed.request, &[manuscript]));
+        assert!(!has(win, Role::Status, "Searching saved messages…"));
+        assert!(control_bounds(&view, win, OLD_ROW).is_some());
+    }
     assert_eq!(focused(win), "Find work or a command");
     assert_eq!(selected(win), title);
     assert!(has(win, Role::Button, "Books · This machine"));
