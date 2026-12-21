@@ -82,7 +82,7 @@ impl AgentController {
         }
     }
 
-    pub(super) fn recover_launch(&mut self, mut recovery: super::launch::Recovery, effects: &mut Vec<AgentEffect>) {
+    fn recover_launch(&mut self, mut recovery: super::launch::Recovery, effects: &mut Vec<AgentEffect>) {
         if let Some(mut draft) = recovery.draft {
             if self.composer_visible()
                 && !self.project.is_open()
@@ -1311,6 +1311,17 @@ impl AgentController {
                 self.state.select_thread(None);
             }
             AgentIntent::Action(ThreadAction::OpenRequest(_)) if !self.drawer_up => {}
+            AgentIntent::Action(ThreadAction::DismissLaunch(key)) => {
+                if !self.state.is_busy() {
+                    self.unfolded.header_menu = false;
+                    if let Some(recovery) = self.in_hand.launch.dismiss(&key, &mut effects) {
+                        self.recover_launch(recovery, &mut effects);
+                        self.reconcile_ui(&mut effects);
+                    } else {
+                        effects.push(AgentEffect::NotifyDrawer);
+                    }
+                }
+            }
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
                 self.unfolded.header_menu = false;
                 if self.state.configured()

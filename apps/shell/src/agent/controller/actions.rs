@@ -345,11 +345,6 @@ impl AgentController {
                     self.in_hand.launch.retry(&key, effects);
                 }
             }
-            ThreadAction::DismissLaunch(key) => {
-                if let Some(recovery) = self.in_hand.launch.dismiss(&key, effects) {
-                    self.recover_launch(recovery, effects);
-                }
-            }
             ThreadAction::SetMoveExcerpt(text) => self.project.move_excerpt(text),
             ThreadAction::MoveConversation => self.project.confirm_move(&self.state, false, effects),
             ThreadAction::UndoMove => self.project.confirm_move(&self.state, true, effects),
@@ -1239,7 +1234,7 @@ impl AgentController {
                     self.stop_work(thread, None, effects);
                 }
             }
-            ThreadAction::StopWaitingTurn => return false,
+            ThreadAction::StopWaitingTurn | ThreadAction::DismissLaunch(_) => return false,
             ThreadAction::HeaderMenu => {
                 self.unfolded.header_menu = !was_header_menu && self.state.thread_options_available();
                 if self.unfolded.header_menu {
