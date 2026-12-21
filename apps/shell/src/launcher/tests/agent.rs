@@ -288,6 +288,45 @@ fn enter_leaves_a_missing_thread_number_in_search(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tied_thread_results_follow_activity_then_lever_order_and_keep_the_highlight(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"z","title":"Route","state":"done","started":4,"updated":4},
+                {"thread":"y","title":"Route","state":"done","started":3,"updated":3},
+                {"thread":"x","title":"Route","state":"done","started":2,"updated":2},
+                {"thread":"a","title":"Route","state":"done","started":1,"updated":1}
+            ]}))
+            .unwrap(),
+        );
+    });
+    for (busy, expected) in [(true, ["y", "x", "z", "a"]), (false, ["z", "y", "x", "a"])] {
+        model.update(cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Activity {
+                working: if busy { vec!["x".into(), "y".into()] } else { Vec::new() },
+                waiting: if busy { vec!["y".into()] } else { Vec::new() },
+            });
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        if busy {
+            win.simulate_input("@route");
+        }
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                let order: Vec<_> = v.matches.iter().map(|hit| v.items[hit.index].id.as_str()).collect();
+                assert_eq!(order, expected.map(|id| format!("crowbaros:thread/{id}")));
+                assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/y");
+            })
+            .unwrap();
+    }
+    win.simulate_keystrokes("enter");
+    model.read_with(cx, |m, _| assert_eq!(m.agent.state().thread(), Some("y")));
+}
+
+#[gpui::test]
 fn only_an_unscoped_or_agent_query_with_no_strong_match_offers_to_send(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {

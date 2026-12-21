@@ -99,10 +99,11 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
                 (score + boost).min(EXACT - 1)
             };
             title_ranges(item, &mut spans);
+            let thread_order = matches!(item.kind, super::ItemKind::Thread { .. }).then_some(index);
             matches.push((
                 score,
                 &item.folded,
-                &item.id,
+                (thread_order, &item.id),
                 Hit {
                     index,
                     spans: std::mem::take(&mut spans),
@@ -110,7 +111,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             ));
         }
     }
-    matches.sort_unstable_by_key(|(score, name, id, _)| (std::cmp::Reverse(*score), *name, *id));
+    matches.sort_unstable_by_key(|(score, name, tie, _)| (std::cmp::Reverse(*score), *name, *tie));
     let fallback = ask.filter(|_| matches.first().is_none_or(|(score, ..)| *score < ALIAS_PREFIX));
     fallback
         .into_iter()
