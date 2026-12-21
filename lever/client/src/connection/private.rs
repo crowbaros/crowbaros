@@ -4,6 +4,13 @@ use crowbar_protocol::lever::{ClientRequest, MAX_SECRET_FIELD_BYTES, MAX_SECRET_
 use rustix::termios::{self, LocalModes, OptionalActions, SpecialCodeIndex, Termios};
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write, stderr, stdin};
+use std::os::fd::AsRawFd;
+
+enum Escape {
+    None,
+    Started,
+    Sequence,
+}
 
 pub(crate) struct PrivateInput {
     saved: Termios,
@@ -11,6 +18,7 @@ pub(crate) struct PrivateInput {
     index: usize,
     line: Secret,
     overflow: bool,
+    escape: Escape,
     values: BTreeMap<String, SecretValue>,
 }
 
@@ -34,6 +42,7 @@ impl PrivateInput {
             index: 0,
             line: Secret::with_capacity(MAX_SECRET_FIELD_BYTES),
             overflow: false,
+            escape: Escape::None,
             values: BTreeMap::new(),
         };
         eprintln!("  Ctrl+D declines this request.");
@@ -52,10 +61,26 @@ impl PrivateInput {
         let _ = stderr().flush();
     }
 
+    pub(crate) fn discard_pending(&mut self) -> bool {
+        let pending = !self.line.is_empty()
+            || self.overflow
+            || crate::sys::waiting(stdin().as_raw_fd()).is_some_and(|count| count > 0);
+        self.values.clear();
+        self.line.clear();
+        self.fields.clear();
+        pending
+    }
+
     pub(crate) fn read(&mut self) -> io::Result<Option<String>> {
         let mut byte = [0];
-        let count = rustix::io::read(stdin(), &mut byte)?;
-        let result = if count == 0 {
+        let count = match rustix::io::read(stdin(), &mut byte) {
+            Ok(count) => count,
+            Err(rustix::io::Errno::INTR) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let result = if self.fields.is_empty() {
+            (count == 0 || matches!(byte[0], 4 | b'\r' | b'\n')).then(String::new)
+        } else if count == 0 {
             Some(String::from("\x04"))
         } else {
             self.feed(byte[0])
@@ -65,6 +90,18 @@ impl PrivateInput {
     }
 
     fn feed(&mut self, byte: u8) -> Option<String> {
+        match (std::mem::replace(&mut self.escape, Escape::None), byte) {
+            (_, 27) => {
+                self.escape = Escape::Started;
+                return None;
+            }
+            (Escape::Started, b'[' | b'O') | (Escape::Sequence, 0x20..=0x3f) => {
+                self.escape = Escape::Sequence;
+                return None;
+            }
+            (Escape::Sequence, 0x40..=0x7e) => return None,
+            _ => {}
+        }
         let visible = !self.fields[self.index].secret && stderr().is_terminal();
         match byte {
             4 => return Some(String::from("\x04")),

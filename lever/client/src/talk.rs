@@ -402,6 +402,7 @@ fn watch(
     let mut stopping = false;
     let mut thread_stopped = false;
     let mut asking: Option<Asking> = None;
+    let mut discarding: Option<Box<crate::connection::PrivateInput>> = None;
     // In-flight request awaiting Lever's Reply so refused answers re-queue and prompts serialize.
     let mut taken: Option<(u64, RequestWire)> = None;
     let mut open: Vec<String> = Vec::new();
@@ -432,11 +433,16 @@ fn watch(
     let own = turn;
     let mut own_end: Option<Ended> = None;
     loop {
-        if (turn.is_none() || ended.is_some()) && (!prompted || open.is_empty()) && !activity.working_on(thread) {
+        if discarding.is_none()
+            && (turn.is_none() || ended.is_some())
+            && (!prompted || open.is_empty())
+            && !activity.working_on(thread)
+        {
             answer.end()?;
             return Ok(Some(stopped_or(stopping, own_end.or(ended).unwrap_or(*last))));
         }
         if asking.is_none()
+            && discarding.is_none()
             && taken.is_none()
             && !stopping
             && let Some((req_turn, request)) = queued.pop_front()
@@ -478,14 +484,14 @@ fn watch(
         debug_assert!(asking.is_none() || taken.is_some());
         let now = if stopping {
             Typing::Waits
-        } else if asking.is_some() {
+        } else if asking.is_some() || discarding.is_some() {
             Typing::Wanted
         } else {
             typing
         };
         let private = match asking.as_mut() {
             Some(Asking::Private { input, .. }) => Some(input.as_mut()),
-            _ => None,
+            _ => discarding.as_deref_mut(),
         };
         let msg = match lever.next_with_private_input(now, private).inspect_err(|_| {
             let _ = activity.leave(&mut answer);
@@ -499,6 +505,7 @@ fn watch(
                 return Ok(Some(Ended::Stopped));
             }
             Happening::Interrupt => {
+                discarding = None;
                 let was_asking = asking.take().is_some();
                 if was_asking {
                     eprintln!();
@@ -552,6 +559,10 @@ fn watch(
                 return Ok(None);
             }
             Happening::Line(line) => {
+                if discarding.take().is_some() {
+                    eprintln!();
+                    continue;
+                }
                 match asking.take() {
                     Some(Asking::Private { request, mut input }) => {
                         if let Some(message) = input.accept(thread, &request, line) {
@@ -634,6 +645,7 @@ fn watch(
             Err(reply) => {
                 if let Some(code) = refused(&reply)
                     && *code != ErrorCode::NoRequest
+                    && !(code == &ErrorCode::StorageError && taken.as_ref().is_some_and(|(_, r)| r.secret.is_some()))
                     && asking.is_none()
                     && let Some((req_turn, request)) = taken.take()
                     && open.iter().any(|r| r == &plain(&request.id))
@@ -688,10 +700,17 @@ fn watch(
                 taken = None;
             }
             if asking.as_ref().is_some_and(|a| a.request_id() == id) {
-                asking = None;
+                if let Some(Asking::Private { mut input, .. }) = asking.take()
+                    && input.discard_pending()
+                {
+                    discarding = Some(input);
+                }
                 eprintln!();
             }
             show_request(&mut answer, &request, thread, false, sub_title)?;
+            if discarding.is_some() {
+                eprintln!("  Input discarded. Press Enter to continue.");
+            }
             continue;
         }
         // Follow a newly started turn when only watching requests or when the harness wakes a follow-up turn after ours ended.
@@ -784,7 +803,7 @@ fn watch(
             })?;
             thread_stopped = true;
         }
-        if (stopping || !prompted || open.is_empty()) && !activity.working_on(thread) {
+        if discarding.is_none() && (stopping || !prompted || open.is_empty()) && !activity.working_on(thread) {
             return Ok(Some(stopped_or(stopping, own_end.unwrap_or(end))));
         }
         ended = Some(end);

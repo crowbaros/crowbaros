@@ -2537,10 +2537,10 @@ fn private_terminal_answers_do_not_echo_or_enter_the_next_message() {
         );
         let mut shown = Vec::new();
         screen_until(&mut keys, &mut shown, "Login: ");
-        keys.write_all(b"visible-login\n").unwrap();
+        keys.write_all(b"visible-\x1b[3~login\n").unwrap();
         screen_until(&mut keys, &mut shown, "Password (hidden): ");
         assert!(String::from_utf8_lossy(&shown).contains("visible-login"));
-        keys.write_all(b"example-hidden-input").unwrap();
+        keys.write_all(b"example-\x1b[Dhidden-\x1bOFinput").unwrap();
         let mut outcome = "provided";
         if action != "another client" {
             if action == "submit" {
@@ -2562,10 +2562,15 @@ fn private_terminal_answers_do_not_echo_or_enter_the_next_message() {
             write_framed(&mut stream, &json!({"reply":"ok"}));
         }
         end_private_request(&mut stream, outcome);
+        if action == "another client" {
+            screen_until(&mut keys, &mut shown, "Provided");
+            keys.write_all(b"remaining-private-text\n").unwrap();
+        }
         screen_until(&mut keys, &mut shown, "> ");
         let receipt = if outcome == "provided" { "Provided" } else { "Declined" };
         assert!(String::from_utf8_lossy(&shown).contains(receipt));
         assert!(!String::from_utf8_lossy(&shown).contains("example-hidden-input"));
+        assert!(!String::from_utf8_lossy(&shown).contains("remaining-private-text"));
         keys.write_all(b"next message\n").unwrap();
         let next = read_framed(&mut stream);
         assert_eq!(next["op"], "send");
