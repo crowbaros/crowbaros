@@ -1475,18 +1475,31 @@ ACP today:
     Later exports share the pass's 2 s budget, including in new passes
     while the first export runs. With less than 0.5 s left, the rest wait
     for the next pass. An export cut short by that budget gets another
-    turn with the full deadline, oldest interruption first.
+    turn with the full deadline, oldest interruption first. While the
+    first export runs, a session that changes after an interruption can
+    be tried again once the others have had a turn. This lets a new
+    session appear even while a slower one keeps changing.
 
     Lever checks a background result against a listing it starts after the
-    export finishes. The session must still need classification and have
-    the same `updated` stamp. Without a stamp, Lever asks for a fresh
-    export before recording a thread or a subagent. If that export also
-    finishes in the background, the two results must agree and the store
-    must have stayed quiet while it ran in the background. Lever records
-    empty and archived sessions in its database until their stamps change.
-    Without a stamp, it remembers them only while working through a listing.
-    A write during that work brings one recheck. A later write between
-    passes lets Lever check again.
+    export finishes. If a listing drops the session, Lever discards that
+    result even if the session returns. If the session's `updated` stamp
+    changes or it has no stamp, Lever asks for a fresh export before
+    recording a thread or a subagent. While the stamp keeps changing,
+    two exports that agree about the parent, messages and archive state
+    suffice. The title can change. Lever uses the latest listing's title
+    or, if it has none, the fresh export's.
+
+    Without a stamp, Lever also checks for writes throughout the confirming
+    export. A single early write on each export can be OpenCode starting up
+    if the database file itself stays unchanged. Other writes cast doubt
+    on the result. Lever retries immediately the first time, then waits as
+    it would after a failed export.
+
+    Lever records empty and archived sessions in its database until their
+    stamps change. Without a stamp, it remembers them only while working
+    through a listing. A write can bring a recheck even during another
+    export. Writes while an export runs in the background use the same
+    debounce and keep the limit on follow-ups that list the same sessions.
 
     An unarchived session becomes a thread only when its export has messages
     and no parent. Only an export that names a parent marks it a subagent.

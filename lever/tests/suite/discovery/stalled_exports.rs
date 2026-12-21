@@ -8,15 +8,20 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+const EMPTY: &[u8] = br#"{"info":{},"messages":[]}"#;
 const NONEMPTY: &[u8] = br#"{"info":{},"messages":[{}]}"#;
 const ARCHIVED: &[u8] = br#"{"info":{"time":{"archived":4000}},"messages":[{}]}"#;
 
 fn opencode(dir: &Path, db: &Path) -> Stub {
+    scripted_opencode(dir, db, None)
+}
+
+fn scripted_opencode(dir: &Path, db: &Path, touch_on_start: Option<&Path>) -> Stub {
     let script = write_script(
         dir,
         &json!({
             "list_sessions": true, "sessions_file": db, "touch_on_list": dir.join("listings"),
-            "session_id": "ses_owned",
+            "session_id": "ses_owned", "touch_on_start": touch_on_start,
             "turns": [{"steps":[{"kind":"text","text":"Working"}],"stall":true}]
         }),
     );
@@ -26,11 +31,14 @@ fn opencode(dir: &Path, db: &Path) -> Stub {
         .lever_args(&["--discovery-debounce-ms", "40"])
 }
 
-fn session(name: &str, minute: u8) -> Value {
-    json!({
-        "session_id": format!("ses_{name}"), "cwd": "/tmp", "title": name,
-        "updated_at": format!("2026-04-10T10:{minute:02}:00Z")
-    })
+fn unstamped(name: &str) -> Value {
+    json!({"session_id": format!("ses_{name}"), "cwd": "/tmp", "title": name})
+}
+
+fn session(name: &str, minute: usize) -> Value {
+    let mut row = unstamped(name);
+    row["updated_at"] = json!(format!("2026-04-10T10:{minute:02}:00Z"));
+    row
 }
 
 fn hold_export(dir: &Path, name: &str) -> PathBuf {
@@ -46,6 +54,12 @@ fn wait_for_reader(fifo: &Path) -> File {
         writer.is_some()
     });
     writer.unwrap().into()
+}
+
+fn wait_for_attempt(fifo: &Path, attempt: usize) -> File {
+    let exports = fifo.with_file_name("exports.log");
+    wait_until("the next export", || count_lines(&exports) >= attempt);
+    wait_for_reader(fifo)
 }
 
 fn watch_empty(lever: &RunningLever) -> UnixStream {
@@ -109,6 +123,51 @@ fn the_list_watch_shows_a_new_opencode_session_while_an_older_export_is_stalled(
 }
 
 #[test]
+fn a_session_that_keeps_updating_can_be_confirmed_while_it_is_active() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "live");
+    let exports = dir.0.join("exports.log");
+    write_sessions_file(&db, &json!([session("live", 1)]));
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    for n in 1..=2 {
+        let mut out = wait_for_attempt(&held, n);
+        std::thread::sleep(Duration::from_millis(650));
+        let mut live = session("live", n + 1);
+        live["title"] = json!(format!("edit {n}"));
+        write_sessions_file(&db, &json!([live]));
+        serde_json::to_writer(
+            &mut out,
+            &json!({"info":{"title":format!("edit {}", n-1)},"messages":[{}]}),
+        )
+        .unwrap();
+    }
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "edit 2", None);
+    assert_eq!(count_lines(&exports), 2);
+}
+
+#[test]
+fn an_unstamped_confirmation_uses_the_fresh_export_title() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "live");
+    let exports = dir.0.join("exports.log");
+    write_sessions_file(&db, &json!([{"session_id":"ses_live", "cwd":"/tmp"}]));
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    for (n, title) in [(1, "Starting"), (2, "Fresh title")] {
+        let mut out = wait_for_attempt(&held, n);
+        std::thread::sleep(Duration::from_millis(650));
+        serde_json::to_writer(&mut out, &json!({"info":{"title":title},"messages":[{}]})).unwrap();
+    }
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "Fresh title", None);
+    assert_eq!(count_lines(&exports), 2);
+}
+
+#[test]
 fn a_delayed_export_only_classifies_the_stamp_it_started_with() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
@@ -135,7 +194,7 @@ fn a_live_list_excludes_non_threads_and_retries_a_failed_export_without_blocking
     for (name, export) in [
         ("new", NONEMPTY),
         ("child", br#"{"info":{"parentID":"ses_new"},"messages":[{}]}"#),
-        ("empty", br#"{"info":{},"messages":[]}"#),
+        ("empty", EMPTY),
         ("archived", ARCHIVED),
         ("owned", NONEMPTY),
     ] {
@@ -233,6 +292,25 @@ fn watch_two_stalls(dir: &Path, db: &Path) -> (RunningLever, UnixStream, File, P
 }
 
 #[test]
+fn a_changing_interrupted_export_cannot_hide_an_untried_session_behind_it() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "live");
+    let (_lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
+    let listing = |minute| json!([session("old", 1), session("live", minute), session("new", 2)]);
+    write_sessions_file(&db, &listing(3));
+    let mut live = wait_for_reader(&held);
+    write_sessions_file(&db, &listing(4));
+    expect_arrival(&mut watcher, "new", None);
+    assert_eq!(
+        live.write_all(NONEMPTY).unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+    let calls = fs::read_to_string(dir.0.join("exports.log")).unwrap();
+    assert!(calls.starts_with("ses_old\nses_live\nses_new\n"), "{calls}");
+}
+
+#[test]
 fn two_stalled_exports_leave_room_for_a_new_session_without_running_three_at_once() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
@@ -317,21 +395,17 @@ fn two_slow_empty_exports_without_update_stamps_settle_until_another_write() {
     let db = dir.0.join("opencode.db");
     let first = hold_export(&dir.0, "first");
     let second = hold_export(&dir.0, "second");
-    let sessions = json!([
-        {"session_id":"ses_first", "cwd":"/tmp", "title":"first"},
-        {"session_id":"ses_second", "cwd":"/tmp", "title":"second"}
-    ]);
+    let sessions = json!([unstamped("first"), unstamped("second")]);
     write_sessions_file(&db, &sessions);
     let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     let mut a = wait_for_reader(&first);
     let mut b = wait_for_reader(&second);
-    let empty = br#"{"info":{},"messages":[]}"#;
     std::thread::sleep(Duration::from_millis(300));
-    a.write_all(empty).unwrap();
+    a.write_all(EMPTY).unwrap();
     drop(a);
     std::thread::sleep(Duration::from_millis(500));
-    b.write_all(empty).unwrap();
+    b.write_all(EMPTY).unwrap();
     drop(b);
     std::thread::sleep(Duration::from_millis(1100));
     let listings = dir.0.join("listings");
@@ -347,7 +421,7 @@ fn two_slow_empty_exports_without_update_stamps_settle_until_another_write() {
     fs::remove_file(&first).unwrap();
     fs::remove_file(&second).unwrap();
     fs::write(&first, NONEMPTY).unwrap();
-    fs::write(&second, empty).unwrap();
+    fs::write(&second, EMPTY).unwrap();
     write_sessions_file(&db, &sessions);
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "first", None);
@@ -359,16 +433,30 @@ fn an_unstamped_empty_session_can_gain_its_first_message_while_another_export_st
     let db = dir.0.join("opencode.db");
     let (_lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
     let empty = dir.0.join("export-ses_empty.json");
-    fs::write(&empty, br#"{"info":{},"messages":[]}"#).unwrap();
-    let sessions = json!([
-        session("old", 1),
-        session("new", 2),
-        {"session_id":"ses_empty", "cwd":"/tmp", "title":"empty"}
-    ]);
+    fs::write(&empty, EMPTY).unwrap();
+    let sessions = json!([session("old", 1), session("new", 2), unstamped("empty")]);
     write_sessions_file(&db, &sessions);
     expect_arrival(&mut watcher, "new", None);
     fs::write(&empty, NONEMPTY).unwrap();
     write_sessions_file(&db, &sessions);
+    expect_arrival(&mut watcher, "empty", None);
+}
+
+#[test]
+fn a_first_message_during_a_foreground_export_is_seen_before_a_stalled_export_ends() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "other");
+    let (_lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
+    let empty = dir.0.join("export-ses_empty.json");
+    fs::write(&empty, EMPTY).unwrap();
+    let sessions = json!([session("old", 1), unstamped("empty"), unstamped("other")]);
+    write_sessions_file(&db, &sessions);
+    let mut other = wait_for_reader(&held);
+    fs::write(&empty, NONEMPTY).unwrap();
+    write_sessions_file(&db, &sessions);
+    other.write_all(ARCHIVED).unwrap();
+    drop(other);
     expect_arrival(&mut watcher, "empty", None);
 }
 
@@ -378,15 +466,15 @@ fn an_unstamped_export_that_writes_as_it_finishes_gets_one_recheck() {
     let db = dir.0.join("opencode.db");
     let held = hold_export(&dir.0, "slow");
     let exports = dir.0.join("exports.log");
-    write_sessions_file(&db, &json!([{"session_id":"ses_slow", "cwd":"/tmp", "title":"slow"}]));
-    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    write_sessions_file(&db, &json!([unstamped("slow")]));
+    let wal = dir.0.join("opencode.db-wal");
+    let lever = scripted_opencode(&dir.0, &db, Some(&wal)).start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     for n in 1..=2 {
-        wait_until("another export", || count_lines(&exports) >= n);
-        let mut output = wait_for_reader(&held);
+        let mut output = wait_for_attempt(&held, n);
         std::thread::sleep(Duration::from_millis(700));
-        fs::write(dir.0.join("opencode.db-wal"), b"write").unwrap();
-        output.write_all(br#"{"info":{},"messages":[]}"#).unwrap();
+        fs::write(&wal, b"write").unwrap();
+        output.write_all(EMPTY).unwrap();
     }
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(count_lines(&exports), 2);
@@ -423,7 +511,7 @@ fn a_store_write_invalidates_a_delayed_export_without_an_update_stamp() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let held = hold_export(&dir.0, "old");
-    let old = json!({"session_id":"ses_old", "cwd":"/tmp", "title":"old"});
+    let old = unstamped("old");
     fs::write(dir.0.join("export-ses_new.json"), NONEMPTY).unwrap();
     write_sessions_file(&db, &json!([old]));
     let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
@@ -451,15 +539,165 @@ fn a_store_write_invalidates_a_delayed_export_without_an_update_stamp() {
 }
 
 #[test]
+fn an_archive_early_in_an_unstamped_confirmation_invalidates_the_whole_export() {
+    archive_during_confirmation(ArchiveWrite::Database);
+    archive_during_confirmation(ArchiveWrite::DatabaseAfterStartup);
+}
+
+#[test]
+fn a_second_wal_write_during_confirmation_invalidates_an_unstamped_export() {
+    archive_during_confirmation(ArchiveWrite::WalAfterStartup);
+}
+
+#[test]
+fn an_archive_in_the_wal_while_a_listing_answers_invalidates_the_confirmation() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    let held = hold_export(&dir.0, "old");
+    let snapshot = json!([unstamped("old")]);
+    fs::write(&db, b"data").unwrap();
+    write_sessions_file(&data, &snapshot);
+    let lever = scripted_opencode(&dir.0, &data, Some(&wal))
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .env("STUB_TOUCH", wal.to_str().unwrap())
+        .start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut first = wait_for_reader(&held);
+    std::thread::sleep(Duration::from_millis(800));
+    first.write_all(NONEMPTY).unwrap();
+    drop(first);
+    let mut stale = wait_for_attempt(&held, 2);
+    replace_with_fifo(&data);
+    let mut startup = wait_for_reader(&data);
+    replace_with_fifo(&data);
+    serde_json::to_writer(&mut startup, &snapshot).unwrap();
+    drop(startup);
+    let mut listing = wait_for_reader(&data);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, ARCHIVED).unwrap();
+    write_sessions_file(&data, &snapshot);
+    fs::write(&wal, b"archive").unwrap();
+    stale.write_all(NONEMPTY).unwrap();
+    drop(stale);
+    serde_json::to_writer(&mut listing, &snapshot).unwrap();
+    drop(listing);
+    wait_until("a fresh export after the archive", || {
+        count_lines(&dir.0.join("exports.log")) >= 3
+    });
+    assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
+}
+
+enum ArchiveWrite {
+    Database,
+    DatabaseAfterStartup,
+    WalAfterStartup,
+}
+
+fn archive_during_confirmation(archive: ArchiveWrite) {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let held = hold_export(&dir.0, "old");
+    let exports = dir.0.join("exports.log");
+    let old = unstamped("old");
+    write_sessions_file(&db, &json!([old]));
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut first = wait_for_reader(&held);
+    if !matches!(archive, ArchiveWrite::Database) {
+        fs::write(&wal, b"startup").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(650));
+    first.write_all(NONEMPTY).unwrap();
+    drop(first);
+    let mut stale = wait_for_attempt(&held, 2);
+    if matches!(archive, ArchiveWrite::WalAfterStartup) {
+        fs::write(&wal, b"startup").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, ARCHIVED).unwrap();
+    match archive {
+        ArchiveWrite::Database | ArchiveWrite::DatabaseAfterStartup => write_sessions_file(&db, &json!([old])),
+        ArchiveWrite::WalAfterStartup => fs::write(&wal, b"archive").unwrap(),
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    stale.write_all(NONEMPTY).unwrap();
+    drop(stale);
+    wait_until("a fresh export after the archive", || count_lines(&exports) >= 3);
+    fs::write(dir.0.join("export-ses_new.json"), NONEMPTY).unwrap();
+    write_sessions_file(&db, &json!([old, session("new", 2)]));
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "new", None);
+    assert_eq!(
+        ask_lever(&mut watcher, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn listing_and_export_startup_writes_do_not_hide_an_unstamped_session() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let held = hold_export(&dir.0, "slow");
+    let exports = dir.0.join("exports.log");
+    write_sessions_file(&db, &json!([unstamped("slow")]));
+    let lever = scripted_opencode(&dir.0, &db, Some(&wal))
+        .env("STUB_TOUCH", wal.to_str().unwrap())
+        .start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    for n in 1..=2 {
+        let mut output = wait_for_attempt(&held, n);
+        std::thread::sleep(Duration::from_millis(800));
+        output.write_all(NONEMPTY).unwrap();
+    }
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "slow", None);
+    assert_eq!(count_lines(&exports), 2);
+}
+
+#[test]
+fn repeated_writes_during_confirmation_leave_a_positive_export_eligible_for_retry() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "slow");
+    let exports = dir.0.join("exports.log");
+    write_sessions_file(&db, &json!([unstamped("slow")]));
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    for n in 1..=4 {
+        let mut output = wait_for_attempt(&held, n);
+        std::thread::sleep(Duration::from_millis(700));
+        if n % 2 == 0 {
+            fs::write(dir.0.join("opencode.db-wal"), b"write").unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        if n == 4 {
+            fs::remove_file(&held).unwrap();
+            fs::write(&held, NONEMPTY).unwrap();
+        }
+        output.write_all(NONEMPTY).unwrap();
+    }
+    let released = Instant::now();
+    watcher.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+    expect_arrival(&mut watcher, "slow", None);
+    assert!(released.elapsed() >= Duration::from_secs(5));
+    assert_eq!(count_lines(&exports), 5);
+}
+
+#[test]
 fn two_slow_unstamped_sessions_can_each_confirm_their_messages_despite_export_writes() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let first = hold_export(&dir.0, "first");
     let second = hold_export(&dir.0, "second");
-    let sessions = json!([
-        {"session_id":"ses_first", "cwd":"/tmp", "title":"first"},
-        {"session_id":"ses_second", "cwd":"/tmp", "title":"second"}
-    ]);
+    let sessions = json!([unstamped("first"), unstamped("second")]);
     write_sessions_file(&db, &sessions);
     let lever = opencode(&dir.0, &db)
         .env("STUB_TOUCH", dir.0.join("opencode.db-wal").to_str().unwrap())
@@ -479,14 +717,34 @@ fn two_slow_unstamped_sessions_can_each_confirm_their_messages_despite_export_wr
     );
     watcher.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
     for (n, held) in [(3, &first), (4, &second), (5, &second)] {
-        wait_until("another export", || count_lines(&exports) >= n);
-        let mut output = wait_for_reader(held);
+        let mut output = wait_for_attempt(held, n);
         std::thread::sleep(Duration::from_millis(800));
         output.write_all(NONEMPTY).unwrap();
     }
     let first_id = expect_arrival(&mut watcher, "first", None);
     expect_arrival(&mut watcher, "second", Some(&first_id));
     assert_eq!(count_lines(&exports), 5);
+}
+
+#[test]
+fn observing_a_removal_invalidates_the_export_even_if_the_same_stamp_returns() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let (_lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
+    write_sessions_file(&db, &json!([session("new", 2)]));
+    expect_arrival(&mut watcher, "new", None);
+    let held = dir.0.join("export-ses_old.json");
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, ARCHIVED).unwrap();
+    write_sessions_file(&db, &json!([session("old", 1), session("new", 3)]));
+    expect_arrival(&mut watcher, "new", None);
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    wait_until("a new export after removal", || {
+        count_lines(&dir.0.join("exports.log")) >= 3
+    });
+    write_sessions_file(&db, &json!([session("old", 1), session("new", 4)]));
+    expect_arrival(&mut watcher, "new", None);
 }
 
 #[test]

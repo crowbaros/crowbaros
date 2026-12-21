@@ -69,7 +69,6 @@ struct InstanceDiscovery {
     debounce: Duration,
     store_seen: StoreSeen,
     last_store_write: Option<Instant>,
-    last_idle_write: Option<Instant>,
     live_list_owner: Option<HarnessKey>,
     live_list_asked: Option<Instant>,
     live_list_rescan_wanted: bool,
@@ -106,7 +105,6 @@ impl InstanceDiscovery {
             debounce,
             store_seen,
             last_store_write: None,
-            last_idle_write: None,
             live_list_owner: None,
             live_list_asked: None,
             live_list_rescan_wanted: false,
@@ -514,12 +512,8 @@ impl Service {
             if let StoreSeen::Settling { written, .. } = &mut disc.store_seen {
                 *written = now;
             }
-            let busy = disc.busy();
             disc.last_store_write = Some(now);
-            if !busy {
-                disc.last_idle_write = Some(now);
-            }
-            disc.schedule.store_changed(now, busy);
+            disc.schedule.store_changed(now, disc.busy());
         }
     }
 
@@ -598,6 +592,7 @@ impl Service {
             self.listing_failed(instance_id, rescan, log);
             return Effects::default();
         };
+        d.schedule.classification_pending = found.pending;
         d.export_retry_pending = deferred_ready || found.pending || found.more || found.retry_at.is_some();
         if let Some(retry) = found.retry_at {
             d.schedule.request_followup(retry);
@@ -834,7 +829,7 @@ impl Service {
         };
         let d = self.discovery.by_instance.get_mut(instance_id)?;
         d.read_retry = DISCOVERY_READ_RETRY;
-        let (last_store_write, last_idle_write) = (d.last_store_write, d.last_idle_write);
+        let last_store_write = d.last_store_write;
         for sid in self.harnesses.own_session_ids_of_peers(&peers) {
             owned.insert(sid);
         }
@@ -847,7 +842,6 @@ impl Service {
             quiet,
             listing_started: None,
             last_store_write,
-            last_idle_write,
         })
     }
 

@@ -84,8 +84,6 @@ pub struct KnownSessions {
     pub listing_started: Option<Instant>,
     /// The last write observed by the instance's store watcher.
     pub last_store_write: Option<Instant>,
-    /// The last write observed between discovery passes.
-    pub last_idle_write: Option<Instant>,
     /// Sessions of Lever's threads, and those its harness holds now.
     pub owned: HashSet<String>,
     /// Sessions that are never threads: subagents, deleted, probes, replaced.
@@ -274,10 +272,11 @@ pub const DISCOVERY_MAX_WAIT: Duration = Duration::from_secs(2);
 /// pass runs may be the pass's own, or the person's after the listing was
 /// taken. Such a change brings a follow-up pass, and a follow-up brings
 /// another only when its listing differs from the one before it: a listing's
-/// own writes change no session, so a quiet store goes quiet. A change seen
-/// once a pass has ended is the person's, always. The service reads every
-/// change a pass made before it calls [`Self::pass_finished`]: a listing's
-/// writes are all made before it answers or ends.
+/// own writes change no session, so a quiet store goes quiet. After a pass
+/// ends, a background classification can still write until it finishes.
+/// The service reads every change a pass made before calling
+/// [`Self::pass_finished`]. A listing makes all its writes before it answers
+/// or ends.
 #[derive(Debug)]
 pub struct DiscoverySchedule {
     debounce: Duration,
@@ -288,6 +287,7 @@ pub struct DiscoverySchedule {
     requested_due: Option<Instant>,
     dirty_since: Option<Instant>,
     missed: bool,
+    pub(crate) classification_pending: bool,
     followup_next: bool,
     followup_now: bool,
     last_listing: Option<u64>,
@@ -332,6 +332,7 @@ impl DiscoverySchedule {
             requested_due: None,
             dirty_since: None,
             missed: false,
+            classification_pending: false,
             followup_next: false,
             followup_now: false,
             last_listing: None,
@@ -346,7 +347,7 @@ impl DiscoverySchedule {
             self.missed = true;
             return;
         }
-        self.followup_next = false;
+        self.followup_next = self.classification_pending;
         let since = *self.dirty_since.get_or_insert(now);
         self.debounce_due = Some((now + self.debounce).min(since + self.max_wait));
     }
@@ -808,17 +809,20 @@ mod tests {
     #[test]
     fn a_store_that_keeps_changing_is_read_within_the_longest_wait() {
         let ms = Duration::from_millis;
-        let (mut s, t0) = schedule();
-        let mut taken = None;
-        for step in 0..100 {
-            let now = t0 + ms(step * 100);
-            if s.take_due(now) {
-                taken = Some(now);
-                break;
+        for pending in [false, true] {
+            let (mut s, t0) = schedule();
+            s.classification_pending = pending;
+            let mut taken = None;
+            for step in 0..100 {
+                let now = t0 + ms(step * 100);
+                if s.take_due(now) {
+                    taken = Some(now);
+                    break;
+                }
+                s.store_changed(now, false);
             }
-            s.store_changed(now, false);
+            assert_eq!(taken, Some(t0 + ms(2000)));
         }
-        assert_eq!(taken, Some(t0 + ms(2000)));
     }
 
     #[test]
