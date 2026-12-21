@@ -1100,7 +1100,7 @@ impl Render for Launcher {
             .child(self.search(p, cx))
             .child(body)
             .when(!wrap_error, |d| d.child(self.footer(math, p, cx)));
-        div()
+        let backdrop = div()
             .id("launcher-backdrop")
             .size_full()
             .flex()
@@ -1110,13 +1110,20 @@ impl Render for Launcher {
             .bg(rgba(0x080d1270))
             .font(p.interface.font())
             .text_color(rgb(p.text))
-            .text_size(p.interface.px(13.))
+            .text_size(p.interface.px(13.));
+        if self.handoff.is_some() {
+            return backdrop
+                .track_focus(&self.menu_focus)
+                .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .capture_key_down(cx.listener(|this, event, _, cx| {
+                    if let Some(handoff) = &this.handoff {
+                        handoff.key(event, &this.model, cx);
+                    }
+                }))
+                .child(panel);
+        }
+        backdrop
             .key_context("Launcher")
-            .capture_key_down(cx.listener(|this, event, _, cx| {
-                if let Some(handoff) = &this.handoff {
-                    handoff.key(event, &this.model, cx);
-                }
-            }))
             .capture_action(cx.listener(|this, _: &crowbar_ui::text_input::Backspace, w, cx| {
                 if this.themes.parent.is_some() && this.input.read(cx).text().is_empty() && this.can_choose(cx) {
                     cx.stop_propagation();

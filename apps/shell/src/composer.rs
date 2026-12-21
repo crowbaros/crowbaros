@@ -531,6 +531,18 @@ impl Composer {
         true
     }
 
+    pub(crate) fn continue_typing(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if key.key == "backspace" && key.modifiers == Modifiers::default() {
+            self.backspace(&Backspace, window, cx);
+        } else if key.modifiers.is_subset_of(&Modifiers::shift())
+            && let Some(text) = key.key_char.as_deref()
+            && !text.is_empty()
+            && !text.chars().any(char::is_control)
+        {
+            self.replace_text_in_range(None, text, window, cx);
+        }
+    }
+
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         if self.auto_closed_backtick_at == Some(self.state.cursor_offset())
             && !self.state.is_composing()

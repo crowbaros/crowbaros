@@ -47,18 +47,13 @@ impl Handoff {
 
     pub(super) fn key(&self, event: &KeyDownEvent, model: &Entity<crate::model::Model>, cx: &mut App) {
         cx.stop_propagation();
-        let key = &event.keystroke;
         let model = model.read(cx);
         if !model.snapshot.locked
             && model.active_popover.is_none()
-            && key.modifiers.is_subset_of(&Modifiers::shift())
-            && let Some(text) = key.key_char.as_deref()
-            && !text.is_empty()
-            && !text.chars().any(char::is_control)
             && let Some(draft) = &self.draft
             && let Some(drawer) = drawer::agent_window(model)
         {
-            let _ = drawer.update(cx, |view, w, cx| view.type_in_draft(draft, text, w, cx));
+            let _ = drawer.update(cx, |view, w, cx| view.type_in_draft(draft, &event.keystroke, w, cx));
         }
     }
 }

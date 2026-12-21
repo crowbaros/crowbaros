@@ -894,10 +894,10 @@ impl AgentSurface {
         .then(|| (self.input.entity_id(), agent.current_draft_key()))
     }
 
-    pub(crate) fn type_in_draft(&self, draft: &(EntityId, String), text: &str, window: &mut Window, cx: &mut App) {
+    pub(crate) fn type_in_draft(&self, draft: &(EntityId, String), key: &Keystroke, window: &mut Window, cx: &mut App) {
         if self.focused_draft(window, cx).as_ref() == Some(draft) {
             self.input
-                .update(cx, |input, cx| input.replace_text_in_range(None, text, window, cx));
+                .update(cx, |input, cx| input.continue_typing(key, window, cx));
         }
     }
 

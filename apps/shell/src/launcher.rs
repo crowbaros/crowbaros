@@ -535,7 +535,10 @@ impl Launcher {
         }
         self.end_session(cx);
         self.handoff = handoff::Handoff::begin(self, window, cx);
-        if self.handoff.is_none() {
+        if self.handoff.is_some() {
+            window.focus(&self.menu_focus, cx);
+            cx.notify();
+        } else {
             window.set_layer_mapped(false);
         }
     }

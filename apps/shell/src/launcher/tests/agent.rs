@@ -39,6 +39,65 @@ fn the_launcher_keeps_the_keyboard_and_the_first_letters_until_the_drawer_draws(
 }
 
 #[gpui::test]
+fn an_immediate_correction_edits_the_draft_but_leaves_the_search_and_shortcuts_alone(cx: &mut TestAppContext) {
+    let (model, launcher, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-shift-enter m a z backspace p ctrl-a ctrl-x alt-1 enter");
+    assert_eq!(launcher.read_with(cx, |v, _| v.query.clone()).unwrap(), "road");
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.current_draft(), "roadmap");
+        assert!(!m.agent.state().sending());
+    });
+    model.update(cx, |m, _| m.snapshot.locked = true);
+    win.simulate_keystrokes("backspace x");
+    assert_eq!(
+        model.read_with(cx, |m, _| m.agent.current_draft().to_owned()),
+        "roadmap"
+    );
+}
+
+#[gpui::test]
+fn keys_during_a_handoff_cannot_change_a_sent_message_or_answer_a_new_request(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-enter backspace x enter");
+    model.read_with(cx, |m, _| {
+        assert!(m.agent.state().sending());
+        assert_eq!(m.agent.current_draft(), "road");
+    });
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({
+                "event":"threads","threads":[{"thread":"route","title":"Route draft","waiting":true}]
+            }))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("@route");
+    win.simulate_keystrokes("enter");
+    let event = parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"route","working":true,"turns":[{
+            "turn":1,"state":"working","message":"Find the route",
+            "requests":[{"request":"ask","kind":"command","state":"waiting","detail":"pwd",
+                "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]}]
+        }]
+    }))
+    .unwrap();
+    cx.update(|cx| crate::drawer::handle_agent_event(&model, event, cx));
+    win.simulate_keystrokes("alt-1 1 enter x");
+    model.read_with(cx, |m, _| {
+        assert!(m.agent.pending_ask().is_some());
+        assert!(m.agent.state().turns()[0].requests[0].sending.is_none());
+        assert!(m.agent.current_draft().is_empty());
+    });
+}
+
+#[gpui::test]
 fn late_input_and_frame_callbacks_cannot_follow_a_different_draft_or_a_new_search(cx: &mut TestAppContext) {
     let (model, launcher, mut win) = opened(cx);
     model.update(cx, |m, _| m.agent = agent::connected_controller());
