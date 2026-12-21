@@ -441,16 +441,21 @@ fn a_compact_search_names_the_selected_threads_project_even_when_titles_match() 
         if !waiting {
             query(&mut view, "@working");
         }
-    }
-    for pixels in text_sizes::WALK {
-        let p = text_sizes::set(&model, pixels, &mut view);
-        let (width, height) = if pixels == 20 { (320., 200.) } else { (213., 133.) };
-        fits(&mut view, width, height);
-        let tree = crowbar_ui::assert_window_tree(&mut view);
-        let bounds = tree.find(Role::Status, "Project · south/Book").unwrap().bounds.unwrap();
-        let needed = text_sizes::shaped(&mut view, "south…", p.interface.font(), p.interface.px(12.));
-        assert!(tree.find(Role::Status, "Waiting for you").is_some());
-        assert!(bounds.width() >= needed, "{pixels} px, {bounds:?} needs {needed}");
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut view);
+            let (width, height) = if pixels == 20 { (320., 200.) } else { (213., 133.) };
+            fits(&mut view, width, height);
+            let tree = crowbar_ui::assert_window_tree(&mut view);
+            let bounds = tree.find(Role::Status, "Project · south/Book").unwrap().bounds.unwrap();
+            let needed = text_sizes::shaped(&mut view, "south/Book", p.interface.font(), p.interface.px(12.));
+            let status = if waiting { "Waiting for you" } else { "Working" };
+            assert!(tree.find(Role::Status, status).is_some());
+            let enter = tree.find(Role::Status, "Enter open").unwrap().bounds.unwrap();
+            assert!(
+                bounds.x1 <= enter.x0 && bounds.width() >= needed,
+                "{status} at {pixels} px, {bounds:?} needs {needed}"
+            );
+        }
     }
     view.simulate_keystrokes("enter");
     view.run_until_parked();

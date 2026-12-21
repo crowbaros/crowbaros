@@ -919,7 +919,7 @@ impl Launcher {
         } else {
             format!("{total} results")
         };
-        if !updated || project.is_none() || layout.holds(240.) || total > 1 {
+        if project.is_none() || layout.holds(240.) || total > 1 {
             bar = bar.child(
                 div()
                     .id("launcher-result-count")
