@@ -237,7 +237,7 @@ Open `drawer-*.png` in order in the printed run directory.
 | Click the page, Ctrl+W, type the sample login, Tab, type the sample passphrase | 30 | Only the login is visible. Submit becomes available. |
 | Tab, Space twice, Tab, Enter | 31 → 32 | The eye reveals only the sample passphrase. Skipping the optional code leaves a compact **Provided** receipt. |
 | Open a pairing request, type a sample code, press Escape | 33 → 34 | The single field is masked. Only the label and **Declined** remain. |
-| Have another client decline during entry, then let the next request expire and close | 35 → 37 | Unfinished input disappears. Check the **Declined** and **Timed out** receipts and the return to the terminal. |
+| Have another client decline during entry, then let the next request expire and close | 35 → 37 | Unfinished input disappears. Further typing stays out of the draft. Check the **Declined** and **Timed out** receipts and the return to the terminal. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
 compares pixels on the right, checks that all five project IDs survive
@@ -250,7 +250,7 @@ The two scripted tool calls reuse a harness ID. Lever assigns its own
 request IDs. The check uses each request's thread, turn, kind and ID to
 find its control and verifies that only the chosen thread ran the command.
 The private input checks use invented values. The scripted Model reports
-whether either appears in a request. The link points to a sample page
+whether any appear in a request. The link points to a sample page
 served on the guest's loopback interface.
 Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.

@@ -276,7 +276,14 @@ fn private_answers_from_other_clients_and_timeouts_leave_only_the_label_and_outc
         assert!(
             !text.contains(&"Submit") && !text.contains(&"Connect to the service") && !text.contains(&"Passphrase")
         );
-        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_keystrokes("x y z");
+        frame(win);
+        win.update(|w, cx| {
+            let drawer = view.read(cx);
+            assert!(drawer.input.read(cx).text().is_empty());
+            assert!(drawer.model.read(cx).agent.current_draft().is_empty());
+            assert!(drawer.focus.is_focused(w));
+        });
     }
 }
 

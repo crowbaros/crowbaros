@@ -7,7 +7,7 @@ from scenarios.agent_threads import StubModelSession
 
 
 DRAFT = 'please\nshow-markdown'
-PRIVATE_INPUTS = ('sampleuser', 'previewonly')
+PRIVATE_INPUTS = ('sampleuser', 'previewonly', 'typingtail')
 PRIVATE_REQUESTS = [
     {'match': 'Connect the sample account', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
         'label': 'Example sign-in', 'reason': 'Sign in to sync the reading list.',
@@ -836,7 +836,7 @@ def exercise_private_requests(stub, terminal):
                      and stub.control(v, 'secret-decline:' + request))
         return thread, request
 
-    def settled(thread, request, outcome, stage):
+    def settled(thread, request, outcome, stage, *, interrupted=False):
         view = session.wait('the card settles with a private receipt',
                             lambda: (v := session.agent_view()) and v['state'].get('thread') == thread
                             and not waiting_links(v) and v['state']['turns'][0]['state']['kind'] == 'done'
@@ -845,6 +845,11 @@ def exercise_private_requests(stub, terminal):
         session.check('the receipt, drawer and scripted Model contain no supplied input',
                       len(receipts) == 1 and receipts[0].get('answer') == outcome and 'secret' not in receipts[0]
                       and private(view) and not any(r.get('forbidden_found') for r in stub.stub_requests()))
+        if interrupted:
+            session.type(PRIVATE_INPUTS[2])
+            after = session.agent_view()
+            session.check('typing after an interrupted private answer stays out of chat',
+                          after['draft'] == '' and private(after))
         frame(session, stage, min_canvas=0.24)
 
     session.run(f"mkdir -p {stub.tmp}/local-site && "
@@ -899,12 +904,12 @@ def exercise_private_requests(stub, terminal):
     session.type(PRIVATE_INPUTS[1])
     reply = stub.lever_surface({'op': 'answer-secret', 'thread': thread, 'request': request, 'values': None})
     session.check('a different client can decline while the drawer is editing', reply.get('reply') == 'ok')
-    settled(thread, request, 'declined', '35-other-client')
+    settled(thread, request, 'declined', '35-other-client', interrupted=True)
     click('request-back')
     thread, request = open_request(PRIVATE_REQUESTS[2])
     click('secret-field:' + request + ':0')
     session.type(PRIVATE_INPUTS[1])
-    settled(thread, request, 'timed_out', '36-timed-out')
+    settled(thread, request, 'timed_out', '36-timed-out', interrupted=True)
     click('close')
     session.wait('the terminal regains focus after private input',
                  lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)

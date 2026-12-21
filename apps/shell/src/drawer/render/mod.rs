@@ -422,9 +422,17 @@ impl Render for AgentSurface {
             })
             && let Some(previous) = window.focused(cx)
         {
+            let interrupted = self
+                .scroll
+                .decision
+                .as_ref()
+                .and_then(|focus| focus.secret.as_ref())
+                .is_some_and(|form| form.focused(window, cx).is_some());
             cx.defer_in(window, move |this, w, cx| {
                 if previous.is_focused(w) {
-                    if let Some(focus) = this.decision_focus() {
+                    if interrupted {
+                        w.focus(&this.focus, cx);
+                    } else if let Some(focus) = this.decision_focus() {
                         w.focus(&focus.heading, cx);
                     } else {
                         this.focus_composer(w, cx);
