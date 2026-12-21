@@ -123,7 +123,7 @@ fn a_folder_replaced_in_place_requires_a_new_click(cx: &mut TestAppContext) {
     win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
     win.run_until_parked();
     view.read_with(win, |v, cx| {
-        assert_eq!(v.model.read(cx).agent.state().cwd(), Some("/work/Books"))
+        assert_eq!(v.model.read(cx).agent.state().cwd(), Some("/work/Books"));
     });
 }
 

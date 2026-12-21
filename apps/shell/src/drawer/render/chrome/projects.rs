@@ -574,6 +574,7 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         column: f32,
         p: Palette,
+        surface_focus: &FocusHandle,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -663,7 +664,7 @@ impl AgentSurface {
         let mut card = div()
             .id("agent-project")
             .role(Role::Dialog)
-            .track_focus(&self.focus)
+            .track_focus(surface_focus)
             .aria_label(title.clone())
             .max_h_full()
             .w(px(card_width))

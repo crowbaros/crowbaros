@@ -1055,13 +1055,14 @@ impl Render for AgentSurface {
             });
 
         let shown_ask = ask.cloned();
+        let surface_focus = self.focus.clone();
         let root = div()
             .size_full()
             .relative()
             .flex()
             .key_context("AgentSurface")
             .when(!showing_project_form || controller.fork_folders.is_some(), |root| {
-                root.track_focus(&self.focus)
+                root.track_focus(&surface_focus)
             })
             .when(!self.attachment_tips_ready(), |d| {
                 d.on_mouse_move(cx.listener(Self::resume_attachment_tips))
@@ -1576,7 +1577,7 @@ impl Render for AgentSurface {
         let root = if let Some(folder) = controller.fork_folders.as_ref() {
             root.child(self.fork_folder_layer(folder, state.connected(), p, window, cx))
         } else if showing_project_form {
-            root.child(self.project_popup(&controller, viewport_width, p, window, cx))
+            root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
