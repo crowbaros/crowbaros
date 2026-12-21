@@ -23,6 +23,7 @@ use crate::appearance::{
 use crate::apps::{self, AppsListArgs, AppsStartArgs, OpenFolderArgs};
 use crate::describe::ActionId;
 use crate::diagnostics::{self, CoreNameArgs};
+use crate::displays::{self, DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
 use crate::error::ActionError;
 use crate::fulcrum::FulcrumBridge;
 #[cfg(test)]
@@ -192,6 +193,9 @@ pub fn run_json_streaming_in(
             | ActionId::WindowsPlacementSet
             | ActionId::WindowsPlacementCapture
             | ActionId::WindowsPlacementReset
+            | ActionId::DisplaysConfigure
+            | ActionId::DisplaysKeep
+            | ActionId::DisplaysRevert
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -532,6 +536,26 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for input set: {e}")))?;
             let result = input::set_with(paths, &parsed, ctx.fulcrum)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DisplaysList => {
+            let _: DisplaysListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for displays list: {e}")))?;
+            serde_json::to_value(displays::list_with(ctx.fulcrum)?).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DisplaysConfigure => {
+            let parsed: DisplaysConfigureArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for displays configure: {e}")))?;
+            serde_json::to_value(displays::configure_with(&parsed, ctx.fulcrum)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => {
+            let parsed: DisplayTrialArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for displays {}: {e}", id.act())))?;
+            let decided = match id {
+                ActionId::DisplaysKeep => displays::keep_with(&parsed, ctx.fulcrum)?,
+                _ => displays::revert_with(&parsed, ctx.fulcrum)?,
+            };
+            serde_json::to_value(decided).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::PowerGet => {
             let paths = ctx

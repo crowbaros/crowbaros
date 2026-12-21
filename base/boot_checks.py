@@ -1127,7 +1127,7 @@ def vendor_apps_refuse_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, apps, input, power, snapshot listing, software, window and
+    appearance, apps, input, displays, power, snapshot listing, software, window and
     workspace, and service actions with their types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
@@ -1153,6 +1153,10 @@ def crowbar_describes_its_actions(out):
         (("apps", "start"), True, False),
         (("input", "get"), False, False),
         (("input", "set"), True, False),
+        (("displays", "list"), False, False),
+        (("displays", "configure"), True, False),
+        (("displays", "keep"), True, False),
+        (("displays", "revert"), True, False),
         (("power", "get"), False, False),
         (("power", "set"), True, False),
         (("power", "restart"), True, True),

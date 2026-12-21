@@ -646,7 +646,8 @@ and choose a monitor. The list shows each screen’s number and connector
 so you can tell identical monitors apart. **Position** places the selected
 screen to the left, right, above or below the named screen. If a screen
 disconnects, choosing the current position leaves the remaining screens
-in place.
+in place. Settings refuses a position that would cover another screen and
+names both.
 
 **Scale** and **Position** apply and save immediately. Click **−** or **+** to
 change scale in 5% steps, or choose **100%**, **125%**, **150%** or **200%**.
@@ -684,6 +685,11 @@ On first connection, Fulcrum uses the panel's physical dimensions to
 recognize a native mode when the preferred mode has the wrong shape.
 Scale follows the display's pixel density across resolution changes
 until you choose a scale yourself.
+
+A change made elsewhere, as with [`crowbar displays`](../../libs/crowbar-actions/README.md#displays),
+shows when you return to the Settings window or choose **Refresh**. Settings
+reads the displays again before each scale or position change and sends
+nothing if it cannot.
 
 If Settings cannot read the displays back after an apply, the warning stays
 visible until you **Refresh**. In a small window, **Error details** replaces
@@ -1001,9 +1007,9 @@ through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 `InputWatcher`, and `power get`/`set` + `PowerWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/fulcrum.rs`
-provides the `FulcrumControl` port for the Displays page and finds the
-`CROWBAR_DISPLAY_SOCKET` settings bridge, whose display requests and replies
-are `crowbar_actions::displays`, `src/displays.rs` holds the page's layout
+provides the `FulcrumControl` port for the Displays page, which calls the
+functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
+share, `src/displays.rs` holds the page's layout
 arithmetic, `src/dbus_props.rs` shares D-Bus `ObjectManager` property
 helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
 passing passphrases only in memory through an `iwd` Agent callback and never
