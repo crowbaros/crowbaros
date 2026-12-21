@@ -82,10 +82,11 @@ fn the_parent_stops_a_continuation_when_the_first_helper_arrives_after_group_sto
     svc.shutdown(&mut log).unwrap();
 }
 
-fn queue_follow_up(svc: &mut Service, log: &mut Log, child: &str) {
+fn queue_follow_up(svc: &mut Service, log: &mut Log, child: &str) -> String {
     let follow = json!({"op":"send","thread":child,"text":"Follow up"});
     let reply = svc.handle_request(1, true, false, &follow, log).reply.unwrap();
     assert_eq!(reply["reply"], "queued", "{reply}");
+    reply["queued"].as_str().unwrap().to_owned()
 }
 
 fn finish_stopped_continuation(
@@ -152,6 +153,96 @@ fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment(
         svc.on_wake(&mut log);
         finish_stopped_continuation(&mut svc, &handle, &mut log, &db, &child);
         svc.shutdown(&mut log).unwrap();
+    }
+}
+
+fn queue_states(db: &rusqlite::Connection, child: &str) -> Vec<(String, String)> {
+    db.prepare("SELECT id,state FROM queued WHERE thread_id=?1 ORDER BY seq")
+        .unwrap()
+        .query_map([child], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn check_restarted_queue(dir: &TempDir, db: &rusqlite::Connection, child: &str, expected: &[(String, String)]) {
+    let (mut svc, handle, mut log, _) = build_service(dir, full_capabilities(), None);
+    assert_eq!(queue_states(db, child), expected);
+    let resume = json!({"op":"resume","thread":child});
+    let reply = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+    let messages = reply["turns"][0]["queued"].as_array().unwrap();
+    assert_eq!(messages.len(), expected.len());
+    for (message, (id, state)) in messages.iter().zip(expected) {
+        assert_eq!(message["queued"], *id);
+        assert_eq!(message["state"], *state);
+    }
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "stopped");
+    assert_eq!(task_delivery(db), "suppressed");
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(handle.spawns(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_message_queued_after_group_stop_survives_a_restart_before_the_assignment_settles() {
+    for (by_person, previous) in [(false, Some("queued")), (true, Some("dropped")), (true, None)] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        working_parent(&mut svc, &handle, &mut log);
+        buffer_continuation(&mut svc, &handle, &mut log, &child);
+        let mut expected = Vec::new();
+        if let Some(state) = previous {
+            expected.push((queue_follow_up(&mut svc, &mut log, &child), state.to_owned()));
+        }
+        if by_person {
+            stop_from_person(&mut svc, &handle, &mut log);
+        } else {
+            cancel_from_parent(&mut svc, &handle, &mut log);
+        }
+        expected.push((queue_follow_up(&mut svc, &mut log, &child), "queued".to_owned()));
+        stop_from_person(&mut svc, &handle, &mut log);
+        expected.push((queue_follow_up(&mut svc, &mut log, &child), "queued".to_owned()));
+        assert_eq!(queue_states(&db, &child), expected);
+        drop(svc);
+        check_restarted_queue(&dir, &db, &child, &expected);
+    }
+}
+
+#[test]
+fn a_failed_queue_drop_after_group_stop_is_retried_or_recovered_on_restart() {
+    for retry in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting(&dir);
+        let before = queue_follow_up(&mut svc, &mut log, &child);
+        db.execute_batch(
+            "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        let reply = svc.handle_request(1, true, false, &stop(), &mut log).reply.unwrap();
+        assert_eq!(reply["code"], "storage-error");
+        assert_eq!(task_delivery(&db), "suppressed");
+        assert_eq!(task_cancellations(&handle), ["s-review"]);
+        let send = json!({"op":"send","thread":child,"text":"New question"});
+        let refused = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(refused["code"], "storage-error");
+        assert_eq!(queue_states(&db, &child), [(before.clone(), "queued".to_owned())]);
+        db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
+        let mut expected = vec![(before.clone(), "dropped".to_owned())];
+        if retry {
+            let events = svc.on_wake(&mut log).broadcasts;
+            assert!(
+                events
+                    .iter()
+                    .any(|b| b.thread_id == child && b.message["queued"] == before && b.message["state"] == "dropped")
+            );
+            finish_turn(&mut svc, &handle, &mut log, &child, 1);
+            let after = queue_follow_up(&mut svc, &mut log, &child);
+            expected.push((after, "queued".to_owned()));
+            assert_eq!(queue_states(&db, &child), expected);
+        }
+        drop(svc);
+        check_restarted_queue(&dir, &db, &child, &expected);
     }
 }
 

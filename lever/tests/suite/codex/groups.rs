@@ -756,7 +756,7 @@ fn group_stop_while_checking_access_survives_a_late_confirmation_retry_and_resta
     let mut peer = handshake(&restarted.person);
     assert_eq!(call(&mut peer, stop)["reply"], "ok");
     assert_eq!(call(&mut peer, request), receipt);
-    assert_eq!(call(&mut peer, tasks), saved);
+    assert_eq!(call(&mut peer, tasks.clone()), saved);
     let record = resume(&mut peer, &parent);
     assert_eq!(record["turns"].as_array().unwrap().len(), 2);
     assert_eq!(record["turns"][0]["tasks"][0], stopped);
@@ -764,6 +764,17 @@ fn group_stop_while_checking_access_survives_a_late_confirmation_retry_and_resta
     assert_eq!(
         std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
         "Private review\n"
+    );
+    let child = receipt["child"].as_str().unwrap();
+    call(&mut peer, json!({"op":"instances"}));
+    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Another question"}));
+    assert_eq!(follow["reply"], "sent", "{follow}");
+    let events = turn_events(&mut peer, child, 2);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    assert_eq!(call(&mut peer, tasks), saved);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\nAnother question\n"
     );
 }
 

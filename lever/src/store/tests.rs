@@ -3042,6 +3042,7 @@ fn upgrading_suppressed_returns_does_not_invent_a_group_stop() {
         .conn
         .execute_batch(
             "ALTER TABLE task_groups DROP COLUMN stopped;
+         ALTER TABLE tasks DROP COLUMN stop_queue_through;
          DROP INDEX ready_task_groups;
          UPDATE meta SET value='46' WHERE key='schema_version';
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
@@ -3295,10 +3296,8 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
     assert_eq!(store.access_config("parent").unwrap(), None);
 }
 
-#[test]
-fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
+fn three_assignments_with_queued_questions() -> Store {
     let store = store_in_temp("cancel-assignment");
-    let path = store.path().to_owned();
     for id in ["parent", "one", "two", "three"] {
         begin_thread(&store, id, "Read");
     }
@@ -3315,6 +3314,13 @@ fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_
            SELECT id,child_thread,child_turn,'A later question','queued',11 FROM tasks;",
         )
         .unwrap();
+    store
+}
+
+#[test]
+fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
     for id in ["one", "two", "three"] {
         if id == "two" {
             store.stop_tasks(Some(id), None, None).unwrap();
@@ -3348,6 +3354,34 @@ fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_
         }
         store.close().unwrap();
     }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_thread_stop_on_either_side_of_group_stop_still_drops_the_whole_queue() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.stop_tasks(Some("two"), None, None).unwrap();
+    store.conn.execute("UPDATE queued SET state='steering'", []).unwrap();
+    let group = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    store.stop_group(&group, 11).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
+         SELECT child_thread,child_thread,child_turn,'After Stop','queued',11 FROM tasks",
+        )
+        .unwrap();
+    store.stop_tasks(Some("three"), None, None).unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 30).unwrap();
+    for (id, later) in [("one", "queued"), ("two", "dropped"), ("three", "dropped")] {
+        let messages = store.queued_of(id, true).unwrap();
+        assert_eq!(messages.len(), 2, "{id}");
+        assert_eq!(messages[0].1.state.as_str(), "dropped", "{id}");
+        assert_eq!(messages[1].1.state.as_str(), later, "{id}");
+    }
+    store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 

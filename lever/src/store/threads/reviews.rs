@@ -177,7 +177,8 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "UPDATE tasks SET stop_scope=CASE WHEN ?2 OR stop_scope='thread' THEN 'thread' ELSE 'task' END,
+                    "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),
+                    stop_queue_through=CASE WHEN ?2 THEN (SELECT MAX(seq) FROM queued) END,
                     state=CASE WHEN child_thread IS NULL THEN 'stopped' ELSE state END,
                     ended_at=CASE WHEN child_thread IS NULL THEN ?3 ELSE NULL END
                  WHERE group_id=?1 AND ended_at IS NULL

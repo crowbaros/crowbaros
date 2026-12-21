@@ -516,6 +516,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
     ensure_column(&migration, "tasks", "at", "INTEGER")?;
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
+    ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
     ensure_column(&migration, "steers", "seq", "INTEGER")?;
     if rebuild_tasks {
         migration
@@ -847,10 +848,14 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     .map_err(failed)?;
     tx.execute(
         &format!(
-            "WITH RECURSIVE roots(id,turn) AS (SELECT id,NULL FROM threads WHERE archived=1), {ATTACHED_BRANCH}
-             UPDATE queued SET state='dropped' WHERE state IN ('queued','steering') AND thread_id IN
-                (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_scope='thread'
-                 UNION ALL SELECT b.child FROM branch b JOIN threads c ON c.id=b.child WHERE c.waits_stopped=1)"
+            "WITH RECURSIVE roots(id,turn) AS (SELECT id,NULL FROM threads WHERE archived=1), {ATTACHED_BRANCH},
+             stops(child,whole_thread,through_seq) AS (
+                 SELECT child_thread,stop_scope='thread',stop_queue_through FROM tasks
+                 WHERE ended_at IS NULL AND stop_scope IS NOT NULL
+                 UNION ALL SELECT b.child,1,NULL FROM branch b JOIN threads c ON c.id=b.child WHERE c.waits_stopped=1
+             )
+             UPDATE queued SET state='dropped' FROM stops WHERE thread_id=child AND state IN ('queued','steering')
+               AND (whole_thread OR seq<=through_seq)"
         ),
         [],
     )
