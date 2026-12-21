@@ -925,6 +925,14 @@ impl AgentSurface {
     fn focus_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ask = self.model.read(cx).agent.pending_ask();
         if let Some(ask) = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_))) {
+            if let Some(focus) = self.decision_focus()
+                && focus.secret.is_some()
+                && ask.private_request().is_some()
+                && focus.shown.same_request(&ask)
+            {
+                window.focus(&focus.heading, cx);
+                return;
+            }
             self.clear_private_inputs(cx);
             let decision = focus::DecisionFocus::new(std::sync::Arc::new(ask), cx);
             window.focus(&decision.heading, cx);

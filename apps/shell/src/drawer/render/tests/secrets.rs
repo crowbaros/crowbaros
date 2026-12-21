@@ -155,6 +155,11 @@ fn a_private_form_tabs_through_fields_and_controls_and_only_submits_complete_ans
     frame(win);
     assert_sending(&view, win, Some("provided"));
     assert_cleared(win, &fields);
+    assert!(super::projects::has(
+        win,
+        Role::Status,
+        "Waiting for Lever to confirm your answer."
+    ));
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
 }
 
@@ -240,6 +245,44 @@ fn private_fields_describe_the_reason_and_temporary_scope_to_screen_readers(cx: 
                     && description.contains("Other apps on your account can read the files for up to 24 hours.")
             })
     }));
+}
+
+#[gpui::test]
+fn revisiting_the_visible_private_request_preserves_input_only_for_the_same_form(cx: &mut TestAppContext) {
+    use super::projects::deliver;
+
+    let (view, win) = single(cx);
+    let link = json!({"thread":"parent","turn":1,"request":"ask"});
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{
+            "thread":"parent","working":true,"waiting":true,
+            "pending":[{"link":link,"title":"Example sign-in"}]
+        }]}),
+    );
+    let request = view.read_with(win, |v, cx| {
+        serde_json::to_value(&v.model.read(cx).agent.state().turns()[0].requests[0]).unwrap()
+    });
+    let mut reply = json!({"reply":"request-source","link":link,"source":{
+        "thread":"parent","working":true,
+        "turns":[{"turn":1,"state":"working","message":"Connect","requests":[request]}]
+    }});
+    let fields = inputs(&view, win);
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    win.simulate_input("unfinished-fixture");
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, reply.clone());
+    assert_focus(win, "Collapse Example sign-in");
+    assert_disabled(win, false);
+    win.update(|_, cx| assert!(fields[0].read(cx).text() == "unfinished-fixture"));
+    reply["source"]["turns"][0]["requests"][0]["secret"]["reason"] = json!("Connect to a different service");
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, reply);
+    assert_focus(win, "Collapse Example sign-in");
+    assert_cleared(win, &fields);
+    assert_disabled(win, true);
+    assert_sending(&view, win, None);
 }
 
 #[gpui::test]
@@ -354,6 +397,8 @@ fn disconnecting_during_private_input_clears_the_fields_and_returns_focus_to_the
     win.update(|w, _| w.refresh());
     frame(win);
     assert_cleared(win, &fields);
+    let message = "Fields cleared. Reconnecting to Lever…";
+    assert!(super::projects::has(win, Role::Status, message));
     win.simulate_keystrokes("x y z");
     frame(win);
     win.update(|w, cx| {
@@ -362,6 +407,9 @@ fn disconnecting_during_private_input_clears_the_fields_and_returns_focus_to_the
         assert!(drawer.input.read(cx).text().is_empty());
         assert!(drawer.model.read(cx).agent.current_draft().is_empty());
     });
+    click_drawer_control(&view, win, "pending-ask-toggle:ask");
+    frame(win);
+    assert!(!super::projects::has(win, Role::Status, message));
 }
 
 #[gpui::test]

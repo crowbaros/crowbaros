@@ -69,11 +69,31 @@ impl AgentSurface {
             return panel;
         };
         let ask = &focus.shown;
-        let (Some(secret), Some(form)) = (ask.private_request(), focus.secret.as_ref()) else {
+        if ask.collapsed {
             return panel;
-        };
+        }
         let short = chrome::short_display(window, p);
         let pad = if short { 6. } else { 12. };
+        let (Some(secret), Some(form)) = (ask.private_request(), focus.secret.as_ref()) else {
+            let message = match &ask.kind {
+                _ if !self.reachable => "Fields cleared. Reconnecting to Lever…",
+                agent::PendingAskKind::Request { sending: Some(_), .. } => "Waiting for Lever to confirm your answer.",
+                _ => return panel,
+            };
+            return panel.child(
+                div()
+                    .id("secret-status")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .w_full()
+                    .px(px(pad))
+                    .pb(px(4.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .child(message),
+            );
+        };
         let lifetime = match secret.ttl_seconds {
             3600 => "1 hour".to_owned(),
             seconds if seconds.is_multiple_of(3600) => format!("{} hours", seconds / 3600),
