@@ -146,6 +146,14 @@ impl Serialize for Outgoing {
 
 pub(crate) use super::types::ReviewTargetsKey;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct CatalogError {
+    message: String,
+    #[serde(skip)]
+    project: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ReviewTargetsCache {
     key: ReviewTargetsKey,
@@ -378,7 +386,7 @@ pub(crate) struct AgentState {
     /// them or of the Models.
     modes: Vec<ModeInfo>,
     modes_loading: bool,
-    modes_error: Option<String>,
+    modes_error: Option<CatalogError>,
     /// The thread's effort, as Lever has it.
     effort: Option<String>,
     /// The Model and effort picked for the drawer's new thread, sent with
@@ -1750,7 +1758,16 @@ impl AgentState {
     }
 
     pub(crate) fn modes_error(&self) -> Option<&str> {
-        self.modes_error.as_deref()
+        self.modes_error.as_ref().map(|error| error.message.as_str())
+    }
+
+    pub(crate) fn showing_project_error(&self) -> bool {
+        self.thread().is_none()
+            && self.draft_project().is_some()
+            && self
+                .modes_error
+                .as_ref()
+                .is_some_and(|error| error.project && self.error() == Some(error.message.as_str()))
     }
 
     pub(crate) fn models(&self) -> &[ModelInfo] {
@@ -1813,6 +1830,12 @@ impl AgentState {
 
     pub(crate) fn clear_error(&mut self) {
         self.error = None;
+    }
+
+    pub(crate) fn clear_draft_notice(&mut self) {
+        if !self.showing_project_error() {
+            self.clear_error();
+        }
     }
 
     pub(crate) fn show_error(&mut self, message: impl Into<String>) {

@@ -1024,21 +1024,45 @@ impl Render for AgentSurface {
                             )))
                             .child(
                                 div()
-                                    .id("agent-thread-error")
-                                    .role(Role::Alert)
-                                    .aria_label(err.clone())
                                     .flex_1()
                                     .min_w_0()
-                                    .max_h(p.grow(if controller.pending_question.is_some() {
-                                        36.
-                                    } else {
-                                        90.
-                                    }))
-                                    .overflow_y_scroll()
-                                    .text_size(p.interface.px(style::SMALL))
-                                    .line_height(p.interface.line(18.))
-                                    .text_color(rgb(p.text))
-                                    .child(err),
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id("agent-thread-error")
+                                            .role(Role::Alert)
+                                            .aria_label(err.clone())
+                                            .w_full()
+                                            .max_h(p.grow(if controller.pending_question.is_some() {
+                                                36.
+                                            } else {
+                                                90.
+                                            }))
+                                            .overflow_y_scroll()
+                                            .text_size(p.interface.px(style::SMALL))
+                                            .line_height(p.interface.line(18.))
+                                            .text_color(rgb(p.text))
+                                            .child(err),
+                                    )
+                                    .when_some(controller.draft_recovery.clone(), |body, request| {
+                                        let key = gpui::hash(&(
+                                            &request.project,
+                                            &request.path,
+                                            &request.identity.0,
+                                            &request.shared,
+                                        ));
+                                        body.child(self.button(
+                                            ("recover-draft-folder", key),
+                                            "Recover folder",
+                                            ThreadAction::RecoverDraftFolder(request),
+                                            true,
+                                            p,
+                                            cx,
+                                        ))
+                                    }),
                             ),
                     ),
                 )

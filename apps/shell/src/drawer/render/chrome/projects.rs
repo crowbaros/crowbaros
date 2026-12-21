@@ -1179,8 +1179,12 @@ impl AgentSurface {
             }
         }
         if step != ProjectStep::Clone
-            && let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string))
+            && let Some(err) = proj
+                .error
+                .as_deref()
+                .or_else(|| state.error().filter(|_| !state.showing_project_error()))
         {
+            let err = err.to_owned();
             card = card.child(
                 div()
                     .id("project-error")

@@ -337,6 +337,21 @@ impl AgentController {
                     self.project.recover_folder(&path, effects);
                 }
             }
+            ThreadAction::RecoverDraftFolder(request) => {
+                if self.draft_recovery().as_ref() != Some(&request) {
+                    return false;
+                }
+                self.shares.close_share_menu();
+                self.fetches.picker_put_away();
+                self.project.open(
+                    ProjectPanel::Recover {
+                        request,
+                        locate: false,
+                        from_draft: true,
+                    },
+                    effects,
+                );
+            }
             ThreadAction::BrowseRecovery { locate } => {
                 if self.can_open_project_panel() {
                     self.project.browse_recovery(locate, effects);
@@ -593,7 +608,7 @@ impl AgentController {
             ThreadAction::OpenClone => self.project.open_clone(&self.state, effects),
             ThreadAction::CancelMakeProject => {
                 self.project.close();
-                self.state.clear_error();
+                self.state.clear_draft_notice();
                 effects.push(AgentEffect::Focus(
                     if self.state.list_view() || self.state.needs_first_run_card() {
                         FocusTarget::Surface

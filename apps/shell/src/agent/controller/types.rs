@@ -251,6 +251,7 @@ pub(crate) enum ThreadAction {
     StartFresh,
     UndoMove,
     RecoverFolder(String),
+    RecoverDraftFolder(Box<crowbar_protocol::lever::RecoverProjectFolder>),
     BrowseRecovery {
         locate: bool,
     },

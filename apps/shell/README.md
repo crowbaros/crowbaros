@@ -1692,8 +1692,10 @@ historical behavior evidence, not a current Fedora workflow.
   harness keeps the access mode you chose. If the project or its folder
   changes, choose the destination again before sending. If the folder
   is temporarily unavailable, restore it and choose **Check & send**
-  or press Enter. The draft stays open while you fix a choice or pick another
-  destination. If the folder picker is still waiting for a listing, let
+  or press Enter. To check a saved folder without sending, choose
+  **Recover folder** in the warning, then **Try again**. Escape returns
+  to the draft. If you locate or change the folder, choose the new
+  destination before sending. If the folder picker is still waiting for a listing, let
   it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
   If a project moves in the list, the keyboard highlight follows it.

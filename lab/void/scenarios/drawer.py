@@ -536,9 +536,24 @@ def exercise_project_starts(stub, terminal):
         session.wait('the missing project folder prevents sending',
                      lambda: 'folder' in (session.agent_view()['state'].get('error') or '').lower())
         draft(other, anchor)
-        frame(session, '13-unavailable', previous=incompatible)
+        unavailable = frame(session, '13-unavailable', previous=incompatible)
+        click('recover-draft-folder')
+        session.wait('the draft offers the three folder recovery actions',
+                     lambda: (v := session.agent_view()) and v['draft'] == anchor and v['state']['cwd'] == other
+                     and all(stub.control(v, c) for c in ('confirm-recovery', 'locate-folder', 'change-folder')))
+        review = frame(session, '13a-recover', previous=unavailable, min_canvas=0.2)
+        session.key('esc')
+        session.check('Escape returns to the missing folder and the same draft',
+                      bool(stub.control(draft(other, anchor), 'recover-draft-folder')))
     finally:
         session.run(f'mv {other}.away {other}')
+    click('recover-draft-folder')
+    click('confirm-recovery')
+    restored = draft(other, anchor)
+    session.check('checking the restored folder clears the warning and leaves the message unsent',
+                  not restored['state'].get('error') and not restored['state'].get('modes_error')
+                  and not stub.control(restored, 'recover-draft-folder'))
+    frame(session, '13b-returned', previous=review)
     session.check('neither refusal starts a thread or sends the draft elsewhere',
                   len(first_messages(stub.stub_requests())) == 1 and len(session.agent_view()['state']['threads']) == 1)
     select(repo, 'folders/crowbaros', offers)

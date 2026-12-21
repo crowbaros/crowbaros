@@ -541,6 +541,8 @@ class FocusedDrawer(unittest.TestCase):
             control['x'] = {'stop-thread:0': 969, 'thread-details:0': 1030}.get(control['id'], 892)
         home = view('copy:md-1', thread='home', turns=[dict(state=dict(kind='done'))])
         fresh = view('draft-destination', cwd=checkout, models=[], threads=[dict(thread='home')])
+        warning = view('draft-destination', 'recover-draft-folder', error='Missing folder', draft=anchor, cwd=other)
+        recover = view('confirm-recovery', 'locate-folder', 'change-folder', draft=anchor, cwd=other)
         views = [home, listed, listed, fresh,
                  listed, listed, view('draft-destination', cwd=repo, models=models),
                  dict(view(), list=dict(items=['choice:spare/spare-1'])),
@@ -548,7 +550,8 @@ class FocusedDrawer(unittest.TestCase):
                  dict(view(), list=dict(items=['choice:high'])), view(pending_model='spare/spare-1', pending_effort='high'),
                  view('draft-destination', draft=anchor, cwd=repo, models=models), *pick('book', book),
                  view(error='Model spare/spare-1 unavailable'), view('draft-destination', draft=anchor, cwd=book),
-                 *pick('other', other), view(error='Missing folder'), view('draft-destination', draft=anchor, cwd=other),
+                 *pick('other', other), warning, warning, warning, recover, warning, warning, recover,
+                 view('draft-destination', draft=anchor, cwd=other),
                  home, *pick('repo', repo), answer(0), active, view('stop', thread='0')]
         for index in range(1, 4):
             views.append(active)
@@ -575,7 +578,8 @@ class FocusedDrawer(unittest.TestCase):
         with patch.object(drawer, 'frame') as capture:
             drawer.exercise_project_starts(stub, 'terminal')
         self.assertEqual([c.args[1] for c in capture.call_args_list],
-                         ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable', '14-working',
+                         ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable',
+                          '13a-recover', '13b-returned', '14-working',
                           '15-concurrent', '15a-expanded', '16-complete', '17-no-project', '18-closed'])
         self.assertEqual(s.key.call_args_list.count(call('down')), 7)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)

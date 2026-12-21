@@ -407,7 +407,10 @@ fn full_state() -> AgentState {
         default_mode: text("ask-first"),
         modes: wire(json!([{ "id": "ask-first", "name": "Ask first" }, { "id": "full-access" }])),
         modes_loading: true,
-        modes_error: text("The modes could not be read."),
+        modes_error: Some(CatalogError {
+            message: "The modes could not be read.".into(),
+            project: true,
+        }),
         effort: text("high"),
         pending_model: text("m-2"),
         pending_effort: text("low"),

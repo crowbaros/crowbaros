@@ -1137,12 +1137,15 @@ impl AgentState {
                     return false;
                 }
                 match *reply {
-                    AgentEvent::Error { message, .. } => {
+                    AgentEvent::Error { code, message, .. } => {
                         if instance.is_some() && instance.as_deref() != self.active_instance() {
                             return false;
                         }
                         self.modes_loading = false;
-                        self.modes_error = Some(message.clone());
+                        self.modes_error = Some(super::CatalogError {
+                            message: message.clone(),
+                            project: code == ErrorCode::ProjectError,
+                        });
                         if self.destination_chosen() {
                             self.error = Some(message);
                         }
@@ -1268,7 +1271,7 @@ impl AgentState {
             } => {
                 let is_active = instance.is_none() || instance.as_deref() == self.active_instance();
                 if is_active && self.offer_known && self.shown_model().as_ref() == Some(&model) {
-                    if self.error == self.modes_error {
+                    if self.error() == self.modes_error() {
                         self.error = None;
                     }
                     self.modes_error = None;
@@ -1676,7 +1679,10 @@ impl AgentState {
                     && !(matches!(code, ErrorCode::NoModel | ErrorCode::NoThread) || code.as_str() == DISCONNECTED)
                 {
                     self.modes_loading = false;
-                    self.modes_error = Some("Models and modes are not available right now.".into());
+                    self.modes_error = Some(super::CatalogError {
+                        message: "Models and modes are not available right now.".into(),
+                        project: false,
+                    });
                     return true;
                 }
                 self.modes_loading = false;

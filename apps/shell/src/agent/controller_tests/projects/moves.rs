@@ -234,6 +234,65 @@ fn a_failed_project_send_points_to_folder_recovery_without_resending_or_losing_t
 }
 
 #[test]
+fn a_draft_rechecks_the_recovered_folder_only_when_the_person_sends_again() {
+    let mut ctrl = project_controller();
+    ctrl.handle_event(AgentEvent::Projects(destinations(), None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep this text".into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let scope = ctrl.state().catalog_scope();
+    no_start(&ctrl.handle_event(catalog(
+        scope.clone(),
+        AgentEvent::Error {
+            code: "project-error".into(),
+            message: "The folder is offline.".into(),
+            request: None,
+        },
+    )));
+    let request = ctrl.render_snapshot().draft_recovery.unwrap();
+    let action = ThreadAction::RecoverDraftFolder(request.clone());
+    let mut other = destinations();
+    other.push(verified("shared", "/home/person/Code", "1:1"));
+    ctrl.handle_event(AgentEvent::Projects(other, None));
+    let stale = act(&mut ctrl, action.clone());
+    assert!(!ctrl.project_form_open());
+    assert!(!has_command(&stale, |_| true));
+    ctrl.handle_event(AgentEvent::Projects(destinations(), None));
+    act(&mut ctrl, action.clone());
+    let mut changed = destinations();
+    changed[0].primary = "/other/Folder".into();
+    changed[0].folders.push("/home/person/Code".into());
+    ctrl.handle_event(AgentEvent::Projects(changed, None));
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::ConfirmRecovery), |_| true));
+    assert!(!ctrl.project().saving);
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    ctrl.handle_event(AgentEvent::Projects(destinations(), None));
+    assert!(!has_command(&act(&mut ctrl, action), |_| true));
+    let retry = act(&mut ctrl, ThreadAction::ConfirmRecovery);
+    assert!(has_command(
+        &retry,
+        |cmd| matches!(cmd, AgentCommand::RecoverProjectFolder(r) if *r == request)
+    ));
+    no_start(&retry);
+    let done = ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
+    assert!(!has_command(&done, |_| true));
+    assert!(done.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(!ctrl.project_form_open());
+    assert!(ctrl.state().error().is_none());
+    assert!(ctrl.state().modes_error().is_none());
+    assert_eq!(ctrl.current_draft(), "Keep this text");
+    assert_eq!(ctrl.state().cwd(), Some("/home/person/Code"));
+    let fresh = ctrl.state().catalog_scope();
+    assert_ne!(scope, fresh);
+    let check = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&check);
+    assert!(has_command(
+        &check,
+        |cmd| matches!(cmd, AgentCommand::FetchModes { scope, .. } if *scope == fresh)
+    ));
+}
+
+#[test]
 fn retry_uses_the_saved_identity_and_changing_requires_review_of_the_browsed_folder() {
     let mut ctrl = conversation();
     act(&mut ctrl, ThreadAction::InspectProject("one".into()));

@@ -29,6 +29,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) retryable_receipt: Option<String>,
     pub(crate) receipt_elsewhere: bool,
     pub(crate) can_change_destination: bool,
+    pub(crate) draft_recovery: Option<Box<crowbar_protocol::lever::RecoverProjectFolder>>,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
     pub(crate) removed_quotes: usize,
@@ -154,6 +155,14 @@ impl AgentRenderSnapshot {
 }
 
 impl AgentController {
+    pub(super) fn draft_recovery(&self) -> Option<Box<crowbar_protocol::lever::RecoverProjectFolder>> {
+        if self.can_change_destination() && self.can_open_project_panel() && !self.checking_start() {
+            self.project.draft_recovery(&self.state)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn fork_folders_open(&self) -> bool {
         self.in_hand.forks.folders_for(&self.state).is_some()
     }
@@ -212,6 +221,7 @@ impl AgentController {
             retryable_receipt: self.composer.retryable_receipt(&self.state).map(str::to_owned),
             receipt_elsewhere: self.composer.receipt_for_other_draft(&self.state),
             can_change_destination: self.can_change_destination(),
+            draft_recovery: self.draft_recovery(),
             staged_quotes: self.composer.current_quotes(&self.state),
             removed_quotes: self.composer.removed_quotes(&self.state),
             staged_images: self.composer.current_images(&self.state),

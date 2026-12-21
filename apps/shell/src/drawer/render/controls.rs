@@ -188,6 +188,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::StartFresh => "start-fresh".into(),
         ThreadAction::UndoMove => "undo-move".into(),
         ThreadAction::RecoverFolder(path) => format!("recover-folder:{path}"),
+        ThreadAction::RecoverDraftFolder(_) => "recover-draft-folder".into(),
         ThreadAction::BrowseRecovery { locate: true } => "locate-folder".into(),
         ThreadAction::BrowseRecovery { locate: false } => "change-folder".into(),
         ThreadAction::ConfirmRecovery => "confirm-recovery".into(),
@@ -716,6 +717,7 @@ impl AgentSurface {
                     | ThreadAction::OpenClone
                     | ThreadAction::FindDestination { .. }
                     | ThreadAction::InspectProject(_)
+                    | ThreadAction::RecoverDraftFolder(_)
                     | ThreadAction::AskMove(_)
                     | ThreadAction::AskChooseProject
                     | ThreadAction::ConfirmMakeProject

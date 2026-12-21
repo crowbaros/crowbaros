@@ -3390,6 +3390,106 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
 }
 
 #[gpui::test]
+fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Size};
+
+    bind(cx);
+    cx.update(crowbar_ui::load_fonts);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(560.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let mut list = projects();
+    list["projects"][1]["folder_identities"] = json!({"/other/Books":"original"});
+    deliver(&view, win, list.clone());
+    win.simulate_keystrokes("ctrl-l down down ctrl-shift-n");
+    win.simulate_input("Keep this draft");
+    win.simulate_keystrokes("enter");
+    let message = "The project folder was replaced or redirected. Choose Recover folder to review it.";
+    for code in ["harness-error", "project-error"] {
+        let scope = model.read_with(win, |m, _| m.agent.state().catalog_scope());
+        deliver_event(
+            &view,
+            win,
+            AgentEvent::Catalog {
+                scope,
+                instance: Some("opencode".into()),
+                reply: Box::new(AgentEvent::Error {
+                    code: code.into(),
+                    message: message.into(),
+                    request: None,
+                }),
+            },
+        );
+        assert!(has(win, Role::Alert, message));
+        assert_eq!(has(win, Role::Button, "Recover folder"), code == "project-error");
+    }
+    for scale in [Size::Medium, Size::Large] {
+        model.update(win, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            FontEdits {
+                interface_size: Some(scale),
+                ..Default::default()
+            }
+            .apply(&mut catalog.active.typography);
+            m.themes = Some(catalog);
+        });
+        for (width, height) in [(320., 320.), (360., 480.), (580., 560.)] {
+            win.simulate_resize(size(px(width), px(height)));
+            win.run_until_parked();
+            let action = control_bounds(&view, win, "recover-draft-folder").unwrap();
+            let area = win.debug_bounds("composer-surround").unwrap();
+            assert!(
+                action.left() > px(0.)
+                    && action.right() < px(width)
+                    && action.top() > px(0.)
+                    && action.bottom() <= area.top()
+                    && area.bottom() <= px(height),
+                "{width} × {height} {scale:?}: {action:?}, {area:?}"
+            );
+        }
+    }
+    win.simulate_input(" as written");
+    assert!(has(win, Role::Button, "Recover folder"));
+    for pointer in [false, true] {
+        if pointer {
+            click_drawer_control(&view, win, "recover-draft-folder");
+        } else {
+            super::focus_button(win, "Recover folder");
+            win.simulate_keystrokes("shift-tab tab enter");
+        }
+        assert!(has(win, Role::Dialog, "Recover project folder"));
+        assert!(!has(win, Role::Alert, message));
+        model.read_with(win, |m, _| {
+            let ProjectPanel::Recover { request, .. } = &m.agent.project().panel else {
+                panic!("missing folder review");
+            };
+            assert_eq!(request.project, "two");
+            assert_eq!(request.path, "/other/Books");
+            assert!(!m.agent.project().saving);
+        });
+        win.simulate_keystrokes("escape");
+        assert!(has(win, Role::Alert, message));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        model.read_with(win, |m, _| {
+            assert!(!m.agent.state().sending());
+            assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+            assert_eq!(m.agent.current_draft(), "Keep this draft as written");
+        });
+    }
+    list["projects"][1]["folder_identities"] = json!({"/other/Books":"different"});
+    deliver(&view, win, list);
+    assert!(!has(win, Role::Button, "Recover folder"));
+    assert_send(
+        win,
+        false,
+        "The project folder changed. Choose a destination with Ctrl+Shift+P.",
+    );
+}
+
+#[gpui::test]
 fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut TestAppContext) {
     bind(cx);
     cx.update(crowbar_ui::load_fonts);
@@ -3420,6 +3520,7 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
     );
     assert_send_action(win, "Check & send", true, "Check folder and send · Enter");
     assert!(has(win, Role::Alert, message));
+    assert!(!has(win, Role::Button, "Recover folder"));
     let button = control_bounds(&view, win, "send").unwrap();
     for y in [button.top() + px(2.), button.center().y, button.bottom() - px(2.)] {
         win.simulate_mouse_move(gpui::point(button.center().x, y), None, Default::default());

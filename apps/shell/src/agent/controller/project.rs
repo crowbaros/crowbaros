@@ -39,6 +39,7 @@ pub(crate) enum ProjectPanel {
     Recover {
         request: Box<RecoverProjectFolder>,
         locate: bool,
+        from_draft: bool,
     },
     Add,
     Clone(CloneStep),
@@ -291,7 +292,12 @@ impl ProjectFormState {
         }));
     }
 
-    pub(super) fn finish_save(&mut self, project: Option<String>, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn finish_save(
+        &mut self,
+        project: Option<String>,
+        state: &mut AgentState,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         if !std::mem::take(&mut self.saving) || !self.is_open() {
             return;
         }
@@ -299,7 +305,17 @@ impl ProjectFormState {
             && request.to.project == project
         {
             self.open(ProjectPanel::Moved(request.clone()), effects);
-        } else if matches!(self.panel, ProjectPanel::Choose { .. } | ProjectPanel::Moved(_)) {
+        } else if matches!(
+            self.panel,
+            ProjectPanel::Choose { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { from_draft: true, .. }
+        ) {
+            if let ProjectPanel::Recover { request, .. } = &self.panel
+                && project.as_ref() == Some(&request.project)
+                && state.showing_project_error()
+            {
+                state.clear_error();
+                state.forget_folder_catalog();
+            }
             self.close();
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         } else if let Some(id) = project {

@@ -403,7 +403,7 @@ impl AgentController {
                 if let Some(id) = &project {
                     self.in_hand.history.visit(id);
                 }
-                self.project.finish_save(project, &mut effects);
+                self.project.finish_save(project, &mut self.state, &mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
             }
@@ -1090,7 +1090,7 @@ impl AgentController {
                 if !self.state.list_view() {
                     if text_changed && self.composer.said_of.as_deref() != Some(text.as_str()) {
                         self.composer.said_of = None;
-                        self.state.clear_error();
+                        self.state.clear_draft_notice();
                     }
                     self.composer.sync_current_text(&self.state, &text);
                 }
