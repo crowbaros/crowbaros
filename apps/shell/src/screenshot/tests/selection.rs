@@ -645,6 +645,7 @@ fn compact_capture_names_both_outputs_before_any_pixels_leave_the_picker() {
         let face = text_size(pixels, &mut app);
         assert_eq!((face.weight, face.text_size.px()), (Weight::Bold, pixels));
         for width in [213., 209.] {
+            let face = crate::ui::display_palette(model.read_with(&app, |m, _| m.palette()), width).interface;
             resize(&mut win, width, 133.);
             for _ in 0..4 {
                 let tree = crowbar_ui::assert_window_tree(&mut win);
@@ -733,7 +734,7 @@ fn the_picker_tools_grow_and_keep_their_labels_at_every_text_size() {
     for (width, height) in [(1280., 800.), (640., 400.), (320., 200.), (213., 133.)] {
         let mut rows = Vec::new();
         for pixels in text_sizes::WALK {
-            let p = text_sizes::set(&model, pixels, &mut win);
+            let p = crate::ui::display_palette(text_sizes::set(&model, pixels, &mut win), width);
             let text = p.text_size();
             resize(&mut win, width, height);
             let boxes = [
@@ -783,6 +784,6 @@ fn the_picker_tools_grow_and_keep_their_labels_at_every_text_size() {
             }
             rows.push(f64::from(f32::from(row)));
         }
-        assert!(text_sizes::grows(&rows), "{rows:?}");
+        assert!(text_sizes::grows_unless_cramped(&rows, width), "{rows:?}");
     }
 }

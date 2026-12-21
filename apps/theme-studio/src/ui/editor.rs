@@ -279,7 +279,7 @@ impl Studio {
             })
             .child(
                 div()
-                    .when(!short, Styled::mt_2)
+                    .when(!short, |d| d.mt(px(8.)))
                     .flex()
                     .when(width < 320., Styled::flex_col)
                     .gap(px(12.))

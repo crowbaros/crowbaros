@@ -296,7 +296,7 @@ impl Studio {
                                 w,
                                 cx,
                             )
-                            .when(compact_warning, Styled::px_1)
+                            .when(compact_warning, |d| d.px(px(4.)))
                             .tooltip(|w, cx| {
                                 Tooltip::new(
                                     "Keep your edits in a new draft or reopen the saved draft from the library.",
@@ -321,7 +321,7 @@ impl Studio {
                                 cx,
                             )
                             .aria_label("Discard artwork…")
-                            .when(small, Styled::px_1)
+                            .when(small, |d| d.px(px(4.)))
                             .when(compact_artwork, |b| b.px_0().w(px(32.)))
                             .tooltip(|w, cx| Tooltip::new("Discard artwork after review").build(w, cx)),
                         )
@@ -339,7 +339,7 @@ impl Studio {
                             )
                             .aria_label("Keep draft")
                             .aria_keyshortcuts("Control+S")
-                            .when(small, Styled::px_1)
+                            .when(small, |d| d.px(px(4.)))
                             .when(compact_artwork, |b| b.w(px(62.)))
                             .tooltip(|w, cx| {
                                 Tooltip::new("Save this private draft and your edits · Ctrl+S").build(w, cx)

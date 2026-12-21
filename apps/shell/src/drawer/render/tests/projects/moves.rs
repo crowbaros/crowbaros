@@ -204,6 +204,28 @@ fn returning_needs_a_live_unlocked_visit_to_this_thread(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_return_button_grows_whole_beside_larger_text(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 760.);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    model.update(win, |m, _| {
+        m.snapshot.connected = true;
+        m.snapshot.workspace = 4;
+        m.snapshot.visiting = Some("first".into());
+    });
+    for pixels in crate::ui::text_sizes::WALK {
+        let p = crate::ui::text_sizes::set(&model, pixels, win);
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let side = p.grow(crate::tokens::CONTROL) - px(2.);
+        assert_eq!(
+            control_bounds(&view, win, "agent-workspace").map(|button| button.size),
+            Some(size(side, side)),
+            "{pixels}"
+        );
+    }
+}
+
+#[gpui::test]
 fn the_thread_title_stays_readable_beside_workspace_and_access_controls(cx: &mut TestAppContext) {
     let (view, win) = opened(cx, 360., 760.);
     let model = view.read_with(win, |v, _| v.model.clone());

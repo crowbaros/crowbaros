@@ -415,6 +415,14 @@ pub(crate) mod text_sizes {
         (measures[1] - measures[0]).abs() < 0.5 && measures[2] > measures[1] + 0.5
     }
 
+    pub(crate) fn grows_unless_cramped(measures: &[f64], display_width: f32) -> bool {
+        if display_width < super::CRAMPED_DISPLAY_BELOW {
+            (measures[1] - measures[0]).abs() < 0.5 && (measures[2] - measures[1]).abs() < 0.5
+        } else {
+            grows(measures)
+        }
+    }
+
     pub(crate) fn shaped(win: &mut VisualTestContext, label: &str, font: Font, size: gpui::Pixels) -> f64 {
         win.update(|w, _| {
             let run = TextRun {

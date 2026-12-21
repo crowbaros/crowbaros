@@ -377,7 +377,9 @@ impl Overlay {
             let at = editor.viewport(canvas(size, p.text_size())).screen(label.point);
             let width = 360f32.min(size.x - 16.).max(1.);
             let min_top = if layout.inline { layout.strip_height() + 8. } else { 8. };
-            let top = at.y.clamp(min_top, (size.y - layout.strip_height() - 48.).max(min_top));
+            let field = f32::from(p.grow(38.)) + 10.;
+            let top =
+                at.y.clamp(min_top, (size.y - layout.strip_height() - field).max(min_top));
             let left = at.x.clamp(8., (size.x - width - 8.).max(8.));
             let bar = layout
                 .bar(p)

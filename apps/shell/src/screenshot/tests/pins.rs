@@ -99,6 +99,52 @@ fn pin_leaves_the_clipboard_and_disk_alone_and_shows_controls_only_on_hover(cx: 
 }
 
 #[gpui::test]
+fn pin_controls_grow_with_the_text_size_inside_their_bar_and_clear_of_the_picture(cx: &mut TestAppContext) {
+    use crate::ui::text_sizes;
+
+    let model = test_model(LauncherClient::default(), cx);
+    let mut editor = edit_region(&model, cx);
+    editor.simulate_keystrokes("ctrl-p");
+    let mut win = pins(cx);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let mut heights = Vec::new();
+    for pixels in text_sizes::WALK {
+        let p = text_sizes::set(&model, pixels, &mut win);
+        let picture = hover(&mut win, "Pinned screenshot 1");
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        let bar = tree
+            .find(Role::Group, "Pinned screenshot controls")
+            .and_then(|group| group.bounds)
+            .unwrap();
+        let mut seen: Vec<Bounds<Pixels>> = Vec::new();
+        for control in ["Edit", "Copy", "Save", "Ask", "Close"] {
+            let rect = win.debug_bounds(control).unwrap();
+            let at = format!("{pixels}: {control} at {rect:?} in {bar:?}");
+            assert_eq!(rect.size.height, p.grow(28.), "{at}");
+            assert!(
+                f64::from(f32::from(rect.left())) * scale >= bar.x0
+                    && f64::from(f32::from(rect.right())) * scale <= bar.x1
+                    && f64::from(f32::from(rect.top())) * scale >= bar.y0
+                    && f64::from(f32::from(rect.bottom())) * scale <= bar.y1,
+                "{at}"
+            );
+            assert!(!rect.intersects(&picture), "{at}");
+            assert!(seen.iter().all(|other| !rect.intersects(other)), "{at}");
+            if control != "Close" {
+                let label = text_sizes::shaped(&mut win, control, p.interface.font(), p.interface.px(12.));
+                assert!(
+                    f64::from(f32::from(rect.size.width)) * scale >= label,
+                    "{at} needs {label}"
+                );
+            }
+            seen.push(rect);
+        }
+        heights.push(bar.y1 - bar.y0);
+    }
+    assert!(text_sizes::grows(&heights), "{heights:?}");
+}
+
+#[gpui::test]
 fn separate_cards_can_be_closed_individually_and_keep_their_places_across_a_lock(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut editor = edit_region(&model, cx);

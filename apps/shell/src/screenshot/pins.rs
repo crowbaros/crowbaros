@@ -15,8 +15,10 @@ use super::{Document, Frame, OutputStatus, Saved, Source, open_with_pin, overlay
 use crate::{
     model::Model,
     quote_intake::PreparedQuote,
-    ui::{CAPTURE_PINS_LAYER, layer, layer_display_size},
+    theme::Palette,
+    ui::{CAPTURE_PINS_LAYER, display_palette, layer, layer_display_size},
 };
+use crowbar_theme::typography::TextSize;
 use layout::Placement;
 
 const MAX_CARDS: usize = 255;
@@ -260,22 +262,26 @@ impl Pins {
         self.cards.iter().position(|card| card.id == id)
     }
 
-    fn toolbar(&self, display: Size<Pixels>) -> Option<(&Card, Bounds<Pixels>)> {
+    fn palette(&self, w: &Window, cx: &App) -> Palette {
+        display_palette(self.model.read(cx).palette(), w.viewport_size().width.into())
+    }
+
+    fn toolbar(&self, display: Size<Pixels>, text: TextSize) -> Option<(&Card, Bounds<Pixels>)> {
         if self.drag.is_some() {
             return None;
         }
         let card = self.cards.get(self.index(self.hover?)?)?;
-        Some((card, layout::controls(card.bounds(), display)))
+        Some((card, layout::controls(card.bounds(), display, text)))
     }
 
-    fn update_input(&mut self, w: &Window) {
+    fn update_input(&mut self, w: &Window, text: TextSize) {
         let display = w.viewport_size();
         let screen = Bounds::new(Point::default(), display);
         let input: Vec<_> = self
             .cards
             .iter()
             .map(|card| card.bounds().intersect(&screen))
-            .chain(self.toolbar(display).map(|(_, bar)| bar))
+            .chain(self.toolbar(display, text).map(|(_, bar)| bar))
             .collect();
         if self.input != input {
             w.set_input_region(Some(&input));

@@ -176,7 +176,7 @@ impl View<'_> {
             self.button(Command::Try, if compact { short } else { name.clone() }, w, cx)
                 .aria_label(name)
                 .aria_keyshortcuts("Control+T")
-                .when(tiny, Styled::px_1)
+                .when(tiny, |d| d.px(px(4.)))
                 .tooltip(move |w, cx| Tooltip::new(help.clone()).build(w, cx)),
         )
     }
@@ -503,8 +503,8 @@ impl View<'_> {
             .flex()
             .flex_col()
             .when(!tight, |d| d.py(px(8.)).gap(px(4.)))
-            .when(dual, Styled::px_3)
-            .when(!dual, Styled::px_1)
+            .when(dual, |d| d.px(px(12.)))
+            .when(!dual, |d| d.px(px(4.)))
             .child(
                 div()
                     .flex()
@@ -554,7 +554,7 @@ impl View<'_> {
                     .w_full()
                     .flex()
                     .gap(px(12.))
-                    .when(!tight || index + 1 < SCENES.len(), Styled::pb_3)
+                    .when(!tight || index + 1 < SCENES.len(), |d| d.pb(px(12.)))
                     .children(
                         Side::BOTH
                             .into_iter()

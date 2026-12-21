@@ -674,6 +674,34 @@ fn comparison_controls_fit_at_each_layout_transition_with_large_bold_text(cx: &m
 }
 
 #[gpui::test]
+fn the_comparison_keeps_its_insets_at_every_text_size(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::TextSize;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    keys(cx, "ctrl-n ctrl-shift-c");
+    let mut insets = Vec::new();
+    for stop in [0, 2, 7] {
+        cx.update(|w, cx| {
+            let palette = studio.update(cx, |s, cx| {
+                s.palette = s.palette.with_text_size(TextSize::STOPS[stop]);
+                cx.notify();
+                s.palette
+            });
+            crowbar_ui::sync_component_theme(palette, cx);
+            w.refresh();
+        });
+        cx.run_until_parked();
+        let rem = cx.update(|w, _| w.rem_size());
+        assert_eq!(rem, px(TextSize::STOPS[stop].scale(16.)));
+        insets.push(cx.debug_bounds("Comparison viewport").unwrap().left());
+    }
+    assert!(insets.iter().all(|inset| *inset == insets[0]), "{insets:?}");
+}
+
+#[gpui::test]
 fn paired_scene_headings_follow_the_inside_of_the_rounded_frames(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));

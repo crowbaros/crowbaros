@@ -12,6 +12,8 @@ use super::{
 use crate::{
     capture::{PixelRect, Selection},
     model::Popover,
+    theme::Palette,
+    ui::display_palette,
 };
 
 pub(super) fn window_size(w: &Window) -> Pt {
@@ -282,7 +284,7 @@ impl Overlay {
     }
 
     fn sheet_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let text = self.model.read(cx).palette().text_size();
+        let text = self.palette(w, cx).text_size();
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         if mods.control || mods.alt || mods.function || mods.platform {
@@ -497,8 +499,12 @@ impl Overlay {
         }
     }
 
+    pub(super) fn palette(&self, w: &Window, cx: &App) -> Palette {
+        display_palette(self.model.read(cx).palette(), w.viewport_size().width.into())
+    }
+
     fn area(&self, w: &Window, cx: &App) -> Canvas {
-        canvas(window_size(w), self.model.read(cx).palette().text_size())
+        canvas(window_size(w), self.palette(w, cx).text_size())
     }
 
     pub(super) fn action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
@@ -590,7 +596,7 @@ impl Overlay {
 
     fn begin_text(&mut self, at: Pt, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Edit(editor) = &mut self.screen else { return };
-        let palette = self.model.read(cx).palette();
+        let palette = display_palette(self.model.read(cx).palette(), w.viewport_size().width.into());
         editor.begin_text(at, index, |text| {
             let input = cx.new(|cx| {
                 let mut input = TextInput::new("Type a label…", 512, cx)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_theme::typography::TextSize;
 use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 
 use crate::ui::BAR_HEIGHT;
@@ -62,9 +63,13 @@ impl Placement {
     }
 }
 
-pub(super) fn controls(card: Bounds<Pixels>, display: Size<Pixels>) -> Bounds<Pixels> {
-    let width = px(196.).min(display.width);
-    let height = px(36.).min(display.height);
+pub(super) const CONTROL: f32 = 28.;
+const CONTROL_LABELS: f32 = 152.;
+const CONTROLS_CHROME: f32 = 8.;
+
+pub(super) fn controls(card: Bounds<Pixels>, display: Size<Pixels>, text: TextSize) -> Bounds<Pixels> {
+    let width = px(CONTROL + 2. * CONTROLS_CHROME + text.grow(CONTROL_LABELS)).min(display.width);
+    let height = px(text.grow(CONTROL) + CONTROLS_CHROME).min(display.height);
     let left = card.left().clamp(px(0.), display.width - width);
     let top = if card.top() >= height {
         card.top() - height
@@ -88,6 +93,7 @@ mod tests {
             (image_w, image_h) in (1u16..16384, 1u16..16384),
             (x, y) in (any::<i16>(), any::<i16>()),
             factor in 0f32..4.,
+            stop in 0..TextSize::STOPS.len(),
         ) {
             let display = size(px(f32::from(width)), px(f32::from(height)));
             let natural = size(px(f32::from(image_w)), px(f32::from(image_h)));
@@ -104,7 +110,7 @@ mod tests {
             prop_assert!(card.size.width >= px(1.) && card.size.height >= px(1.));
             prop_assert!(visible.size.width >= px(48.).min(display.width).min(card.size.width));
             prop_assert!(visible.size.height >= px(48.).min(display.height).min(card.size.height));
-            let bar = controls(card, display);
+            let bar = controls(card, display, TextSize::STOPS[stop]);
             prop_assert_eq!(bar.intersect(&frame), bar);
             prop_assert!(visible.intersects(&bar.dilate(px(1.))));
         }

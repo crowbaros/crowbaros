@@ -164,7 +164,7 @@ impl View<'_> {
             self.button(Command::Use, if compact { brief } else { name }, w, cx)
                 .aria_label(name)
                 .aria_keyshortcuts("Control+Enter")
-                .when(width < px(340.), Styled::px_1)
+                .when(width < px(340.), |d| d.px(px(4.)))
                 .tooltip(move |w, cx| Tooltip::new(format!("{name} · Ctrl+Enter")).build(w, cx)),
         )
     }
@@ -403,7 +403,7 @@ impl View<'_> {
         let tight = self.layout.panel < 224.;
         let input = crowbar_ui::component_input(self.seed, w, cx)
             .px(px(8.))
-            .when(tight, Styled::px_1);
+            .when(tight, |d| d.px(px(4.)));
         let row = div()
             .flex()
             .flex_none()
@@ -412,7 +412,7 @@ impl View<'_> {
             .gap(px(if tight { 2. } else { 4. }))
             .child(
                 div()
-                    .when(!tight, Styled::px_1)
+                    .when(!tight, |d| d.px(px(4.)))
                     .text_size(p.interface.px(12.))
                     .child("Seed"),
             )

@@ -200,7 +200,7 @@ impl View<'_> {
                 self.button(command, face, w, cx)
                     .aria_toggled(toggled(active))
                     .when(active, |d| d.bg(rgba(p.selection_bg())))
-                    .when(self.narrow, Styled::px_1),
+                    .when(self.narrow, |d| d.px(px(4.))),
             );
         }
         let license = if page.zero {

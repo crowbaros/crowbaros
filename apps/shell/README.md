@@ -132,7 +132,7 @@ historical behavior evidence, not a current Fedora workflow.
 - The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces. Beside a
   text size above 13 px the bar's strip grows in proportion, to 37 pixels at 20 px,
   and popovers open below the taller strip. On a display narrower than 600 px the
-  bar keeps 13 px text and its 24 pixel strip.
+  bar draws text at 13 px at most and keeps its 24 pixel strip.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the workspace menu (`crowbaros-workspaces`), the
   Quick Settings popover (`crowbaros-quick-settings`), the
@@ -254,9 +254,9 @@ historical behavior evidence, not a current Fedora workflow.
   row step through 11, 12, 13, 14, 15, 16, 18 and 20 px. It changes the size
   of type in the shell, the Agent drawer and open apps at once, for every
   theme and display, and leaves display scale, spacing and icons alone. An
-  Agent drawer shorter than 560 px keeps 13 px text, since it has no room
-  for more, and so do the bar and notification cards of a display narrower
-  than 600 px. A new foot terminal opens at the matching size, and Ghostty
+  Agent drawer shorter than 560 px draws text at 13 px at most, since it
+  has no room for more, and so do the bar, notification cards and
+  screenshot surfaces of a display narrower than 600 px. A new foot terminal opens at the matching size, and Ghostty
   reloads at it. The speaker button mutes output
   without changing the volume. The microphone, Wi-Fi and Bluetooth switches show their current
   state. Brightness appears on displays with a backlight. Studio Settings opens

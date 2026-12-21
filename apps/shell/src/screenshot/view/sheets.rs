@@ -64,6 +64,8 @@ impl Overlay {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if tool.is_some() { "Tools" } else { name }),
             )

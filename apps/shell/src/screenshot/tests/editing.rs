@@ -744,7 +744,7 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
     for (width, height) in [(1280., 800.), (640., 400.), (320., 200.), (213., 133.)] {
         let mut rows = Vec::new();
         for pixels in text_sizes::WALK {
-            let p = text_sizes::set(&model, pixels, &mut win);
+            let p = crate::ui::display_palette(text_sizes::set(&model, pixels, &mut win), width);
             let text = p.text_size();
             fit(&mut win, width, height);
             let layout = EditorLayout::new(Pt::from_xy(width, height), text);
@@ -837,7 +837,7 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
             }
             rows.push(f64::from(layout.row));
         }
-        assert!(text_sizes::grows(&rows), "{rows:?}");
+        assert!(text_sizes::grows_unless_cramped(&rows, width), "{rows:?}");
     }
     for shape in [(true, false), (false, false), (false, true)] {
         assert!(layouts.contains(&shape), "{shape:?} in {layouts:?}");

@@ -110,7 +110,7 @@ fn menu_item(item: Stateful<Div>, focus: Option<&FocusHandle>, filled: bool, p: 
 
 impl Render for Overlay {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.model.read(cx).palette();
+        let p = self.palette(w, cx);
         let size = window_size(w);
         let showing_sheet = self.sheet.is_some();
         let editing = match &self.screen {

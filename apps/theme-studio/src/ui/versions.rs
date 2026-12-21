@@ -224,7 +224,7 @@ fn edition(label: &'static str, item: &Edition, p: UiPalette, wide: bool) -> Div
         .gap(px(4.))
         .rounded(px(10.))
         .bg(rgb(p.surface))
-        .when(wide, Styled::p_4)
+        .when(wide, |d| d.p(px(16.)))
         .when(!wide, |d| d.p(px(4.)).gap(px(2.)))
         .child(heading.font_weight(p.interface.emphasis()))
         .child(colors)
@@ -370,7 +370,7 @@ pub(super) fn panel(studio: &mut Studio, w: &Window, cx: &mut Context<Studio>) -
         .justify_center()
         .flex_none()
         .gap(px(4.))
-        .when(compact, Styled::p_1)
+        .when(compact, |d| d.p(px(4.)))
         .when(!compact, |d| d.p(px(12.)).gap(px(8.)))
         .bg(rgb(p.surface));
     for (key, name, icon) in page.buttons() {

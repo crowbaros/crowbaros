@@ -87,7 +87,10 @@ impl Pins {
                 self.hover = self.hit(at);
             }
             cx.notify();
-        } else if !self.toolbar(display).is_some_and(|(_, bar)| bar.contains(&at)) {
+        } else if !self
+            .toolbar(display, self.palette(w, cx).text_size())
+            .is_some_and(|(_, bar)| bar.contains(&at))
+        {
             let hover = self.hit(at);
             if hover != self.hover {
                 self.hover = hover;
@@ -161,20 +164,22 @@ impl Pins {
                         .aria_disabled(disabled)
                         .flex_1()
                         .min_w_0()
-                        .h(p.grow(28.))
+                        .h(p.grow(layout::CONTROL))
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded(px(5.))
                         .when(action == Action::Close, |d| {
-                            d.flex_none().w(px(28.)).child(p.icon(Icon::Close, p.text, 14.))
+                            d.flex_none()
+                                .w(px(layout::CONTROL))
+                                .child(p.icon(Icon::Close, p.text, 14.))
                         })
                         .when(action == Action::Save && saved, |d| {
                             d.child(p.icon(Icon::Check, p.text, 15.))
                                 .aria_description("Already saved")
                         })
                         .when(action != Action::Close && !(action == Action::Save && saved), |d| {
-                            d.child(label)
+                            d.child(div().min_w_0().truncate().child(label))
                         })
                         .when(disabled, |d| d.opacity(0.6))
                         .when(!disabled, |d| {
@@ -200,11 +205,12 @@ impl Render for Pins {
         if model.snapshot.locked || !w.is_layer_mapped() || display.width <= px(1.) || display.height <= px(1.) {
             return root.into_any_element();
         }
-        let p = model.palette();
+        let p = self.palette(w, cx);
+        let text = p.text_size();
         for card in &mut self.cards {
             card.placement.keep_visible(natural(&card.saved), display);
         }
-        self.update_input(w);
+        self.update_input(w, text);
         root.id("screenshot-pins")
             .track_focus(&self.focus)
             .font(p.interface.font())
@@ -260,13 +266,14 @@ impl Render for Pins {
             }))
             .children(self.cards.iter().filter_map(|card| {
                 let message = card.message?;
-                let bar = layout::controls(card.bounds(), display);
+                let bar = layout::controls(card.bounds(), display, text);
+                let status = p.grow(24.);
                 let y = if self.hover != Some(card.id) || self.drag.is_some() {
                     bar.top()
-                } else if bar.bottom() + px(24.) <= display.height {
+                } else if bar.bottom() + status <= display.height {
                     bar.bottom()
                 } else {
-                    bar.top() - px(24.)
+                    bar.top() - status
                 };
                 Some(
                     div()
@@ -283,7 +290,9 @@ impl Render for Pins {
                         .child(message),
                 )
             }))
-            .when_some(self.toolbar(display), |root, (card, bar)| root.child(self.controls(card, bar, p, cx)))
+            .when_some(self.toolbar(display, text), |root, (card, bar)| {
+                root.child(self.controls(card, bar, p, cx))
+            })
             .into_any_element()
     }
 }

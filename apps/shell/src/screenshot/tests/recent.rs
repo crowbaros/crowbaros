@@ -413,7 +413,7 @@ fn recent_captures_the_readout_and_the_loupe_follow_the_text_size_and_stay_apart
         let frame = gpui::Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
         let (mut readouts, mut chips, mut loupes) = (Vec::new(), Vec::new(), Vec::new());
         for pixels in text_sizes::WALK {
-            let p = text_sizes::set(&model, pixels, &mut picker);
+            let p = crate::ui::display_palette(text_sizes::set(&model, pixels, &mut picker), width);
             picker.simulate_resize(frame.size);
             picker.simulate_mouse_move(point(px(x), px(y)), None, Default::default());
             picker.run_until_parked();
@@ -479,9 +479,19 @@ fn recent_captures_the_readout_and_the_loupe_follow_the_text_size_and_stay_apart
             loupes.push((f64::from(f32::from(loupe.size.width)), status.height()));
             picker.simulate_keystrokes("z");
         }
-        assert!(readouts[0] <= readouts[1] && readouts[1] < readouts[2], "{readouts:?}");
-        assert!(chips.len() < 3 || text_sizes::grows(&chips), "{chips:?}");
-        assert!(loupes[1].1 < loupes[2].1, "{loupes:?}");
+        let cramped = width < crate::ui::CRAMPED_DISPLAY_BELOW;
+        assert!(
+            readouts[0] <= readouts[1] && (readouts[1] < readouts[2] || (cramped && readouts[1] == readouts[2])),
+            "{readouts:?}"
+        );
+        assert!(
+            chips.len() < 3 || text_sizes::grows_unless_cramped(&chips, width),
+            "{chips:?}"
+        );
+        assert!(
+            loupes[1].1 < loupes[2].1 || (cramped && (loupes[1].1 - loupes[2].1).abs() < 0.5),
+            "{loupes:?}"
+        );
         if width >= 800. {
             let sides: Vec<_> = loupes.iter().map(|l| l.0).collect();
             assert!(text_sizes::grows(&sides), "{sides:?}");
