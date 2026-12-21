@@ -42,10 +42,12 @@ pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: 
 fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
     match (key, label) {
         ("once", "Allow once" | "Share once") => "Once",
-        ("once", "Use this turn") => "This turn",
+        ("once", "Use this turn" | "Allow for this turn") => "This turn",
+        ("once", "Allow for this session") => "This session",
+        ("cancel", "Cancel turn") => "End turn",
         ("always", "Always allow" | "Allow always") => "Always",
         ("allowance", "Allow in thread") => "In thread",
-        ("never", "Never allow") => "Never",
+        ("never", "Never allow" | "Always reject") => "Never",
         _ => label,
     }
 }
@@ -797,6 +799,8 @@ impl AgentSurface {
         let long = long_choice_name(&label, compact);
         let separate = long || warning.is_some_and(|note| warning_in_details(note, compact));
         let caption = long.then_some(match answer_key {
+            "once" | "always" if narrow => "Allow",
+            "no" | "never" if narrow => "Reject",
             "once" | "always" => "Allow as shown",
             "no" | "never" => "Reject as shown",
             _ => "Choose",
@@ -836,7 +840,7 @@ impl AgentSurface {
             .when(compact, |d| d.flex_1().min_w_0().flex_col().px(px(4.)).gap(px(2.)))
             .py(px(if compact { 4. } else { 6. }))
             .when(tight, |d| d.p(px(2.)).gap_0())
-            .when(narrow, Styled::py_0)
+            .when(narrow, |b| b.py_0().px(px(1.)))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
@@ -853,6 +857,10 @@ impl AgentSurface {
                 div()
                     .when(!compact, gpui::Styled::flex_1)
                     .when(compact, Styled::text_center)
+                    .when(
+                        narrow && caption.unwrap_or(name).chars().count() <= 6,
+                        Styled::whitespace_nowrap,
+                    )
                     .line_height(p.interface.line(if compact { 18. } else { 22. }))
                     .when_some(caption, |text, caption| {
                         text.debug_selector(move || format!("decision-caption:{caption}"))
@@ -890,10 +898,11 @@ impl AgentSurface {
                     .flex_none()
                     .when(!answerable, |d| d.opacity(0.))
                     .when(compact, Styled::mt_auto)
+                    .whitespace_nowrap()
                     .line_height(p.interface.line(16.))
                     .px(px(5.))
                     .py(px(1.))
-                    .when(narrow, Styled::py_0)
+                    .when(narrow, |b| b.py_0().px(px(1.)))
                     .rounded(px(4.))
                     .bg(rgb(p.canvas))
                     .font(literal_font(p.mono))
@@ -930,7 +939,7 @@ impl AgentSurface {
             p.interface.line(20.),
             p,
         )
-        .when(fill, Styled::flex_1)
+        .when(fill, |panel| panel.flex_1().min_h(p.interface.line(18.)))
     }
 
     fn show_window_button(

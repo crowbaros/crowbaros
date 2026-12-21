@@ -442,7 +442,7 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            focus.show_choices(visible, window);
+            focus.show_choices(visible, !previous.decision_choices.is_empty(), window);
         }
         let compact_thread = in_thread && chrome::short_display(window, p);
         let bottom_padding = if compact_thread {

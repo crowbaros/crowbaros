@@ -2229,7 +2229,8 @@ fn a_warning_can_be_read_to_the_end_by_keyboard_before_rejecting(cx: &mut TestAp
         win.simulate_keystrokes("alt-3");
         assert!(
             model.read_with(win, |m, _| m.agent.state().turns()[0].requests[0].sending.as_deref()
-                == Some("no"))
+                == Some("no")),
+            "rejection unavailable at {width} by {height}, {separator:?}"
         );
     }
 }
@@ -2982,6 +2983,62 @@ fn the_smallest_drawer_separates_the_request_from_typing_and_stop() {
 }
 
 #[gpui::test]
+fn short_command_choices_keep_their_scope_and_do_not_cover_the_command(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    check_short_scopes(cx, model);
+}
+
+#[test]
+fn short_command_choices_fit_with_the_interface_font() {
+    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    check_short_scopes(&mut cx, model);
+}
+
+fn check_short_scopes(cx: &mut TestAppContext, model: gpui::Entity<crate::model::Model>) {
+    use super::projects::control_bounds;
+    for choices in [
+        vec![("once", "Allow for this session"), ("no", "Decline")],
+        vec![("once", "Allow for this turn"), ("no", "Decline")],
+        vec![("once", "Allow once"), ("no", "Decline"), ("cancel", "Cancel turn")],
+        vec![
+            ("once", "Allow once"),
+            ("always", "Allow git diff in this folder"),
+            ("no", "Reject"),
+            ("never", "Always reject"),
+        ],
+    ] {
+        let mut event = compact_permission(false);
+        event["turns"][0]["requests"][0]["answers"] = Value::Array(
+            choices
+                .iter()
+                .map(|(key, label)| json!({"answer":key,"name":label}))
+                .collect(),
+        );
+        model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&event).unwrap()));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+        win.simulate_resize(size(px(213.), px(133.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let command = win.debug_bounds("requested-command").unwrap();
+        let cases = choices.len();
+        for (key, label) in choices {
+            let b = control_bounds(&view, win, &format!("answer:ask:{key}"))
+                .unwrap_or_else(|| panic!("{label} is clipped in {cases} choices"));
+            assert!(
+                b.top() >= command.bottom() && b.right() <= px(213.),
+                "{b:?} for {label}, command {command:?}"
+            );
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some(label))
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn a_clipped_decision_cannot_be_answered_by_shortcut(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
     let model = review_drawer(cx);
@@ -2992,14 +3049,25 @@ fn a_clipped_decision_cannot_be_answered_by_shortcut(cx: &mut TestAppContext) {
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
     win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
-    for (height, answer) in [(60., None), (133., Some("no"))] {
+    for (height, painted, answer) in [
+        (60., true, None),
+        (106., true, None),
+        (133., false, None),
+        (133., true, Some("no")),
+    ] {
         win.simulate_resize(size(px(213.), px(height)));
         win.run_until_parked();
-        win.update(gpui::Window::simulate_next_frame);
+        if painted {
+            win.update(gpui::Window::simulate_next_frame);
+        }
         win.simulate_keystrokes("alt-3");
         win.run_until_parked();
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.state().turns()[0].requests[0].sending.as_deref(), answer);
+            assert_eq!(
+                m.agent.state().turns()[0].requests[0].sending.as_deref(),
+                answer,
+                "height {height}, painted {painted}"
+            );
         });
     }
 }

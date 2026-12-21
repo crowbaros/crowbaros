@@ -86,10 +86,10 @@ impl DecisionFocus {
         }
     }
 
-    pub(super) fn show_choices(&mut self, visible: bool, window: &Window) {
+    pub(super) fn show_choices(&mut self, visible: bool, was_visible: bool, window: &Window) {
         if !visible {
             self.displayed = None;
-        } else if self.displayed.is_none() {
+        } else if !was_visible || self.displayed.is_none() {
             let displayed = Rc::new(Cell::new(false));
             self.displayed = Some(displayed.clone());
             window.on_next_frame(move |_, _| displayed.set(true));
