@@ -1184,47 +1184,62 @@ fn a_renamed_thread_or_project_cannot_silently_select_the_next_result(cx: &mut T
 
 #[gpui::test]
 fn removing_the_selected_thread_requires_a_fresh_choice(cx: &mut TestAppContext) {
-    let (model, handle, mut win) = opened(cx);
-    model.update(cx, |m, _| m.agent = agent::connected_controller());
-    for archived in [false, true] {
-        model.update(cx, |m, _| {
-            m.agent.handle_event(
-                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
-                    {"thread":"a","title":"Ferry","state":"working","archived":archived},
-                    {"thread":"b","title":"Timetable","state":"working"}
-                ]}))
-                .unwrap(),
-            );
+    for pointer in [false, true] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| m.agent = agent::connected_controller());
+        let refresh = |archived: bool, cx: &mut TestAppContext| {
+            model.update(cx, |m, _| {
+                m.agent.handle_event(
+                    parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                        {"thread":"a","title":"Ferry","state":"working","archived":archived},
+                        {"thread":"b","title":"Timetable","state":"working"}
+                    ]}))
+                    .unwrap(),
+                );
+            });
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        };
+        refresh(false, cx);
+        win.simulate_input("@working");
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
+            })
+            .unwrap();
+        let pressed = pointer.then(|| {
+            let position = super::control_center(&mut win, Role::ListBoxOption, "Ferry");
+            win.simulate_mouse_down(position, gpui::MouseButton::Left, Default::default());
+            position
         });
-        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
-        if !archived {
-            win.simulate_input("@working");
+        refresh(true, cx);
+        handle.update(cx, |v, _, cx| v.history_loaded(cx)).unwrap();
+        win.run_until_parked();
+        if let Some(position) = pressed {
+            win.simulate_mouse_up(position, gpui::MouseButton::Left, Default::default());
             win.run_until_parked();
-            handle
-                .read_with(cx, |v, _| {
-                    assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
-                })
-                .unwrap();
         }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.agent.state().thread().is_none());
+            assert!(!m.agent.state().sending());
+        });
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, "Thread unavailable").is_some());
+        assert!(tree.find(Role::ListBoxOption, "Ferry").is_none());
+        assert_eq!(
+            tree.find(Role::ListBoxOption, "Timetable").unwrap().selected,
+            Some(false)
+        );
+        if let Some(position) = pressed {
+            win.simulate_click(position, Default::default());
+        } else {
+            win.simulate_keystrokes("down enter");
+        }
+        win.run_until_parked();
+        model.read_with(cx, |m, _| assert_eq!(m.agent.state().thread(), Some("b")));
     }
-    handle.update(cx, |v, _, cx| v.history_loaded(cx)).unwrap();
-    win.run_until_parked();
-    win.simulate_keystrokes("enter");
-    win.run_until_parked();
-    model.read_with(cx, |m, _| {
-        assert!(m.agent.state().thread().is_none());
-        assert!(!m.agent.state().sending());
-    });
-    let tree = crowbar_ui::assert_window_tree(&mut win);
-    assert!(tree.find(Role::Status, "Thread unavailable").is_some());
-    assert!(tree.find(Role::ListBoxOption, "Ferry").is_none());
-    assert_eq!(
-        tree.find(Role::ListBoxOption, "Timetable").unwrap().selected,
-        Some(false)
-    );
-    win.simulate_keystrokes("down enter");
-    win.run_until_parked();
-    model.read_with(cx, |m, _| assert_eq!(m.agent.state().thread(), Some("b")));
 }
 
 #[gpui::test]
