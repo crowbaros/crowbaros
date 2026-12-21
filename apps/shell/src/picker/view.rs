@@ -27,7 +27,8 @@ pub(crate) struct Around {
     /// Something of the host's down the right edge. It hides with the controls.
     pub(crate) aside: Option<Aside>,
     pub(crate) status: Option<&'static str>,
-    /// Whether the host covers the picker.
+    /// Whether the host covers the picker. It calls [`Picker::close_sheet`] and
+    /// [`Picker::hold_loupe`] for what the picker misses meanwhile.
     pub(crate) covered: bool,
 }
 

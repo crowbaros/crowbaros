@@ -2,13 +2,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    Context, Entity, FocusHandle, IntoElement, Modifiers, MouseButton, ParentElement as _, Render, Role,
-    TestAppContext, VisualTestContext, Window, point, px, size,
+    Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton, ParentElement as _,
+    Render, Role, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 
-use super::{Around, Confirm, Event, Host, Look, Mode, Picker, Setup, Switch};
+use proptest::prelude::*;
+
+use super::{Around, Confirm, Event, Host, Look, Mode, Picker, Setup, Switch, input::Reply};
 use crate::{
-    capture::{FrozenOutput, Selection},
+    capture::{FrozenOutput, LastRegion, Selection},
     capture_ui::{surface, window_size},
     compositor::Target,
     launcher_client::LauncherClient,
@@ -61,6 +63,7 @@ static SETUP: Setup = Setup {
     prompt: |_, _, _| None,
     confirm: |_| Confirm {
         id: "film",
+        name: "Start film",
         label: "Film",
         description: "Start filming",
     },
@@ -105,24 +108,32 @@ impl Render for Film {
     }
 }
 
+fn picker(setup: &'static Setup) -> Picker {
+    let preview = crowbar_ui::render_image_from_bgra(1200, 900, vec![90; 1200 * 900 * 4]).unwrap();
+    let target = Target {
+        output: "Virtual-1".into(),
+        width: 800,
+        height: 600,
+        scale_120: 180,
+        pointer: Some((200., 200.)),
+        windows: vec![[100, 80, 320, 240], [40, 40, 600, 400]],
+    };
+    let frozen = Arc::new(FrozenOutput::from_bgra(preview, (800., 600.)).unwrap());
+    Picker::at(setup, target, frozen, (200., 200.))
+}
+
 fn film(cx: &mut TestAppContext) -> (Entity<Film>, VisualTestContext) {
     let model = test_model(LauncherClient::default(), cx);
+    film_on(model, cx)
+}
+
+fn film_on(model: Entity<Model>, cx: &mut TestAppContext) -> (Entity<Film>, VisualTestContext) {
     let window = cx.add_window(|w, cx| {
-        let preview = crowbar_ui::render_image_from_bgra(1200, 900, vec![90; 1200 * 900 * 4]).unwrap();
-        let target = Target {
-            output: "Virtual-1".into(),
-            width: 800,
-            height: 600,
-            scale_120: 180,
-            pointer: Some((200., 200.)),
-            windows: vec![[100, 80, 320, 240], [40, 40, 600, 400]],
-        };
-        let frozen = Arc::new(FrozenOutput::from_bgra(preview, (800., 600.)).unwrap());
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         Film {
             model,
-            picker: Picker::new(&SETUP, target, frozen, w),
+            picker: picker(&SETUP),
             focus,
             waiting: false,
             heard: Vec::new(),
@@ -187,7 +198,8 @@ fn a_caller_gets_its_own_switches_and_words(cx: &mut TestAppContext) {
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(tree.find(Role::Group, "Film controls").is_some());
-    let capture = win.debug_bounds("Capture").unwrap().center();
+    assert!(tree.find(Role::Button, "Start film").is_some());
+    let capture = win.debug_bounds("Start film").unwrap().center();
     win.simulate_click(capture, Modifiers::default());
     let window = Selection::Window {
         top_left: (100., 80.),
@@ -205,12 +217,14 @@ fn a_taken_region_is_the_one_the_next_picker_recalls(cx: &mut TestAppContext) {
         start: (150., 140.),
         end: (450., 340.),
     };
-    view.read_with(&win, |v, cx| {
+    let model = view.read_with(&win, |v, _| {
         assert_eq!(v.heard, [Event::Began, Event::Took(region)]);
-        assert_eq!(v.model.read(cx).last_region.as_ref().unwrap().selection, region);
+        v.model.clone()
     });
-    win.simulate_keystrokes("w r");
-    assert_eq!(view.read_with(&win, |v, _| v.picker.aim.selection()), Some(region));
+    let (next, mut win) = film_on(model, cx);
+    assert_eq!(next.read_with(&win, |v, _| v.picker.aim.selection()), None);
+    win.simulate_keystrokes("r");
+    assert_eq!(next.read_with(&win, |v, _| v.picker.aim.selection()), Some(region));
 }
 
 #[gpui::test]
@@ -252,4 +266,46 @@ fn escape_closes_the_sheet_then_the_drag_then_tells_the_caller(cx: &mut TestAppC
         view.read_with(&win, |v, _| v.heard.clone()),
         [Event::Began, Event::Cancelled]
     );
+}
+
+proptest! {
+    #[test]
+    fn no_key_reaches_a_mode_the_caller_does_not_offer(
+        modes in prop::sample::subsequence(vec![Mode::Smart, Mode::Region, Mode::Window, Mode::Display], 1..=4),
+        opens_in in any::<prop::sample::Index>(),
+        keys in prop::collection::vec(prop::sample::select(vec![
+            "r", "d", "w", "m", "tab", "shift-tab", "left", "right", "up", "down", "home", "end", "enter",
+            "space", "escape", "ctrl-a",
+        ]), 1..24),
+    ) {
+        let modes: &'static [Mode] = modes.leak();
+        let setup: &'static Setup = Box::leak(Box::new(Setup {
+            name: SETUP.name,
+            opens_in: modes[opens_in.index(modes.len())],
+            modes,
+            switches: &[],
+            one_switch: false,
+            prompt: SETUP.prompt,
+            confirm: SETUP.confirm,
+            shortcuts: SETUP.shortcuts,
+        }));
+        let mut picker = picker(setup);
+        let last = LastRegion {
+            output: "Virtual-1".into(),
+            size: (800, 600),
+            selection: Selection::Region { start: (10., 10.), end: (90., 90.) },
+        };
+        for key in keys {
+            let event = KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            let reply = picker.key(&event, Some(&last), Default::default());
+            prop_assert!(modes.contains(&picker.mode()), "{key} reached {:?}", picker.mode());
+            if key == "ctrl-a" && !modes.contains(&Mode::Display) {
+                prop_assert!(!matches!(reply, Reply::Tell(_)));
+            }
+        }
+    }
 }

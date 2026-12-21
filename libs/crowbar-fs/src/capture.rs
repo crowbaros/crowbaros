@@ -102,8 +102,9 @@ fn valid_stamp(stamp: &str) -> bool {
 
 /// A capture being written to a private temporary file in its kind's folder.
 ///
-/// It appears under its own name only through [`Draft::publish`]. Dropping it
-/// removes the temporary file.
+/// It appears under its own name only through [`Draft::publish`]. Dropping it,
+/// published or not, removes the temporary file. A capture that has its name is
+/// saved even when that removal fails.
 #[derive(Debug)]
 pub struct Draft {
     kind: Kind,

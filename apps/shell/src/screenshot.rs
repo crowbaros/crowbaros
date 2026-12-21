@@ -421,6 +421,9 @@ impl Overlay {
     fn set_sheet(&mut self, sheet: Option<Sheet>) {
         self.repeat.reset();
         self.sheet = sheet;
+        if let Screen::Pick(picker) = &mut self.screen {
+            picker.close_sheet();
+        }
     }
 
     fn active(&self, w: &Window, cx: &App) -> bool {

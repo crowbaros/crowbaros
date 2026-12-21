@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{LauncherClient, Overlay, Screen, click, drag, editing, show, test_model};
+use super::{LauncherClient, Overlay, Screen, click, drag, editing, editor as draft, show, test_model};
+use crate::screenshot::{Saved, edit_last};
 use gpui::{
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext,
     VisualTestContext, point, px, size,
@@ -197,4 +198,54 @@ fn a_repeat_click_on_the_ratio_cycles_it_again(cx: &mut TestAppContext) {
         };
         assert_eq!(picker.aspect_label(), "3:4");
     });
+}
+
+#[gpui::test]
+fn recalling_with_nothing_recent_closes_the_open_sheet_and_says_so(cx: &mut TestAppContext) {
+    for (open, close) in [("m", "Close modes"), ("shift-/", "Hide shortcuts")] {
+        let model = test_model(LauncherClient::default(), cx);
+        let mut win = show(&model, cx);
+        win.simulate_keystrokes("r");
+        drag(&mut win, (160., 140.), (480., 380.));
+        win.simulate_keystrokes(open);
+        win.run_until_parked();
+        assert!(win.debug_bounds(close).is_some());
+        cx.update(|cx| edit_last(&model, cx));
+        win.run_until_parked();
+        assert!(win.debug_bounds(close).is_none(), "{close}");
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(gpui::Role::Status, "No recent screenshot").is_some());
+        assert!(win.debug_bounds("Capture").is_some(), "the region is still ready");
+    }
+}
+
+#[gpui::test]
+fn an_arrow_held_while_choosing_a_recent_capture_cannot_move_the_region(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let saved = Saved::encode(draft().document, (1, 0)).unwrap();
+    model.update(cx, |m, _| m.screenshots.remember(&saved));
+    let mut win = show(&model, cx);
+    win.simulate_resize(size(px(320.), px(200.)));
+    win.simulate_keystrokes("r");
+    drag(&mut win, (60., 40.), (200., 120.));
+    let region = |win: &mut VisualTestContext| {
+        win.update(|w, cx| {
+            let view = w.root::<Overlay>().unwrap().unwrap();
+            let Screen::Pick(picker) = &view.read(cx).screen else {
+                panic!("unexpected capture")
+            };
+            picker.pixels().unwrap()
+        })
+    };
+    win.simulate_event(key("right", false));
+    win.run_until_parked();
+    let before = region(&mut win);
+    click(&mut win, "Recent (1)");
+    click(&mut win, "Close recents");
+    win.simulate_event(key("right", true));
+    win.run_until_parked();
+    assert_eq!(region(&mut win), before);
+    win.simulate_event(key("right", false));
+    win.run_until_parked();
+    assert_ne!(region(&mut win), before);
 }

@@ -72,6 +72,8 @@ pub(crate) enum Look {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Confirm {
     pub(crate) id: &'static str,
+    /// The accessible name.
+    pub(crate) name: &'static str,
     pub(crate) label: &'static str,
     pub(crate) description: &'static str,
 }
@@ -79,7 +81,7 @@ pub(crate) struct Confirm {
 /// What the person did that the host answers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Event {
-    /// They started to aim.
+    /// They aimed or set a corner, so what the host last said is stale.
     Began,
     /// They took this part of [`Picker::target`].
     Took(Selection),
@@ -117,6 +119,10 @@ impl Picker {
         let pointer = target
             .pointer
             .unwrap_or_else(|| input::coords(&target, w.mouse_position(), w));
+        Self::at(setup, target, frozen, pointer)
+    }
+
+    fn at(setup: &'static Setup, target: Target, frozen: Arc<FrozenOutput>, pointer: (f64, f64)) -> Self {
         Self {
             setup,
             aim: Aim::new(target, setup.opens_in, pointer),
@@ -171,6 +177,14 @@ impl Picker {
         }
     }
 
+    /// Closes the picker's own sheet and forgets the held key. A host calls it whenever it covers
+    /// the picker or takes the cover off.
+    pub(crate) fn close_sheet(&mut self) {
+        self.set_sheet(None);
+    }
+
+    /// Shows the loupe while Alt is held. A host that covers the picker passes on each change of
+    /// Alt, which the picker cannot see from under the cover.
     pub(crate) fn hold_loupe(&mut self, held: bool) {
         self.aim.loupe.hold(held);
     }

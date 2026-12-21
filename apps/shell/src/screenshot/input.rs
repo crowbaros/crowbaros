@@ -124,8 +124,12 @@ impl Overlay {
         }
         match &mut self.screen {
             Screen::Pick(picker) => {
-                picker.toggle_shortcuts();
-                self.set_sheet(None);
+                if !picker.dragging() {
+                    self.set_sheet(None);
+                }
+                if let Screen::Pick(picker) = &mut self.screen {
+                    picker.toggle_shortcuts();
+                }
             }
             Screen::Edit(editor) if editor.label.is_none() && !editor.dragging() => {
                 self.set_sheet(if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {

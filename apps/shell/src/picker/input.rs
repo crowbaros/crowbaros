@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// What a key press came to.
-enum Reply {
+pub(super) enum Reply {
     /// The key is not the picker's.
     Ignored,
     Handled,
@@ -78,10 +78,6 @@ pub(super) fn key<H: Host>(host: &mut H, event: &KeyDownEvent, w: &mut Window, c
 }
 
 impl Picker {
-    pub(super) fn close_sheet(&mut self) {
-        self.set_sheet(None);
-    }
-
     pub(super) fn choose_mode(&mut self, mode: Mode) {
         if matches!(self.sheet, Some(Sheet::Modes(_))) {
             self.aim.set_mode(mode);
@@ -159,7 +155,7 @@ impl Picker {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, last: Option<&LastRegion>, text: TextSize) -> Reply {
+    pub(super) fn key(&mut self, event: &KeyDownEvent, last: Option<&LastRegion>, text: TextSize) -> Reply {
         if !self.repeat.allows(event) {
             return Reply::Ignored;
         }

@@ -76,18 +76,21 @@ fn confirm(picker: &Picker) -> Confirm {
     if picker.is_on(ASK) {
         Confirm {
             id: "capture-save",
+            name: "Capture",
             label: "Ask Agent",
             description: "Review in Quote",
         }
     } else if picker.is_on(EDIT) {
         Confirm {
             id: "capture-edit",
+            name: "Capture",
             label: "Capture to edit",
             description: "Open in the editor",
         }
     } else {
         Confirm {
             id: "capture-save",
+            name: "Capture",
             label: "Capture",
             description: "Save and copy",
         }

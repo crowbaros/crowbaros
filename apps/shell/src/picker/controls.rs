@@ -184,7 +184,7 @@ impl Picker {
             })
             .when(self.mode() != Mode::Smart && pixels.is_some(), |el| {
                 el.child(
-                    button((confirm.id, self.mode() as usize), "Capture", p, true)
+                    button((confirm.id, self.mode() as usize), confirm.name, p, true)
                         .aria_description(confirm.description)
                         .h(height)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
