@@ -98,7 +98,6 @@ impl ClaudeHarness {
                         && let Some(id) = block["tool_use_id"].as_str()
                     {
                         self.caller.finish(id);
-                        self.secret_calls.remove(id);
                     }
                 }
                 self.handle_user_message(&value, events);
@@ -917,18 +916,17 @@ impl ClaudeHarness {
                     }
 
                     let is_new = self.emitted_tool_ids.insert(call_id.clone());
-                    self.secret_calls.remove(&call_id);
                     if is_new
+                        && self.active_turn.is_some()
+                        && !self.stop_requested
                         && crowbar_mcp_tool_name(name) == Some(crate::mcp::TOOL_REQUEST_SECRET)
                         && let Some(session) = self.thread_to_session.get(&thread_id)
-                        && value["session_id"] == *session
-                        && (child_task.is_some()
-                            || (value.get("parent_tool_use_id") == Some(&Value::Null)
-                                && value.get("agent_id").is_none()
-                                && value.get("agentId").is_none()))
+                        && !child_task
+                            .as_ref()
+                            .is_some_and(|task| self.stopped_subagent_tasks.contains(task))
                     {
-                        let owner = child_task.as_deref().unwrap_or(session).to_owned();
-                        self.secret_calls.insert(call_id.clone(), (owner, input.clone()));
+                        self.caller
+                            .observe_secret(value, &call_id, session, child_task.as_deref(), &input);
                     }
                     if let Some(ref task_id) = child_task {
                         self.tool_owner_subagent.insert(call_id.clone(), task_id.clone());
@@ -1229,6 +1227,7 @@ impl ClaudeHarness {
                 {
                     return;
                 }
+                self.caller.retire_subagent(task_id);
                 let raw_status = value.get("status").and_then(Value::as_str).unwrap_or("completed");
                 let state = if self.stopped_subagent_tasks.remove(task_id) || raw_status == "stopped" {
                     "stopped"
@@ -1443,7 +1442,6 @@ impl ClaudeHarness {
         self.stopped_subagent_tasks.clear();
         self.subagent_stream_saw_text.clear();
         self.tool_owner_subagent.clear();
-        self.secret_calls.clear();
         self.buffered_child_messages.clear();
         self.session_initialized = false;
     }

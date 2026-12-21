@@ -309,7 +309,6 @@ pub(crate) struct ClaudeHarness {
     stopped_subagent_tasks: HashSet<String>,
     subagent_stream_saw_text: HashMap<String, bool>,
     tool_owner_subagent: HashMap<String, String>,
-    secret_calls: HashMap<String, (String, Value)>,
     buffered_child_messages: HashMap<String, Vec<Value>>,
 }
 
@@ -403,7 +402,6 @@ impl ClaudeHarness {
             stopped_subagent_tasks: HashSet::new(),
             subagent_stream_saw_text: HashMap::new(),
             tool_owner_subagent: HashMap::new(),
-            secret_calls: HashMap::new(),
             buffered_child_messages: HashMap::new(),
         };
 
@@ -610,12 +608,14 @@ impl Harness for ClaudeHarness {
 
     fn secret_call_session<'a>(
         &'a self,
-        _thread: &str,
+        thread: &str,
         evidence: Option<&'a str>,
         arguments: &Value,
     ) -> Option<&'a str> {
-        let (session, observed) = self.secret_calls.get(evidence?)?;
-        (self.active_turn.is_some() && !self.stop_requested && arguments == observed).then_some(session)
+        if self.stop_requested || self.active_turn.as_ref()?.1 != thread {
+            return None;
+        }
+        self.caller.secret_session(evidence?, arguments)
     }
 
     fn review_calls_ready(&self) -> std::task::Poll<bool> {
@@ -839,6 +839,7 @@ impl Harness for ClaudeHarness {
         };
         if self.task_to_thread.contains_key(session_id) {
             self.stopped_subagent_tasks.insert(session_id.to_string());
+            self.caller.retire_subagent(session_id);
             let req_id = transport.next_request_id();
             transport.send_json(&stop_task_request(&req_id, session_id));
             self.pending_controls.insert(req_id, PendingControl::StopTask);
