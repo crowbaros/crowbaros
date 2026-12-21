@@ -130,7 +130,7 @@ pub fn button<'a>(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(40.))
+        .h(palette.grow(40.))
         .px_4()
         .rounded(px(RADIUS_CONTROL))
         .border_2()
@@ -220,7 +220,7 @@ pub fn action_chip(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .h(px(32.))
+        .h(palette.grow(32.))
         .px_3()
         .rounded(px(RADIUS_CONTROL))
         .border_2()
@@ -613,7 +613,7 @@ impl RenderOnce for Titlebar {
 
         div()
             .id(if server { "app-toolbar" } else { "window-titlebar" })
-            .h(px(TITLEBAR_HEIGHT))
+            .h(titlebar_height(self.palette))
             .flex_shrink_0()
             .px_4()
             .flex()
@@ -640,6 +640,11 @@ impl RenderOnce for Titlebar {
             .when(!server, |d| d.child(self.controls))
             .into_any_element()
     }
+}
+
+/// The height of [`titlebar`]: 48px (`DESIGN.md`), taller beside larger text.
+pub fn titlebar_height(palette: UiPalette) -> gpui::Pixels {
+    palette.grow(TITLEBAR_HEIGHT)
 }
 
 /// Standard 48px native window titlebar (`DESIGN.md`) with a single-click draggable,
@@ -1180,5 +1185,107 @@ mod tests {
         cx.run_until_parked();
         press_and_release(cx, "enter");
         assert_eq!(close_hits.get(), 1, "disabled Close button does not activate");
+    }
+
+    struct SizedControls {
+        palette: UiPalette,
+        field: Entity<crate::TextInput>,
+        search: Entity<crate::TextInput>,
+    }
+
+    impl Render for SizedControls {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.palette;
+            let named = |id: &'static str| div().id(id).role(Role::Button).aria_label(id);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(titlebar("Sample", div(), p).leading(div()))
+                .child(button("save", None, "Save", p, window, ButtonVariant::Primary, true))
+                .child(action_chip("chip", "Dark", p, false))
+                .child(crate::compact::quiet_action(named("Quiet").child("Quiet"), p))
+                .child(
+                    div()
+                        .id("search")
+                        .role(Role::Group)
+                        .aria_label("Search")
+                        .w(px(240.))
+                        .child(crate::compact::search_field(
+                            &self.search,
+                            Some(named("Clear").child("×")),
+                            p,
+                            window,
+                            cx,
+                        )),
+                )
+                .child(div().w(px(240.)).flex().child(self.field.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn controls_that_hold_text_grow_with_the_text_size_and_never_shrink(cx: &mut TestAppContext) {
+        use crowbar_theme::typography::TextSize;
+
+        let (view, cx): (Entity<SizedControls>, &mut VisualTestContext) = cx.add_window_view(|_, cx| SizedControls {
+            palette: UiPalette::default(),
+            field: cx.new(|cx| crate::TextInput::new("Name", 32, cx)),
+            search: cx.new(|cx| {
+                crate::TextInput::new("Search", 32, cx)
+                    .with_style(crate::TextInputStyle::Bare)
+                    .with_text_size(13.)
+                    .with_line_height(20.)
+            }),
+        });
+        cx.simulate_resize(gpui::size(px(480.), px(480.)));
+        for text in [11, 13, 20] {
+            let size = TextSize::new(text).unwrap();
+            let p = UiPalette::default().with_text_size(size);
+            view.update(cx, |sized, cx| {
+                sized.palette = p;
+                for input in [&sized.field, &sized.search] {
+                    input.update(cx, |input, _| input.set_palette(p));
+                }
+                cx.notify();
+            });
+            let report = crate::assert_window_tree(cx);
+            let scale = f64::from(cx.update(|w, _| w.scale_factor()));
+            assert_eq!(report.crossings().len(), 0, "{text}px {:?}", report.crossings());
+            let bounds = |role, name: &str| report.find(role, name).unwrap().bounds.unwrap();
+            let save = bounds(Role::Button, "Save");
+            assert_eq!(
+                save.y0,
+                f64::from(size.grow(TITLEBAR_HEIGHT)) * scale,
+                "{text}px titlebar"
+            );
+            let mut top = save.y0;
+            for (role, name, designed) in [
+                (Role::Button, "Save", 40.),
+                (Role::Button, "Dark", 32.),
+                (Role::Button, "Quiet", 32.),
+                (Role::Group, "Search", 34.),
+                (Role::TextInput, "Name", 38.),
+            ] {
+                let control = bounds(role, name);
+                assert_eq!(control.y0, top, "{text}px {name} sits below the control before it");
+                assert_eq!(
+                    control.height(),
+                    f64::from(size.grow(designed)) * scale,
+                    "{text}px {name}"
+                );
+                let line = f64::from((p.interface.px(TEXT_LABEL) * std::f32::consts::GOLDEN_RATIO).round()) * scale;
+                assert!(control.height() >= line, "{text}px {name} holds a line of its text");
+                top = control.y1;
+            }
+            let typed = bounds(Role::TextInput, "Search");
+            assert_eq!(
+                typed.height(),
+                f64::from(p.interface.px(20.)) * scale,
+                "{text}px search line"
+            );
+            let clear = bounds(Role::Button, "Clear");
+            assert_eq!(clear.height(), f64::from(size.grow(28.)) * scale, "{text}px clear");
+        }
     }
 }

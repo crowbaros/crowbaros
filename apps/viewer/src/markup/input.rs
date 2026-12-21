@@ -74,7 +74,7 @@ impl Viewer {
         self.focus.focus(w, cx);
         let at = point_at(event.position);
         let editor = &mut m.editor;
-        let view = editor.viewport(canvas(w));
+        let view = editor.viewport(canvas(w, self.palette));
         if !m.lasso && editor.begin_recrop(view, at) {
             cx.notify();
             return;
@@ -122,7 +122,7 @@ impl Viewer {
         }
         let Some(m) = &mut self.markup else { return };
         let at = point_at(event.position);
-        let view = m.editor.viewport(canvas(w));
+        let view = m.editor.viewport(canvas(w, self.palette));
         if m.selecting
             && let Some(region) = &mut m.region
         {
@@ -140,7 +140,7 @@ impl Viewer {
 
     pub(super) fn markup_up(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = &mut self.markup else { return };
-        let view = m.editor.viewport(canvas(w));
+        let view = m.editor.viewport(canvas(w, self.palette));
         let at = point_at(event.position);
         if m.selecting
             && let Some(region) = &mut m.region
@@ -324,7 +324,7 @@ impl Viewer {
                 "d" if mods.alt && !event.is_held => editor.duplicate(),
                 _ if mods.alt => return,
                 "delete" | "backspace" => editor.delete(),
-                "+" | "=" | "-" => editor.zoom_centered(canvas(w), if key == "-" { 0.8 } else { 1.25 }),
+                "+" | "=" | "-" => editor.zoom_centered(canvas(w, self.palette), if key == "-" { 0.8 } else { 1.25 }),
                 "0" => editor.fit(),
                 "[" | "]" => editor.change_size(key == "]", None),
                 "left" | "right" | "up" | "down" => {
@@ -335,7 +335,7 @@ impl Viewer {
                         "up" => Pt::from_xy(0., -step),
                         _ => Pt::from_xy(0., step),
                     };
-                    editor.nudge(canvas(w), delta, event.is_held);
+                    editor.nudge(canvas(w, self.palette), delta, event.is_held);
                 }
                 "enter" if !event.is_held && editor.selected.is_some() => {
                     let index = editor.selected;

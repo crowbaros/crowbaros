@@ -412,18 +412,19 @@ pub(super) fn render(
         "image-folder-scope",
         "Enclosing limits apply to this folder and its subfolders. Inherit removes only this folder’s limit.".into(),
         palette.muted,
+        palette,
     ));
     match &editor.preview {
         Some(Ok(status)) => {
             let (inherited, effective) = summary(&view.providers.status.image_generation, status);
             body = body
-                .child(message("inherited-image-limit", inherited, palette.muted))
-                .child(message("effective-image-limit", effective, palette.text));
+                .child(message("inherited-image-limit", inherited, palette.muted, palette))
+                .child(message("effective-image-limit", effective, palette.text, palette));
         }
         Some(Err(error)) => {
             let focus = view.focus_for("retry-image-folder", cx);
             body = body
-                .child(message("image-folder-problem", error.clone(), palette.warning))
+                .child(message("image-folder-problem", error.clone(), palette.warning, palette))
                 .child(subtle_button(
                     "retry-image-folder",
                     "Check again",
@@ -442,6 +443,7 @@ pub(super) fn render(
                 "image-folder-check",
                 "Checking folder limits…".into(),
                 palette.muted,
+                palette,
             ));
         }
     }

@@ -174,7 +174,7 @@ impl TransferApp {
             .aria_disabled(!enabled)
             .when_some(focus.as_ref(), gpui::InteractiveElement::track_focus)
             .justify_between()
-            .h(px(40.))
+            .h(p.grow(40.))
             .px_2()
             .rounded(px(10.))
             .border_2()
@@ -637,7 +637,7 @@ impl TransferApp {
                 .role(Role::Tab)
                 .aria_selected(selected)
                 .px_3()
-                .h(px(34.));
+                .h(p.grow(34.));
             tabs = tabs.child(tab);
         }
         tabs

@@ -145,7 +145,7 @@ impl Example {
     }
 
     fn view(&self, width: f32) -> Div {
-        let narrow = width < if self.p.interface.px(12.) > px(12.) { 290. } else { 242. };
+        let narrow = width < self.p.text_size().grow(242.);
         div()
             .flex()
             .flex_col()
@@ -300,8 +300,8 @@ impl super::Editor<'_> {
         let title = if original { "Contrast" } else { "Simulated contrast" };
         let preview = original && !correcting && failures > 0;
         let repair = preview && draft.correction().is_some();
-        let columns = width >= if p.interface.px(12.) > px(12.) { 740. } else { 650. };
-        let small = width < if p.interface.px(12.) > px(12.) { 368. } else { 320. };
+        let columns = width >= p.text_size().grow(650.);
+        let small = width < p.text_size().grow(320.);
         let header = div()
             .flex()
             .items_center()

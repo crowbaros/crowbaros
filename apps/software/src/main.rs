@@ -187,7 +187,7 @@ impl Render for Packages {
                         let reason = if package.manual { "Manual" } else { "Dependency" };
                         div()
                             .w_full()
-                            .h(px(64.))
+                            .h(p.grow(64.))
                             .px_4()
                             .flex()
                             .items_center()
@@ -217,7 +217,7 @@ impl Render for Packages {
                             )
                             .child(
                                 div()
-                                    .w(px(100.))
+                                    .w(p.grow(100.))
                                     .text_right()
                                     .text_size(p.interface.px(14.))
                                     .text_color(rgb(p.muted))

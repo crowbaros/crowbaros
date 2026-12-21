@@ -183,7 +183,7 @@ fn status(id: &'static str, text: String, p: UiPalette) -> Stateful<Div> {
         .min_w_0()
         .flex_none()
         .text_size(p.interface.px(13.))
-        .line_height(px(21.))
+        .line_height(p.interface.px(21.))
         .child(text)
 }
 
@@ -204,7 +204,7 @@ fn edition(label: &'static str, item: &Edition, p: UiPalette, wide: bool) -> Div
         status(label, format!("{label}\n{version}"), p)
             .aria_label(title)
             .text_size(p.interface.px(12.))
-            .line_height(px(17.))
+            .line_height(p.interface.px(17.))
     };
     let colors = div()
         .w_full()

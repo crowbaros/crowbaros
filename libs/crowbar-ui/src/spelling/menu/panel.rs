@@ -9,10 +9,10 @@ const EDGE: f32 = 6.;
 const ROW: f32 = 28.;
 const PAD: f32 = 5.;
 
-fn placement(anchor: Point<Pixels>, viewport: Size<Pixels>, rows: usize) -> Bounds<Pixels> {
+fn placement(anchor: Point<Pixels>, viewport: Size<Pixels>, rows: usize, p: UiPalette) -> Bounds<Pixels> {
     let edge = px(EDGE);
-    let width = px(214.).min((viewport.width - edge * 2.).max(px(1.)));
-    let height = px(2. * (PAD + 1.) + rows as f32 * ROW).min((viewport.height - edge * 2.).max(px(1.)));
+    let width = p.grow(214.).min((viewport.width - edge * 2.).max(px(1.)));
+    let height = (px(2. * (PAD + 1.)) + p.grow(ROW) * rows as f32).min((viewport.height - edge * 2.).max(px(1.)));
     let left = anchor.x.clamp(edge, (viewport.width - width - edge).max(edge));
     let bottom = (viewport.height - height - edge).max(edge);
     let top = if anchor.y <= bottom {
@@ -41,6 +41,7 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
         menu.anchor,
         window.viewport_size(),
         menu.items.len() + usize::from(menu.failed),
+        p,
     );
     let dismiss = || {
         let owner = owner.clone();
@@ -92,7 +93,7 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
                 .aria_label(text.to_owned())
                 .aria_disabled(!enabled)
                 .aria_selected(active)
-                .h(px(ROW))
+                .h(p.grow(ROW))
                 .w_full()
                 .flex_none()
                 .px(px(7.))
@@ -101,7 +102,7 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
                 .items_center()
                 .justify_between()
                 .gap(px(4.))
-                .text_size(px(13.))
+                .text_size(p.interface.px(13.))
                 .text_color(rgb(p.text))
                 .when(active, |d| {
                     d.aria_active_descendant()
@@ -122,8 +123,8 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
                         })
                 })
                 .child(div().min_w_0().truncate().child(text.to_owned()))
-                .when(!shortcut.is_empty() && bounds.size.width > px(160.), |d| {
-                    d.child(div().text_size(px(11.)).child(shortcut))
+                .when(!shortcut.is_empty() && bounds.size.width > p.grow(160.), |d| {
+                    d.child(div().flex_none().text_size(p.interface.px(11.)).child(shortcut))
                 })
         }))
         .when(menu.failed, |d| {
@@ -133,9 +134,10 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
                     .role(Role::Status)
                     .aria_label("Could not save the word.")
                     .px(px(7.))
-                    .h(px(ROW))
+                    .h(p.grow(ROW))
                     .flex_none()
-                    .text_size(px(12.))
+                    .truncate()
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.text))
                     .child("Could not save the word."),
             )
@@ -155,7 +157,9 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
 
 #[cfg(test)]
 mod tests {
-    use super::{EDGE, placement};
+    use super::{EDGE, PAD, ROW, placement};
+    use crate::UiPalette;
+    use crowbar_theme::typography::TextSize;
     use gpui::{point, px, size};
 
     #[test]
@@ -174,16 +178,22 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_menu_fits_even_at_a_corner_of_a_narrow_window() {
-        for (width, height) in [(400., 300.), (213., 133.), (165., 90.)] {
-            let viewport = size(px(width), px(height));
-            let anchor = point(px(width - 10.), px(height - 10.));
-            let panel = placement(anchor, viewport, 12);
-            assert!(panel.left() >= px(EDGE) && panel.top() >= px(EDGE));
-            assert!(panel.right() <= viewport.width - px(EDGE));
-            assert!(panel.bottom() <= viewport.height - px(EDGE));
+    fn the_longest_menu_fits_even_at_a_corner_of_a_narrow_window_at_every_text_size() {
+        for text in [11, 13, 20] {
+            let p = UiPalette::default().with_text_size(TextSize::new(text).unwrap());
+            for (width, height) in [(400., 300.), (213., 133.), (165., 90.)] {
+                let viewport = size(px(width), px(height));
+                let anchor = point(px(width - 10.), px(height - 10.));
+                let panel = placement(anchor, viewport, 12, p);
+                assert!(panel.left() >= px(EDGE) && panel.top() >= px(EDGE));
+                assert!(panel.right() <= viewport.width - px(EDGE));
+                assert!(panel.bottom() <= viewport.height - px(EDGE));
+            }
+            let anchor = point(px(20.), px(40.));
+            let roomy = placement(anchor, size(px(800.), px(600.)), 4, p);
+            assert_eq!(roomy.origin, anchor);
+            assert_eq!(roomy.size.width, px(p.text_size().grow(214.)));
+            assert_eq!(roomy.size.height, px(2. * (PAD + 1.) + 4. * p.text_size().grow(ROW)));
         }
-        let anchor = point(px(20.), px(40.));
-        assert_eq!(placement(anchor, size(px(400.), px(300.)), 4).origin, anchor);
     }
 }

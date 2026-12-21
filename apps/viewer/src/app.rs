@@ -249,7 +249,7 @@ impl Viewer {
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.viewport = w.viewport_size();
                 if let Some(session) = &mut s.lightbox {
-                    session.clamp_pan(s.viewport);
+                    session.clamp_pan(s.viewport, s.palette);
                 }
                 s.window_scale_factor = w.scale_factor();
                 s.sync_fullscreen(w, cx);
@@ -1854,7 +1854,7 @@ impl Viewer {
     pub(crate) fn pdf_pane_size(&self) -> (f32, f32) {
         let chrome = self.layers().chrome_shown();
         let bars = if chrome {
-            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT
+            f32::from(crowbar_ui::titlebar_height(self.palette) + self.palette.grow(FOOTER_HEIGHT))
         } else {
             0.
         };
@@ -2158,7 +2158,7 @@ impl Viewer {
         let chrome = self.layers().chrome_shown();
         let inspector = if chrome && self.inspector { INSPECTOR_WIDTH } else { 0. };
         let bars = if chrome {
-            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT
+            f32::from(crowbar_ui::titlebar_height(self.palette) + self.palette.grow(FOOTER_HEIGHT))
         } else {
             0.
         };

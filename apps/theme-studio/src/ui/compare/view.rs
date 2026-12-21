@@ -96,7 +96,7 @@ impl View<'_> {
             .role(Role::Status)
             .text_color(rgb(self.palette.muted))
             .text_size(self.palette.interface.px(if tiny { 10. } else { 12. }))
-            .when(tiny, |d| d.line_height(px(13.)).text_center())
+            .when(tiny, |d| d.line_height(self.palette.interface.px(13.)).text_center())
     }
 
     fn toolbar(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
@@ -104,7 +104,12 @@ impl View<'_> {
         let compact = w.viewport_size().width < px(680.);
         let side = c.active.label();
         let tiny = w.viewport_size().width < px(340.);
-        let mut bar = div().flex().gap_1().when(tiny, |d| d.gap(px(1.))).items_center();
+        let mut bar = div()
+            .flex()
+            .gap_1()
+            .when(tiny, |d| d.gap(px(1.)))
+            .items_center()
+            .min_h(px(28.).max(self.palette.interface.px(13.) * 2.));
         if c.trial.is_none() {
             let back = if c.picker.is_some() {
                 "Back to comparison"
@@ -335,7 +340,7 @@ impl View<'_> {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .line_height(px(12.))
+                        .line_height(p.interface.px(12.))
                         .text_size(p.interface.px(10.))
                         .child(
                             div()

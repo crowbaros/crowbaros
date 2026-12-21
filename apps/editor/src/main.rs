@@ -647,26 +647,75 @@ mod tests {
     }
 
     #[gpui::test]
-    fn code_and_interface_sizes_follow_their_own_choices(cx: &mut TestAppContext) {
-        use crowbar_ui::crowbar_theme::typography::Size;
+    fn the_toolbar_and_the_document_both_follow_the_text_size(cx: &mut TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
         use gpui_component::Theme;
 
         cx.update(init);
         cx.update(|cx| {
-            let mut palette = UiPalette::default();
-            for (ui, code, ui_size, code_size) in [
-                (Size::Small, Size::Large, 15., 16.),
-                (Size::Large, Size::Small, 18., 13.),
-                (Size::Medium, Size::Medium, 16., 14.),
-            ] {
-                palette.interface.size = ui;
-                palette.mono.size = code;
-                appearance::apply(palette, cx);
+            for (text, interface, document) in [(11, 14., 12.), (13, 16., 14.), (20, 25., 22.)] {
+                let size = TextSize::new(text).unwrap();
+                appearance::apply(UiPalette::default().with_text_size(size), cx);
                 let theme = Theme::global(cx);
-                assert_eq!(theme.font_size, px(ui_size));
-                assert_eq!(theme.mono_font_size, px(code_size));
+                assert_eq!(theme.font_size, px(interface), "{text}px");
+                assert_eq!(theme.mono_font_size, px(document), "{text}px");
+                assert_eq!(theme.font_size, px(size.scale(16.)), "{text}px");
+                assert_eq!(theme.mono_font_size, px(size.scale(14.)), "{text}px");
             }
         });
+    }
+
+    #[gpui::test]
+    fn the_toolbar_grows_with_the_text_size_and_keeps_its_controls_apart(cx: &mut TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        cx.update(init);
+        let mut handle = None;
+        let (_, win) = cx.add_window_view(|w, cx| {
+            let editor = cx.new(|cx| Editor::new(vec![path.clone()], w, cx));
+            handle = Some(editor.clone());
+            Root::new(editor, w, cx)
+        });
+        let editor = handle.unwrap();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        for (width, height) in [(520_f32, 320_f32), (960., 640.)] {
+            win.simulate_resize(gpui::size(px(width), px(height)));
+            let mut heights = Vec::new();
+            for text in [11, 13, 20] {
+                let size = TextSize::new(text).unwrap();
+                editor.update(win, |editor, cx| {
+                    editor.palette = UiPalette::default().with_text_size(size);
+                    appearance::apply(editor.palette, cx);
+                    cx.notify();
+                });
+                win.run_until_parked();
+                let at = format!("{width}x{height} at {text}px");
+                assert_eq!(win.update(|w, _| w.rem_size()), px(size.scale(16.)), "{at}");
+                let tree = crowbar_ui::assert_window_tree(win);
+                let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+                assert!(crossings.is_empty(), "{at}: {crossings:?}");
+                let label = px(size.scale(13.)) * std::f32::consts::GOLDEN_RATIO;
+                for name in ["New", "Open", "Save", "Save as", "Ask Agent"] {
+                    let b = tree.find(gpui::Role::Button, name).unwrap().bounds.unwrap();
+                    assert!(
+                        b.x0 >= 0. && b.x1 <= f64::from(width) * scale && b.y1 <= f64::from(height) * scale,
+                        "{at}: {name} {b:?}"
+                    );
+                    assert!(
+                        b.height() / scale >= f64::from(f32::from(label)) - 0.5,
+                        "{at}: {name} {b:?}"
+                    );
+                }
+                heights.push(tree.find(gpui::Role::Button, "Save").unwrap().bounds.unwrap().height());
+            }
+            assert!(
+                heights[0] < heights[1] && heights[1] < heights[2],
+                "{width}: {heights:?}"
+            );
+        }
     }
 
     #[gpui::test]

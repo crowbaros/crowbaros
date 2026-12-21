@@ -44,10 +44,10 @@ pub(super) fn confirmation(
             .flex_col()
             .gap(px(4.))
             .child(
-                message("install-source", source, palette.text)
+                message("install-source", source, palette.text, palette)
                     .font_family(FONT_MONO)
-                    .text_size(px(TEXT_TECHNICAL))
-                    .line_height(px(16.)),
+                    .text_size(palette.mono.px(TEXT_TECHNICAL))
+                    .line_height(palette.mono.px(16.)),
             )
             .child(
                 div()
@@ -58,10 +58,10 @@ pub(super) fn confirmation(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(TEXT_BODY))
+                            .text_size(palette.interface.px(TEXT_BODY))
                             .text_color(rgb(palette.text))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(16.))
+                            .line_height(palette.interface.px(16.))
                             .line_clamp(3)
                             .child(question),
                     )
@@ -113,7 +113,7 @@ pub(super) fn failure(
     let dismiss = view.focus_for("install-dismiss", cx);
     let explanation = match failure.detail.split_once('\n') {
         Some((summary, url)) if url.starts_with("https://") && !url.contains(char::is_whitespace) => {
-            crate::view::widgets::status_text("install-failure", &failure.detail, palette.text)
+            crate::view::widgets::status_text("install-failure", &failure.detail, palette.text, palette)
                 .flex()
                 .flex_col()
                 .gap(px(6.))
@@ -121,12 +121,12 @@ pub(super) fn failure(
                 .child(
                     div()
                         .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
+                        .text_size(palette.mono.px(TEXT_TECHNICAL))
                         .text_color(rgb(palette.muted))
                         .child(url.to_owned()),
                 )
         }
-        _ => message("install-failure", failure.detail.clone(), palette.text),
+        _ => message("install-failure", failure.detail.clone(), palette.text, palette),
     };
     div()
         .flex_none()
@@ -149,7 +149,7 @@ pub(super) fn failure(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(palette.interface.px(TEXT_BODY))
                         .text_color(rgb(palette.text))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(2)

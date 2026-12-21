@@ -31,7 +31,7 @@ fn status(cx: &mut VisualTestContext, needle: &str) {
 
 #[gpui::test]
 fn a_private_name_stays_in_the_editor_for_correction_before_export(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::Weight;
 
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
@@ -49,7 +49,7 @@ fn a_private_name_stays_in_the_editor_for_correction_before_export(cx: &mut Test
     cx.update(|w, cx| {
         assert!(studio.read(cx).name.read(cx).focus_handle(cx).is_focused(w));
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::large_text());
             s.palette.interface.weight = Weight::Bold;
             cx.notify();
         });

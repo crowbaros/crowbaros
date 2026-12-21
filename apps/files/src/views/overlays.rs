@@ -39,7 +39,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
     ];
     let mut menu = div()
         .id("view-popover")
-        .w(px(224.))
+        .w(p.grow(224.))
         .p(px(6.))
         .rounded(px(6.))
         .bg(rgb(p.surface))
@@ -56,7 +56,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .role(gpui::Role::RadioButton)
                 .aria_label(mode.label())
                 .aria_toggled(active.into())
-                .h(px(30.))
+                .h(p.grow(30.))
                 .px(px(10.))
                 .rounded(px(4.))
                 .flex()
@@ -94,7 +94,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .role(gpui::Role::Switch)
                 .aria_label("Split pane")
                 .aria_toggled(is_split.into())
-                .h(px(30.))
+                .h(p.grow(30.))
                 .px(px(10.))
                 .rounded(px(4.))
                 .flex()
@@ -148,7 +148,7 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
     let ctrl = &app.controller;
     let mut menu = div()
         .id("sort-popover")
-        .w(px(224.))
+        .w(p.grow(224.))
         .p(px(6.))
         .rounded(px(6.))
         .bg(rgb(p.surface))
@@ -163,7 +163,7 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         menu = menu.child(
             div()
                 .id(("sort-opt", field as usize))
-                .h(px(30.))
+                .h(p.grow(30.))
                 .px(px(10.))
                 .rounded(px(4.))
                 .flex()
@@ -193,7 +193,7 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
             .role(gpui::Role::Switch)
             .aria_label("Show hidden")
             .aria_toggled(ctrl.saved.show_hidden.into())
-            .h(px(30.))
+            .h(p.grow(30.))
             .px(px(10.))
             .rounded(px(4.))
             .flex()
@@ -241,7 +241,7 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
     let in_trash = ctrl.pane().location.is_trash();
     let is_pinned = ctrl.saved.pinned.iter().any(|x| x == &entry.path);
     let mut menu = div()
-        .w(px(256.))
+        .w(p.grow(256.))
         .p(px(6.))
         .rounded(px(6.))
         .bg(rgb(p.surface))
@@ -257,8 +257,7 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
                 .border_b_1()
                 .border_color(rgb(p.line))
                 .mb(px(4.))
-                .overflow_hidden()
-                .whitespace_nowrap()
+                .truncate()
                 .text_size(p.interface.px(TEXT_LABEL))
                 .font_weight(p.interface.emphasis())
                 .text_color(rgb(p.signal_fg()))
@@ -268,7 +267,7 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
     let row = |id: &'static str, label: &'static str, hint: &'static str| {
         div()
             .id(id)
-            .h(px(30.))
+            .h(p.grow(30.))
             .px(px(10.))
             .rounded(px(4.))
             .flex()
@@ -457,7 +456,7 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
 
 fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let mut card = div()
-        .w(px(320.))
+        .w(p.grow(320.))
         .p(px(16.))
         .rounded(px(8.))
         .bg(rgb(p.surface))
@@ -700,7 +699,7 @@ fn render_quick_preview(
                 })
                 .child(
                     div()
-                        .h(px(40.))
+                        .h(p.grow(40.))
                         .px(px(16.))
                         .flex()
                         .items_center()

@@ -858,7 +858,7 @@ impl LeverSettingsView {
 
     fn render_sidebar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div()
-            .w((window.viewport_size().width * 0.17).clamp(px(136.), px(SIDEBAR_WIDTH)))
+            .w((window.viewport_size().width * 0.17).clamp(palette.grow(136.), palette.grow(SIDEBAR_WIDTH)))
             .flex_none()
             .h_full()
             .bg(rgb(palette.surface))
@@ -879,7 +879,7 @@ impl LeverSettingsView {
                 .aria_label(label)
                 .aria_selected(active)
                 .w_full()
-                .h(px(36.0))
+                .h(palette.grow(36.))
                 .px(px(8.0))
                 .gap(px(8.))
                 .rounded(px(8.0))
@@ -892,7 +892,7 @@ impl LeverSettingsView {
                 })
                 .flex()
                 .items_center()
-                .text_size(px(TEXT_BODY))
+                .text_size(palette.interface.px(TEXT_BODY))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -911,7 +911,7 @@ impl LeverSettingsView {
                     }
                     .draw(16., if active { palette.signal_fg() } else { palette.muted }),
                 )
-                .child(label);
+                .child(div().min_w_0().truncate().child(label));
             nav = nav.child(attach_activation_custom_border(
                 item,
                 &focus,
@@ -971,7 +971,7 @@ impl LeverSettingsView {
                 .justify_between()
                 .gap(px(12.0))
                 .child(icons::Icon::Warning.draw(18., palette.danger))
-                .child(widgets::message("error-detail", label, palette.text).flex_1())
+                .child(widgets::message("error-detail", label, palette.text, palette).flex_1())
                 .when(dismissible, |d| {
                     d.child(ghost_action(
                         "error-band-dismiss",
@@ -1087,7 +1087,7 @@ impl LeverSettingsView {
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(widgets::message("confirm-detail", message, palette.text).flex_1())
+                    .child(widgets::message("confirm-detail", message, palette.text, palette).flex_1())
                     .child(
                         div()
                             .flex_none()
@@ -1171,7 +1171,12 @@ impl LeverSettingsView {
                 .when(notice.starts_with("Saved "), |row| {
                     row.child(icons::Icon::Check.draw(14., palette.success))
                 })
-                .child(widgets::message("notice-detail", notice.clone(), palette.muted)),
+                .child(widgets::message(
+                    "notice-detail",
+                    notice.clone(),
+                    palette.muted,
+                    palette,
+                )),
         )
     }
 }
@@ -1201,21 +1206,21 @@ impl Render for LeverSettingsView {
             .gap(px(8.0))
             .child(
                 div()
-                    .text_size(px(TEXT_BODY))
+                    .text_size(palette.interface.px(TEXT_BODY))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(palette.muted))
                     .child("Lever Settings"),
             )
             .child(
                 div()
-                    .text_size(px(TEXT_BODY))
+                    .text_size(palette.interface.px(TEXT_BODY))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(palette.line))
                     .child("/"),
             )
             .child(
                 div()
-                    .text_size(px(TEXT_BODY))
+                    .text_size(palette.interface.px(TEXT_BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.text))
                     .child(page_title),
@@ -1254,6 +1259,7 @@ impl Render for LeverSettingsView {
             .bg(rgb(palette.canvas))
             .text_color(rgb(palette.text))
             .font_family(FONT_UI)
+            .text_size(palette.interface.px(16.))
             .flex()
             .flex_col()
             .child(topbar)

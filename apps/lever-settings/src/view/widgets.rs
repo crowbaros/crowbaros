@@ -138,7 +138,7 @@ impl Render for Tip {
         let p = self.palette;
         div().pt(px(6.)).child(
             div()
-                .max_w(px(420.))
+                .max_w(p.grow(420.))
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(px(8.))
@@ -146,7 +146,7 @@ impl Render for Tip {
                 .border_1()
                 .border_color(rgb(p.line))
                 .font_family(crowbar_ui::FONT_UI)
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.text))
                 .child(self.text.clone()),
         )
@@ -171,7 +171,6 @@ pub(super) fn input_field(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
     let field = input.clone();
     div()
         .flex()
-        .h(px(38.))
         .child(
             canvas(
                 |_, _, _| (),
@@ -370,7 +369,7 @@ impl HarnessStatus {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(palette.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(ink))
                 .child(label),
         )
@@ -393,8 +392,8 @@ pub(crate) fn page(state: &LeverSettingsState, palette: UiPalette) -> Div {
 
 pub(crate) fn page_title(title: &'static str, palette: UiPalette) -> Stateful<Div> {
     section_title(title, palette)
-        .text_size(px(20.))
-        .line_height(px(32.))
+        .text_size(palette.interface.px(20.))
+        .line_height(palette.interface.px(32.))
         .font_weight(FontWeight::BOLD)
 }
 
@@ -403,8 +402,8 @@ pub(crate) fn section_title(title: &'static str, palette: UiPalette) -> Stateful
         .id(title)
         .role(Role::Heading)
         .aria_label(title)
-        .text_size(px(16.))
-        .line_height(px(23.))
+        .text_size(palette.interface.px(16.))
+        .line_height(palette.interface.px(23.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(palette.text))
         .child(title)
@@ -444,7 +443,7 @@ pub(crate) fn settings_row(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(palette.interface.px(TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
                         .child(title),
@@ -452,7 +451,7 @@ pub(crate) fn settings_row(
                 .when_some(description, |d, desc| {
                     d.child(
                         div()
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(palette.interface.px(TEXT_SUPPORTING))
                             .text_color(rgb(palette.muted))
                             .child(desc.to_string()),
                     )
@@ -540,7 +539,7 @@ pub(super) fn named_action(
         crowbar_ui::crowbar_theme::ensure_contrast(palette.accent, palette.surface, 4.5)
     };
     ghost_icon_action(id, text.into(), label, danger, enabled, ctx, on_click)
-        .h(px(32.))
+        .h(palette.grow(32.))
         .rounded(px(8.))
         .when(!enabled, |d| d.opacity(DISABLED_TEXT))
         .text_color(rgb(ink))
@@ -566,7 +565,7 @@ pub(crate) fn ghost_icon_action(
         .role(Role::Button)
         .aria_label(label.clone())
         .when(label.chars().count() > 10, |d| d.tooltip(tip(label, palette)))
-        .h(px(28.0))
+        .h(palette.grow(28.))
         .flex_none()
         .px(px(8.0))
         .rounded(px(6.0))
@@ -576,7 +575,7 @@ pub(crate) fn ghost_icon_action(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(TEXT_SUPPORTING))
+        .text_size(palette.interface.px(TEXT_SUPPORTING))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(fg))
         .when(enabled, |d| {
@@ -608,15 +607,15 @@ pub(crate) fn dropdown_wrap(
     let trigger_anchor = anchor.clone();
     let width = match view.open_dropdown {
         Some(super::Dropdown::ImageLimit | super::Dropdown::ImageFolder) => {
-            (window.viewport_size().width - px(32.)).clamp(px(228.), px(416.))
+            (window.viewport_size().width - px(32.)).clamp(palette.grow(SELECT_WIDTH), palette.grow(416.))
         }
-        _ => px(228.),
+        _ => palette.grow(SELECT_WIDTH),
     };
     let options = scrollable(palette, format!("menu-{:?}", view.open_dropdown), window, cx)
         .bg(rgb(palette.canvas))
         .track_focus(&view.menu_focus)
         .w(width)
-        .max_h((window.viewport_size().height / 2. - px(48.)).min(px(296.)))
+        .max_h((window.viewport_size().height / 2. - px(48.)).min(palette.grow(296.)))
         .occlude()
         .rounded(px(RADIUS_CONTROL))
         .border_1()
@@ -629,7 +628,10 @@ pub(crate) fn dropdown_wrap(
             }
         }))
         .child(menu);
-    let target = gpui::Bounds::new(gpui::Point::default(), gpui::size(px(228.), px(32.)));
+    let target = gpui::Bounds::new(
+        gpui::Point::default(),
+        gpui::size(palette.grow(SELECT_WIDTH), palette.grow(SELECT_HEIGHT)),
+    );
     field
         .on_children_prepainted(move |bounds, _, _| trigger_anchor.set(bounds.first().copied()))
         .child(
@@ -643,6 +645,9 @@ pub(crate) fn dropdown_wrap(
             )),
         )
 }
+
+const SELECT_WIDTH: f32 = 228.;
+const SELECT_HEIGHT: f32 = 32.;
 
 pub(super) const DISABLED_TEXT: f32 = 0.86;
 
@@ -676,7 +681,7 @@ pub(crate) fn subtle_button(
         .id(id.into())
         .role(Role::Button)
         .aria_label(label.clone())
-        .h(px(32.0))
+        .h(palette.grow(32.))
         .flex_none()
         .px(px(12.0))
         .rounded(px(8.0))
@@ -687,7 +692,7 @@ pub(crate) fn subtle_button(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(TEXT_SUPPORTING))
+        .text_size(palette.interface.px(TEXT_SUPPORTING))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(fg))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
@@ -743,8 +748,8 @@ pub(crate) fn select_trigger(
             d.tooltip(tip(choice.label.clone(), palette))
         })
         .aria_expanded(open)
-        .w(px(228.0))
-        .h(px(32.0))
+        .w(palette.grow(SELECT_WIDTH))
+        .h(palette.grow(SELECT_HEIGHT))
         .px(px(10.0))
         .rounded(px(8.0))
         .bg(rgb(palette.canvas))
@@ -769,7 +774,7 @@ pub(crate) fn select_trigger(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(TEXT_BODY))
+                .text_size(palette.interface.px(TEXT_BODY))
                 .text_color(rgb(if enabled { palette.text } else { palette.muted }))
                 .text_ellipsis_middle()
                 .child(choice.label),
@@ -798,7 +803,7 @@ pub(crate) fn select_option(
         })
         .aria_selected(selected)
         .w_full()
-        .h(px(30.0))
+        .h(palette.grow(30.))
         .px(px(10.0))
         .rounded(px(6.0))
         .border_1()
@@ -822,7 +827,7 @@ pub(crate) fn select_option(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(TEXT_BODY))
+                .text_size(palette.interface.px(TEXT_BODY))
                 .font_weight(if selected {
                     FontWeight::SEMIBOLD
                 } else {
@@ -841,24 +846,24 @@ pub(crate) fn select_option(
 pub(crate) fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> Div {
     div()
         .font_family(FONT_MONO)
-        .text_size(px(TEXT_TECHNICAL))
+        .text_size(palette.mono.px(TEXT_TECHNICAL))
         .text_color(rgb(palette.muted))
         .child(value.into())
 }
 
-pub(super) fn message(id: &'static str, text: String, color: u32) -> Stateful<Div> {
-    status_text(id, &text, color).child(text)
+pub(super) fn message(id: &'static str, text: String, color: u32, palette: UiPalette) -> Stateful<Div> {
+    status_text(id, &text, color, palette).child(text)
 }
 
-pub(super) fn status_text(id: &'static str, text: &str, color: u32) -> Stateful<Div> {
+pub(super) fn status_text(id: &'static str, text: &str, color: u32, palette: UiPalette) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Status)
         .aria_label(text.to_owned())
         .min_w_0()
-        .max_h(px(80.))
+        .max_h(palette.grow(80.))
         .overflow_y_scroll()
-        .text_size(px(TEXT_SUPPORTING))
+        .text_size(palette.interface.px(TEXT_SUPPORTING))
         .text_color(rgb(color))
 }
 
@@ -876,9 +881,14 @@ pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> D
             .gap(px(8.))
             .child(Icon::progress(16., palette.signal_fg()))
             .child(
-                message("connection-status", "Connecting to Lever…".into(), palette.text)
-                    .text_size(px(TEXT_LABEL))
-                    .font_weight(FontWeight::SEMIBOLD),
+                message(
+                    "connection-status",
+                    "Connecting to Lever…".into(),
+                    palette.text,
+                    palette,
+                )
+                .text_size(palette.interface.px(TEXT_LABEL))
+                .font_weight(FontWeight::SEMIBOLD),
             );
     };
     div()
@@ -901,7 +911,7 @@ pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> D
                 .gap(px(4.))
                 .child(
                     div()
-                        .text_size(px(TEXT_LABEL))
+                        .text_size(palette.interface.px(TEXT_LABEL))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
                         .flex()
@@ -912,12 +922,12 @@ pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> D
                             d.child(div().flex_1())
                                 .child(Icon::progress(14., palette.signal_fg()))
                                 .child(
-                                    message("retry-status", "Reconnecting…".into(), palette.muted)
+                                    message("retry-status", "Reconnecting…".into(), palette.muted, palette)
                                         .font_weight(FontWeight::NORMAL),
                                 )
                         }),
                 )
-                .child(message("connection-detail", detail.to_string(), palette.muted)),
+                .child(message("connection-detail", detail.to_string(), palette.muted, palette)),
         )
 }
 

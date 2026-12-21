@@ -90,7 +90,7 @@ fn import_details(report: &ImportReport, p: UiPalette, width: f32) -> Stateful<D
                 .flex_none()
                 .w_full()
                 .text_size(p.interface.px(13.))
-                .line_height(px(21.))
+                .line_height(p.interface.px(21.))
                 .when(stacked, Styled::flex_col)
                 .child(
                     div()
@@ -318,7 +318,7 @@ impl Studio {
     fn studies(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let enabled = self.interactive();
-        let tile_width = if p.interface.px(12.) > px(12.) { 148. } else { 126. };
+        let tile_width = p.text_size().grow(126.);
         let columns = if width >= 4. * tile_width + 24. {
             4
         } else if width >= 2. * tile_width + 8. {
@@ -531,7 +531,7 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap(px(if w.viewport_size().height < px(180.) { 1. } else { 9. }))
-                    .child(heading(p, "Draft name").line_height(px(21.)))
+                    .child(heading(p, "Draft name").line_height(p.interface.px(21.)))
                     .child(crowbar_ui::component_input(&self.name, w, cx).disabled(!self.interactive())),
                 naming,
             ))
@@ -760,7 +760,7 @@ impl Studio {
                                 label
                                     .flex()
                                     .flex_col()
-                                    .line_height(px(17.))
+                                    .line_height(p.interface.px(17.))
                                     .child(recipe.settings.generator.label())
                                     .child(recipe.settings.seed.to_string())
                             } else {
@@ -816,12 +816,7 @@ impl Studio {
     fn draft_editor(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Self>) -> Div {
         let space = f32::from(w.viewport_size().width) - if self.library.sidebar { LIBRARY_WIDTH } else { 0. };
         let width = (space - if space < 500. { 16. } else { 48. }).clamp(1., 920.);
-        let stacked = width
-            < if self.palette.interface.px(12.) > px(12.) {
-                550.
-            } else {
-                492.
-            };
+        let stacked = width < self.palette.text_size().grow(492.);
         let scene_width = if stacked {
             width.min(340.)
         } else {
@@ -1045,7 +1040,7 @@ impl Render for Studio {
         if !single && let Some(focus) = self.compact_focus.take() {
             focus.focus(w, cx);
         }
-        let sidebar = width >= px(if p.interface.px(12.) > px(12.) { 824. } else { 764. });
+        let sidebar = width >= px(p.text_size().grow(764.));
         if sidebar != self.library.sidebar {
             self.library.sidebar = sidebar;
             self.library.open = self.library_focus.contains_focused(w, cx)

@@ -133,7 +133,7 @@ fn render_list_pane(
                 .when(entry.is_dir && !pane.location.is_trash(), |d| {
                     drop_target(d, &entry.path, pane_idx, p, cx)
                 })
-                .h(px(30.))
+                .h(p.grow(30.))
                 .px(px(10.))
                 .flex()
                 .items_center()
@@ -145,18 +145,17 @@ fn render_list_pane(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .truncate()
                         .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(if selected { p.signal_fg() } else { p.text }))
                         .debug_selector(|| "List filename".into())
                         .child(entry.name.clone()),
                 )
-                .when(width >= 300., |d| {
+                .when(width >= p.text_size().grow(300.), |d| {
                     d.child(
                         div()
                             .debug_selector(|| "List size".into())
-                            .w(px(86.))
+                            .w(p.grow(86.))
                             .flex_shrink_0()
                             .flex()
                             .justify_end()
@@ -166,11 +165,11 @@ fn render_list_pane(
                             .child(meta_col),
                     )
                 })
-                .when(width >= 400., |d| {
+                .when(width >= p.text_size().grow(400.), |d| {
                     d.child(
                         div()
                             .debug_selector(|| "List modified".into())
-                            .w(px(72.))
+                            .w(p.grow(72.))
                             .flex_shrink_0()
                             .flex()
                             .justify_end()
@@ -264,10 +263,8 @@ fn render_grid_pane(
                 .child(
                     div()
                         .w_full()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .flex()
-                        .justify_center()
+                        .truncate()
+                        .text_center()
                         .text_size(p.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(if selected { p.signal_fg() } else { p.text }))
                         .child(elide_end(&entry.name, 15)),
@@ -338,7 +335,7 @@ fn render_columns_pane(
                         .when(entry.is_dir && !pane.location.is_trash(), |d| {
                             drop_target(d, &entry.path, pane_idx, p, cx)
                         })
-                        .h(px(28.))
+                        .h(p.grow(28.))
                         .px(px(8.))
                         .flex()
                         .items_center()
@@ -352,8 +349,7 @@ fn render_columns_pane(
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
+                                .truncate()
                                 .text_size(p.interface.px(TEXT_BODY))
                                 .text_color(rgb(if is_on_path { p.text } else { p.muted }))
                                 .child(entry.name.clone()),
@@ -425,7 +421,7 @@ fn render_columns_pane(
                 .when(entry.is_dir && !pane.location.is_trash(), |d| {
                     drop_target(d, &entry.path, pane_idx, p, cx)
                 })
-                .h(px(28.))
+                .h(p.grow(28.))
                 .px(px(8.))
                 .flex()
                 .items_center()
@@ -437,8 +433,7 @@ fn render_columns_pane(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .truncate()
                         .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(if selected { p.signal_fg() } else { p.text }))
                         .child(entry.name.clone()),
@@ -505,7 +500,7 @@ fn render_columns_pane(
                             .when(entry.is_dir && !pane.location.is_trash(), |d| {
                                 drop_target(d, &entry.path, pane_idx, p, cx)
                             })
-                            .h(px(28.))
+                            .h(p.grow(28.))
                             .px(px(8.))
                             .flex()
                             .items_center()
@@ -518,8 +513,7 @@ fn render_columns_pane(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
+                                    .truncate()
                                     .text_size(p.interface.px(TEXT_BODY))
                                     .text_color(rgb(p.muted))
                                     .child(entry.name.clone()),
@@ -574,7 +568,7 @@ pub(crate) fn render_pane(
         wrap = wrap.child(
             div()
                 .id(("split-hdr", pane_idx))
-                .h(px(28.))
+                .h(p.grow(28.))
                 .px(px(12.))
                 .flex()
                 .items_center()
@@ -631,7 +625,7 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
                 .child(
                     div()
                         .flex_1()
-                        .h(px(28.))
+                        .h(p.grow(28.))
                         .px(px(8.))
                         .flex()
                         .items_center()
@@ -701,7 +695,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
 
     Some(
         div()
-            .h(px(30.))
+            .h(p.grow(30.))
             .px(px(14.))
             .flex()
             .items_center()

@@ -85,19 +85,21 @@ struct TransferApp {
 }
 
 impl TransferApp {
-    fn new(initial_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        window.set_window_title("Transfer");
-        let palette = watch_user_palette(cx, |this, next, cx| {
-            this.palette = next;
-            this.browser.update(cx, |panel, cx| {
-                panel.palette = next;
-                cx.notify();
-            });
-            for field in [&this.snippet, &this.alias, &this.download_dir] {
-                field.update(cx, |input, _| input.palette = next);
-            }
+    fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        self.browser.update(cx, |panel, cx| {
+            panel.palette = palette;
             cx.notify();
         });
+        for field in [&self.snippet, &self.alias, &self.download_dir] {
+            field.update(cx, |input, _| input.palette = palette);
+        }
+        cx.notify();
+    }
+
+    fn new(initial_paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        window.set_window_title("Transfer");
+        let palette = watch_user_palette(cx, Self::set_palette);
         let snippet = cx.new(|cx| {
             TextInput::new("Text or URL to send", transfer::MAX_TEXT, cx)
                 .with_style(TextInputStyle::Field)

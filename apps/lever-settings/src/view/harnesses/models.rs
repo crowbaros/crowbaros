@@ -63,7 +63,7 @@ pub(super) fn render_models_section(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(TEXT_SECTION))
+                .text_size(palette.interface.px(TEXT_SECTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette.text))
                 .child(if automatic {
@@ -154,7 +154,7 @@ pub(super) fn render_models_section(
                 .flex_col()
                 .items_start()
                 .gap(px(12.))
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(palette.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.muted))
                 .child(hint.text)
                 .when(!adding && hint.open_setup, |d| {
@@ -180,7 +180,7 @@ pub(super) fn render_models_section(
             .w_full()
             .px(px(16.))
             .pb(px(4.))
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(palette.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(palette.muted))
             .child(if automatic {
                 "This harness chooses its own Model. You can remove saved entries here."
@@ -380,7 +380,7 @@ pub(super) fn render_models_section(
                         }
                     })
                 })
-                .line_height(px(18.))
+                .line_height(palette.interface.px(18.))
                 .rounded(px(8.))
                 .hover(move |s| s.bg(rgb(palette.surface_elevated)))
                 .flex()
@@ -407,7 +407,7 @@ pub(super) fn render_models_section(
                                 .child(
                                     div()
                                         .w_full()
-                                        .text_size(px(TEXT_BODY))
+                                        .text_size(palette.interface.px(TEXT_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(if row.hidden { palette.muted } else { palette.text }))
                                         .line_clamp(2)
@@ -422,9 +422,9 @@ pub(super) fn render_models_section(
                                         .aria_label(row.id.clone())
                                         .line_clamp(2)
                                         .text_ellipsis()
-                                        .line_height(px(16.))
+                                        .line_height(palette.mono.px(16.))
                                         .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_SUPPORTING))
+                                        .text_size(palette.mono.px(TEXT_SUPPORTING))
                                         .text_color(rgb(palette.muted))
                                         .child(row.id),
                                 ),
@@ -489,14 +489,14 @@ fn model_preferences(
             .aria_label(label)
             .aria_value(summary.clone())
             .aria_expanded(expanded)
-            .h(px(28.))
+            .h(palette.grow(28.))
             .px(px(6.))
             .mx(px(10.))
             .rounded(px(6.))
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(palette.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(palette.muted))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
@@ -614,12 +614,12 @@ fn compaction_choice(
         .role(Role::Button)
         .aria_label(format!("Background compaction {label}"))
         .aria_selected(selected)
-        .h(px(28.))
+        .h(palette.grow(28.))
         .px(px(8.))
         .rounded(px(6.))
         .flex()
         .items_center()
-        .text_size(px(TEXT_SUPPORTING))
+        .text_size(palette.interface.px(TEXT_SUPPORTING))
         .text_color(rgb(if selected { palette.text } else { palette.muted }))
         .when(selected, |d| {
             d.bg(gpui::rgba(palette.selection_bg()))

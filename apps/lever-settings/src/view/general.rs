@@ -166,7 +166,7 @@ pub(crate) fn render_general(
             .id(id)
             .role(Role::Status)
             .aria_label(text.clone())
-            .max_w(px(320.))
+            .max_w(palette.grow(320.))
             .truncate()
             .text_ellipsis_middle()
             .when(text.len() > 42, |d| d.tooltip(crate::view::widgets::tip(text, palette)))

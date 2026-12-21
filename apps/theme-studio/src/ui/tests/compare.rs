@@ -304,7 +304,7 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
 }
 
 fn compact_pair(cx: &mut TestAppContext, seed: fn(&AppearancePaths)) -> (tempfile::TempDir, &mut VisualTestContext) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::Weight;
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     seed(&AppearancePaths::from(&store));
@@ -312,7 +312,7 @@ fn compact_pair(cx: &mut TestAppContext, seed: fn(&AppearancePaths)) -> (tempfil
     let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::large_text());
             s.palette.interface.weight = Weight::Bold;
             s.palette.contrast = crowbar_theme::accessibility::ContrastMode::High;
             cx.notify();

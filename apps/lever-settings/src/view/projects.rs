@@ -253,6 +253,7 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
             "projects-loading",
             projects.error.clone().unwrap_or_else(|| "Looking for projects…".into()),
             palette.muted,
+            palette,
         ));
     }
     if projects.items.is_empty() {
@@ -260,6 +261,7 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
             "projects-empty",
             "Open a folder from the Agent drawer to set its starting choices.".into(),
             palette.muted,
+            palette,
         ));
     }
     body = body.child(project_picker(view, window, cx));
@@ -268,6 +270,7 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
             "project-gone",
             "This project is no longer available. Choose a project above.".into(),
             palette.warning,
+            palette,
         ));
     };
     let focus = view.focus_for("project-check", cx);
@@ -304,7 +307,7 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
     }
     body = body.child(rows);
     if let Some(error) = projects.problem(snapshot) {
-        body = body.child(message("project-problem", error, palette.warning));
+        body = body.child(message("project-problem", error, palette.warning, palette));
     } else {
         let note = if projects.saving {
             "Saving project choices…"
@@ -313,10 +316,10 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
         } else {
             "Saving a Model, Effort or Mode also saves the harness. A choice in the drawer takes priority. Existing threads keep their settings."
         };
-        body = body.child(message("project-priority", note.into(), palette.muted));
+        body = body.child(message("project-priority", note.into(), palette.muted, palette));
     }
     let note = limits(snapshot, project);
     body.when(!note.is_empty(), |d| {
-        d.child(message("project-limits-note", note, palette.muted))
+        d.child(message("project-limits-note", note, palette.muted, palette))
     })
 }

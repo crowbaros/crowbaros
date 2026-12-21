@@ -378,14 +378,14 @@ fn previewing_a_correction_keeps_the_original_until_accepted_and_is_one_undo_ste
 }
 
 fn compact_colors(cx: &mut TestAppContext) -> &mut VisualTestContext {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::Weight;
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
     let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::largest_text());
             s.palette.interface.weight = Weight::Bold;
             cx.notify();
         });
@@ -655,10 +655,7 @@ fn adding_wallpaper_keeps_the_color_history_but_a_new_source_starts_fresh(cx: &m
 
 #[gpui::test]
 fn a_correction_keeps_the_display_notice_with_cancel_and_apply_at_minimum_size(cx: &mut TestAppContext) {
-    use crowbar_theme::{
-        accessibility::ContrastMode,
-        typography::{Size, Weight},
-    };
+    use crowbar_theme::{accessibility::ContrastMode, typography::Weight};
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
@@ -666,7 +663,7 @@ fn a_correction_keeps_the_display_notice_with_cancel_and_apply_at_minimum_size(c
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
             s.palette.contrast = ContrastMode::High;
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::large_text());
             s.palette.interface.weight = Weight::Bold;
             cx.notify();
         });

@@ -24,19 +24,20 @@ const FONT: Font = Font {
 const TOOLS_HEIGHT: f32 = 44.;
 const FOOT_HEIGHT: f32 = 44.;
 
-fn canvas_top(w: &Window) -> f32 {
-    if w.window_decorations() == gpui::Decorations::Server {
-        TOOLS_HEIGHT
+fn canvas_top(w: &Window, p: UiPalette) -> f32 {
+    let tools = p.grow(TOOLS_HEIGHT);
+    f32::from(if w.window_decorations() == gpui::Decorations::Server {
+        tools
     } else {
-        crowbar_ui::TITLEBAR_HEIGHT + TOOLS_HEIGHT
-    }
+        crowbar_ui::titlebar_height(p) + tools
+    })
 }
 
-fn canvas(w: &Window) -> Canvas {
+fn canvas(w: &Window, p: UiPalette) -> Canvas {
     let size = w.viewport_size();
     let width = f32::from(size.width);
-    let top = canvas_top(w);
-    let height = (f32::from(size.height) - top - FOOT_HEIGHT).max(1.);
+    let top = canvas_top(w, p);
+    let height = (f32::from(size.height) - top - f32::from(p.grow(FOOT_HEIGHT))).max(1.);
     Canvas {
         center: Pt::from_xy(width / 2., top + height / 2.),
         area: Pt::from_xy((width - 32.).max(1.), (height - 32.).max(1.)),

@@ -75,7 +75,7 @@ pub(super) fn render_instance_detail(
                         .w_full()
                         .line_clamp(2)
                         .overflow_hidden()
-                        .text_size(px(16.))
+                        .text_size(palette.interface.px(16.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(palette.text))
                         .child(inst.config.name.clone()),
@@ -88,10 +88,10 @@ pub(super) fn render_instance_detail(
                             d.child(
                                 div()
                                     .flex_none()
-                                    .max_w(px(96.))
+                                    .max_w(palette.grow(96.))
                                     .truncate()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(TEXT_TECHNICAL))
+                                    .text_size(palette.mono.px(TEXT_TECHNICAL))
                                     .text_color(rgb(palette.muted))
                                     .child(format!("· v{v}")),
                             )
@@ -163,13 +163,13 @@ pub(super) fn render_instance_detail(
             .role(Role::Tab)
             .aria_label(label)
             .aria_selected(active)
-            .h(px(30.))
+            .h(palette.grow(30.))
             .flex_1()
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(7.))
-            .text_size(px(TEXT_BODY))
+            .text_size(palette.interface.px(TEXT_BODY))
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -250,6 +250,7 @@ pub(super) fn render_instance_detail(
                             "instance-details",
                             text.to_string(),
                             if locked { palette.text } else { palette.muted },
+                            palette,
                         )
                         .flex_1(),
                     ),
@@ -270,6 +271,7 @@ pub(super) fn render_instance_detail(
                 div()
                     .flex_none()
                     .flex()
+                    .flex_wrap()
                     .w_full()
                     .items_center()
                     .gap(px(8.))
@@ -279,64 +281,66 @@ pub(super) fn render_instance_detail(
                         footer.child(setup_action(view, inst, palette, window, cx).ml(px(-9.)))
                     })
                     .when(dirty && connected, |footer| {
-                        let discard_focus = view.focus_for("detail-discard", cx);
                         footer.child(
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(palette.grow(40.))
+                                .text_size(palette.interface.px(TEXT_SUPPORTING))
+                                .text_color(rgb(palette.muted))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(TEXT_SUPPORTING))
-                                        .text_color(rgb(palette.muted))
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .id("unsaved-fields")
-                                        .role(Role::Status)
-                                        .aria_label("Unsaved fields")
-                                        .gap(px(6.))
-                                        .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(palette.warning)))
-                                        .child("Unsaved fields"),
-                                )
-                                .child(ghost_action(
-                                    "detail-discard",
-                                    "Discard",
-                                    false,
-                                    true,
-                                    WidgetCtx::new(&discard_focus, discard_focus.is_focused(window), palette),
-                                    view.action_cb(cx, |this, window, cx| {
-                                        this.state.discard_draft();
-                                        this.sync_detail_inputs(cx);
-                                        this.focus_detail(window, cx);
-                                        cx.notify();
-                                    }),
-                                )),
+                                .justify_end()
+                                .id("unsaved-fields")
+                                .role(Role::Status)
+                                .aria_label("Unsaved fields")
+                                .gap(px(6.))
+                                .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(palette.warning)))
+                                .child(div().min_w_0().truncate().child("Unsaved fields")),
                         )
                     })
                     .justify_between()
                     .when(connected, |footer| {
+                        let discard_focus = view.focus_for("detail-discard", cx);
                         let save_focus = view.focus_for("detail-save", cx);
-                        footer.child(subtle_button(
-                            "detail-save",
-                            "Save",
-                            true,
-                            false,
-                            dirty,
-                            WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
-                            view.action_cb(cx, |this, window, cx| {
-                                this.pull_detail_inputs(cx);
-                                if this.state.save_draft(this.backend.as_ref()) {
-                                    this.focus_detail(window, cx);
-                                }
-                                this.sync_detail_inputs(cx);
-                                cx.notify();
-                            }),
-                        ))
+                        footer.child(
+                            div()
+                                .flex_none()
+                                .ml_auto()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when(dirty, |actions| {
+                                    actions.child(ghost_action(
+                                        "detail-discard",
+                                        "Discard",
+                                        false,
+                                        true,
+                                        WidgetCtx::new(&discard_focus, discard_focus.is_focused(window), palette),
+                                        view.action_cb(cx, |this, window, cx| {
+                                            this.state.discard_draft();
+                                            this.sync_detail_inputs(cx);
+                                            this.focus_detail(window, cx);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .child(subtle_button(
+                                    "detail-save",
+                                    "Save",
+                                    true,
+                                    false,
+                                    dirty,
+                                    WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
+                                    view.action_cb(cx, |this, window, cx| {
+                                        this.pull_detail_inputs(cx);
+                                        if this.state.save_draft(this.backend.as_ref()) {
+                                            this.focus_detail(window, cx);
+                                        }
+                                        this.sync_detail_inputs(cx);
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
                     }),
             )
         })
@@ -381,7 +385,7 @@ fn render_setup(
         .w_full()
         .flex()
         .flex_col()
-        .line_height(px(if roomy { 18. } else { 16. }));
+        .line_height(palette.interface.px(if roomy { 18. } else { 16. }));
     let delegation_id = format!("harness-delegation-{id}");
     let delegation_focus = view.focus_for(&delegation_id, cx);
     let target = id.clone();
@@ -402,7 +406,7 @@ fn render_setup(
             "This switch saves immediately. Use Save for text."
         };
         pane = pane.child(
-            crate::view::widgets::message("switch-saving", caption.into(), palette.muted)
+            crate::view::widgets::message("switch-saving", caption.into(), palette.muted, palette)
                 .mx(px(16.))
                 .my(px(if roomy { 8. } else { 0. })),
         );
@@ -471,7 +475,7 @@ fn render_setup(
             .aria_label("Choose accent colour")
             .tooltip(crate::view::widgets::tip("Choose accent colour", palette))
             .flex_none()
-            .h(px(38.))
+            .h(palette.grow(38.))
             .px(px(9.))
             .flex()
             .items_center()
@@ -515,7 +519,7 @@ fn render_setup(
                 .gap(px(if roomy { 6. } else { 2. }))
                 .child(
                     div()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(palette.interface.px(TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
                         .child("Display name and colour"),
@@ -668,7 +672,7 @@ fn render_environment(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(TEXT_SECTION))
+                        .text_size(palette.interface.px(TEXT_SECTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
                         .child("Variables"),
@@ -700,7 +704,7 @@ fn render_environment(
                     div()
                         .px(px(16.0))
                         .py(px(6.0))
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(palette.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(palette.muted))
                         .child("No environment variables set."),
                 )
@@ -811,7 +815,7 @@ fn render_environment(
                             .child(div().size(px(6.)).rounded_full().bg(rgb(dot_color)))
                             .child(
                                 div()
-                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_size(palette.interface.px(TEXT_SUPPORTING))
                                     .text_color(rgb(label_color))
                                     .child(var_state.label()),
                             ),
@@ -905,14 +909,14 @@ pub(super) fn flat_input_row(
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(palette.interface.px(TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
                         .child(title.to_string()),
                 )
                 .child(
                     div()
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(palette.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(palette.muted))
                         .child(description.to_string()),
                 ),

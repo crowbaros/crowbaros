@@ -27,8 +27,7 @@ impl Layout {
             (width - 16.).clamp(1., 460.)
         };
         let available = (width - panel - 72.).min(960.);
-        let large = p.interface.px(12.) > px(12.);
-        let limit = if large { 768. } else { 642. };
+        let limit = p.text_size().grow(642.);
         let gallery = split && available.min((height - 195.) * 16. / 9.) >= limit;
         let art = if split {
             let space = height - if gallery { 195. } else { 128. };
@@ -217,7 +216,7 @@ impl View<'_> {
                     .w(px(width))
                     .h(px(36.))
                     .text_center()
-                    .line_height(px(18.))
+                    .line_height(p.interface.px(18.))
                     .child(self.status(false)),
             );
         }
@@ -326,7 +325,7 @@ impl View<'_> {
             .text_size(p.interface.px(if brief { 11. } else { 12. }))
             .when(brief, |d| {
                 d.w(px(108.))
-                    .line_height(px(15.))
+                    .line_height(p.interface.px(15.))
                     .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
             })
             .child(if brief { short } else { message }.to_owned())

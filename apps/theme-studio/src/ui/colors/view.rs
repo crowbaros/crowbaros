@@ -48,7 +48,7 @@ impl super::Editor<'_> {
                         )
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(if tiny { 11. } else { 12. }))
-                        .when(tiny, |d| d.line_height(px(14.)).text_center())
+                        .when(tiny, |d| d.line_height(p.interface.px(14.)).text_center())
                         .child(short),
                 );
             }
@@ -289,7 +289,7 @@ impl super::Editor<'_> {
     fn color_entry(&mut self, rgb_value: u32, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let tight = small_entry(w);
-        let narrow = width < if p.interface.px(12.) > px(12.) { 266. } else { 232. };
+        let narrow = width < p.text_size().grow(232.);
         let pending = self.colors.pending(cx);
         let focused = self.colors.field.read(cx).focus_handle(cx).is_focused(w);
         let input = crowbar_ui::component_input(&self.colors.field, w, cx);
@@ -343,7 +343,7 @@ impl super::Editor<'_> {
             None => self.color_usage(),
         }
         .text_size(p.interface.px(if tight { 11. } else { 12. }))
-        .when(tight, |d| d.line_height(px(17.)))
+        .when(tight, |d| d.line_height(p.interface.px(17.)))
         .truncate();
         let (under_field, under_ramp) = if tight && message.is_none() {
             (None, Some(feedback))
@@ -541,12 +541,7 @@ impl super::Editor<'_> {
         if !list {
             let room = f32::from(w.viewport_size().width) - if wide { 222. } else { 0. };
             let width = (room - if room > 440. { 40. } else { 16. }).min(940.);
-            let split = width
-                >= if self.palette.interface.px(12.) > px(12.) {
-                    746.
-                } else {
-                    660.
-                };
+            let split = width >= self.palette.text_size().grow(660.);
             let column = if split { (width - 24.) * 0.5 } else { width.min(560.) };
             let detail = if correcting {
                 self.color_changes(&draft, column)

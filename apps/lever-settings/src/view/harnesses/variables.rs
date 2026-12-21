@@ -18,7 +18,7 @@ pub(super) fn variable(key: &str, palette: UiPalette) -> Div {
             .truncate()
             .text_ellipsis_middle()
             .font_family(FONT_MONO)
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(palette.mono.px(TEXT_SUPPORTING))
             .text_color(rgb(palette.text))
             .child(key.to_owned()),
     )
@@ -31,7 +31,7 @@ pub(super) fn plain(key: &str, value: &str, palette: UiPalette) -> Div {
             .items_center()
             .gap(px(6.))
             .text_color(rgb(palette.muted))
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(palette.interface.px(TEXT_SUPPORTING))
             .child(div().flex_none().child("Plain text"))
             .child("·")
             .child(
@@ -111,21 +111,21 @@ pub(super) fn entry(
                         .flex_col()
                         .child(
                             div()
-                                .text_size(px(crowbar_ui::TEXT_BODY))
+                                .text_size(palette.interface.px(crowbar_ui::TEXT_BODY))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.text))
                                 .child("New variable"),
                         )
                         .child(
                             div()
-                                .text_size(px(TEXT_SUPPORTING))
+                                .text_size(palette.interface.px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
                                 .child(hint),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(palette.interface.px(TEXT_SUPPORTING))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
                         .child("Store in keyring"),
@@ -164,8 +164,8 @@ pub(super) fn entry(
                 .child(
                     input_field(key.clone())
                         .w(gpui::relative(0.36))
-                        .max_w(px(200.))
-                        .min_w(px(124.)),
+                        .max_w(palette.grow(200.))
+                        .min_w(palette.grow(124.)),
                 )
                 .child(
                     input_field(if sensitive { secret.clone() } else { value.clone() })

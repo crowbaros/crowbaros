@@ -7,15 +7,16 @@ pub(super) const STATUS: f32 = 28.;
 pub(super) const CAPTION: f32 = 32.;
 pub(super) const GAP: f32 = 8.;
 
-pub(super) fn stage_size(size: Size<Pixels>) -> (f32, f32) {
+pub(super) fn stage_size(size: Size<Pixels>, p: UiPalette) -> (f32, f32) {
     let width = (f32::from(size.width) - 2. * GAP).max(1.);
-    let height = (f32::from(size.height) - crowbar_ui::TITLEBAR_HEIGHT - TOOLS - FOOT - STATUS - 2. * GAP).max(80.);
+    let bars = crowbar_ui::titlebar_height(p) + p.grow(TOOLS) + p.grow(FOOT) + p.grow(STATUS);
+    let height = (f32::from(size.height - bars) - 2. * GAP).max(80.);
     (width, height)
 }
 
 impl Lightbox {
-    pub(super) fn panes(&self, viewport: Size<Pixels>) -> (usize, f32, f32) {
-        let (width, height) = stage_size(viewport);
+    pub(super) fn panes(&self, viewport: Size<Pixels>, p: UiPalette) -> (usize, f32, f32) {
+        let (width, height) = stage_size(viewport, p);
         let count = match self.mode {
             Mode::Grid => self.items.len(),
             Mode::Side => 2,
@@ -25,7 +26,7 @@ impl Lightbox {
         let rows = count.div_ceil(columns);
         let width = (width + GAP) / columns as f32 - GAP;
         let slider = if self.mode == Mode::Onion { 32. } else { 0. };
-        let height = (height + GAP) / rows as f32 - GAP - CAPTION - slider;
+        let height = (height + GAP) / rows as f32 - GAP - f32::from(p.grow(CAPTION)) - slider;
         (columns, width.max(1.), height.max(1.))
     }
 
@@ -35,12 +36,12 @@ impl Lightbox {
         (scale * w as f32, scale * h as f32)
     }
 
-    pub(crate) fn clamp_pan(&mut self, viewport: Size<Pixels>) {
+    pub(crate) fn clamp_pan(&mut self, viewport: Size<Pixels>, p: UiPalette) {
         if self.zoom <= 1. {
             self.pan = Point::default();
             return;
         }
-        let (_, width, height) = self.panes(viewport);
+        let (_, width, height) = self.panes(viewport, p);
         let mut x = 0_f32;
         let mut y = 0_f32;
         for index in 0..self.items.len() {
