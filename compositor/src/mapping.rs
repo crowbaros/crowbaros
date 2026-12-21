@@ -24,7 +24,7 @@ use crate::{
     model::{
         ids::SurfaceId,
         modes::Mode,
-        window_placement::{choose_slot, is_guide, outer_frame},
+        window_placement::{choose_slot, content_origin, is_guide, outer_frame},
         windows::{ResizeAnchor, Window},
         xdg::XdgRole,
     },
@@ -156,19 +156,26 @@ impl State {
             None => {
                 let bar = self.bar_height(surface);
                 let frame = outer_frame(Rect::new(fallback.0, fallback.1, target.0, target.1), bar);
-                let desired = opening.map_or((frame.x, frame.y), |(rect, _)| (rect.x, rect.y));
+                let desired = opening.map_or((frame.x, frame.y), |(placement, _)| {
+                    let rect = placement.resolve(area);
+                    (rect.x, rect.y)
+                });
                 let occupied = if is_guide(&requests.app_id) {
                     Vec::new()
                 } else {
                     self.occupied_slots(workspace, output)
                 };
                 let slot = choose_slot(desired, (frame.width, frame.height), area, &occupied);
-                let content = (slot.0 + (fallback.0 - frame.x), slot.1 + (fallback.1 - frame.y));
+                let content = content_origin(slot, bar);
                 let committed = (size.width, size.height);
-                if opening.is_some() && target != committed {
+                if let Some((placement, _)) = opening
+                    && let Some(output) = output
+                    && target != committed
+                {
                     resize_anchor = Some(ResizeAnchor::Opening {
-                        desired: content,
-                        bounds,
+                        output,
+                        placement,
+                        offset: (slot.0 - desired.0, slot.1 - desired.1),
                     });
                     clamp_location(content, committed, bounds)
                 } else {

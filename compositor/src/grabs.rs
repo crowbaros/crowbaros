@@ -14,7 +14,9 @@ use fulcrum_wire::protocol::xdg_shell::xdg_toplevel::resize_edge;
 
 use crate::{
     State,
-    model::{frame::Part, grabs::Grab, ids::SurfaceId, modes::Mode, windows::ResizeAnchor},
+    model::{
+        frame::Part, grabs::Grab, ids::SurfaceId, modes::Mode, window_placement::content_origin, windows::ResizeAnchor,
+    },
 };
 
 const MOVE_DRAG_THRESHOLD: f64 = 4.0;
@@ -265,7 +267,19 @@ impl State {
             _ => {
                 let (serial, edges, rect) = match self.window_mut(surface).and_then(|w| w.resize_anchor) {
                     None => return,
-                    Some(ResizeAnchor::Opening { desired, bounds }) => {
+                    Some(ResizeAnchor::Opening {
+                        output,
+                        placement,
+                        offset,
+                    }) => {
+                        let area = self.usable_area(output);
+                        if area.is_empty() {
+                            self.fit_moved_window(surface);
+                            return;
+                        }
+                        let bounds = self.content_bounds(surface, self.placement_bounds(output));
+                        let slot = placement.resolve(area).translated(offset.0, offset.1);
+                        let desired = content_origin((slot.x, slot.y), self.bar_height(surface));
                         let geometry = self.window_geometry(surface);
                         let pending = self.xdg_surface(surface).is_some_and(|xdg| !xdg.sent.is_empty());
                         if let Some(window) = self.window_mut(surface) {

@@ -556,8 +556,10 @@ Fulcrum rounds each to the nearest logical pixel. It subtracts the frame
 edges and titlebar, applies the client's size hints and asks for that content
 size in the first configure. A position-only rule leaves both dimensions at
 zero. Mapping takes account of the size the client actually commits and
-reconciles the requested size. A minimum larger than the available space
-still takes precedence.
+reconciles the requested size. If the display changes size or moves before
+the client responds, Fulcrum resolves the opening rule on that display's
+current usable area and keeps the stagger offset. A minimum larger than the
+available space still takes precedence.
 
 A visible floating window on that workspace and display occupies a slot
 when its outer top left is less than 16 logical pixels away on both axes.

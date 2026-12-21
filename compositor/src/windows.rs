@@ -15,7 +15,7 @@ pub use crate::model::{window_placement::LEVER_SETTINGS_APP_ID, windows::BACKGRO
 use crate::{
     State,
     geometry::Rect,
-    model::{ids::SurfaceId, modes::Mode, xdg::XdgRole},
+    model::{ids::SurfaceId, modes::Mode, window_placement::Placement, xdg::XdgRole},
 };
 
 /// How far inside the usable area of an output a new window is put.
@@ -525,7 +525,7 @@ impl State {
         surface: SurfaceId,
         area: Rect,
         bounds: Rect,
-    ) -> Option<(Rect, Option<(i32, i32)>)> {
+    ) -> Option<(Placement, Option<(i32, i32)>)> {
         let xdg = self.xdg_surface(surface)?;
         let requests = &xdg.toplevel;
         if requests.fullscreen
@@ -538,17 +538,16 @@ impl State {
             return None;
         }
         let placement = self.window_placement().opening(&requests.app_id)?;
-        let outer = placement.resolve(area);
         let size = placement.apply_size.then(|| {
             crate::model::window_placement::content_size(
-                outer,
+                placement.resolve(area),
                 self.bar_height(surface),
                 bounds,
                 requests.min_size,
                 requests.max_size,
             )
         });
-        Some((outer, size))
+        Some((placement, size))
     }
 
     /// The size a toplevel's configure asks for: its mode's, or the size it

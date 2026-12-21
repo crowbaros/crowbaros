@@ -1,9 +1,20 @@
-use crate::{geometry::Rect, model::ids::SurfaceId};
+use crate::{
+    geometry::Rect,
+    model::{ids::SurfaceId, window_placement::Placement},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum ResizeAnchor {
-    Drag { serial: u32, edges: u32, rect: Rect },
-    Opening { desired: (i32, i32), bounds: Rect },
+    Drag {
+        serial: u32,
+        edges: u32,
+        rect: Rect,
+    },
+    Opening {
+        output: u64,
+        placement: Placement,
+        offset: (i32, i32),
+    },
 }
 
 pub(crate) struct Window {

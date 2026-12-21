@@ -1179,8 +1179,7 @@ fn placement_uses_the_pointers_logical_display_and_only_its_occupied_slots() {
     );
 }
 
-#[test]
-fn a_client_that_commits_a_different_opening_size_stays_inside_the_screen() {
+fn finish_opening_after(change: impl FnOnce(&Compositor)) -> crowbar_compositor::geometry::Rect {
     use crowbar_compositor::geometry::Rect;
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
@@ -1213,16 +1212,49 @@ fn a_client_that_commits_a_different_opening_size_stays_inside_the_screen() {
         ));
     };
     configured(&mut app);
-    for (size, expected) in [
-        ((780, 380), Rect::new(498, 418, 780, 380)),
-        ((316, 166), Rect::new(962, 632, 316, 166)),
+    let initial = app.shm_buffer((780, 380), BLUE).unwrap();
+    app.show(surface, Some(&initial)).unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(
+        compositor.with(|state| state.window_rects()),
+        [Rect::new(498, 418, 780, 380)]
+    );
+    configured(&mut app);
+    change(&compositor);
+    let requested = app.shm_buffer((316, 166), BLUE).unwrap();
+    app.show(surface, Some(&requested)).unwrap();
+    app.roundtrip().unwrap();
+    let (rect, area) = compositor.with(|state| (state.window_rects()[0], state.usable_area(state.outputs()[0].number)));
+    assert_inside_usable(rect, area);
+    rect
+}
+
+#[test]
+fn a_client_that_commits_a_different_opening_size_stays_inside_the_screen() {
+    use crowbar_compositor::geometry::Rect;
+    assert_eq!(finish_opening_after(|_| {}), Rect::new(962, 632, 316, 166));
+}
+
+#[test]
+fn a_late_opening_commit_uses_the_current_size_and_origin_of_the_opening_display() {
+    use crowbar_compositor::geometry::Rect;
+    for (size, scale, position, expected) in [
+        ((1280, 800), 240, (0, 0), Rect::new(322, 232, 316, 166)),
+        ((1280, 800), 120, (-1280, 100), Rect::new(-318, 732, 316, 166)),
+        ((1280, 800), 180, (200, -50), Rect::new(735, 315, 316, 166)),
+        ((1920, 1200), 120, (0, 0), Rect::new(1442, 932, 316, 166)),
     ] {
-        let buffer = app.shm_buffer(size, BLUE).unwrap();
-        app.show(surface, Some(&buffer)).unwrap();
-        app.roundtrip().unwrap();
-        assert_eq!(compositor.with(|state| state.window_rects()), [expected]);
-        if size == (780, 380) {
-            configured(&mut app);
-        }
+        let actual = finish_opening_after(|compositor| {
+            compositor.with(move |state| {
+                let first = state.outputs()[0].number;
+                state.resize_output(first, size);
+                state.set_output_scale(first, scale).unwrap();
+                state.set_output_position(first, position);
+                let second = state.add_output("TEST-2", (1280, 800), 60_000);
+                state.set_output_position(second, (2000, 0));
+            });
+            compositor.pointer(2120, 70);
+        });
+        assert_eq!(actual, expected);
     }
 }

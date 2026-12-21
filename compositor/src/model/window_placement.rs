@@ -83,6 +83,13 @@ pub(crate) fn outer_frame(content: Rect, bar: i32) -> Rect {
     )
 }
 
+pub(crate) fn content_origin(slot: (i32, i32), bar: i32) -> (i32, i32) {
+    (
+        slot.0.saturating_add(FRAME_WIDTH),
+        slot.1.saturating_add(FRAME_WIDTH).saturating_add(bar),
+    )
+}
+
 pub(crate) fn content_size(outer: Rect, bar: i32, bounds: Rect, min: (i32, i32), max: (i32, i32)) -> (i32, i32) {
     (
         opening_axis(outer.width - 2 * FRAME_WIDTH, bounds.width, min.0, max.0),
@@ -265,7 +272,9 @@ mod proofs {
             (0, min),
             (0, max),
         );
-        let frame = outer_frame(Rect::new(2, bar + 2, size.0, size.1), bar);
+        let (x, y) = content_origin((0, 0), bar);
+        let frame = outer_frame(Rect::new(x, y, size.0, size.1), bar);
+        assert!(x == 2 && y == bar + 2 && frame.x == 0);
         assert!(size.1 > 0 && size.1 >= min && (max == 0 || size.1 <= max));
         assert!(frame.y == 0 && frame.height == size.1 + 4 + bar && frame.height <= extent);
     }
