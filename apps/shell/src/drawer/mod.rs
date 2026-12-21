@@ -905,6 +905,18 @@ impl AgentSurface {
         }
     }
 
+    fn composer_tools_open(&self) -> bool {
+        self.scroll.composer_tools
+    }
+
+    fn toggle_composer_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.composer_tools = !self.scroll.composer_tools;
+        if !self.scroll.composer_tools {
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
+    }
+
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).agent.project_form_open() {
             match self.project_step {

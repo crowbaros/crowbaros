@@ -1693,7 +1693,13 @@ impl AgentSurface {
                                 .child(format!("Alt+{}", opt_idx + 1)),
                         )
                     });
-                let mut text_col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title);
+                let mut text_col = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if tiny { 0. } else { 2. }))
+                    .child(title);
                 if let Some(desc) = opt
                     .description
                     .as_deref()
@@ -1724,7 +1730,14 @@ impl AgentSurface {
                     .aria_toggled(if is_selected { Toggled::True } else { Toggled::False })
                     .w_full()
                     .px(px(8.))
-                    .py(px(if tight { 3. } else { 6. }))
+                    .py(px(if tiny {
+                        1.
+                    } else if tight {
+                        3.
+                    } else {
+                        6.
+                    }))
+                    .min_h(px(style::CONTROL))
                     .rounded(px(style::RADIUS_S))
                     .when(is_selected, |b| {
                         b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.14)))

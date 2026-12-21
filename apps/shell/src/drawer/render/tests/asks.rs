@@ -2866,6 +2866,50 @@ fn revisiting_a_multi_select_question_shows_which_answers_will_be_sent(cx: &mut 
 }
 
 #[gpui::test]
+fn a_focused_option_has_room_for_its_description_above_the_answer_box(cx: &mut TestAppContext) {
+    use gpui::{Focusable, Role};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    let mut request = day_question("Which size?");
+    request["turns"][0]["requests"][0]["questions"][0]["options"] = json!([
+        {"id":"xl","label":"Extra large","description":"An outside wall"}
+    ]);
+    super::projects::deliver(&view, win, request);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("shift-tab shift-tab");
+    win.run_until_parked();
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let option = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(option.1.label(), Some("Extra large"));
+    let clip = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Group && n.label() == Some("Request details"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    let target = win.debug_bounds("first-question-option").unwrap();
+    win.update(|w, _| {
+        let row = target.scale(w.scale_factor());
+        assert!(
+            f64::from(row.top().0) >= clip.y0
+                && f64::from(row.bottom().0) <= clip.y1
+                && !w
+                    .painted_quads()
+                    .iter()
+                    .any(|q| q.background.as_solid().is_none() && q.bounds.intersects(&row)),
+            "{row:?} in {clip:?}"
+        );
+    });
+}
+
+#[gpui::test]
 fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut TestAppContext) {
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);

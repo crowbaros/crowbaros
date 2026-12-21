@@ -25,7 +25,7 @@ pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_b
             else {
                 return;
             };
-            if fade_bottom && hidden + offset > px(1.) {
+            if fade_bottom && bounds.size.height >= px(4. * FADE) && hidden + offset > px(1.) {
                 let fade = Bounds::new(
                     point(bounds.left(), bounds.bottom() - px(FADE)),
                     size(bounds.size.width, px(FADE)),
