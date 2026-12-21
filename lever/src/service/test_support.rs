@@ -172,31 +172,6 @@ fn replies(typed: Vec<wire::PeerReply>) -> Vec<PeerReply> {
 }
 
 impl Service {
-    /// Runs the production adapters against stub programs with an in-memory
-    /// configuration and a static readiness probe.
-    pub fn with_stub_programs(
-        store: Store,
-        settings: LeverSettings,
-        keyring: Arc<dyn Keyring>,
-        tool_socket: PathBuf,
-    ) -> Self {
-        let mut service = Self::with_settings(
-            store,
-            SettingsManager::in_memory(settings),
-            Box::new(factory::ProductionHarnessFactory),
-            Box::new(StaticReadyProber::new(Arc::clone(&keyring))),
-            keyring,
-            None,
-            tool_socket,
-            super::DEFAULT_IDLE_TIMEOUT,
-            super::DEFAULT_STOP_TIMEOUT,
-            super::DEFAULT_WAKE_QUIET,
-            super::DEFAULT_DISCOVERY_DEBOUNCE,
-        );
-        service.set_auto_titles(false);
-        service
-    }
-
     /// Convenience constructor for in-process tests that supply a single
     /// in-memory `HarnessConfig` and optional fake `SessionDiscoverer`.
     #[expect(

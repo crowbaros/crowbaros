@@ -245,7 +245,10 @@ impl FakeHarnessHandle {
     }
 
     pub(crate) fn factory(&self) -> FakeHarnessFactory {
-        FakeHarnessFactory { handle: self.clone() }
+        FakeHarnessFactory {
+            handle: self.clone(),
+            session_continuation_key: None,
+        }
     }
 
     pub(crate) fn wayland_displays(&self) -> Vec<(Option<String>, Option<std::path::PathBuf>)> {
@@ -368,6 +371,7 @@ impl FakeHarnessHandle {
 
 pub(crate) struct FakeHarnessFactory {
     handle: FakeHarnessHandle,
+    pub(crate) session_continuation_key: Option<String>,
 }
 
 impl HarnessFactory for FakeHarnessFactory {
@@ -397,6 +401,7 @@ impl HarnessFactory for FakeHarnessFactory {
         });
         Ok(Box::new(FakeHarness {
             handle: self.handle.clone(),
+            session_continuation_key: self.session_continuation_key.clone(),
             owner: options.thread_id,
             loading_history: None,
             exited: false,
@@ -419,6 +424,7 @@ impl HarnessFactory for FakeHarnessFactory {
 
 pub(crate) struct FakeHarness {
     handle: FakeHarnessHandle,
+    session_continuation_key: Option<String>,
     owner: Option<String>,
     loading_history: Option<String>,
     exited: bool,
@@ -714,6 +720,10 @@ impl Harness for FakeHarness {
 
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector> {
         self.session_efforts.get(session_id)
+    }
+
+    fn session_continuation_key(&self) -> Option<&str> {
+        self.session_continuation_key.as_deref()
     }
 
     fn resolve_fork_discard(&mut self, session_id: &str, allowed: bool) {

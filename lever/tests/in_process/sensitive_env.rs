@@ -667,6 +667,81 @@ fn removing_variable_instance_or_resetting_builtin_removes_keyring_entries() {
 }
 
 #[test]
+fn a_private_claude_account_preserves_the_harness_binding_across_a_restart_without_discovery() {
+    use crate::common::fake_harness::RecordedCall;
+    use crate::service_in_process;
+    use crowbar_lever::harness::{HarnessEvent, TurnOutcome};
+    use crowbar_lever::settings::builtin_claude_code;
+
+    let dir = TempDir::new();
+    let db = dir.0.join("state.sqlite");
+    let mut log = Log::open(dir.0.join("lever.log")).unwrap();
+    let keys = MemoryKeyring::unlocked();
+    let mut instance = builtin_claude_code();
+    instance.enabled = true;
+    instance.program = "fake-claude".into();
+    instance.env.insert("HOME".into(), dir.0.display().to_string());
+    instance.sensitive_env = vec!["CLAUDE_CONFIG_DIR".into()];
+    instance.watch_paths = vec![dir.0.display().to_string()];
+    keys.seed(&instance.id, "CLAUDE_CONFIG_DIR", "~/private-account");
+    let settings = LeverSettings {
+        instances: vec![instance],
+        ..LeverSettings::default()
+    };
+    let binding = "opaque-account";
+    let mut thread = None;
+    for turn in [1, 2] {
+        let handle = FakeHarnessHandle::new(service_in_process::full_capabilities());
+        let mut factory = handle.factory();
+        factory.session_continuation_key = Some(binding.into());
+        let mut service = Service::with_settings(
+            Store::open(&db, unix_now()).unwrap(),
+            SettingsManager::in_memory(settings.clone()),
+            Box::new(factory),
+            Box::new(FakeProber { keyring: keys.clone() }),
+            keys.clone(),
+            None,
+            dir.0.join("tools"),
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        );
+        service.set_auto_titles(false);
+        let _ = instances_reply(&mut service, &mut log, 1, true);
+        assert!(service.watcher_fds().is_empty());
+        assert!(service.discovery_fds().is_empty());
+        let send = json!({"op":"send","thread":thread,"instance":"claude-code","text":"Continue","cwd":dir.0});
+        let sent = service.handle_request(2, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        assert_eq!(sent["turn"], turn);
+        let id = sent["thread"].as_str().unwrap();
+        assert_eq!(thread.get_or_insert_with(|| id.to_owned()), id);
+        service_in_process::drive_init_and_session(&mut service, &handle, &mut log, id, "session", "ask-first");
+        let launches = handle.launch_options();
+        let options = &launches[0].1;
+        assert_eq!(options.sensitive_env, ["CLAUDE_CONFIG_DIR"]);
+        assert_eq!(
+            options.session_continuation_key.as_deref(),
+            (turn == 2).then_some(binding)
+        );
+        assert!(handle.calls().iter().any(|call| matches!(
+            call,
+            RecordedCall::EnsureSession { existing_session_id, .. }
+            if existing_session_id.as_deref() == (turn == 2).then_some("session")
+        )));
+        handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: id.into(),
+            turn,
+            outcome: TurnOutcome::Done,
+        });
+        service.on_harness_readable(&mut log);
+        service.shutdown(&mut log).unwrap();
+        assert!(!bytes_contain(&std::fs::read(&db).unwrap(), b"private-account"));
+    }
+}
+
+#[test]
 fn rotating_a_sensitive_value_passes_the_new_secret_to_the_next_harness_start() {
     let dir = TempDir::new();
     let keyring = MemoryKeyring::unlocked();
