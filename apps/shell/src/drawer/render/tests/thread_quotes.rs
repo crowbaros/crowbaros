@@ -1000,6 +1000,7 @@ mod words_sent {
                                     range: start..seg.display.len(),
                                     look: look(LINK, None),
                                     label_end: Some(label_end),
+                                    location_start: None,
                                 });
                             }
                             Piece::Thread(label) => {
@@ -1009,6 +1010,7 @@ mod words_sent {
                                     range: chip.clone(),
                                     look: look(THREAD_LINK, Some(label)),
                                     label_end: Some(title.end),
+                                    location_start: None,
                                 });
                                 seg.atoms.push(Atom {
                                     shown: chip,
@@ -1064,6 +1066,7 @@ mod words_sent {
                         range: all.clone(),
                         look: look(THREAD_LINK, None),
                         label_end: Some("XYZ".len()),
+                        location_start: None,
                     });
                     source.labels.push(all);
                     built.push(source);
@@ -1590,6 +1593,7 @@ fn an_empty_selection_in_a_thread_link_quotes_nothing() {
             ..crate::markdown::Look::default()
         },
         label_end: Some(4 + "Release plan".len()),
+        location_start: None,
     }];
     let segments = vec![MessageSegment {
         segment_ix: 0,

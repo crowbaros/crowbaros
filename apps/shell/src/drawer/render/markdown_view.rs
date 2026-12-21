@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
-use crate::agent::quote_place::{QuotePlace, message_name};
+use crate::agent::quote_place::{QuotePlace, message_label, message_name};
 use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
@@ -464,7 +464,8 @@ fn styled_segment(
             let row = target.thread_id().and_then(|id| sel.linked_thread(id));
             let point = target.point();
             let base_title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
-            let title = message_name(base_title, row.and(point));
+            let location = row.and(point);
+            let title = message_label(base_title, location, '\u{a0}');
             let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
             let active = row.filter(|row| sel.can_follow(row, point.is_some()));
             let ink = if active.is_some() {
@@ -495,7 +496,7 @@ fn styled_segment(
                     Link::Thread {
                         id: row.thread.clone(),
                         point,
-                        name: format!("Open thread {title}, {status}"),
+                        name: format!("Open thread {}, {status}", message_name(base_title, location)),
                     },
                 ));
             }
@@ -503,6 +504,7 @@ fn styled_segment(
                 range,
                 look: span.look.clone(),
                 label_end: Some(label_end),
+                location_start: location.map(|_| start_in_display + base_title.len()),
             });
             at = span.range.end;
             continue;
@@ -528,12 +530,14 @@ fn styled_segment(
                 range: start_in_display..display.len(),
                 look: span.look.clone(),
                 label_end: Some(label_end),
+                location_start: None,
             });
         } else {
             display_spans.push(DisplaySpan {
                 range: start_in_display..label_end,
                 look: span.look.clone(),
                 label_end: None,
+                location_start: None,
             });
         }
         at = span.range.end;

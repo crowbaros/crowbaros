@@ -320,6 +320,18 @@ pub(crate) struct DisplaySpan {
     pub(crate) range: Range<usize>,
     pub(crate) look: markdown::Look,
     pub(crate) label_end: Option<usize>,
+    pub(crate) location_start: Option<usize>,
+}
+
+impl DisplaySpan {
+    fn copied_label<'a>(&self, display: &'a str, range: Range<usize>) -> Cow<'a, str> {
+        let label = &display[range.clone()];
+        let Some(start) = self.location_start.filter(|&at| at < range.end) else {
+            return Cow::Borrowed(label);
+        };
+        let (title, location) = label.split_at(start.saturating_sub(range.start));
+        Cow::Owned(format!("{title}{}", location.replace('\u{a0}', " ")))
+    }
 }
 
 /// Structural role of a rendered text segment for Markdown reconstruction.
@@ -1301,7 +1313,8 @@ pub(crate) fn reconstruct_inline_markdown(
             let label_end = span.label_end.unwrap_or(span.range.end);
             let label_start = overlap_start.min(label_end);
             let label_slice_end = overlap_end.min(label_end);
-            let label = &display_text[label_start..label_slice_end];
+            let label = span.copied_label(display_text, label_start..label_slice_end);
+            let label = label.as_ref();
             let is_thread_chip =
                 crowbar_protocol::lever::LinkTarget::parse(url) != crowbar_protocol::lever::LinkTarget::Other;
             let full_label = label_start == span.range.start && label_slice_end == label_end;
@@ -1563,6 +1576,7 @@ impl OwnSegment {
                     range,
                     look: span.look.clone(),
                     label_end,
+                    location_start: None,
                 })
             })
             .collect();
@@ -1773,9 +1787,9 @@ pub(crate) fn extract_from_segments(
             if is_thread_chip
                 && let Some(end) = span.label_end
                 && range.start < end
-                && range.end > end
+                && range.end > span.range.start
             {
-                plain.push_str(&seg.display_text[from..end]);
+                plain.push_str(&span.copied_label(seg.display_text, from..end.min(range.end)));
                 from = span.range.end.min(range.end);
             }
         }
@@ -2031,6 +2045,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: Some(8),
+                location_start: None,
             },
             DisplaySpan {
                 range: 35..42,
@@ -2039,6 +2054,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: None,
+                location_start: None,
             },
         ];
         let (md, formatted) = reconstruct_inline_markdown(display, &spans, 0..display.len());
@@ -2061,6 +2077,7 @@ mod tests {
                     range: s.range.clone(),
                     look: s.look.clone(),
                     label_end: None,
+                    location_start: None,
                 })
                 .collect();
             let (md, formatted) = reconstruct_inline_markdown(&line.text, &spans, 0..line.text.len());
@@ -2086,6 +2103,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: None,
+                location_start: None,
             },
             DisplaySpan {
                 range: 11..overlap_text.len(),
@@ -2094,6 +2112,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: None,
+                location_start: None,
             },
         ];
         let (overlap_md, overlap_fmt) =
@@ -2109,6 +2128,7 @@ mod tests {
                 range: s.range.clone(),
                 look: s.look.clone(),
                 label_end: None,
+                location_start: None,
             })
             .collect();
         let (partial_left, _) = reconstruct_inline_markdown(&line.text, &spans, 0..4);
@@ -2222,6 +2242,7 @@ mod tests {
                 ..Default::default()
             },
             label_end: None,
+            location_start: None,
         }];
         let segs = vec![
             SegmentContent {

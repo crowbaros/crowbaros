@@ -279,11 +279,15 @@ impl QuotePlace {
 
 /// What a link to a message calls it: the thread's title, and which message.
 pub(crate) fn message_name(title: &str, point: Option<ForkPoint>) -> String {
+    message_label(title, point, ' ')
+}
+
+pub(crate) fn message_label(title: &str, point: Option<ForkPoint>, space: char) -> String {
     match point {
         Some(ForkPoint { turn, message }) => match message {
-            ForkMessage::Message => format!("{title} · turn {turn}"),
-            ForkMessage::Steer(index) => format!("{title} · turn {turn}, follow-up {}", index + 1),
-            ForkMessage::Reply => format!("{title} · reply {turn}"),
+            ForkMessage::Message => format!("{title} · turn{space}{turn}"),
+            ForkMessage::Steer(index) => format!("{title} · turn{space}{turn}, follow-up{space}{}", index + 1),
+            ForkMessage::Reply => format!("{title} · reply{space}{turn}"),
         },
         None => title.to_string(),
     }

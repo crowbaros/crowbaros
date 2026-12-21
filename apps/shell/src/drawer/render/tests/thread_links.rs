@@ -631,7 +631,10 @@ fn bare_deep_message_links_open_other_and_current_threads_at_the_target_message(
 
     let (view, win) = drawer(cx, "See crowbar-thread://t-abc#turn-2 for context.");
     let text = shown(&view, win);
-    assert!(text.contains("Check the tables · turn 2\u{a0}●\u{a0}Working"), "{text}");
+    assert!(
+        text.contains("Check the tables · turn\u{a0}2\u{a0}●\u{a0}Working"),
+        "{text}"
+    );
     check_links(win, &["Open thread Check the tables · turn 2, Working"]);
 
     let control = view
@@ -689,7 +692,7 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
 
     let url = "crowbar-thread://t-abc#turn-2";
     let (view, win) = drawer(cx, url);
-    let title = "Report](https://example.org) [Other";
+    let title = "Report](https://example.org) [Other\u{a0}name";
     win.update(|w, cx| {
         view.read(cx).model.clone().update(cx, |m, _| {
             m.agent.handle_event(
@@ -706,7 +709,8 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
         view.update(cx, |v, cx| {
             let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
             let expected_label = format!("{title} · turn 2");
-            assert!(segment.display_text.starts_with(&expected_label));
+            let drawn = format!("{title} · turn\u{a0}2");
+            assert!(segment.display_text.starts_with(&drawn));
             let anchor = SelectionPoint {
                 segment: segment.segment_ix,
                 offset: 0,
@@ -730,6 +734,17 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
             );
             assert!(v.copy_text_selection(true, cx));
             assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(url));
+            let selection = v.quotes.selection.as_mut().unwrap();
+            selection.anchor.offset = drawn.find("turn").unwrap();
+            selection.head.offset = drawn.len();
+            assert!(v.copy_text_selection(false, cx));
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("turn 2"));
+            assert!(v.copy_text_selection(true, cx));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                format!("[turn 2]({url})")
+            );
+            v.quotes.selection.as_mut().unwrap().anchor.offset = 0;
             v.quotes.selection.as_mut().unwrap().head.offset = "Report](https://example.org)".len();
             assert!(v.copy_text_selection(true, cx));
             let partial = cx.read_from_clipboard().unwrap().text().unwrap();

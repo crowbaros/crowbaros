@@ -59,6 +59,38 @@ fn the_menu_and_comment_leave_a_sent_quotes_source_in_view(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_wrapped_source_keeps_the_reply_number_with_its_name(cx: &mut TestAppContext) {
+    cx.update(crowbar_ui::load_fonts);
+    let title = "Harbor maps and ferry schedules";
+    let sent = format!("{HEADER}\n> the second option\n\nIs this cheaper?");
+    let (view, win) = drawer_with(
+        cx,
+        json!([
+            {"turn":1,"message":"Which?","state":"done","answer":ANSWER},
+            {"turn":2,"message":sent,"state":"done","answer":"Yes."}
+        ]),
+    );
+    projects::deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":THREAD,"title":title,"state":"done"}]}),
+    );
+    for width in (320..=468).step_by(4) {
+        win.simulate_resize(size(px(width as f32), px(960.)));
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let source = frame.scope_segments("turn-user-2")[0];
+            assert!(source.display_text.starts_with(title));
+            let reply = source.display_text.rfind("reply").unwrap();
+            let end = source.spans[0].label_end.unwrap();
+            let lines = crate::drawer::selection::selection_rects(&source.layout, reply..end);
+            assert_eq!(lines.len(), 1, "{width} {lines:?}");
+        });
+    }
+}
+
+#[gpui::test]
 fn a_comment_leaves_every_line_of_a_wrapped_selection_visible_when_there_is_room(cx: &mut TestAppContext) {
     cx.update(crowbar_ui::load_fonts);
     let words = "Settings → Default Apps → Web Browser and choose Google Chrome";
