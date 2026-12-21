@@ -199,6 +199,8 @@ impl AssetSource for Assets {
             "alert" => include_bytes!("../assets/alert.svg"),
             "pointer" => include_bytes!("../assets/pointer.svg"),
             "clock" => include_bytes!("../assets/clock.svg"),
+            "eye" => include_bytes!("../assets/eye.svg"),
+            "eye-off" => include_bytes!("../assets/eye-off.svg"),
             "swap" => include_bytes!("../assets/swap.svg"),
             "robot" => include_bytes!("../assets/robot.svg"),
             "brain" => include_bytes!("../assets/brain.svg"),

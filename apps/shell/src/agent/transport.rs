@@ -503,6 +503,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Stop { .. } => "stop",
                 AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
+                AgentCommand::AnswerSecret { .. } => "answer-secret",
                 AgentCommand::AnswerShare { .. } => "answer-share",
                 AgentCommand::Unqueue { .. } => "unqueue",
                 AgentCommand::SetMode { .. } => "set-mode",
@@ -713,6 +714,15 @@ pub(super) fn start_with_stream_clone(
                     answer: "reply".into(),
                     responses: Some(responses),
                 },
+                AgentCommand::AnswerSecret {
+                    thread,
+                    request,
+                    values,
+                } => ClientRequest::AnswerSecret {
+                    thread,
+                    request,
+                    values,
+                },
                 AgentCommand::AnswerShare {
                     thread,
                     request,
@@ -765,13 +775,12 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::EndWait { wait } => ClientRequest::EndWait { wait },
                 AgentCommand::Notified { app } => ClientRequest::Notified { app },
             };
-            let frame = encode_frame(&request);
             let write_outcome = {
                 let Ok(mut guard) = writer_for_cmds.lock() else {
                     break;
                 };
                 match guard.as_mut() {
-                    Some(stream) => match stream.write_all(&frame) {
+                    Some(stream) => match request.write_to(stream) {
                         Ok(()) => Some(Ok(())),
                         Err(e) => {
                             log::warn!("Agent surface socket write failed: {e}");
@@ -797,7 +806,9 @@ pub(super) fn start_with_stream_clone(
                 }
                 let request_id = match request {
                     ClientRequest::ForkThread(request) => Some(request.key),
-                    ClientRequest::AnswerShare { request, .. } => Some(request),
+                    ClientRequest::AnswerShare { request, .. } | ClientRequest::AnswerSecret { request, .. } => {
+                        Some(request)
+                    }
                     ClientRequest::ResolveDraft { key } => Some(key),
                     _ => None,
                 };
@@ -823,6 +834,7 @@ pub(super) fn start_with_stream_clone(
                     | "create-project-copy"
                     | "choose-fork-copy"
                     | "answer"
+                    | "answer-secret"
                     | "answer-share"
                     | "set-mode"
                     | "set-default-mode"

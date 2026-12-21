@@ -58,6 +58,7 @@ pub(super) fn activate_once(
 pub(super) struct DecisionFocus {
     pub(super) shown: Arc<PendingAskSnapshot>,
     pub(super) panel: FocusHandle,
+    pub(super) secret: Option<super::secret::SecretForm>,
     pub(super) heading: FocusHandle,
     pub(super) review: FocusHandle,
     displayed: Option<Rc<Cell<bool>>>,
@@ -68,6 +69,7 @@ impl DecisionFocus {
         Self {
             shown,
             panel: cx.focus_handle(),
+            secret: None,
             heading: cx.focus_handle().tab_stop(true),
             review: cx.focus_handle().tab_stop(true),
             displayed: None,
@@ -150,6 +152,14 @@ pub(super) fn reveal_on_focus(
 }
 
 pub(super) fn reveal_picker_row(scrolls: &[&ScrollHandle]) -> Canvas<()> {
+    reveal_row(scrolls, false)
+}
+
+pub(super) fn reveal_labeled_input(scroll: &ScrollHandle) -> Canvas<()> {
+    reveal_row(&[scroll], true)
+}
+
+fn reveal_row(scrolls: &[&ScrollHandle], prefer_bottom: bool) -> Canvas<()> {
     let scrolls = scrolls.iter().copied().cloned().collect::<Vec<_>>();
     canvas(
         move |mut target, window, _| {
@@ -157,7 +167,10 @@ pub(super) fn reveal_picker_row(scrolls: &[&ScrollHandle]) -> Canvas<()> {
                 let clip = scroll.bounds();
                 let top = clip.top() + px(2.);
                 let bottom = clip.bottom() - px(2.);
-                let dy = if target.top() < top || target.size.height > bottom - top {
+                let oversized = target.size.height > bottom - top;
+                let dy = if oversized && prefer_bottom {
+                    bottom - target.bottom()
+                } else if target.top() < top || oversized {
                     top - target.top()
                 } else if target.bottom() > bottom {
                     bottom - target.bottom()

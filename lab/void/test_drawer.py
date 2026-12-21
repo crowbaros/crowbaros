@@ -202,6 +202,7 @@ class FocusedDrawer(unittest.TestCase):
         with patch.object(drawer, 'frame') as capture, patch.object(drawer, 'StubModelSession') as factory, \
                 patch.object(drawer, 'exercise_projects') as projects, patch.object(drawer, 'exercise_project_starts') as starts, \
                 patch.object(drawer, 'exercise_project_requests') as waiting, \
+                patch.object(drawer, 'exercise_private_requests') as private, \
                 patch.object(desktop_check, 'unlock_desktop') as unlock:
             factory.return_value.__enter__.return_value = stub
             desktop_check.ONLY['drawer'](session, built)
@@ -210,7 +211,9 @@ class FocusedDrawer(unittest.TestCase):
         projects.assert_called_once_with(stub, capture.return_value)
         starts.assert_called_once_with(stub, "terminal")
         waiting.assert_called_once_with(stub, "terminal")
-        factory.assert_called_once_with(session, seed_clipboard=False)
+        private.assert_called_once_with(stub, "terminal")
+        factory.assert_called_once_with(session, seed_clipboard=False, rules=drawer.PRIVATE_REQUESTS,
+                                        forbidden=drawer.PRIVATE_INPUTS)
         stub.write_opencode_cfg.assert_called_once_with(include_spare=False, allow_spare=True)
         return [c.args[1] for c in capture.call_args_list]
 
@@ -543,6 +546,8 @@ class FocusedDrawer(unittest.TestCase):
         fresh = view('draft-destination', cwd=checkout, models=[], threads=[dict(thread='home')])
         warning = view('draft-destination', 'recover-draft-folder', error='Missing folder', draft=anchor, cwd=other)
         recover = view('confirm-recovery', 'locate-folder', 'change-folder', draft=anchor, cwd=other)
+        hidden = dict(warning, projects=[p for p in projects if p['id'] != 'other'])
+        returned = view('draft-destination', draft=anchor, cwd=other, models=models[:1], pending_model='spare/spare-1')
         views = [home, listed, listed, fresh,
                  listed, listed, view('draft-destination', cwd=repo, models=models),
                  dict(view(), list=dict(items=['choice:spare/spare-1'])),
@@ -550,9 +555,8 @@ class FocusedDrawer(unittest.TestCase):
                  dict(view(), list=dict(items=['choice:high'])), view(pending_model='spare/spare-1', pending_effort='high'),
                  view('draft-destination', draft=anchor, cwd=repo, models=models), *pick('book', book),
                  view(error='Model spare/spare-1 unavailable'), view('draft-destination', draft=anchor, cwd=book),
-                 *pick('other', other), warning, warning, warning, recover, warning, warning, recover,
-                 view('draft-destination', draft=anchor, cwd=other),
-                 view(error='Model spare/spare-1 unavailable'),
+                 *pick('other', other), hidden, hidden, hidden, hidden, recover, hidden, hidden, recover, recover,
+                 returned, returned, view(error='Model spare/spare-1 unavailable'),
                  view('draft-destination', draft=anchor, cwd=other, models=models[:1]),
                  home, *pick('repo', repo), answer(0), active, view('stop', thread='0')]
         for index in range(1, 4):
@@ -576,13 +580,22 @@ class FocusedDrawer(unittest.TestCase):
             self.assertTrue(result, name)
             return result
 
+        def paint(_session, stage, *, previous=None, **_options):
+            visible = 'unavailable Model' if stage in ('13b-returned', '13c-rechecked') else stage
+            self.assertNotEqual(previous, visible, stage)
+            return visible
+
         s.wait.side_effect = wait
-        with patch.object(drawer, 'frame') as capture:
+        with patch.object(drawer, 'frame', side_effect=paint) as capture:
             drawer.exercise_project_starts(stub, 'terminal')
         self.assertEqual([c.args[1] for c in capture.call_args_list],
                          ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable',
                           '13a-recover', '13b-returned', '13c-rechecked', '14-working',
                           '15-concurrent', '15a-expanded', '16-complete', '17-no-project', '18-closed'])
+        moved = s.mock_calls.index(call.run(f'mv {other} {other}.away'))
+        restored = s.mock_calls.index(call.run(f'mv {other}.away {other}'))
+        self.assertLess(s.mock_calls.index(call.type('other/manuscript')), moved)
+        self.assertEqual(sum(c[0] == 'click' for c in s.mock_calls[moved:restored]), 2)
         self.assertEqual(s.key.call_args_list.count(call('down')), 7)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)
         self.assertEqual(s.as_app.call_count, 2)

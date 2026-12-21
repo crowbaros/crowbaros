@@ -156,6 +156,16 @@ socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
 When `gio launch` fails, the refusal carries the bounded line
 `gio` itself wrote to the apps' log, so callers see what went wrong.
 
+## Open a web link
+
+The shell socket accepts `open_url` with a single `url` for a sign-in
+or token page. The shell and launcher both check for an HTTP or HTTPS
+link with a host and no credentials or control characters. The launcher
+passes the whole URL as one argument to `gio open --` in the person's
+desktop environment. The default browser opens it outside the Agent's
+thread profile. The launcher discards standard output and error for this
+handoff to keep the URL out of the apps' log and the refusal.
+
 ## Open a folder
 
 Both sockets accept `open_folder` with a `folder` containing `app` (`files` or `terminal`), `path`

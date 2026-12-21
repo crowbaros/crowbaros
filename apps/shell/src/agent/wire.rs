@@ -611,6 +611,7 @@ fn request_from_wire(r: RequestWire) -> Request {
         path: r.path,
         answers: r.answers,
         questions: r.questions,
+        secret: r.secret,
         state,
         answer: r.answer,
         sending: None,

@@ -17,7 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
@@ -220,8 +220,8 @@ Open `drawer-*.png` in order in the printed run directory.
 | Ctrl+N, Ctrl+L, click the thread, click Close | 07 → 09 | From an empty composer, the list shows the saved thread. Its answer matches 06. Focus returns to the terminal without sending again. |
 | Super+L, Ctrl+L, click **+** beside Reading | 10 → 10a | The folded heading keeps its button. The empty draft points at the cloned checkout. No message has gone to that project. |
 | Ctrl+L, click **+** beside CrowbarOS | 11 | Type `/model spare`, press Enter, choose High effort and type the first message. Check the destination and choices. |
-| Ctrl+Shift+P, search by path, Enter, try to send | 12 → 13 | One Manuscript lacks Spare One. The other folder is temporarily missing. Each refusal explains the problem and keeps the message. |
-| Recover folder, Escape, restore the folder, Recover folder, Try again | 13a → 13b | The review names the missing folder. Escape returns to the warning. A successful check leaves the draft unsent at the original destination. |
+| Ctrl+Shift+P, search by path, Enter, try to send. Choose the other Manuscript before its folder disappears and try again | 12 → 13 | One Manuscript lacks Spare One. The other leaves the project list while its folder is missing. Each refusal explains the problem and keeps the message. |
+| Recover folder, Escape, Recover folder, restore the folder, confirm recovery, Enter | 13a → 13c | The review names the missing folder. Escape returns to the warning. Recovery keeps the draft unsent at the original destination. The unavailable Model warning can appear before Enter and stay in view. |
 | Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
 | Ctrl+L, Down to **1 working**, Enter. Return to the list, Down to **+**, Enter, then repeat by pointer twice | 15 | The count opens the original thread. Three more threads finish while the first still works. Each runs `pwd` as its first task. The folded heading shows activity and Stop all stays visible. |
 | Click the CrowbarOS heading and the original row's chevron | 15a | Four rows appear. Check the project path and the original thread's full title, state, Model and effort. The details show a folder when it differs from the project path. Stop and details are separate controls. |
@@ -233,6 +233,11 @@ Open `drawer-*.png` in order in the printed run directory.
 | Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
 | Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
 | Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, **Stopped** on the row that was waiting and the return to the terminal. |
+| Ctrl+Shift+L, click Open localhost | 29 → 29a | The reason and scope are legible. The sample reading list opens in the person's Chromium. |
+| Click the page, Ctrl+W, click Login, type the sample login, Tab, type the sample passphrase | 30 | Only the login is visible. Submit becomes available. |
+| Tab, Space twice, Tab, Enter | 31 → 32 | The eye reveals only the sample passphrase. Skipping the optional code leaves a compact **Provided** receipt. |
+| Open a pairing request, type a sample code, press Escape | 33 → 34 | The single field is masked. Only the label and **Declined** remain. |
+| Have another client decline during entry, then let the next request expire and close | 35 → 37 | Unfinished input disappears. Further typing stays out of the draft. Check the **Declined** and **Timed out** receipts and the return to the terminal. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
 compares pixels on the right, checks that all five project IDs survive
@@ -244,6 +249,9 @@ the replies and compares Lever's working directories and project IDs.
 The two scripted tool calls reuse a harness ID. Lever assigns its own
 request IDs. The check uses each request's thread, turn, kind and ID to
 find its control and verifies that only the chosen thread ran the command.
+The private input checks use invented values. The scripted Model reports
+whether any appear in a request. The link points to a sample page
+served on the guest's loopback interface.
 Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
 Use the full desktop check for locking, two displays and recovery.

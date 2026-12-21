@@ -2050,6 +2050,7 @@ fn sample_request(id: &str, state: RequestState) -> Request {
                 name: "Reject".into(),
             },
         ],
+        secret: None,
         questions: Vec::new(),
         state,
         answer: None,
@@ -2127,6 +2128,7 @@ fn parses_requests_modes_and_activity() {
                         name: "Reject".into()
                     },
                 ],
+                secret: None,
                 questions: Vec::new(),
                 state: RequestState::Waiting,
                 answer: None,

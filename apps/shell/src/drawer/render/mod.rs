@@ -132,7 +132,8 @@ impl AgentSurface {
     }
 
     fn accepts_request_keys(&self, window: &Window, cx: &App) -> bool {
-        !self.browsing_threads(window, cx)
+        !(self.scroll.interrupted_private_input && self.focus.is_focused(window))
+            && !self.browsing_threads(window, cx)
             && !self.input.read(cx).has_context_menu()
             && !self.model.read(cx).agent.header_menu_open()
     }
@@ -182,6 +183,9 @@ impl AgentSurface {
 
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            self.scroll.interrupted_private_input = false;
+        }
         self.clear_selection_frame_for_render();
         let mut previous = self.frame.take();
         if let Some(ready) = previous.after_draw.take() {
@@ -206,6 +210,7 @@ impl Render for AgentSurface {
             }
         }
         if behind_picker || !model.agent.drawer_up() {
+            self.clear_private_inputs(cx);
             return div().size_full();
         }
         let header_keys = self
@@ -416,14 +421,23 @@ impl Render for AgentSurface {
         };
         if composing
             && self.scroll.decision.as_ref().is_some_and(|focus| {
-                (changed && focus.panel.contains_focused(window, cx))
+                ((changed || (!self.reachable && focus.secret.is_some())) && focus.panel.contains_focused(window, cx))
                     || ((changed || short || !self.reachable) && focus.review.is_focused(window))
             })
             && let Some(previous) = window.focused(cx)
         {
+            let interrupted = self
+                .scroll
+                .decision
+                .as_ref()
+                .and_then(|focus| focus.secret.as_ref())
+                .is_some_and(|form| form.focused(window, cx).is_some());
             cx.defer_in(window, move |this, w, cx| {
                 if previous.is_focused(w) {
-                    if let Some(focus) = this.decision_focus() {
+                    if interrupted {
+                        w.focus(&this.focus, cx);
+                        this.scroll.interrupted_private_input = true;
+                    } else if let Some(focus) = this.decision_focus() {
                         w.focus(&focus.heading, cx);
                     } else {
                         this.focus_composer(w, cx);
@@ -432,6 +446,7 @@ impl Render for AgentSurface {
             });
         }
         if changed {
+            self.clear_private_inputs(cx);
             self.scroll.decision = ask.map(|ask| DecisionFocus::new(ask.clone(), cx));
         } else if let (Some(focus), Some(ask)) = (&mut self.scroll.decision, ask) {
             focus.shown = ask.clone();
@@ -442,7 +457,15 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            focus.show_choices(visible, !previous.decision_choices.is_empty(), window);
+            let was_visible = focus.secret.is_some() || !previous.decision_choices.is_empty();
+            if let Some(secret) = ask.private_request().filter(|_| visible && self.reachable) {
+                if focus.secret.is_none() {
+                    focus.secret = super::secret::SecretForm::new(secret, p.to_ui_palette(), cx);
+                }
+            } else if let Some(form) = focus.secret.take() {
+                form.clear(cx);
+            }
+            focus.show_choices(visible, was_visible, window);
         }
         let compact_thread = in_thread && chrome::short_display(window, p);
         let bottom_padding = if compact_thread {
@@ -1076,7 +1099,8 @@ impl Render for AgentSurface {
                     .child(self.thread_list_footer("list-settings", p, cx))
             })
         });
-        let main = main.when(composing, |main| {
+        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
+        let main = main.when(composing && main_mounted, |main| {
             main.child(
                 self.composer_area(
                     &controller,
@@ -1192,11 +1216,10 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     return;
                 }
-                if this.request_key(key, w, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if key == "escape" && this.cancel_column_drag(cx) {
+                if this.request_key(key, w, cx)
+                    || (key == "escape" && this.cancel_column_drag(cx))
+                    || this.private_key(event, w, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }
@@ -1546,7 +1569,7 @@ impl Render for AgentSurface {
                     && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
                     && this.accepts_request_keys(w, cx)
-                    && let Some(shown) = shown_ask.as_ref()
+                    && let Some(shown) = shown_ask.as_ref().filter(|ask| ask.private_request().is_none())
                     && let Some(ask) = this.answering_ask(&shown.link.thread, cx)
                     && shown.same_request(&ask)
                     && shown.collapsed == ask.collapsed
@@ -1742,7 +1765,6 @@ impl Render for AgentSurface {
         if !showing_project_form && split {
             self.focus_list_start(window, cx);
         }
-        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
         let mut keep_tails = std::collections::HashSet::new();
         if main_mounted
             && in_thread

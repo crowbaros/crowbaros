@@ -342,6 +342,48 @@ pub(super) fn recovery_colors(p: Palette) -> ButtonColors {
     }
 }
 
+pub(super) fn button_frame(
+    id: ElementId,
+    label: SharedString,
+    enabled: bool,
+    colors: ButtonColors,
+    strong: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_disabled(!enabled)
+        .relative()
+        .when(enabled, |d| d.tab_index(0).cursor_pointer())
+        .min_h(p.grow(style::CONTROL))
+        .px(px(12.))
+        .py(px(3.))
+        .flex()
+        .items_center()
+        .rounded(px(style::RADIUS_S))
+        .border_1()
+        .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
+        .text_size(p.interface.px(style::UI))
+        .text_color(rgb(colors.text))
+        .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
+        .font_weight(if strong {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .focus(move |s| {
+            let s = s.border_dashed().border_color(rgb(colors.focus_border));
+            if let Some(bg) = colors.focus_bg {
+                s.bg(rgb(bg))
+            } else {
+                s
+            }
+        })
+        .when(!enabled, |s| s.opacity(0.5))
+}
+
 pub(super) struct ButtonSpec {
     pub(super) id: ElementId,
     pub(super) label: SharedString,
@@ -771,40 +813,9 @@ impl AgentSurface {
                 action,
                 ThreadAction::Changes {file: None, ..} | ThreadAction::EarlierTurns if self.showing_changes()
             );
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_disabled(!enabled)
-            .relative()
-            .when(enabled, |d| d.tab_index(0))
-            .min_h(p.grow(style::CONTROL))
-            .px(px(12.))
-            .py(px(3.))
-            .flex()
-            .items_center()
-            .rounded(px(style::RADIUS_S))
-            .border_1()
-            .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
-            .text_size(p.interface.px(style::UI))
-            .text_color(rgb(colors.text))
-            .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
-            .font_weight(if strong {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .focus(move |s| {
-                let s = s.border_dashed().border_color(rgb(colors.focus_border));
-                if let Some(bg) = colors.focus_bg {
-                    s.bg(rgb(bg))
-                } else {
-                    s
-                }
-            })
-            .when(!enabled, |s| s.opacity(0.5))
+        button_frame(id, label.clone(), enabled, colors, strong, p)
             .when(enabled, |s| {
-                s.cursor_pointer().hover(move |s| {
+                s.hover(move |s| {
                     let s = if let Some(bg) = colors.hover_bg {
                         s.bg(rgb(bg))
                     } else {

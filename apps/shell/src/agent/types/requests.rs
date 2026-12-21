@@ -34,6 +34,8 @@ pub(crate) struct Request {
     pub(crate) answers: Vec<RequestAnswer>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) questions: Vec<RequestQuestion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) secret: Option<crowbar_protocol::lever::SecretRequest>,
     pub(crate) state: RequestState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) answer: Option<String>,
@@ -43,8 +45,12 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(crate) fn private(&self) -> bool {
+        self.kind == crowbar_protocol::lever::TOOL_REQUEST_SECRET
+    }
+
     pub(crate) fn action_card(&self, app_name: impl Fn(&str) -> Option<String>) -> Option<ActionRequest> {
-        if self.kind == "command" {
+        if self.kind == "command" || self.private() {
             return None;
         }
         action_request(&self.title, &self.detail, app_name)
@@ -71,6 +77,15 @@ impl Request {
 
     /// The name of the answer given, from the answers the request offered.
     pub(crate) fn answer_name(&self, answer: &str) -> String {
+        if self.private() {
+            return match answer {
+                "provided" => "Provided",
+                "declined" => "Declined",
+                "timed_out" => "Timed out",
+                _ => "Withdrawn",
+            }
+            .to_owned();
+        }
         if let Some(found) = self.answers.iter().find(|a| a.answer == answer) {
             let name = found.label();
             if self.kind != "question"

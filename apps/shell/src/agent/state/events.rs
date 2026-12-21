@@ -1662,6 +1662,16 @@ impl AgentState {
                     };
                     let mut matched_card = false;
                     for turn in &mut self.turns {
+                        if let Some(req) = turn.requests.iter_mut().find(|r| r.id == req_id && r.private()) {
+                            req.sending = None;
+                            if code == ErrorCode::NoRequest {
+                                if req.state == RequestState::Waiting {
+                                    req.state = RequestState::Withdrawn;
+                                    req.secret = None;
+                                }
+                                matched_card = true;
+                            }
+                        }
                         for share_req in &mut turn.share_requests {
                             if share_req.id == req_id {
                                 share_req.sending = None;

@@ -1,11 +1,28 @@
+import json
 import shlex
 
-from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP, canvas_fraction, drawer_reached_lever_idle, frames_differ
+from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP, CANVAS, canvas_fraction, drawer_reached_lever_idle, frames_differ, like
 import guest
 from scenarios.agent_threads import StubModelSession
 
 
 DRAFT = 'please\nshow-markdown'
+PRIVATE_INPUTS = ('sampleuser', 'previewonly', 'typingtail')
+PRIVATE_REQUESTS = [
+    {'match': 'Connect the sample account', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
+        'label': 'Example sign-in', 'reason': 'Sign in to sync the reading list.',
+        'url': 'http://localhost:18634/',
+        'fields': [{'name': 'login', 'label': 'Login', 'secret': False},
+                   {'name': 'passphrase', 'label': 'Passphrase'},
+                   {'name': 'code', 'label': 'Code', 'optional': True}]}},
+     'after_tool': 'The example is complete.'},
+    {'match': 'Pair the sample device', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
+        'label': 'Pairing code', 'reason': 'Pair the reading tablet.', 'placeholder': 'Code on the tablet'}},
+     'after_tool': 'The tablet is still unpaired.'},
+    {'match': 'Check the sample deadline', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
+        'label': 'Reading list code', 'reason': 'Verify the reading list.', 'timeoutMs': 15000}},
+     'after_tool': 'The code expired.'},
+]
 
 
 def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, chooser=False):
@@ -326,7 +343,7 @@ def exercise_projects(stub, first):
 
 
 def run(session):
-    with StubModelSession(session, seed_clipboard=False) as stub:
+    with StubModelSession(session, seed_clipboard=False, rules=PRIVATE_REQUESTS, forbidden=PRIVATE_INPUTS) as stub:
         exercise(stub)
 
 
@@ -379,6 +396,7 @@ def exercise(stub):
                   sum(r['has_tools'] for r in stub.stub_requests()) == 1)
     exercise_project_starts(stub, terminal)
     exercise_project_requests(stub, terminal)
+    exercise_private_requests(stub, terminal)
 
 
 def send_and_reopen(stub, draft):
@@ -480,6 +498,12 @@ def exercise_project_starts(stub, terminal):
         session.key('ret')
         draft(path, anchor, models)
 
+    def review_missing_folder():
+        click('recover-draft-folder')
+        session.wait('the draft offers the three folder recovery actions',
+                     lambda: (v := session.agent_view()) and v['draft'] == anchor and v['state']['cwd'] == other
+                     and all(stub.control(v, c) for c in ('confirm-recovery', 'locate-folder', 'change-folder')))
+
     def send(message):
         session.key('ret')
         return session.wait('the first turn contains just its own message',
@@ -529,36 +553,39 @@ def exercise_project_starts(stub, terminal):
                  lambda: 'spare/spare-1' in (session.agent_view()['state'].get('error') or ''))
     draft(book, anchor)
     incompatible = frame(session, '12-model', previous=ready)
+    select(other, 'other/manuscript', ('stub/stub-1',))
     session.run(f'mv {other} {other}.away')
     try:
-        select(other, 'other/manuscript')
+        session.wait('the missing project leaves the list but the draft keeps its folder',
+                     lambda: (v := session.agent_view()) and v['state']['cwd'] == other and v['draft'] == anchor
+                     and all(p['id'] != catalog[other][0] for p in v['projects']) and stub.control(v, 'recover-draft-folder'))
         session.key('ret')
         session.wait('the missing project folder prevents sending',
                      lambda: 'folder' in (session.agent_view()['state'].get('error') or '').lower())
         draft(other, anchor)
         unavailable = frame(session, '13-unavailable', previous=incompatible)
-        click('recover-draft-folder')
-        session.wait('the draft offers the three folder recovery actions',
-                     lambda: (v := session.agent_view()) and v['draft'] == anchor and v['state']['cwd'] == other
-                     and all(stub.control(v, c) for c in ('confirm-recovery', 'locate-folder', 'change-folder')))
+        review_missing_folder()
         review = frame(session, '13a-recover', previous=unavailable, min_canvas=0.2)
         session.key('esc')
         session.check('Escape returns to the missing folder and the same draft',
                       bool(stub.control(draft(other, anchor), 'recover-draft-folder')))
+        review_missing_folder()
     finally:
         session.run(f'mv {other}.away {other}')
-    click('recover-draft-folder')
     click('confirm-recovery')
-    restored = draft(other, anchor)
-    session.check('checking the restored folder clears the warning and leaves the message unsent',
-                  not restored['state'].get('error') and not restored['state'].get('modes_error')
+    session.wait('the same project returns at its original path',
+                 lambda: any(p['id'] == catalog[other][0] and p['primary'] == other for p in session.agent_view()['projects']))
+    restored = draft(other, anchor, ('stub/stub-1',))
+    session.check('recovering the folder clears the folder warning and keeps the unsent message and Model',
+                  restored['state'].get('pending_model') == 'spare/spare-1'
+                  and not restored['state'].get('error') and not restored['state'].get('modes_error')
                   and not stub.control(restored, 'recover-draft-folder'))
-    returned = frame(session, '13b-returned', previous=review)
+    frame(session, '13b-returned', previous=review)
     session.key('ret')
     session.wait('Enter checks the restored folder and names the unavailable Model',
                  lambda: 'spare/spare-1' in (session.agent_view()['state'].get('error') or ''))
     draft(other, anchor, ('stub/stub-1',))
-    frame(session, '13c-rechecked', previous=returned)
+    frame(session, '13c-rechecked', previous=unavailable)
     session.check('no refusal starts a thread or sends the draft elsewhere',
                   len(first_messages(stub.stub_requests())) == 1 and len(session.agent_view()['state']['threads']) == 1)
     select(repo, 'folders/crowbaros', offers)
@@ -785,3 +812,117 @@ def exercise_project_requests(stub, terminal):
     session.wait('the terminal regains focus after the last request',
                  lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)
     frame(session, '28-closed', terminal=terminal)
+
+
+def exercise_private_requests(stub, terminal):
+    session = stub.session
+
+    def click(control):
+        stub.click_control(control, click=session.click)
+
+    def private(view):
+        return all(sample not in json.dumps(view) for sample in PRIVATE_INPUTS)
+
+    def open_request(rule):
+        sent = stub.lever_surface({'op': 'send', 'text': rule['match'], 'model': 'stub/stub-1', 'mode': 'ask-first'})
+        session.check('Lever started the private request in Ask first', sent.get('reply') == 'sent')
+        thread = sent['thread']
+
+        def waiting():
+            view = session.agent_view()
+            links = waiting_links(view)
+            return (view['state']['mark'] == 'waiting' and len(links) == 1 and links[0]['thread'] == thread
+                    and links[0]['request'])
+
+        request = session.wait('the mark and Waiting for you include the private request', waiting, timeout=45)
+        if not session.agent_view()['drawer_up']:
+            session.key(*AGENT_SUMMON)
+            session.wait('the drawer opens for the private request', lambda: session.agent_view()['drawer_up'])
+        session.key('ctrl', 'shift', 'l')
+        session.wait('the shortcut reaches the private fields in the right thread',
+                     lambda: (v := session.agent_view()) and v['state'].get('thread') == thread
+                     and stub.control(v, 'secret-field:' + request + ':0') and stub.control(v, 'secret-submit:' + request)
+                     and stub.control(v, 'secret-decline:' + request))
+        return thread, request
+
+    def settled(thread, request, outcome, stage, *, interrupted=False):
+        view = session.wait('the card settles with a private receipt',
+                            lambda: (v := session.agent_view()) and v['state'].get('thread') == thread
+                            and not waiting_links(v) and v['state']['turns'][0]['state']['kind'] == 'done'
+                            and not stub.control(v, 'secret-submit:' + request) and v, timeout=45)
+        receipts = [r for r in view['state']['turns'][0]['requests'] if r['request'] == request]
+        session.check('the receipt, drawer and scripted Model contain no supplied input',
+                      len(receipts) == 1 and receipts[0].get('answer') == outcome and 'secret' not in receipts[0]
+                      and private(view) and not any(r.get('forbidden_found') for r in stub.stub_requests()))
+        if interrupted:
+            session.type(PRIVATE_INPUTS[2])
+            after = session.agent_view()
+            session.check('typing after an interrupted private answer stays out of chat',
+                          after['draft'] == '' and private(after))
+        frame(session, stage, min_canvas=0.24)
+
+    paper = CANVAS['warm-paper']
+    page = f'<title>Reading list</title><body style="background:rgb{paper}"><h1>Reading list</h1>'
+    session.run(f"mkdir -p {stub.tmp}/local-site && "
+                f"echo {shlex.quote(page)} > {stub.tmp}/local-site/index.html\n"
+                f"setsid -f timeout 90 python3 -m http.server 18634 --bind 127.0.0.1 "
+                f"--directory {stub.tmp}/local-site </dev/null >{stub.tmp}/web.log 2>&1")
+    thread, request = open_request(PRIVATE_REQUESTS[0])
+    session.check('the sign-in link and per-field reveal buttons match the form',
+                  all(stub.control(session.agent_view(), control) for control in
+                      ('secret-open:' + request, 'secret-reveal:' + request + ':1', 'secret-reveal:' + request + ':2'))
+                  and not stub.control(session.agent_view(), 'secret-reveal:' + request + ':0'))
+    frame(session, '29-private-fields', min_canvas=0.20)
+    click('secret-open:' + request)
+    browser = session.wait('the local reading list opens in the default browser',
+                           lambda: next((c for c in session.snapshot()['clients']
+                                         if c['title'] == 'Reading list - Chromium'), None), timeout=45)
+    session.check("the link opens in the person's workspace outside a thread",
+                  not browser.get('thread') and browser['workspace']['id'] != 0)
+    session.wait('Chromium paints the local reading list',
+                 lambda: like(session.pixel('drawer-29a-browser', 240, 250), paper), timeout=15)
+    session.click(240, 250)
+    session.wait('Chromium takes focus', lambda: session.snapshot()['active']['address'] == browser['address'])
+    session.key('ctrl', 'w')
+    session.wait('the reading list closes',
+                 lambda: all(c['address'] != browser['address'] for c in session.snapshot()['clients']))
+    if not session.agent_view()['drawer_up']:
+        session.key(*AGENT_SUMMON)
+    session.wait('the private fields remain available after opening the link',
+                 lambda: (v := session.agent_view()) and v['drawer_up'] and stub.control(v, 'secret-submit:' + request))
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[0])
+    session.key('tab')
+    session.type(PRIVATE_INPUTS[1])
+    masked = frame(session, '30-masked', min_canvas=0.20)
+    session.key('tab')
+    session.key('spc')
+    frame(session, '31-revealed', previous=masked, min_canvas=0.20)
+    session.check('revealing a field keeps its text out of the drawer state', private(session.agent_view()))
+    session.key('spc')
+    session.key('tab')
+    session.key('ret')
+    settled(thread, request, 'provided', '32-provided')
+    click('request-back')
+    thread, request = open_request(PRIVATE_REQUESTS[1])
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[1])
+    frame(session, '33-pairing', min_canvas=0.24)
+    session.key('esc')
+    settled(thread, request, 'declined', '34-declined')
+    click('request-back')
+    thread, request = open_request(PRIVATE_REQUESTS[1])
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[1])
+    reply = stub.lever_surface({'op': 'answer-secret', 'thread': thread, 'request': request, 'values': None})
+    session.check('a different client can decline while the drawer is editing', reply.get('reply') == 'ok')
+    settled(thread, request, 'declined', '35-other-client', interrupted=True)
+    click('request-back')
+    thread, request = open_request(PRIVATE_REQUESTS[2])
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[1])
+    settled(thread, request, 'timed_out', '36-timed-out', interrupted=True)
+    click('close')
+    session.wait('the terminal regains focus after private input',
+                 lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)
+    frame(session, '37-closed', terminal=terminal)

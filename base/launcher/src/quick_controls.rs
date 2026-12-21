@@ -495,7 +495,11 @@ mod tests {
     }
 
     impl CommandRunner for Recorder {
-        fn launch(&mut self, _command: &mut std::process::Command) -> Result<(), String> {
+        fn launch_with_output(
+            &mut self,
+            _command: &mut std::process::Command,
+            _output: crate::app::LaunchOutput,
+        ) -> Result<(), String> {
             Err("a quick control launches nothing".into())
         }
 

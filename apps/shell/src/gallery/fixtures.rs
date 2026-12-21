@@ -407,6 +407,7 @@ pub(super) fn request_act_thread() -> ResumedThread {
     );
     first.acts = vec![act("a1", "other", "crowbar_apps_start", ActState::Pending, None)];
     first.requests = vec![Request {
+        secret: None,
         id: "r1".into(),
         act: Some("a1".into()),
         subagent: None,
@@ -454,6 +455,7 @@ pub(super) fn request_thread() -> ResumedThread {
     ));
     first.requests = vec![
         Request {
+            secret: None,
             id: "r1".into(),
             act: Some("a2".into()),
             subagent: None,
@@ -468,6 +470,7 @@ pub(super) fn request_thread() -> ResumedThread {
             sending: None,
         },
         Request {
+            secret: None,
             id: "r2".into(),
             act: Some("a3".into()),
             subagent: None,
