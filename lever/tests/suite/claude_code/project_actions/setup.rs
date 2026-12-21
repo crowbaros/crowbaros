@@ -8,20 +8,16 @@ fn launch(project: &Value) -> Value {
 }
 
 fn prompts(dir: &Path) -> usize {
-    let sessions = dir.join("account/stub-sessions");
-    if !sessions.exists() {
-        return 0;
-    }
-    fs::read_dir(sessions)
-        .unwrap()
-        .map(|entry| {
-            let content = fs::read(entry.unwrap().path()).unwrap();
-            let session: Value = serde_json::from_slice(&content).unwrap();
-            session["prompts"]
-                .as_array()
+    transcripts(&dir.join("account"))
+        .into_iter()
+        .map(|path| {
+            fs::read_to_string(path)
                 .unwrap()
-                .iter()
-                .filter(|p| **p == MESSAGE)
+                .lines()
+                .filter(|line| {
+                    let row: Value = serde_json::from_str(line).unwrap();
+                    row["type"] == "user" && row["message"]["content"] == MESSAGE
+                })
                 .count()
         })
         .sum()

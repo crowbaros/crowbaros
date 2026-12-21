@@ -771,7 +771,7 @@ historical behavior evidence, not a current Fedora workflow.
   the highlighted row has scrolled out of sight, the first press brings it
   back into view. Escape closes the list and keeps what you typed.
   The drawer lists its own commands first, including `/model`, `/effort`,
-  `/mode`, `/default-mode`, `/settings`, `/new`, `/threads` and, where they
+  `/mode`, `/default-mode`, `/settings`, `/new`, `/launch`, `/threads` and, where they
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
   `/delete`. An unavailable command shows why. If the turn finishes while
   the list is open, `/stop` stays in place and cannot stop a later turn.
@@ -1609,6 +1609,29 @@ historical behavior evidence, not a current Fedora workflow.
   Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls. Enter activates the focused control.
+- To start independent work and stay here, type `/launch Check the ending`
+  and press Enter. Search by project name or folder. With several matches,
+  check the folders and click one or use Up or Down and Enter. Choose
+  **No project** to start at home. Escape leaves the command in the box.
+  Use `/launch` alone to create an empty thread.
+  Only the message after the command goes to the new thread. Quotes,
+  attachments, delegation targets, Shares and allowances stay behind.
+  Explicit harness, Model, effort and mode picks on a draft take precedence
+  over the destination's preferences, then Lever Settings. From an existing
+  thread the new one takes its choices from the destination.
+- [Lever](../../lever/README.md#launch-thread) returns a link above the
+  message box. Follow it to visit the thread and use **Back** to return.
+  If the reply is lost, **Retry launch** repeats the same request and
+  recovers the link if the thread already started. If Lever refuses a
+  retry, the drawer keeps the original request for the next attempt.
+- If Lever refuses the first attempt or you dismiss an unconfirmed
+  launch, the message returns to the box with `/launch`. If you have moved on or started
+  typing, find it as a draft in **Threads**. Dismissing the notice leaves
+  the work alone and forgets the retry key. Sending the command again
+  starts a separate request. Check **Threads** first.
+  Restarting the shell loses a pending launch's message and retry key.
+  Stop on the source leaves independent work running. Super+Escape stops
+  all Agent work.
 - A new thread reuses an empty draft at that destination. Once you type
   a message, stage a quote or attach a file, **Threads** keeps a separate
   **Draft** row for it. You can have several in the same project. Open a

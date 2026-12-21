@@ -2,7 +2,10 @@
 
 #![expect(clippy::unwrap_used, reason = "test-only stub harness binary")]
 
-use serde::{Deserialize, Serialize};
+#[path = "crowbar-stub-claude/transcript.rs"]
+mod transcript;
+
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
@@ -195,11 +198,6 @@ struct Script {
     linger_after_close: bool,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct PersistedSession {
-    prompts: Vec<String>,
-}
-
 struct Cli {
     print_version: bool,
     session_id: Option<String>,
@@ -280,28 +278,6 @@ fn config_dir_path() -> Option<PathBuf> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
-}
-
-fn session_store_path(session_id: &str) -> Option<PathBuf> {
-    let dir = config_dir_path()?.join("stub-sessions");
-    Some(dir.join(format!("{session_id}.json")))
-}
-
-fn load_session(session_id: &str) -> Option<PersistedSession> {
-    let p = session_store_path(session_id)?;
-    let raw = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-fn save_session(session_id: &str, session: &PersistedSession) {
-    if let Some(p) = session_store_path(session_id)
-        && let Some(parent) = p.parent()
-    {
-        let _ = std::fs::create_dir_all(parent);
-        if let Ok(bytes) = serde_json::to_vec(session) {
-            let _ = std::fs::write(p, bytes);
-        }
-    }
 }
 
 fn resolve_account(script: &Script) -> Value {
@@ -394,10 +370,26 @@ struct SharedState {
     last_task: Option<String>,
     mcp_servers: Value,
     session_id: String,
-    prior_prompts: Vec<String>,
-    persist: bool,
+    prompts: usize,
+    transcript: Option<transcript::Transcript>,
     log_path: Option<PathBuf>,
     script: Script,
+}
+
+impl SharedState {
+    fn save(&mut self, agent: Option<&str>, frame: &Value) {
+        if let Some(transcript) = self.transcript.as_mut() {
+            transcript.append(agent, frame, &self.model);
+        }
+    }
+
+    fn prompt_id(&self) -> String {
+        self.script
+            .prompt_ids
+            .get(self.prompts.saturating_sub(1))
+            .cloned()
+            .unwrap_or_else(|| self.prompts.to_string())
+    }
 }
 
 fn emit(out: &Arc<Mutex<io::BufWriter<io::Stdout>>>, val: &Value) {
@@ -520,15 +512,7 @@ fn callback(ctx: &StubCtx<'_>, event: &str, mut input: Value) -> Option<Value> {
     let callback = guard.hooks[event][0]["hookCallbackIds"][0].as_str()?.to_string();
     input["hook_event_name"] = json!(event);
     input["session_id"] = json!(guard.session_id);
-    let n = guard.prior_prompts.len();
-    input["prompt_id"] = json!(
-        guard
-            .script
-            .prompt_ids
-            .get(n.saturating_sub(1))
-            .cloned()
-            .unwrap_or_else(|| n.to_string())
-    );
+    input["prompt_id"] = json!(guard.prompt_id());
     drop(guard);
     send_control(
         ctx,
@@ -625,6 +609,19 @@ fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Valu
 fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&str>, task_id_scope: Option<&str>) {
     let (shared, out) = (ctx.shared, ctx.out);
     let (lock, cv) = &**shared;
+    let stream_text = |text: &str| {
+        lock.lock().unwrap().save(
+            task_id_scope,
+            &json!({
+                "type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}
+            }),
+        );
+        emit_stream_text(out, text, parent_tool_use_id);
+    };
+    let message = |frame: &Value| {
+        lock.lock().unwrap().save(task_id_scope, frame);
+        emit(out, frame);
+    };
     for step in steps {
         {
             let guard = lock.lock().unwrap();
@@ -640,7 +637,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
         match step {
             Step::Text { text, stream } => {
                 if *stream {
-                    emit_stream_text(out, text, parent_tool_use_id);
+                    stream_text(text);
                 } else {
                     let mut msg = json!({
                         "type": "assistant",
@@ -649,7 +646,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     if let Some(pid) = parent_tool_use_id {
                         msg["parent_tool_use_id"] = json!(pid);
                     }
-                    emit(out, &msg);
+                    message(&msg);
                 }
             }
             Step::ToolCall {
@@ -673,7 +670,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 if let Some(pid) = parent_tool_use_id {
                     tool_msg["parent_tool_use_id"] = json!(pid);
                 }
-                emit(out, &tool_msg);
+                message(&tool_msg);
 
                 let needs_ask = {
                     let guard = lock.lock().unwrap();
@@ -717,7 +714,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 if let Some(pid) = parent_tool_use_id {
                     user_msg["parent_tool_use_id"] = json!(pid);
                 }
-                emit(out, &user_msg);
+                message(&user_msg);
             }
             Step::AskUserQuestion {
                 id,
@@ -734,9 +731,9 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         .and_then(|u| u.get("answers"))
                         .cloned()
                         .unwrap_or_else(|| json!({}));
-                    emit_stream_text(out, &format!("{reply_prefix}{answers}"), parent_tool_use_id);
+                    stream_text(&format!("{reply_prefix}{answers}"));
                 } else {
-                    emit_stream_text(out, "Question skipped.", parent_tool_use_id);
+                    stream_text("Question skipped.");
                 }
             }
             Step::ExitPlanMode { id, plan } => {
@@ -762,9 +759,9 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                             "permissionMode": "default",
                         }),
                     );
-                    emit_stream_text(out, "Plan approved and executing.", parent_tool_use_id);
+                    stream_text("Plan approved and executing.");
                 } else {
-                    emit_stream_text(out, "Plan refused; staying in plan mode.", parent_tool_use_id);
+                    stream_text("Plan refused; staying in plan mode.");
                 }
             }
             Step::PermissionMode { mode } => {
@@ -777,19 +774,22 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 prompt,
                 steps: sub_steps,
             } => {
-                emit(
-                    out,
+                message(&json!({
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": tool_use_id,
+                            "name": "Agent",
+                            "input": { "description": description, "prompt": prompt }
+                        }]
+                    }
+                }));
+                lock.lock().unwrap().save(
+                    Some(task_id),
                     &json!({
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [{
-                                "type": "tool_use",
-                                "id": tool_use_id,
-                                "name": "Agent",
-                                "input": { "description": description, "prompt": prompt }
-                            }]
-                        }
+                        "type":"user","message":{"role":"user","content":prompt}
                     }),
                 );
                 emit(
@@ -809,6 +809,14 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     guard.stopped_tasks.contains(task_id) || guard.interrupted
                 };
                 let status = if stopped { "stopped" } else { "completed" };
+                lock.lock().unwrap().save(
+                    task_id_scope,
+                    &json!({
+                        "type":"user","toolUseResult":{"agentId":task_id,"status":status},
+                        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":tool_use_id,
+                            "content":format!("Subagent {status}."),"is_error":stopped}]}
+                    }),
+                );
                 emit(
                     out,
                     &json!({
@@ -850,7 +858,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     tool_msg["agent_id"] = json!(agent);
                     input["agent_id"] = json!(agent);
                 }
-                emit(out, &tool_msg);
+                message(&tool_msg);
                 if matches!(
                     tool.as_str(),
                     "review_targets"
@@ -913,7 +921,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 if let Some(pid) = parent_tool_use_id {
                     user_msg["parent_tool_use_id"] = json!(pid);
                 }
-                emit(out, &user_msg);
+                message(&user_msg);
             }
             Step::AwaitSteer {
                 timeout_ms,
@@ -956,7 +964,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                             "state": "started",
                         }),
                     );
-                    emit_stream_text(out, &format!("{reply_prefix}{}", steer.text), parent_tool_use_id);
+                    stream_text(&format!("{reply_prefix}{}", steer.text));
                 }
             }
             Step::SleepMs { ms } => {
@@ -986,10 +994,10 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     guard.model,
                     guard.permission_mode,
                     guard.effort,
-                    guard.prior_prompts.len().saturating_sub(1)
+                    guard.prompts.saturating_sub(1)
                 );
                 drop(guard);
-                emit_stream_text(out, &summary, parent_tool_use_id);
+                stream_text(&summary);
             }
         }
     }
@@ -1123,11 +1131,13 @@ fn main() -> ExitCode {
 
     let (mcp_config_path, mcp_config_mode, mcp_servers) = read_mcp_config(cli.mcp_config_raw.as_deref());
     let cwd = std::env::current_dir().map_or_default(|p| p.display().to_string());
-    let session_id = cli
-        .resume
-        .clone()
-        .or(cli.session_id.clone())
-        .unwrap_or_else(|| "00000000-0000-4000-8000-000000000000".to_string());
+    let session_id = cli.resume.clone().or(cli.session_id.clone()).unwrap_or_else(|| {
+        if cli.no_session_persistence {
+            "00000000-0000-4000-8000-000000000000".into()
+        } else {
+            transcript::uuid()
+        }
+    });
 
     append_log(
         cli.log_path.as_deref(),
@@ -1150,24 +1160,25 @@ fn main() -> ExitCode {
 
     let out = Arc::new(Mutex::new(io::BufWriter::new(io::stdout())));
 
-    let prior_prompts = if let Some(ref sid) = cli.resume {
-        if let Some(loaded) = load_session(sid) {
-            loaded.prompts
-        } else {
-            emit(
-                &out,
-                &json!({
-                    "type": "result",
-                    "subtype": "error_during_execution",
-                    "is_error": true,
-                    "errors": [format!("No conversation found with session ID: {sid}")],
-                }),
-            );
-            return ExitCode::from(1);
-        }
+    let transcript = if cli.no_session_persistence {
+        None
     } else {
-        Vec::new()
+        transcript::Transcript::open(&cwd, &session_id, cli.resume.is_some())
     };
+    if let Some(sid) = &cli.resume
+        && transcript.is_none()
+    {
+        emit(
+            &out,
+            &json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "errors": [format!("No conversation found with session ID: {sid}")],
+            }),
+        );
+        return ExitCode::from(1);
+    }
 
     let review = args.iter().any(|arg| arg == "--restricted");
     let mut init = json!({
@@ -1198,8 +1209,8 @@ fn main() -> ExitCode {
             last_task: None,
             mcp_servers,
             session_id: session_id.clone(),
-            prior_prompts,
-            persist: !cli.no_session_persistence,
+            prompts: transcript.as_ref().map_or(0, |t| t.prompts),
+            transcript,
             log_path: cli.log_path,
             script,
         }),
@@ -1557,14 +1568,15 @@ fn main() -> ExitCode {
                 }
                 guard.turn_running = true;
                 guard.interrupted = false;
-                let prior_count = guard.prior_prompts.len();
-                guard.prior_prompts.push(prompt.clone());
-                if guard.persist {
-                    let persisted = PersistedSession {
-                        prompts: guard.prior_prompts.clone(),
-                    };
-                    save_session(&guard.session_id, &persisted);
-                }
+                let prior_count = guard.prompts;
+                guard.prompts += 1;
+                let prompt_id = guard.prompt_id();
+                guard.save(
+                    None,
+                    &json!({
+                        "type":"user","promptId":prompt_id,"message":{"role":"user","content":prompt}
+                    }),
+                );
                 let steps = if unsaved_run {
                     let mut steps = Vec::new();
                     if guard.script.regenerate_delay_ms > 0 && prompt.contains("Its title now is:") {

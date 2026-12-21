@@ -8,8 +8,8 @@ use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, Reply,
-    ReviewMembers, ReviewRequest, ThreadState,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus,
+    Reply, ReviewMembers, ReviewRequest, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -898,11 +898,69 @@ pub(crate) enum Assignment {
     },
 }
 
+fn retry_key() -> Result<String> {
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+pub(crate) fn projects(lever: &mut Connection) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Projects { watch: false })?;
+    let Reply::Projects { projects, .. } = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    if projects.is_empty() {
+        eprintln!("No projects yet. Open a folder in the Agent drawer to add one.");
+    }
+    for project in projects {
+        println!(
+            "{}  {}  {}",
+            plain(&project.id),
+            plain(&project.name),
+            plain(&project.primary)
+        );
+    }
+    Ok(Ended::Done)
+}
+
+pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Result<Ended> {
+    let key = match request.request_id {
+        Some(key) => key,
+        None => retry_key()?,
+    };
+    eprintln!("To retry this launch, use --key {}", plain(&key));
+    request.request_id = Some(key);
+    let named = request.project.is_some();
+    let reply = lever.request(&ClientRequest::LaunchThread(request))?;
+    let Reply::ThreadLaunched(receipt) = reply else {
+        if refused(&reply) == Some(&ErrorCode::InvalidRequest) && named {
+            eprintln!("Use crowbar-agent projects to check project IDs and folders.");
+        }
+        return Ok(Ended::Failed);
+    };
+    println!("{}", plain(&receipt.link));
+    eprintln!(
+        "{} · {} · {}{} · {}",
+        plain(&receipt.cwd),
+        plain(&receipt.harness_name),
+        plain(&receipt.model),
+        receipt
+            .effort
+            .as_deref()
+            .map_or_else(String::new, |effort| format!(" · {}", plain(effort))),
+        mode_name(&receipt.mode),
+    );
+    eprintln!(
+        "Open the thread with crowbar-agent --resume {}",
+        plain(&receipt.thread_id)
+    );
+    Ok(Ended::Done)
+}
+
 pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &Assignment) -> Result<Ended> {
     if request.key.is_empty() {
-        let mut bytes = [0; 16];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        request.key = format!("{:032x}", u128::from_be_bytes(bytes));
+        request.key = retry_key()?;
     }
     let noun = match task {
         Assignment::Review => "review",

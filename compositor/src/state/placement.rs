@@ -139,13 +139,21 @@ impl State {
         self.thread_id_for_socket(socket).map(str::to_string)
     }
 
+    /// Whether a toplevel that is not mapped yet opens for the person rather
+    /// than in its thread's Agent's workspace: it answers their launch, and
+    /// there is a display to open it on.
+    pub(crate) fn opens_for_a_launch(&self, surface: SurfaceId) -> bool {
+        self.answers_a_launch(surface) && self.output_for_new_window().is_some()
+    }
+
     /// The Agent's workspace a toplevel is in, or will open in: a thread's
-    /// window with no parent opens in its thread's.
+    /// window with no parent opens in its thread's, unless it answers the
+    /// person's launch.
     pub(crate) fn agent_workspace_of_toplevel(&self, surface: SurfaceId) -> Option<u32> {
         if let Some(window) = self.windows.iter().find(|window| window.surface == surface) {
             return is_agent_workspace(window.workspace).then_some(window.workspace);
         }
-        if self.xdg.get(&surface)?.toplevel.parent.is_some() {
+        if self.xdg.get(&surface)?.toplevel.parent.is_some() || self.opens_for_a_launch(surface) {
             return None;
         }
         let thread = self.thread_of_surface_client(surface)?;
@@ -160,6 +168,7 @@ impl State {
         }
         let unplaced = !self.windows.iter().any(|window| window.surface == surface)
             && self.xdg.get(&surface)?.toplevel.parent.is_none()
+            && !self.opens_for_a_launch(surface)
             && self.thread_of_surface_client(surface).is_some();
         unplaced.then(|| {
             let size = AGENT_WORKSPACE_SIZE;
@@ -177,6 +186,18 @@ impl State {
             return self.agent_workspaces.visited_output_of(workspace);
         }
         self.output_of_window(surface)
+    }
+
+    /// Whether the person can see some of the window itself, and not its
+    /// shadow alone, on the display it is said to be on.
+    pub(crate) fn window_is_in_view(&self, surface: SurfaceId) -> bool {
+        let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
+            return false;
+        };
+        let display = self.display_of_window(surface);
+        self.outputs
+            .iter()
+            .any(|output| Some(output.number) == display && intersects(&output.rect(), &self.window_rect(window)))
     }
 
     /// The display name and workspace of `surface` for `use_display` checks.

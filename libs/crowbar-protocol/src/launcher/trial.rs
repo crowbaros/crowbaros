@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{deserialize_non_null_string, is_false};
+use super::{deserialize_non_null, is_false};
 use serde::{Deserialize, Serialize};
 
 /// The shell reports Fulcrum's lock state on its open appearance watch.
@@ -56,7 +56,7 @@ pub enum TrialCommand {
         id: String,
         #[serde(
             default,
-            deserialize_with = "deserialize_non_null_string",
+            deserialize_with = "deserialize_non_null",
             skip_serializing_if = "Option::is_none"
         )]
         background: Option<String>,
@@ -83,13 +83,13 @@ pub enum TrialCommand {
         id: String,
         #[serde(
             default,
-            deserialize_with = "deserialize_non_null_string",
+            deserialize_with = "deserialize_non_null",
             skip_serializing_if = "Option::is_none"
         )]
         background: Option<String>,
         #[serde(
             default,
-            deserialize_with = "deserialize_non_null_string",
+            deserialize_with = "deserialize_non_null",
             skip_serializing_if = "Option::is_none"
         )]
         trial_id: Option<String>,

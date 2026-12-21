@@ -96,18 +96,7 @@ pub fn effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> 
 
 /// Converts a `HarnessInstanceConfig` into the adapter-level `HarnessConfig`.
 pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
-    let program = expand_tilde(&instance.program).to_string_lossy().into_owned();
-    let args = instance.effective_args();
-    let watch_paths = instance.watch_paths.iter().map(|p| expand_tilde(p)).collect();
-    HarnessConfig {
-        id: instance.id.clone(),
-        name: instance.name.clone(),
-        program,
-        args,
-        env: effective_env(instance),
-        watch_paths,
-        kind: instance.kind,
-    }
+    to_harness_config_with_secrets(instance, &[])
 }
 
 /// Converts a `HarnessInstanceConfig` into the adapter-level `HarnessConfig`
@@ -116,12 +105,18 @@ pub fn to_harness_config_with_secrets(
     instance: &HarnessInstanceConfig,
     secrets: &[(String, SecretValue)],
 ) -> HarnessConfig {
-    let mut cfg = to_harness_config(instance);
-    for (k, v) in secrets {
-        cfg.env.retain(|(ek, _)| ek != k);
-        cfg.env.push((k.clone(), v.as_str().to_string()));
+    let program = expand_tilde(&instance.program).to_string_lossy().into_owned();
+    let args = instance.effective_args();
+    let watch_paths = instance.watch_paths.iter().map(|p| expand_tilde(p)).collect();
+    HarnessConfig {
+        id: instance.id.clone(),
+        name: instance.name.clone(),
+        program,
+        args,
+        env: instance.effective_env_with_secrets(default_opencode_config_dir().as_deref(), secrets),
+        watch_paths,
+        kind: instance.kind,
     }
-    cfg
 }
 
 /// Validates a single environment variable name.

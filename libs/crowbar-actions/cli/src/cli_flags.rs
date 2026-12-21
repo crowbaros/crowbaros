@@ -1,3 +1,5 @@
+mod displays;
+
 use super::MAX_INPUT_BYTES;
 use crowbar_actions::appearance::{TextSize, Theme, Wallpaper};
 use crowbar_actions::describe::ActionId;
@@ -62,6 +64,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::WallpaperFollow
         | ActionId::AppsList
         | ActionId::InputGet
+        | ActionId::DisplaysList
         | ActionId::PowerGet
         | ActionId::IdleArtGet
         | ActionId::IdleArtDisable
@@ -617,6 +620,8 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(Value::Object(map))
         }
+        ActionId::DisplaysConfigure => displays::configure_flags(flags),
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => displays::trial_flags(id, flags),
         ActionId::PowerSet => {
             let mut map = Map::new();
             let mut i = 0;

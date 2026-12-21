@@ -389,12 +389,12 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
 
     assert!(
         store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 98, false)
+            .update_discovered_thread("t-ext1", "/tmp/work", Some("Terminal chat"), 98, false)
             .unwrap()
     );
     assert!(
         !store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 97, false)
+            .update_discovered_thread("t-ext1", "/tmp/work", Some("Terminal chat"), 97, false)
             .unwrap()
     );
 
@@ -420,12 +420,33 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
                 state: "done".to_string(),
                 error: None,
                 prompt: Some("Inspect".to_string()),
+                answer: "Read the manifest".to_string(),
+                at: Some(5),
+                after_acts: Some(1),
+                acts: vec![ImportedAct {
+                    harness_call_id: "call-1".to_string(),
+                    kind: "read".to_string(),
+                    title: "Cargo.toml".to_string(),
+                    state: "done".to_string(),
+                    detail: Some("Contents".to_string()),
+                    at: Some(4),
+                }],
             }],
             origin: None,
         }],
         model: Some("stub/stub-1".to_string()),
         effort: Some("high".to_string()),
     };
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER refused BEFORE INSERT ON subagent_acts BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+    assert!(store.import_thread_history("t-ext1", &history, None, 105).is_err());
+    assert!(store.thread_meta("t-ext1").unwrap().unwrap().needs_history);
+    assert!(store.get_thread("t-ext1").unwrap().unwrap().turns.is_empty());
+    store.conn.execute_batch("DROP TRIGGER refused").unwrap();
     store.import_thread_history("t-ext1", &history, None, 105).unwrap();
 
     let meta = store.thread_meta("t-ext1").unwrap().unwrap();
@@ -465,7 +486,14 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     assert_eq!(rec.turns[0].acts.len(), 1);
     assert_eq!(rec.turns[0].acts[0].title, "ls");
     assert_eq!(rec.turns[0].subagents.len(), 1);
-    assert_eq!(rec.turns[0].subagents[0].title, "Helper");
+    let helper = &rec.turns[0].subagents[0];
+    assert_eq!(helper.title, "Helper");
+    assert_eq!(helper.at, Some(5));
+    assert!(helper.seq > rec.turns[0].acts[0].seq);
+    assert_eq!(helper.messages[0].text, "Inspect");
+    assert_eq!(helper.messages[1].text, "Read the manifest");
+    assert_eq!(helper.acts[0].title, "Cargo.toml");
+    assert_eq!(helper.acts[0].at, Some(4));
 
     let (_, ignored_after) = store.known_harness_sessions("opencode").unwrap();
     assert!(ignored_after.contains("ses-sub-2"));
@@ -668,6 +696,17 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
                 state: "done".to_string(),
                 error: None,
                 prompt: Some(format!("inspect {png_b64}")),
+                answer: format!("look at {png_b64}"),
+                acts: vec![ImportedAct {
+                    harness_call_id: "call-child".to_string(),
+                    kind: "read".to_string(),
+                    title: format!("open {png_b64}"),
+                    state: "done".to_string(),
+                    detail: Some(format!("output={png_b64}")),
+                    at: Some(4),
+                }],
+                at: Some(0),
+                after_acts: None,
             }],
             origin: None,
         }],
@@ -1028,7 +1067,13 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         )
         .unwrap();
     store
-        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111, false)
+        .update_discovered_thread(
+            "t-r3-disc",
+            "/tmp",
+            Some(&format!("disc-upd {png_lit_escaped}")),
+            111,
+            false,
+        )
         .unwrap();
 
     store.close().unwrap();
@@ -1880,6 +1925,64 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
         disc.session_continuation_key.as_deref(),
         Some("claude:home:/home/p/.claude")
     );
+}
+
+#[test]
+fn a_relocation_respects_the_original_store_folder_and_persons_project_choice() {
+    let store = store_in_temp("relocation");
+    store
+        .create_discovered_thread_with_key(&NewDiscoveredThread {
+            id: "t-disc",
+            title: "External",
+            cwd: "/first",
+            harness_instance: Some("claude-code"),
+            session_continuation_key: Some("store-a"),
+            harness_name: Some("Claude Code"),
+            harness_session_id: "session",
+            mode: STARTING_MODE,
+            created: 1,
+            updated: 1,
+        })
+        .unwrap();
+    let relocate = |key: &str, previous: &str, cwd: &str| {
+        store
+            .relocate_discovered_thread("t-disc", key, &[previous.into()], cwd)
+            .unwrap()
+    };
+    assert!(!relocate("store-b", "/first", "/second"));
+    assert!(!relocate("store-a", "/unrelated", "/second"));
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET project_state='matched', project_choices='book,map' WHERE id='t-disc'",
+            [],
+        )
+        .unwrap();
+    assert!(relocate("store-a", "/first", "/second"));
+    let rematching: bool = store
+        .conn
+        .query_row(
+            "SELECT project_state='pending' AND project_choices IS NULL FROM threads WHERE id='t-disc'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(rematching);
+    assert!(!relocate("store-a", "/first", "/second"));
+    store
+        .conn
+        .execute("UPDATE threads SET project_state='chosen' WHERE id='t-disc'", [])
+        .unwrap();
+    assert!(!relocate("store-a", "/second", "/third"));
+    store
+        .conn
+        .execute("UPDATE threads SET project_state='matched' WHERE id='t-disc'", [])
+        .unwrap();
+    store
+        .import_thread_history("t-disc", &SessionHistory::default(), None, 2)
+        .unwrap();
+    assert!(!relocate("store-a", "/second", "/third"));
+    assert_eq!(store.thread_meta("t-disc").unwrap().unwrap().cwd, "/second");
 }
 
 #[test]

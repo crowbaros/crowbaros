@@ -82,6 +82,24 @@ impl AgentController {
         }
     }
 
+    fn recover_launch(&mut self, mut recovery: super::launch::Recovery, effects: &mut Vec<AgentEffect>) {
+        if let Some(mut draft) = recovery.draft {
+            if self.composer_visible()
+                && !self.project.is_open()
+                && self.asks.pending_question.is_none()
+                && self.current_draft().is_empty()
+                && recovery.owner == self.current_draft_key()
+            {
+                self.set_composer_text(draft.text, effects);
+            } else {
+                draft.id = self.composer.allocate_unsent();
+                self.composer.unsent_threads.insert(0, draft);
+                recovery.reason.push_str(" Find the draft in Threads.");
+            }
+        }
+        self.refuse(recovery.reason, effects);
+    }
+
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         let selection_changed = matches!(
@@ -95,6 +113,13 @@ impl AgentController {
                 | AgentEvent::Recovered(_)
         );
         let mut effects = match event {
+            AgentEvent::LaunchFinished { key, outcome } => {
+                let mut effects = vec![AgentEffect::NotifyDrawer];
+                if let Some(recovery) = self.in_hand.launch.finish(&key, outcome) {
+                    self.recover_launch(recovery, &mut effects);
+                }
+                effects
+            }
             AgentEvent::Forked { key, thread, origin } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
                 let resolved = self.in_hand.forks.resolved(&key, &origin, &self.state);
@@ -1291,6 +1316,17 @@ impl AgentController {
                 self.state.select_thread(None);
             }
             AgentIntent::Action(ThreadAction::OpenRequest(_)) if !self.drawer_up => {}
+            AgentIntent::Action(ThreadAction::DismissLaunch(key)) => {
+                if !self.state.is_busy() {
+                    self.unfolded.header_menu = false;
+                    if let Some(recovery) = self.in_hand.launch.dismiss(&key, &mut effects) {
+                        self.recover_launch(recovery, &mut effects);
+                        self.reconcile_ui(&mut effects);
+                    } else {
+                        effects.push(AgentEffect::NotifyDrawer);
+                    }
+                }
+            }
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
                 self.unfolded.header_menu = false;
                 if self.state.configured()

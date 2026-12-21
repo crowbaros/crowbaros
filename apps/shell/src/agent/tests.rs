@@ -4238,6 +4238,111 @@ fn changing_folders_disconnects_the_old_lookup_and_skips_its_queued_efforts() {
 }
 
 #[test]
+fn launch_receipts_survive_a_lost_reply_without_blocking_stop_or_changing_the_selected_thread() {
+    use crowbar_protocol::lever::LaunchThread;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use serde_json::json;
+    let dir = short_temp_dir("cs-launch");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let mut peer = accept_status_request(&listener);
+    send_bootstrap_status(&mut peer);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_watches(&mut peer);
+    let launch = AgentCommand::Launch(Box::new(LaunchThread {
+        project: Some("book".into()),
+        message: Some("Check dates".into()),
+        request_id: Some("first".into()),
+        ..Default::default()
+    }));
+    let mut expect = |expected| {
+        run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| {
+            if let AgentEvent::LaunchFinished { key, outcome } = event {
+                assert_eq!(key, "first");
+                assert_eq!(outcome, expected);
+                return true;
+            }
+            false
+        });
+    };
+    sender.dispatch(launch.clone());
+    let mut first = catalog_peer(&listener);
+    let request = read_frame(&mut first).unwrap();
+    assert_eq!(
+        request,
+        json!({"op":"launch-thread","project":"book","message":"Check dates","request_id":"first"})
+    );
+    sender.stop_turn("t-source".into(), Some(2));
+    assert_eq!(
+        read_frame(&mut peer).unwrap(),
+        json!({"op":"stop","thread":"t-source","turn":2})
+    );
+    drop(first);
+    expect(LaunchOutcome::Unconfirmed);
+    sender.dispatch(launch.clone());
+    let mut retry = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut retry).unwrap(), request);
+    let receipt = json!({
+        "reply":"thread-launched", "thread_id":"t-fresh", "title":"Index", "link":"[Index](crowbar-thread://t-fresh)",
+        "project_id":"book", "cwd":"/work/Book", "instance":"work", "harness_name":"Work",
+        "model":"writer", "mode":"ask-first", "turn":1, "state":"working"
+    });
+    retry.write_all(&encode_frame(&receipt)).unwrap();
+    let started = LaunchOutcome::Started {
+        thread: "t-fresh".into(),
+        title: "Index".into(),
+    };
+    expect(started.clone());
+    assert_eq!(retry.read(&mut [0]).unwrap(), 0);
+    sender.dispatch(launch.clone());
+    let mut submitted = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut submitted).unwrap(), request);
+    sender.dispatch(AgentCommand::StopAll);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+    submitted.write_all(&encode_frame(&receipt)).unwrap();
+    drop(submitted);
+    let timeout = Timespec::try_from(INIT_DEADLINE).unwrap();
+    assert_eq!(
+        poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout)).unwrap(),
+        1
+    );
+    let mut stop = catalog_peer(&listener);
+    assert_eq!(
+        read_frame(&mut stop).unwrap(),
+        json!({"op":"stop","thread":"t-fresh","turn":1})
+    );
+    stop.write_all(&encode_frame(&json!({"reply":"ok"}))).unwrap();
+    expect(started.clone());
+    for (state, turn, outcome) in [("done", 1, started), ("working", 2, LaunchOutcome::Unconfirmed)] {
+        sender.dispatch(launch.clone());
+        let mut submitted = catalog_peer(&listener);
+        assert_eq!(read_frame(&mut submitted).unwrap(), request);
+        sender.dispatch(AgentCommand::StopAll);
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+        let mut late = receipt.clone();
+        late["state"] = json!(state);
+        late["turn"] = json!(turn);
+        submitted.write_all(&encode_frame(&late)).unwrap();
+        assert_eq!(submitted.read(&mut [0]).unwrap(), 0);
+        expect(outcome);
+    }
+    sender.dispatch(launch);
+    let (mut connecting, _) = listener.accept().unwrap();
+    connecting.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+    let version = read_frame(&mut connecting).unwrap();
+    sender.dispatch(AgentCommand::StopAll);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+    connecting.write_all(&encode_frame(&version)).unwrap();
+    assert_eq!(connecting.read(&mut [0]).unwrap(), 0);
+    expect(LaunchOutcome::Refused("Launch stopped.".into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
     use serde_json::json;
     let dir = short_temp_dir("cs-folder-offer");
