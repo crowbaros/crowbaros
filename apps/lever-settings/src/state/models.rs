@@ -255,6 +255,35 @@ impl LeverSettingsState {
         })
     }
 
+    fn listed_models(&self, instance_id: &str) -> Vec<ResolvedModel> {
+        let mut rows = self.resolved_models_for(instance_id);
+        rows.retain(|row| !row.added);
+        rows
+    }
+
+    pub(crate) fn all_listed_models_hidden(&self, instance_id: &str) -> Option<bool> {
+        let listed = self.listed_models(instance_id);
+        (!listed.is_empty()).then(|| listed.iter().all(|row| row.hidden))
+    }
+
+    pub(crate) fn set_listed_models_hidden(
+        &mut self,
+        instance_id: &str,
+        hide: bool,
+        backend: &dyn LeverBackend,
+    ) -> bool {
+        let listed: Vec<String> = self.listed_models(instance_id).into_iter().map(|row| row.id).collect();
+        if listed.is_empty() {
+            return false;
+        }
+        self.mutate_models(instance_id, backend, |models| {
+            models.hidden.retain(|m| !listed.contains(m));
+            if hide {
+                models.hidden.extend(listed);
+            }
+        })
+    }
+
     pub(crate) fn toggle_model_starred(
         &mut self,
         instance_id: &str,

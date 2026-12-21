@@ -490,8 +490,9 @@ fn model_preferences(
             .aria_value(summary.clone())
             .aria_expanded(expanded)
             .h(px(28.))
+            .min_w_0()
             .px(px(6.))
-            .mx(px(10.))
+            .ml(px(10.))
             .rounded(px(6.))
             .flex()
             .items_center()
@@ -501,7 +502,7 @@ fn model_preferences(
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
             .child(Icon::Disclosure(expanded).draw(12., palette.muted))
-            .child(summary),
+            .child(div().min_w_0().truncate().child(summary)),
         &focus,
         focus.is_focused(window),
         true,
@@ -514,7 +515,16 @@ fn model_preferences(
             cx.notify();
         }),
     );
-    let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(button);
+    let header = div()
+        .w_full()
+        .pr(px(16.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(button)
+        .when_some(toggle_all_models(view, state, id, palette, window, cx), Div::child);
+    let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(header);
     if !expanded {
         return section;
     }
@@ -545,6 +555,68 @@ fn model_preferences(
         section = section.child(compaction_row(view, inst, enabled, palette, window, cx));
     }
     section
+}
+
+fn toggle_all_models(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    id: &str,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Option<gpui::Stateful<Div>> {
+    if state.chooses_own_model(id) {
+        return None;
+    }
+    let hide = !state.all_listed_models_hidden(id)?;
+    let (label, name) = if hide {
+        ("Disable all", "Disable all listed Models")
+    } else {
+        ("Enable all", "Enable all listed Models")
+    };
+    let enabled = state.connected && state.snapshot().settings_error.is_none();
+    let key = format!("models-toggle-all-{id}");
+    let focus = view.focus_for(&key, cx);
+    let instance = id.to_owned();
+    Some(attach_activation(
+        toggle_all_button(key, label, name, enabled, palette),
+        &focus,
+        focus.is_focused(window),
+        enabled,
+        false,
+        palette,
+        view.action_cb(cx, move |this, _, cx| {
+            this.state
+                .set_listed_models_hidden(&instance, hide, this.backend.as_ref());
+            cx.notify();
+        }),
+    ))
+}
+
+fn toggle_all_button(
+    key: String,
+    label: &'static str,
+    name: &'static str,
+    enabled: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(key)
+        .role(Role::Button)
+        .aria_label(name)
+        .flex_none()
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .text_size(px(TEXT_SUPPORTING))
+        .text_color(rgb(if enabled { palette.text } else { palette.muted }))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |s| s.bg(rgb(palette.surface_elevated)))
+        })
+        .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+        .child(label)
 }
 
 fn compaction_setting(inst: &HarnessInstanceStatus) -> Option<bool> {
@@ -644,6 +716,24 @@ mod tests {
             let opacity = button.style().opacity.unwrap_or(1.);
             let text = u32::from(rgb(p.canvas).blend(rgb(p.muted).opacity(opacity))) >> 8;
             let ratio = contrast_ratio(text, p.canvas);
+            assert!(ratio >= 4., "{} {ratio}", theme.id);
+        }
+    }
+
+    #[test]
+    fn disable_all_reads_differently_when_unavailable_and_stays_readable() {
+        use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+        for theme in builtin_themes() {
+            let p = UiPalette::from_theme(&theme);
+            let ink = |enabled| {
+                let mut button = toggle_all_button("toggle".into(), "Disable all", "Disable all", enabled, p);
+                let style = button.style();
+                let color = gpui::Rgba::from(style.text.color.unwrap());
+                u32::from(rgb(p.surface).blend(color.opacity(style.opacity.unwrap_or(1.)))) >> 8
+            };
+            let (on, off) = (ink(true), ink(false));
+            assert_ne!(on, off, "{}", theme.id);
+            let ratio = contrast_ratio(off, p.surface);
             assert!(ratio >= 4., "{} {ratio}", theme.id);
         }
     }
