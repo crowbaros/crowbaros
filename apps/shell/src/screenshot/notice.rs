@@ -7,7 +7,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use super::{Frame, Saved, open, quote};
 use crate::{
     model::{Model, close_active_popover},
-    ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, DOCK_HEIGHT, layer, with_margin},
+    ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, layer, with_margin},
 };
 
 pub(super) const IDLE: Duration = Duration::from_secs(5);
@@ -361,7 +361,11 @@ fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static st
     if let Ok(view) = cx.open_window(
         with_margin(
             layer(
-                CAPTURE_NOTICE_LAYER,
+                if message.is_some() {
+                    CAPTURE_STATUS_LAYER
+                } else {
+                    CAPTURE_NOTICE_LAYER
+                },
                 Layer::Overlay,
                 Anchor::BOTTOM | Anchor::RIGHT,
                 initial.width.into(),

@@ -133,6 +133,7 @@ impl Overlay {
         }
         match &mut self.screen {
             Screen::Pick(picker, frozen) => {
+                self.empty_recall = None;
                 if let Some(selection) = picker.enter(frozen) {
                     self.capture(selection, w, cx);
                 } else {
@@ -638,6 +639,7 @@ impl Overlay {
         match &mut self.screen {
             Screen::Pick(picker, _) => {
                 if e.button == MouseButton::Left && e.click_count == 1 {
+                    self.empty_recall = None;
                     picker.press(coords(&picker.target, e.position, w));
                 }
                 cx.notify();

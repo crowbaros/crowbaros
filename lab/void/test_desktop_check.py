@@ -86,7 +86,7 @@ class ScreenshotChecks(unittest.TestCase):
 
     def test_recall_after_unlock_waits_for_a_fresh_notice_and_rejects_an_editor(self):
         session = Mock()
-        notice = 'first frame shown: layer crowbaros-capture-notice pid=7\n'
+        notice = 'first frame shown: layer crowbaros-capture-status pid=7\n'
         editor = 'first frame shown: layer crowbaros-capture pid=7\n'
         old = editor + notice
         session.compositor_log.side_effect = [old, old, old + notice, old + notice + editor]

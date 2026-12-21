@@ -194,6 +194,11 @@ pointer and window bounds in output-local logical pixels. For a new capture
 the shell freezes that output once. The guides, loupe, color sample and
 final crop all use that frame’s native pixels.
 
+The preview stays on the capture display even if the pointer moves.
+An empty recall inside the picker shows a message there. Standalone
+messages use the `crowbaros-capture-status` layer on the pointer’s
+current display, independent of any cancelled capture.
+
 The shell keeps five editable captures in memory. Only an explicit output
 action or quick capture exports a flattened picture. Locking clears the
 recent captures and last region. Recall never opens a file.

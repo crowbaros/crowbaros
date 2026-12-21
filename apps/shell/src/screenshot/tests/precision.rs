@@ -385,6 +385,27 @@ fn empty_recall_keeps_a_pending_region_available(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn beginning_a_selection_clears_the_empty_recall_status(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let model = test_model(LauncherClient::default(), cx);
+        let mut win = super::show(&model, cx);
+        win.simulate_keystrokes("r h");
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, "No recent screenshot").is_some());
+        if keyboard {
+            win.simulate_keystrokes("enter right down");
+        } else {
+            win.simulate_mouse_down(point(px(120.), px(90.)), MouseButton::Left, Default::default());
+            win.simulate_mouse_move(point(px(270.), px(160.)), Some(MouseButton::Left), Default::default());
+        }
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, "No recent screenshot").is_none());
+        win.simulate_keystrokes("escape escape");
+    }
+}
+
+#[gpui::test]
 fn empty_recall_leaves_the_capture_displays_preview_for_the_result(cx: &mut TestAppContext) {
     let (_dir, path) = super::TempSocketDir::new("empty-recall-display");
     let server = std::os::unix::net::UnixListener::bind(&path).unwrap();

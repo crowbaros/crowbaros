@@ -696,6 +696,56 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
 }
 
 #[test]
+fn screenshot_status_follows_the_pointer_after_cancelling_on_another_display() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
+    let mut control = common::control::Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    compositor.pointer(120, 80);
+    assert!(
+        control
+            .ask(r#"{"op":"prepare_screenshot"}"#)
+            .contains(r#""reply":"screenshot""#)
+    );
+    let capture = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture",
+                layer: OVERLAY,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: EXCLUSIVE,
+            },
+            0xff123456,
+        )
+        .unwrap();
+    shell
+        .request(capture.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    compositor.pointer(OUTPUT_SIZE.0 + 120, 80);
+    shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture-status",
+                layer: OVERLAY,
+                anchor: BOTTOM | RIGHT,
+                size: (368, 82),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            0xff66aaee,
+        )
+        .unwrap();
+    let corner = |index| {
+        let screen = compositor.screen(index);
+        screen.pixel(screen.width - 5, screen.height - 5)
+    };
+    assert_eq!(corner(1), Some(0xff66aaee));
+    assert_ne!(corner(0), Some(0xff66aaee));
+}
+
+#[test]
 fn a_layer_that_maps_under_a_still_pointer_gets_the_pointer_and_its_click() {
     const BTN_LEFT: u32 = 0x110;
     let compositor = Compositor::start();

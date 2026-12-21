@@ -69,7 +69,7 @@ def empty_recall(session, theme):
     before = len(session.compositor_log())
     session.key('shift', 'sysrq')
     session.wait('empty recall shows a notice after lock',
-                 lambda: 'first frame shown: layer crowbaros-capture-notice ' in session.compositor_log()[before:])
+                 lambda: 'first frame shown: layer crowbaros-capture-status ' in session.compositor_log()[before:])
     session.capture(f'screenshot-{theme}-empty-recall')
     session.check('empty recall opens no editor',
                   'first frame shown: layer crowbaros-capture ' not in session.compositor_log()[before:])
