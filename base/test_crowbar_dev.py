@@ -76,6 +76,9 @@ class SharedInstallDesktop(unittest.TestCase):
                 Path("/etc/sv/crowbar-shell"),
             )
             self.assertTrue((stage / "usr/local/bin/opencode").is_file())
+            opener = stage / "usr/local/bin/xdg-open"
+            self.assertEqual(opener.read_bytes(), (rootfs.HERE / "desktop/xdg-open").read_bytes())
+            self.assertEqual(opener.stat().st_mode & 0o777, 0o755)
             self.assertEqual((stage / "usr/local/bin/crowbar-root-helper").readlink(), Path("crowbar-helpers"))
             self.assertTrue((stage / "usr/share/applications/com.crowbaros.Editor.desktop").is_file())
             self.assertTrue((stage / "usr/share/crowbaros/recipes/ghostty.toml").is_file())
