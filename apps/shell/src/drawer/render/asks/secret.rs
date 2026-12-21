@@ -33,40 +33,26 @@ pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palett
 }
 
 fn button(id: String, label: &str, primary: bool, enabled: bool, p: Palette) -> Stateful<Div> {
-    let colors = controls::button_colors(p, primary && enabled);
-    div()
-        .id(SharedString::from(id))
-        .role(Role::Button)
-        .aria_label(label.to_owned())
-        .aria_disabled(!enabled)
-        .relative()
-        .min_h(p.grow(style::CONTROL))
-        .px(px(10.))
-        .py(px(3.))
-        .rounded(px(style::RADIUS_S))
-        .border_1()
-        .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
-        .when_some(colors.bg, |d, bg| d.bg(rgb(bg)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .text_size(p.interface.px(style::UI))
-        .text_color(rgb(if enabled { colors.text } else { p.muted }))
-        .font_weight(FontWeight::MEDIUM)
-        .when(enabled, |d| {
-            d.cursor_pointer()
-                .tab_index(0)
-                .focus(move |s| s.border_dashed().border_color(rgb(colors.focus_border)))
-                .hover(move |s| {
-                    if let Some(bg) = colors.hover_bg {
-                        s.bg(rgb(bg))
-                    } else {
-                        s.opacity(0.9)
-                    }
-                })
+    controls::button_frame(
+        SharedString::from(id).into(),
+        label.to_owned().into(),
+        enabled,
+        controls::button_colors(p, primary),
+        primary,
+        p,
+    )
+    .justify_center()
+    .gap(px(6.))
+    .when(enabled, |d| {
+        d.hover(move |s| {
+            let s = s.underline();
+            if primary {
+                s
+            } else {
+                s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06)))
+            }
         })
-        .when(!enabled, |d| d.bg(rgb(style::hover_fill(p))))
+    })
 }
 
 impl AgentSurface {

@@ -150,6 +150,59 @@ fn single(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestCont
 }
 
 #[gpui::test]
+fn private_buttons_use_the_drawers_disabled_primary_and_focus_fills(cx: &mut TestAppContext) {
+    use super::projects::{control_bounds, focus_outline};
+
+    use crate::{drawer::style, theme::Theme};
+    for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
+        let (view, win) = single(cx);
+        let model = view.read_with(win, |v, _| v.model.clone());
+        model.update(win, |m, _| m.preferences.theme = theme);
+        win.update(|w, _| w.refresh());
+        frame(win);
+        let p = view.read_with(win, AgentSurface::palette);
+        let assert_fill = |win: &mut VisualTestContext, name: &str, expected| {
+            let bounds = control_bounds(&view, win, name).unwrap();
+            win.update(|w, _| {
+                let target = bounds.scale(w.scale_factor());
+                assert!(
+                    w.painted_quads().iter().any(|quad| {
+                        quad.bounds.contains(&target.center())
+                            && (quad.bounds.size.width.0 - target.size.width.0).abs() <= 3. * w.scale_factor()
+                            && quad.background.as_solid() == Some(expected)
+                    }),
+                    "Missing {expected:?} on {name}"
+                );
+            });
+        };
+        let accent = gpui::Hsla::from(gpui::rgb(p.accent));
+        assert_fill(win, "secret-submit:ask", accent.opacity(0.5));
+        click_drawer_control(&view, win, "secret-field:ask:0");
+        win.simulate_input("private-fixture");
+        frame(win);
+        assert_fill(win, "secret-submit:ask", accent);
+        for (name, label, fill) in [
+            ("secret-reveal:ask:0", "Show Passphrase", p.surface),
+            ("secret-decline:ask", "Decline", p.surface),
+            ("secret-submit:ask", "Submit", p.accent),
+        ] {
+            win.simulate_keystrokes("tab");
+            assert_focus(win, label);
+            focus_outline(&view, win, name);
+            assert_fill(win, name, gpui::rgb(fill).into());
+        }
+        let hover = style::mix(style::block_fill(p), p.text, 0.06);
+        assert_ne!(hover, style::block_fill(p));
+        for name in ["secret-reveal:ask:0", "secret-decline:ask"] {
+            let button = control_bounds(&view, win, name).unwrap();
+            win.simulate_mouse_move(button.center(), None, Default::default());
+            frame(win);
+            assert_fill(win, name, gpui::rgb(hover).into());
+        }
+    }
+}
+
+#[gpui::test]
 fn escape_in_the_composer_cannot_decline_a_private_request(cx: &mut TestAppContext) {
     let (view, win) = single(cx);
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
