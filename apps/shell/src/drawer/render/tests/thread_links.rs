@@ -888,6 +888,27 @@ fn tab_walks_a_thread_quote_from_its_comment_through_cancel_and_add(cx: &mut Tes
 }
 
 #[gpui::test]
+fn space_on_close_quote_cancels_the_thread_quote_and_leaves_the_selection(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (view, win) = selected_link(cx, 342., 800.);
+    start_comment(win);
+    win.simulate_input("Not this one");
+    win.simulate_keystrokes("shift-tab");
+    assert!(win.update(|w, cx| view.read(cx).quote_card().handle(Stop::Close, cx).is_focused(w)));
+    win.simulate_keystrokes("space");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.has_quote_popover());
+        assert!(v.has_non_empty_selection());
+        assert!(v.focus.is_focused(w));
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_quotes.is_empty());
+        assert_eq!(snap.draft, "Keep this draft");
+    });
+}
+
+#[gpui::test]
 fn a_click_behind_an_empty_comment_dismisses_it_without_sending(cx: &mut TestAppContext) {
     let (view, win) = selected_link(cx, 342., 320.);
     let send = super::projects::control_bounds(&view, win, "send").unwrap().center();

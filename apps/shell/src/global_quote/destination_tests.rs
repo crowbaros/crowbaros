@@ -1158,7 +1158,32 @@ fn tab_reaches_close_in_the_title_row_and_enter_closes_the_quote(cx: &mut TestAp
 
 #[gpui::test]
 fn a_click_on_close_closes_without_taking_the_keyboard_first(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
     let (model, mut win) = opened(cx);
-    click(&mut win, Role::Button, "Close quote");
+    let scale = win.update(|w, _| w.scale_factor());
+    let position = crowbar_ui::assert_window_tree(&mut win)
+        .find(Role::Button, "Close quote")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    win.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    win.run_until_parked();
+    assert!(focused(&mut win, Stop::Comment));
+    assert!(!focused(&mut win, Stop::Close));
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    win.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    win.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
