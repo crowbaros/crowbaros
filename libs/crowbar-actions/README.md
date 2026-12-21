@@ -559,13 +559,13 @@ the desktop a display covers are in logical pixels.
 `displays configure` changes the fields it is given and leaves the rest. It
 reads the displays first. A display that is not connected, a mode the display
 does not have, a scale between steps or a place that would overlap another
-display is `invalid-input` and Fulcrum hears no change. So is a place or
-scale that carries a display more than 1,000,000 pixels from the origin. If Fulcrum itself
-refuses, as when the display has just been unplugged or a trial is running, the
-error is `conflict`. A place or a scale is saved at once. `changed` is false
-when the display already had the mode and place asked for. A named scale is
-always saved, since Fulcrum otherwise picks a scale of its own when the mode
-changes.
+display is `invalid-input` and Fulcrum hears no change. So is a place or scale
+that carries a display more than 1,000,000 pixels from the origin. If Fulcrum
+itself refuses, as when the display has just been unplugged or a trial is
+running, the error is `conflict`. A place or a scale is saved at once.
+`changed` is false when the display already had the mode and place asked for. A
+named scale is always saved, since Fulcrum otherwise picks a scale of its own
+when the mode changes.
 
 The check covers a place that was asked for. A scale or mode change moves the
 displays to the right along and can still make two overlap. Two callers that
