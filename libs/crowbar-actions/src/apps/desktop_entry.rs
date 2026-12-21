@@ -22,6 +22,17 @@ pub const HICOLOR_PNG_SIZES: &[u32] = &[16, 22, 24, 32, 36, 48, 64, 72, 96, 128,
 
 const DESKTOP_NAME: &str = "CrowbarOS";
 
+/// Whether a Wayland app ID matches the desktop file name or a known alias.
+pub fn matches_app_id(desktop_id: &str, wm_class: &str, app_id: &str) -> bool {
+    !app_id.is_empty()
+        && (desktop_id
+            .strip_suffix(".desktop")
+            .unwrap_or(desktop_id)
+            .eq_ignore_ascii_case(app_id)
+            || wm_class.eq_ignore_ascii_case(app_id)
+            || (desktop_id.eq_ignore_ascii_case("chromium.desktop") && app_id.eq_ignore_ascii_case("chromium-browser")))
+}
+
 fn unescape(s: &str) -> String {
     let mut chars = s.chars();
     let mut out = String::new();

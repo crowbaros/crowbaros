@@ -17,8 +17,8 @@ use gpui::{prelude::*, *};
 use super::{AgentSurface, ControlFrame};
 use crate::{
     agent::{AgentState, types::ThreadSummary},
-    composer::Composer,
     markdown,
+    quote_card::QuoteCard,
     theme::Palette,
     ui::SendMessage,
 };
@@ -52,6 +52,7 @@ pub(crate) struct SelectionPillSnapshot {
 /// Open state of the floating Quote comment popover.
 #[derive(Clone, Debug)]
 pub(crate) struct QuotePopoverState {
+    pub(crate) target: Arc<str>,
     pub(crate) editing_id: Option<u64>,
     pub(crate) preview: String,
     pub(crate) markdown: String,
@@ -207,26 +208,6 @@ pub(crate) fn decode_png_thumbnail_shaped(data_base64: &str, shape: f32) -> Opti
     decode_png_base64_bounded(data_base64, THUMBNAIL_MAX_EDGE, Some(shape)).map(|(_, _, render)| render)
 }
 
-pub(super) struct QuoteControls {
-    pub(super) copy: FocusHandle,
-    pub(super) card: FocusHandle,
-    pub(super) remove: FocusHandle,
-    pub(super) cancel: FocusHandle,
-    pub(super) confirm: FocusHandle,
-}
-
-impl QuoteControls {
-    fn new(cx: &App) -> Self {
-        Self {
-            copy: cx.focus_handle().tab_stop(true),
-            card: cx.focus_handle(),
-            remove: cx.focus_handle(),
-            cancel: cx.focus_handle(),
-            confirm: cx.focus_handle(),
-        }
-    }
-}
-
 /// View-local state for thread text selection, the floating Quote comment popover,
 /// thumbnail image decoding cache, and full-size image lightbox, owned by
 /// `AgentSurface` through one encapsulated field.
@@ -239,8 +220,9 @@ pub(crate) struct QuoteSelection {
     pub(crate) pending_link: Option<(Link, Point<Pixels>)>,
     pub(super) copied: Option<(Copied, Task<()>)>,
     pub(crate) popover: Option<QuotePopoverState>,
-    pub(crate) comment_input: Entity<Composer>,
-    pub(super) controls: QuoteControls,
+    /// The card for a quote being added or a staged quote being edited.
+    pub(crate) card: QuoteCard,
+    pub(super) copy_focus: FocusHandle,
     /// The person asked to see every staged quote, not the newest few.
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
@@ -256,18 +238,10 @@ pub(crate) struct QuoteSelection {
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
     pub(crate) picker_pointer: Option<Point<Pixels>>,
-    _comment_sub: Subscription,
 }
 
 impl QuoteSelection {
     pub(crate) fn new(palette: Palette, cx: &mut Context<AgentSurface>) -> Self {
-        let comment_input = cx.new(|cx| {
-            let mut composer = Composer::new("Add a comment…", 4096, cx);
-            composer.palette = palette;
-            composer.trap_tab = true;
-            composer
-        });
-        let comment_sub = cx.observe(&comment_input, |_, _, cx| cx.notify());
         Self {
             next_frame: Rc::new(RefCell::new(SelectionFrame::default())),
             last_frame: Rc::new(RefCell::new(SelectionFrame::default())),
@@ -277,8 +251,8 @@ impl QuoteSelection {
             pending_link: None,
             copied: None,
             popover: None,
-            comment_input,
-            controls: QuoteControls::new(cx),
+            card: QuoteCard::new(palette, cx),
+            copy_focus: cx.focus_handle().tab_stop(true),
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
@@ -290,7 +264,6 @@ impl QuoteSelection {
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
             picker_pointer: None,
-            _comment_sub: comment_sub,
         }
     }
 

@@ -136,7 +136,7 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
 
 
 class StudioSettingsNavigation(unittest.TestCase):
-    pages = ['displays', 'network', 'sound', 'bluetooth', 'input', 'power', 'defaults', 'about', 'storage']
+    pages = ['displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'defaults', 'about', 'storage']
 
     def setUp(self):
         self.enterContext(patch.object(apps.time, 'sleep'))
@@ -158,11 +158,22 @@ class StudioSettingsNavigation(unittest.TestCase):
     def visits(self, theme):
         prefix = '05' if theme == 'light' else '06'
         steps = []
-        for suffix, page in zip(['', *'abcdefgh'], self.pages, strict=True):
+        for suffix, page in zip(['', *'0abcdefgh'], self.pages, strict=True):
             steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
             if theme == 'light' and page == 'sound':
                 steps.extend(['tab'] * 7 + ['left', 'tab', 'spc'])
         return steps
+
+    def test_windows_route_checks_all_participating_programs_before_input(self):
+        built = {name: 'digest' for name in ('crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor',
+                                            'crowbar-launcher', 'crowbar', 'crowbaros-editor', 'crowbaros-files')}
+        self.session.run.return_value = ''.join(f'digest  /usr/local/bin/{name}\n' for name in built)
+        with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(desktop_check.windows, 'run') as run:
+            desktop_check.ONLY['windows'](self.session, built)
+        unlock.assert_called_once_with(self.session)
+        self.session.check.assert_called_once()
+        self.assertTrue(self.session.check.call_args.args[1])
+        run.assert_called_once_with(self.session)
 
     def test_each_page_waits_for_its_own_new_load_before_capture(self):
         events = ['system' if page == 'about' else page for page in self.pages]
@@ -208,7 +219,7 @@ class StudioSettingsNavigation(unittest.TestCase):
 
     def test_the_light_pass_gets_back_to_the_sidebar_from_mute_before_bluetooth(self):
         events = iter([
-            'opened theme=Light studio=false', 'displays-loaded count=1',
+            'opened theme=Light studio=false', 'displays-loaded count=1', 'windows-loaded live=true',
             'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
             'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',

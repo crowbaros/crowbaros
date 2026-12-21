@@ -297,7 +297,7 @@ impl AgentController {
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
                 self.composer.active_unsent = None;
                 self.composer.sticky_quote_target = None;
-                self.composer.attachment_notice = None;
+                self.composer.notices = Default::default();
                 if self.state.thread().is_none()
                     && !self.composer.unsent_threads.is_empty()
                     && !self.state.destination_chosen()
@@ -485,7 +485,7 @@ impl AgentController {
                 self.project.close();
                 self.shares.clear_new_thread_shares();
                 self.composer.sticky_quote_target = None;
-                self.composer.attachment_notice = None;
+                self.composer.notices = Default::default();
                 if self.state.select_thread(None) {
                     self.in_hand.wait_until_opened();
                     if self.state.configured() {
@@ -1269,7 +1269,7 @@ impl AgentController {
             .map_or_else(|| self.composer.allocate_unsent(), |d| d.id.clone());
         self.composer.active_unsent = Some(id);
         self.composer.sticky_quote_target = None;
-        self.composer.attachment_notice = None;
+        self.composer.notices = Default::default();
         if self.state.select_thread(None) {
             self.in_hand.wait_until_opened();
             if self.state.configured() {
@@ -1332,13 +1332,23 @@ impl AgentController {
     }
 
     fn stage_side_quote(&mut self, quote: SideQuote, effects: &mut Vec<AgentEffect>) {
-        self.composer.add_quote(
+        let target = match self.composer.quote_target_in_view(&self.state) {
+            Some(target) => target,
+            None => self.composer.new_draft_in_view(),
+        };
+        self.composer.add_quote_to_target(
             &self.state,
-            quote.preview,
-            quote.markdown,
-            quote.is_code,
-            quote.code_language,
-            String::new(),
+            super::types::NewStagedQuote {
+                target,
+                preview: quote.preview,
+                markdown: quote.markdown,
+                is_code: quote.is_code,
+                code_language: quote.code_language,
+                comment: String::new(),
+                source: None,
+                images: Vec::new(),
+                set_sticky: false,
+            },
         );
         self.asks.sync_composer_placeholder(&self.state, true, effects);
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
@@ -1351,7 +1361,7 @@ impl AgentController {
         self.shares.close_share_menu();
         self.composer.active_unsent = None;
         self.composer.sticky_quote_target = None;
-        self.composer.attachment_notice = None;
+        self.composer.notices = Default::default();
         if self.state.select_thread(Some(thread.clone())) {
             self.in_hand.wait_until_opened();
             if self.state.configured() {
@@ -1488,7 +1498,7 @@ impl AgentController {
         } else {
             self.in_hand.focus(&self.state)
         };
-        self.asks.chosen = request;
+        self.asks.choose(request);
         effects.push(AgentEffect::Focus(focus));
     }
 

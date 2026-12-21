@@ -231,6 +231,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
         workspace: Workspace { id: 2 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: String::new(),
         thread: None,
@@ -247,6 +248,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
                     workspace: Workspace { id: 1 },
                     attention: false,
                     fullscreen: false,
+                    placement: Default::default(),
                     minimized: false,
                     output: String::new(),
                     thread: None,
@@ -712,6 +714,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
                 Some(glass.cursor.selection()),
             )
             .unwrap();
+        compositor.start_screensaver().unwrap();
         compositor.lock(true).unwrap();
         compositor.lock(false).unwrap();
         compositor.agent_keyboard(true).unwrap();
@@ -816,6 +819,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
                 r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","##,
                 r#""border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline","cursor_family":"outline","cursor_size":24}"#,
             ),
+            r#"{"op":"start_screensaver"}"#,
             r#"{"op":"lock"}"#,
             r#"{"op":"unlock"}"#,
             r#"{"op":"focus_agent"}"#,
@@ -998,6 +1002,7 @@ fn pinned_desk() -> Snapshot {
         address: "0x1".into(),
         class: "org.example.Editor".into(),
         title: "notes.md".into(),
+        placement: PlacementTarget::Focused,
         workspace: Workspace { id: 1 },
         output: "DP-1".into(),
         ..Client::default()
@@ -1236,7 +1241,17 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     assert_eq!(caps.unwrap(), "1 false true true true");
     covered.insert("frame_capabilities.reply.json".to_string());
 
-    let ack_cases: [(&str, ReplyCall); 28] = [
+    let ack_cases: [(&str, ReplyCall); _] = [
+        ("clear_window_placement.reply.json", |c| {
+            c.clear_window_placement(serde_json::json!({"op":"clear_window_placement","all":true}))
+                .map(|()| String::new())
+        }),
+        ("configure_window_app.reply.json", |c| {
+            c.configure_window_app(
+                serde_json::json!({"op":"configure_window_app","app_id":"foot","mode":"app_default"}),
+            )
+            .map(|()| String::new())
+        }),
         ("set_frame_style.reply.json", |c| {
             let theme = crowbar_theme::ActiveTheme::fallback();
             c.set_frame_style(&theme.colors, theme.visuals.resolve(false), None, None)
@@ -1282,6 +1297,9 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
                 .map(|()| String::new())
         }),
         ("launching.reply.json", |c| c.launching().map(|()| String::new())),
+        ("start_screensaver.reply.json", |c| {
+            c.start_screensaver().map(|()| String::new())
+        }),
         ("lock.reply.json", |c| c.lock(true).map(|()| String::new())),
         ("minimize_window.reply.json", |c| {
             c.minimize_window("0x1").map(|()| String::new())

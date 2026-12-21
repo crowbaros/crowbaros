@@ -691,3 +691,32 @@ fn generated_image_launch_feedback_stays_with_the_parent_beside_a_side_draft() {
     let card = parent.turns()[0].acts[0].generated_image.as_ref().unwrap();
     assert_eq!(card.launch, ImageLaunch::Missing);
 }
+
+#[test]
+fn a_picture_quoted_after_discarding_the_side_draft_in_view_is_refused_without_a_new_draft() {
+    use crate::agent::controller::{QuoteInput, StagedImage};
+    let mut ctrl = with_parent(None);
+    start(&mut ctrl, None);
+    let draft = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::DiscardDraft(draft));
+    assert!(ctrl.state().in_side());
+    assert_eq!(ctrl.state().thread(), None);
+    assert_eq!(ctrl.render_snapshot().active_unsent, None);
+    let effects = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
+        preview: "Monday".into(),
+        markdown: "Monday".into(),
+        images: vec![StagedImage {
+            id: 1,
+            mime_type: "image/png".into(),
+            width: 4,
+            height: 3,
+            label: None,
+            data_base64: "iVBORw0KGgo=".into(),
+            source_path: None,
+        }],
+        ..QuoteInput::default()
+    })));
+    assert_eq!(effects, []);
+    assert_eq!(ctrl.render_snapshot().active_unsent, None);
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+}

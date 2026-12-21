@@ -34,7 +34,7 @@ requests, trusted devices and received items.
 
 ## Idle art
 
-The optional player is [Murmuration](https://github.com/crowbaros/murmuration).
+The default player is [Murmuration](https://github.com/crowbaros/murmuration).
 Base fetches nothing at login. With a local pair in
 `/usr/local/lib/murmuration`, the launcher binds `/run/crowbar-idle/socket`
 before becoming the person. A worker handles one
@@ -45,10 +45,18 @@ an invitation.
 
 ### Choosing playback
 
-Idle art is off until the person enables **Fjord idle art** in Studio
-Settings under **Power** or runs `crowbar idle-art set --profile automatic`.
-`crowbar idle-art get` reports the saved opt-in and whether the installed
-pair verifies. `crowbar idle-art disable` removes the preference.
+Base enables **Start Fjord when idle** and **Wake on mouse** with Automatic
+playback when it creates a fresh home with the player and pack. Set both
+switches in Studio Settings under **Power**. **Start Screensaver** in the
+command launcher requests one visit through Fulcrum, even with the timer
+off. Starting a visit leaves the saved choices alone.
+
+- `crowbar idle-art get` reports the saved choices and whether the pair verifies.
+- `crowbar idle-art set --wake-on-mouse false` selects keyboard-only dismissal
+  without changing automatic starts. Use `true` to restore mouse wake.
+- `crowbar idle-art disable` turns off automatic starts. Manual visits
+  keep the saved playback and wake choices.
+- `crowbar idle-art set --profile automatic` enables automatic starts again.
 
 The launcher reads `~/.config/murmuration/idle.json` before launch and
 again after the player greets it. The launcher starts before the person's
@@ -56,17 +64,18 @@ shell. It uses the home directory in the account record. Studio Settings
 and `crowbar idle-art` use the same file under `$HOME`, even when a terminal
 sets `XDG_CONFIG_HOME`.
 
-The record contains the five choices below and an optional
-`schema_version` of 1, in at most 1,024 bytes. A missing, malformed or
-symlinked file leaves playback off.
+A record can take at most 1,024 bytes. A missing file means manual only
+with the default choices. An invalid or symlinked file prevents playback.
+Older records without `enabled` or `wake_on_mouse` default each to true.
+The optional `schema_version` defaults to 1.
 
 ```json
-{"schema_version":1,"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
+{"schema_version":1,"enabled":true,"wake_on_mouse":true,"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
 ```
 
 Choose `eco` for a 30 fps cap or `balanced` for 60 fps. `automatic` selects
 Eco on a discharging system battery and Balanced otherwise. Device
-batteries do not count. The four switches hold the camera, reduce motion,
+batteries do not count. The four comfort switches hold the camera, reduce motion,
 dim the scene and omit spectacles. Desktop v1 specifies silent playback.
 The launcher starts the player with a clean environment, no session bus
 or desktop settings socket, and the PipeWire and PulseAudio server paths
@@ -86,10 +95,9 @@ and size. Each process reuses a successful SHA-256 check only while the
 device, inode, size, change and modification times of all three files match.
 A mismatch skips that visit.
 
-Use the [Base image build](../README.md#murmuration-idle-art) with the
-independent Void build record for installation and upgrades. Keep the
-preceding image or system snapshot for rollback. Without the pins the
-service scripts leave the feature off.
+Use the [Base image build](../README.md#murmuration-idle-art) for
+installation and upgrades. Keep the preceding image or system snapshot
+for rollback. Without the pins the service scripts leave the feature off.
 
 The player gets the private Wayland stream through `WAYLAND_SOCKET` and
 two pipes for the [v1 session](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md#desktop-idle-session-v1).
@@ -158,6 +166,16 @@ Files receives the path as one argument through its installed desktop
 entry. The default terminal starts with the folder as its working directory
 and no command. An entry that sets its own directory or delegates startup
 to D-Bus cannot be used for this request.
+
+## Window placement
+
+Only the shell socket accepts `windows_preferences` and
+`capture_window_placement`. The first reads the person's fixed
+`windows.json` preference file for startup replay. The second takes
+`window` and an optional `app_id` from Command Launcher. The service
+checks the account and calls the [window placement action](../../libs/crowbar-actions/README.md#window-placement).
+Fulcrum supplies the current frame. The shell supplies no coordinates
+or file name and needs no access to the person's private directory.
 
 ## Application settings at sign-in
 

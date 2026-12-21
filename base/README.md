@@ -9,7 +9,7 @@ lab ran them. It has no apply engine and no generations.
 base/void_base.py check          # build, boot, check, record a log, power off
 base/void_base.py build          # install the Void roots, build the desktop, write the boot disk
                                  # (--lab-account to ignore your account file, as the checks do)
-                                 # (--murmuration-pair DIRECTORY --murmuration-record FILE for Fjord)
+                                 # (--without-murmuration to omit the screensaver)
 base/void_base.py boot --clean   # fresh copy of the latest build (default)
 base/void_base.py boot --persistent  # keep this guest across boots
                                  # add --window to either boot to see the desktop
@@ -85,41 +85,58 @@ directory to return to it later.
 
 ### Murmuration idle art
 
-Builds normally omit the optional Fjord player and pack. For a private test
-image, use the directory produced by Murmuration's
-[`stage.py`](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md)
-and the trusted Void build record used to produce it. Keep the original
-record separately from the staged files. A copy of the pair's own
-`edition.json` cannot establish its origin.
+Base includes the [Void player and The Fjord](https://github.com/crowbaros/murmuration/releases/tag/fjord-void-2026.12.21).
+A fresh home starts with **Start Fjord when idle** and **Wake on mouse**
+on, with playback set to **Automatic**. The silent screensaver starts
+after two minutes on an idle, unlocked desktop. Choose **Start Screensaver**
+in the launcher to play it once, even with automatic starts off. A key
+dismisses the picture. For keyboard-only dismissal, turn off **Wake on mouse**
+in Studio Settings under **Power**. Lock and suspend take priority.
+Login and updates preserve the [playback choices](launcher/README.md#choosing-playback).
+
+Only the image builder downloads the 56.3 MiB archive. The installed files
+use 86.9 MiB and work offline. Both `build` and `check` accept
+`--without-murmuration` to skip the download, installation and preference.
+A failed download or verification stops a normal build and leaves the
+preceding image intact.
+
+The [configuration](config.json) pins the release URL, the SHA-256 of the
+archive and a digest of all nine files, including the build record, artwork
+credits and notices. Base checks the unpacked files on every build, even
+on a cache hit, and compares the manifest with the one inside the pack.
+It verifies the copies in the image before installing them together in
+`/usr/local/lib/murmuration`. The image's dynamic loader checks the player's
+libraries and symbol versions. Licences and credits are also available under
+`/usr/share/licenses/murmuration`.
+
+For a local candidate, supply the directory from Murmuration's
+[`stage.py`](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md#stage-a-tested-pair)
+and the independent Void build record used to produce it. These options
+bypass the release download. Keep both outside Git.
 
 ```sh
 base/void_base.py build --murmuration-pair /private/releases/fjord \
   --murmuration-record /private/records/fjord-void.json
 ```
 
-The independent record pins the source revision, target, compiler, registry
-package count, Void root, glibc versions and SHA-256 digests of the executable,
-pack and Cargo lockfile. The builder chooses the trusted record. Base checks
-it before compilation, compares the offline manifest with the one inside
-the pack and verifies all nine copied files again before installing them
-together in `/usr/local/lib/murmuration`. The image's own dynamic loader
-checks the player's library and symbol version requirements before Base
-writes the disk. The licences and art credits are also available under
-`/usr/share/licenses/murmuration`.
+`base/void_base.py check` boots a fresh lab image. With the bundled release
+or a local candidate it checks the private socket, the initial settings,
+the offline pack, the greeting and cancellation. It turns off automatic
+starts and mouse wake in the disposable home and checks both after reboot.
 
-Use `check` with the same two options to boot a fresh lab image, check the
-private socket and opt-in state, inspect the installed pack, and exercise
-the player's greeting and cancellation. For playback, open **Power** in
-Studio Settings, enable **Fjord idle art** and leave the unlocked desktop
-idle for two minutes with screen lock set later. See the
-[launcher](launcher/README.md#idle-art) for playback choices.
+For upgrades, review the [asset rights](https://github.com/crowbaros/murmuration/blob/main/ASSETS.md)
+and notices, then compare the candidate with a trusted build record from
+the source repository. A copy of the staged `edition.json` cannot establish
+its origin. The record pins the source revision, compiler, target, package
+count, Void root, glibc versions and player, pack and lockfile hashes.
+Run this from the repository root to obtain the files digest for
+`murmuration_files_sha256`. Use the release archive's SHA-256 for
+`murmuration_sha256`. Retain the preceding image or snapshot for rollback.
 
-Build upgrades into a new image. A failed build leaves the preceding image
-intact. Retain that image or a system snapshot for rollback. Keep private
-records, binaries and artwork out of Git. Before distributing an image with
-Fjord, clear the [asset rights](https://github.com/crowbaros/murmuration/blob/main/ASSETS.md),
-review the complete notices including the `libwebp-sys` wrapper attribution,
-and select an approved release record.
+```sh
+PYTHONPATH=base python3 -c 'import murmuration, sys; print(murmuration.prepare(*sys.argv[1:])[1])' \
+  /private/releases/fjord /private/records/fjord-void.json
+```
 
 The VM is QEMU with KVM, OVMF firmware, virtio disk and network, SSH
 forwarded to `127.0.0.1:22240`, and for the desktop a virtio GPU, keyboard, and
@@ -975,6 +992,47 @@ from the firmware's boot menu, and join Wi-Fi from a terminal.
 - **Wi-Fi** is `iwd`, which joins a network, while `dhcpcd` gets the address
   as it does for Ethernet. `iwctl` answers to root and the `netdev` group; the
   person's account is in `netdev`.
+
+## Developing CrowbarOS on CrowbarOS
+
+`base/crowbar_dev.py` prepares a running CrowbarOS machine to build CrowbarOS
+natively and apply changes live without rebuilding or reflashing an image. It
+reuses `base/host/install-desktop.sh`—the same script `base/host/image.sh`
+calls—so live syncs and fresh disk images stay in lockstep.
+
+```sh
+base/crowbar_dev.py setup                  # install Void build + VM packages, pinned Rust, subuid/subgid, kvm group
+base/crowbar_dev.py apply shell            # build crowbaros-shell natively (release) and restart crowbar-shell
+base/crowbar_dev.py apply --changed        # build and sync everything changed in git since the last sync
+base/crowbar_dev.py apply --all            # full live sync: all binaries, assets, skills, services, system, packages
+base/crowbar_dev.py nested                 # build and launch Fulcrum (--features nested) in a window on this desktop
+base/crowbar_dev.py status                 # show overridden binaries, staged restarts, and service states
+base/crowbar_dev.py revert shell           # restore the image's copy of crowbaros-shell (or --prev / --all)
+base/crowbar_dev.py list                   # list programs, projects, and syncable layers
+```
+
+- **Unprivileged builds, single root Ask.** Cargo runs as the person's account
+  using the pinned Rust toolchain from `config.json`. Only the final install
+  and service restart elevate through Base's root helper
+  (`/run/crowbar-root-helper/socket`), raising one Fulcrum Ask on the desktop
+  (or falling back to `sudo` off-desktop).
+- **Disruptive services stay safe by default.** Applying `compositor` or
+  `launcher` installs the binary and stages the restart so open Wayland apps
+  are not closed unexpectedly; pass `--restart-now` to restart immediately, or
+  test Fulcrum changes non-disruptively first with `crowbar_dev.py nested` or
+  `void_base.py boot --window`.
+- **Turn-aware Lever self-restart.** When `apply lever` is invoked from inside
+  a Lever thread (`/crowbar-lever/threads/<id>`), the new binary is staged and
+  a detached root watchdog outside Lever's control group waits for that
+  thread's active turn to finish (up to `--lever-timeout`, default 60s) before
+  restarting `crowbar-lever`.
+- **Three-layer rollback safety.** Every binary is checked with `ldd` and
+  swapped atomically while keeping image originals (`orig/`) and previous
+  copies (`prev/`) under `/var/lib/crowbar-dev`. Restarted runit services are
+  monitored for crash loops and automatically rolled back to `prev/` on
+  failure. Disruptive or system-wide syncs (`compositor`, `launcher`,
+  `helpers`, `services`, `system`, `packages`) automatically take a Btrfs
+  system snapshot first via `crowbar-root-helper` (`--no-snapshot` skips it).
 
 ## Not yet
 

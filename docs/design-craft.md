@@ -1,6 +1,6 @@
 # Craft guide
 
-Defaults for building UI that scores well. They're starting points. Follow the
+Defaults for building UI that is clear and easy to use. They're starting points. Follow the
 project's existing design system where one exists, and break a rule when the
 brief gives a reason.
 

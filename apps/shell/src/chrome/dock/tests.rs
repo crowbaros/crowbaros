@@ -21,7 +21,7 @@ fn the_dock_waits_for_motion_when_a_drawer_picker_exposes_it_under_the_pointer(c
     let model = test_model(LauncherClient::default(), cx);
     let pending = model.update(cx, |m, _| {
         let (key, _) = m.agent.attachment_intake_context();
-        m.agent.track_files(&key, crate::agent::FileIntake::Reference)
+        m.agent.track_intake(&key, crate::agent::DraftIntake::Reference)
     });
     let (_, win) = cx.add_window_view(|_, _| Dock {
         drawn: true,

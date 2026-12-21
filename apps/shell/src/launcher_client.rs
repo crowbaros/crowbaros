@@ -466,15 +466,20 @@ impl LauncherClient {
         self.done(&Request::SaveDockPins { pins: pins.to_vec() })
     }
 
-    /// Reads a saved preference document (`"input"` or `"power"`).
+    /// Reads a saved preference document (`"input"`, `"power"`, or `"windows"`).
     pub(crate) fn saved_preferences(&self, kind: &str) -> Result<Value> {
         let request = match kind {
             "input" => Request::InputPreferences {},
             "power" => Request::PowerPreferences {},
+            "windows" => Request::WindowsPreferences {},
             _ => bail!("No saved {kind} preferences"),
         };
         let reply: SavedPreferences = self.request(&request)?;
         Ok(reply.preferences.unwrap_or_default())
+    }
+
+    pub(crate) fn capture_window_placement(&self, window: String, app_id: Option<String>) -> Result<()> {
+        self.done(&Request::CaptureWindowPlacement { window, app_id })
     }
 
     pub(crate) fn quick_status(&self) -> Result<QuickStatus, String> {

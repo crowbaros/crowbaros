@@ -26,6 +26,12 @@ import vm
 import void_base
 
 
+def image_install_scripts():
+    """Both image.sh and the shared install-desktop.sh it invokes."""
+    return ((rootfs.HERE / 'host/image.sh').read_text(encoding='utf-8') + '\n'
+            + (rootfs.HERE / 'host/install-desktop.sh').read_text(encoding='utf-8'))
+
+
 def newc(names, compressed=b'the compressed main archive'):
     """An initramfs as dracut makes one: an uncompressed cpio archive of these
     files, the early microcode, then the rest."""
@@ -606,6 +612,10 @@ class BuildFixture(unittest.TestCase):
 
         self.image_written = b'the new image'
         self.image_step_stops = False
+        self.release, _ = fjord_pair(Path(temporary.name))
+        self.pin = murmuration.verify(self.release)
+        self.download = self.enterContext(patch.object(rootfs, 'pinned', return_value=self.release))
+        self.enterContext(patch.dict(rootfs.CFG, murmuration_files_sha256=self.pin))
 
         def run(*args, **kw):
             self.commands.append([str(a) for a in args])
@@ -742,7 +752,7 @@ class Desktop(BuildFixture):
             'NVreg_PreserveVideoMemoryAllocations=1', 'NVreg_TemporaryFilePath=/var/tmp'])
 
     def test_the_image_step_writes_nvidias_options_beside_the_packages_own(self):
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn('options nvidia $NVIDIA_OPTIONS', script)
         self.assertIn('"$R/etc/modprobe.d/crowbaros-nvidia.conf"', script)
         self.assertNotIn('/etc/modprobe.d/nvidia.conf', script)
@@ -808,10 +818,37 @@ class Desktop(BuildFixture):
         self.assertNotIn('crowbar-probe', printed)
         self.assertIn('crowbar-compositor: sha256 digest\n', printed)
 
+    def test_default_image_installs_the_pinned_offline_fjord_release(self):
+        self.built()
+        _, env = self.image_step()
+        self.assertEqual(env['MURMURATION_PAIR'], str(self.release))
+        self.assertEqual(env['MURMURATION_DIGEST'], self.pin)
+        self.download.assert_called_once_with('murmuration', rootfs.CFG['murmuration_url'],
+                                              rootfs.CFG['murmuration_sha256'], 'pair.sha256')
+        self.assertNotIn('fjord', [Path(path).name for path in self.image_programs()])
+
+    def test_an_edited_cache_cannot_supply_its_own_build_record_or_notices(self):
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        for name in ('edition.json', 'LICENSE', 'THIRD-PARTY.txt', 'COPYRIGHT-library.html'):
+            path = self.release / name
+            contents = path.read_bytes()
+            path.write_bytes(contents + b'\n')
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, 'Murmuration pair refused'):
+                image.build()
+            self.assertEqual(self.commands, [])
+            path.write_bytes(contents)
+
+    def test_an_image_without_murmuration_skips_the_download_and_install(self):
+        self.built(without_murmuration=True)
+        self.download.assert_not_called()
+        _, env = self.image_step()
+        self.assertEqual((env['MURMURATION_PAIR'], env['MURMURATION_DIGEST']), ('', ''))
+
     def test_a_murmuration_pair_is_passed_to_the_image_step_without_becoming_a_program(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         pair, record = fjord_pair(self.work)
         image.build(murmuration_pair=pair, murmuration_record=record)
+        self.download.assert_not_called()
         _, env = self.image_step()
         self.assertEqual(env['MURMURATION_PAIR'], str(pair))
         self.assertEqual(env['MURMURATION_DIGEST'], murmuration.verify(pair))
@@ -824,6 +861,15 @@ class Desktop(BuildFixture):
         for source, pin in [(pair, None), (None, record), (pair, record)]:
             with self.assertRaisesRegex(SystemExit, 'Murmuration pair refused'):
                 image.build(murmuration_pair=source, murmuration_record=pin)
+        self.assertEqual(self.commands, [])
+
+    def test_omitting_murmuration_cannot_silently_drop_a_local_pair_or_record(self):
+        self.work.mkdir(parents=True)
+        pair, record = fjord_pair(self.work)
+        for source, pin in [(pair, None), (None, record), (pair, record)]:
+            with self.assertRaisesRegex(SystemExit, 'without-murmuration'):
+                image.build(murmuration_pair=source, murmuration_record=pin, without_murmuration=True)
+        self.download.assert_not_called()
         self.assertEqual(self.commands, [])
 
     def test_an_account_file_does_not_bring_fulcrums_test_client(self):
@@ -882,12 +928,12 @@ class Desktop(BuildFixture):
         entry = (rootfs.ROOT / 'apps/calc/packaging/com.crowbaros.Calc.desktop').read_text()
         self.assertIn('Exec=crowbaros-calc', entry)
         self.assertIn('apps/calc/packaging/com.crowbaros.Calc.desktop',
-                      (rootfs.HERE / 'host/image.sh').read_text())
+                      image_install_scripts())
 
     def test_native_entries_name_their_own_scalable_desktop_icons(self):
         entries = sorted(rootfs.ROOT.glob('apps/*/packaging/com.crowbaros.*.desktop'))
         icons = rootfs.HERE / 'desktop/icons'
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         expected = set()
         for entry in entries:
             if entry.stem == 'com.crowbaros.LeverSettings':
@@ -908,7 +954,7 @@ class Desktop(BuildFixture):
         self.assertEqual(image.PROGRAMS['crowbaros-transfer'], 'apps/transfer')
         entry = 'apps/transfer/packaging/com.crowbaros.Transfer.desktop'
         self.assertIn('Exec=crowbaros-transfer -- %F', (rootfs.ROOT / entry).read_text().splitlines())
-        self.assertIn(entry, (rootfs.HERE / 'host/image.sh').read_text())
+        self.assertIn(entry, image_install_scripts())
 
     def test_viewer_is_built_with_pdf_tools_and_installed_mime_handlers(self):
         self.assertIn('crowbaros-viewer', image.workspace_programs())
@@ -933,7 +979,7 @@ class Desktop(BuildFixture):
             self.assertIn(mime + ';', entry)
             self.assertIn(mime + '=com.crowbaros.Viewer.desktop', defaults)
         self.assertIn('apps/viewer/packaging/com.crowbaros.Viewer.desktop',
-                      (rootfs.HERE / 'host/image.sh').read_text())
+                      image_install_scripts())
 
     def test_the_desktops_helpers_are_one_program_built_with_the_desktop(self):
         self.assertEqual(image.PROGRAMS['crowbar-helpers'], 'base/helpers')
@@ -944,8 +990,8 @@ class Desktop(BuildFixture):
         self.assertEqual(image.PROGRAMS['crowbar-launcher'], 'base/launcher')
         self.assertIn('crowbar-launcher', image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-launcher'].name, 'crowbar-launcher')
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        links = re.search(r'for helper in ([^;]+); do\n  ln -sfn crowbar-helpers ', image_sh)
+        image_sh = image_install_scripts()
+        links = re.search(r'for helper in ([^;]+); do\n    ln -sfn crowbar-helpers ', image_sh)
         self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel'])
         self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
 
@@ -994,8 +1040,8 @@ class Desktop(BuildFixture):
         for env in (person, lab):
             self.assertEqual((env['SPELLING_AFF'], env['SPELLING_DIC'], env['SPELLING_NOTICE']),
                              ('/rules', '/words', '/notice'))
-        self.assertIn('sh "$REPO_ROOT/base/host/install-spelling.sh" "$R"',
-                      (rootfs.HERE / 'host/image.sh').read_text())
+        self.assertIn('sh "$REPO_ROOT/base/host/install-spelling.sh" "$ROOT_ARG"',
+                      image_install_scripts())
 
     def test_base_carries_the_packages_of_the_commands_people_expect(self):
         for pkg in ('ncurses', 'iputils', 'traceroute', 'mdocml', 'man-pages', 'file', 'e2fsprogs', 'iw',
@@ -1014,7 +1060,7 @@ class Desktop(BuildFixture):
         config = tomllib.loads((desktop / 'starship.toml').read_text())
         self.assertEqual(config['format'], '[$directory$git_branch$git_status]($style)$character')
         self.assertEqual(config['character']['success_symbol'], '[❯](bold cyan)')
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn('"$DESKTOP/starship.toml" "$config/starship.toml"', script)
         self.assertEqual(config['git_status']['format'], '[$all_status]($style)')
         self.assertNotRegex((desktop / 'starship.toml').read_text(), r'[\ue000-\uf8ff]')
@@ -1035,8 +1081,8 @@ class Desktop(BuildFixture):
         version = rootfs.CFG['opencode_version']
         self.assertEqual(len(rootfs.CFG['opencode_sha256']), 64)
         self.assertTrue(rootfs.CFG['opencode_url'].endswith(f'/v{version}/opencode-linux-x64.tar.gz'))
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"', image_sh)
+        image_sh = image_install_scripts()
+        self.assertIn('install_bin 755 "$OPENCODE" "$R/usr/local/bin/opencode"', image_sh)
         self.assertIn('install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"', image_sh)
         self.assertTrue(rootfs.CFG['opencode_license_url'].endswith(f'/v{version}/LICENSE'))
         self.assertEqual(len(rootfs.CFG['opencode_license_sha256']), 64)
@@ -1056,18 +1102,20 @@ class Desktop(BuildFixture):
         self.assertNotIn('user.name', gitconfig)
         self.assertNotIn('user.email', gitconfig)
 
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         self.assertIn('install -D -m 644 "$REPO_ROOT/base/system/gitconfig" "$R/etc/gitconfig"', image_sh)
 
     def install_skills(self):
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        start = image_sh.index('install -d -m 755 "$R/usr/share/crowbaros/skills"')
-        end = image_sh.index('chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"', start)
-        self.assertLess(end, image_sh.index('.crowbar-factory-home.tar'))
+        self.assertLess(image_sh.index('install-desktop.sh" "$R" skills'),
+                        image_sh.index('.crowbar-factory-home.tar'))
         stage = self.work / 'staging'
+        (stage / 'home/person').mkdir(parents=True, exist_ok=True)
         desktop = rootfs.HERE / 'desktop'
-        subprocess.run(['sh', '-eu', '-c', image_sh[start:end]], check=True,
-                       env=dict(os.environ, R=str(stage), PERSON='person', DESKTOP=str(desktop)))
+        subprocess.run(['sh', str(rootfs.HERE / 'host/install-desktop.sh'), str(stage), 'skills'],
+                       check=True,
+                       env=dict(os.environ, PERSON='person', DESKTOP=str(desktop),
+                                REPO_ROOT=str(rootfs.ROOT), CROWBAR_SKIP_CHOWN='1'))
         return stage / 'home/person/.agents/skills'
 
     def test_image_skills_leave_the_persons_own_skill_alone(self):
@@ -1565,6 +1613,12 @@ class MurmurationPair(unittest.TestCase):
         install = script[start:script.index('\nfi', start) + 3]
         loader = r'''
 chroot() {
+    if [ "$1" = "--userspec=$PERSON_UID:$PERSON_UID" ]; then
+        test "$*" = "--userspec=$PERSON_UID:$PERSON_UID $R /usr/bin/env -i HOME=/home/$PERSON /usr/local/bin/crowbar idle-art set --profile automatic" || return 2
+        test -f "$R/usr/local/lib/murmuration/pair.sha256" || return 2
+        touch "$R/seeded"
+        return
+    fi
     test "$*" = "$R /lib64/ld-linux-x86-64.so.2 --list /usr/local/lib/murmuration/fjord" || return 2
     printf '%s\n' 'libc.so.6 => /usr/lib/libc.so.6'
     printf '%s\n' "$MISSING"
@@ -1572,22 +1626,33 @@ chroot() {
     return "$STATUS"
 }
 '''
-        for status, diagnostic, missing in [
-            (0, '', ''),
-            (0, 'GLIBC version not found', ''),
-            (127, 'missing library', ''),
-            (0, '', '\tlibmissing.so.1 => not found'),
-            (1, '', ''),
+        for status, diagnostic, missing, preference in [
+            (0, '', '', 'fresh'),
+            (0, '', '', 'saved'),
+            (0, '', '', 'symlink'),
+            (0, 'GLIBC version not found', '', 'fresh'),
+            (127, 'missing library', '', 'fresh'),
+            (0, '', '\tlibmissing.so.1 => not found', 'fresh'),
+            (1, '', '', 'fresh'),
         ]:
-            with self.subTest(status=status, diagnostic=diagnostic, missing=missing), tempfile.TemporaryDirectory() as root:
+            with self.subTest(status=status, diagnostic=diagnostic, missing=missing, preference=preference), \
+                    tempfile.TemporaryDirectory() as root:
+                config = Path(root) / 'home/ada/.config'
+                pref = config / 'murmuration/idle.json'
+                pref.parent.mkdir(parents=True)
+                if preference == 'saved':
+                    pref.write_text('existing choices')
+                if preference == 'symlink':
+                    pref.symlink_to('missing')
                 run = subprocess.run(
                     ['sh', '-eu', '-c', loader + install],
                     env=dict(os.environ, MURMURATION_PAIR=str(self.source), MURMURATION_DIGEST=self.expected,
                              REPO_ROOT=str(rootfs.ROOT), R=root, STATUS=str(status), DIAGNOSTIC=diagnostic,
-                             MISSING=missing),
+                             MISSING=missing, config=str(config), PERSON='ada', PERSON_UID=str(image.PERSON_UID)),
                     text=True, capture_output=True)
                 self.assertEqual(run.returncode == 0, status == 0 and not (diagnostic or missing), run.stderr)
                 self.assertIn(diagnostic or missing, run.stderr)
+                self.assertEqual((Path(root) / 'seeded').exists(), run.returncode == 0 and preference == 'fresh')
 
     def test_same_record_inside_the_pair_or_linked_outside_is_not_an_independent_pin(self):
         edition = self.source / 'edition.json'
@@ -1672,14 +1737,21 @@ chroot() {
             with self.subTest(field=k), self.assertRaisesRegex(ValueError, 'offline Fjord'):
                 murmuration.prepare(self.source, self.record)
 
-    def test_check_and_build_both_accept_a_separate_record_and_keep_the_normal_check_pairless(self):
+    def test_build_and_check_select_the_default_local_or_omitted_pair(self):
         for cmd, target, expected in [('build', 'image.build', (False, False)), ('check', 'check', ())]:
-            with patch.object(sys, 'argv', ['void_base.py', cmd, '--murmuration-pair', str(self.source),
-                                          '--murmuration-record', str(self.record)]), patch.object(
-                    void_base, 'guest_lock', tempfile.TemporaryDirectory), patch.object(void_base, 'running', return_value=False), patch(
-                    'void_base.' + target) as action:
-                void_base.main()
-                action.assert_called_once_with(*expected, self.source, self.record)
+            for flags, edition in [
+                ([], (None, None, False)),
+                (['--without-murmuration'], (None, None, True)),
+                (['--murmuration-pair', str(self.source), '--murmuration-record', str(self.record)],
+                 (self.source, self.record, False)),
+            ]:
+                with self.subTest(command=cmd, flags=flags), patch.object(sys, 'argv', ['void_base.py', cmd, *flags]), \
+                        patch.object(void_base, 'guest_lock', tempfile.TemporaryDirectory), \
+                        patch.object(void_base, 'running', return_value=False), patch('void_base.' + target) as action:
+                    void_base.main()
+                    action.assert_called_once_with(*expected, *edition)
+
+    def test_fjord_boot_checks_require_the_restricted_socket_and_the_persons_choice(self):
         root, person = boot_checks.murmuration_checks()
         self.assertNotIn(root[0], [name for name, *_ in boot_checks.boot_checks()])
         self.assertEqual(root[1], 'root')
@@ -1693,8 +1765,12 @@ chroot() {
         good = 'root crowbar-compositor 750\nroot crowbar-compositor 660\n--idle-art-socket\n/run/crowbar-idle/socket\n'
         self.assertTrue(root[3](good))
         self.assertFalse(root[3](good.replace('660', '666')))
-        self.assertTrue(person[3]('Fjord verified and cancelled\n'))
+        self.assertTrue(person[3]('Fjord verified and disabled\n'))
         self.assertFalse(person[3](''))
+        restarted, = boot_checks.murmuration_after_restart()
+        self.assertEqual(restarted[1], image.LAB_ACCOUNT['name'])
+        self.assertTrue(restarted[3]('true\n'))
+        self.assertFalse(restarted[3]('false\n'))
 
 
 class DesktopFontCheck(unittest.TestCase):
@@ -1861,7 +1937,7 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertIn('Exec=crowbaros-software %u', entry.splitlines())
 
     def test_the_check_asks_about_every_service_of_the_desktop(self):
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn(
             'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer vendor-updates; do',
             script,
@@ -1928,7 +2004,7 @@ class RootHelperChecks(unittest.TestCase):
         compositor_run = (rootfs.HERE / 'desktop/compositor-run').read_text()
         self.assertIn('--root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0', compositor_run)
 
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do', image_sh)
 
         sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
@@ -2696,7 +2772,7 @@ class SessionBusChecks(unittest.TestCase):
         self.assertIn('The session bus, process $b, ', self.checks[names[bus[-1]]][0])
 
     def test_the_image_gives_logins_and_pipewire_the_bus(self):
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn('install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"', script)
         self.assertIn('s/@PERSON_UID@/$PERSON_UID/g', script)
         self.assertIn('Match User %s', script)
@@ -3300,7 +3376,7 @@ class PortalChecks(unittest.TestCase):
         self.assertIn('xdg-desktop-portal-gtk', packages)
         self.assertEqual(image.binaries()['crowbar-portal'], image.TARGET / 'release/crowbar-portal')
         self.assertEqual(image.PROGRAMS['crowbar-portal'], 'base/portal')
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         for source, target in (
                 ('crowbaros-portals.conf', '/usr/share/xdg-desktop-portal/crowbaros-portals.conf'),
                 ('crowbar.portal', '/usr/share/xdg-desktop-portal/portals/crowbar.portal'),
@@ -3612,7 +3688,7 @@ class NotificationChecks(unittest.TestCase):
         service = (rootfs.HERE / 'desktop/org.freedesktop.Notifications.service').read_text()
         self.assertIn('Name=org.freedesktop.Notifications\n', service)
         self.assertIn('Exec=/usr/local/bin/crowbar-notify\n', service)
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn('"$R/usr/share/dbus-1/services/org.freedesktop.Notifications.service"', script)
         run = (rootfs.HERE / 'desktop/shell-run').read_text()
         self.assertIn('install -d -o crowbar-shell -g "$PERSON_GID" -m 2750 /run/crowbar-notify', run)
@@ -3720,7 +3796,7 @@ class YoloBootCleanup(unittest.TestCase):
         self.assertEqual(self.boot(None), (['10-crowbaros'], ''))
 
     def test_the_image_installs_it_as_a_core_service(self):
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         installed = ('install -m 644 "$REPO_ROOT/base/system/05-crowbar-yolo.sh" '
                      '"$R/etc/runit/core-services/05-crowbar-yolo.sh"')
         self.assertIn(installed, image_sh)
@@ -3779,9 +3855,10 @@ class MachineIdAtBoot(unittest.TestCase):
 
     def test_the_image_installs_it_as_a_core_service_and_ships_no_id(self):
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        all_scripts = image_install_scripts()
         self.assertIn('install -m 644 "$REPO_ROOT/base/system/05-crowbar-machine-id.sh" '
-                      '"$R/etc/runit/core-services/05-crowbar-machine-id.sh"', image_sh)
-        self.assertNotIn('CROWBAR_MACHINE_ID_ROOT=', image_sh)
+                      '"$R/etc/runit/core-services/05-crowbar-machine-id.sh"', all_scripts)
+        self.assertNotIn('CROWBAR_MACHINE_ID_ROOT=', all_scripts)
         removed = '\nrm -f "$R/etc/machine-id" "$R/var/lib/dbus/machine-id"\n'
         self.assertIn(removed, image_sh)
         at = image_sh.index(removed)
@@ -3863,7 +3940,7 @@ class ZramSwap(unittest.TestCase):
         self.assertNotIn('zram', out)
 
     def test_the_image_installs_it_as_a_core_service(self):
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         installed = ('install -m 644 "$REPO_ROOT/base/system/04-crowbar-zram.sh" '
                      '"$R/etc/runit/core-services/04-crowbar-zram.sh"')
         self.assertIn(installed, image_sh)
@@ -3928,7 +4005,7 @@ class PipeWireStopsWhatItStarted(unittest.TestCase):
         self.assertEqual(calls[-1], 'pkill -KILL -u 1003 -s 0')
 
     def test_the_image_installs_it_as_the_services_finish(self):
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         self.assertIn('install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"',
                       image_sh)
         self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', self.FINISH.read_text())
@@ -4258,8 +4335,8 @@ class LocaleCheck(unittest.TestCase):
 
 class DesktopArtwork(unittest.TestCase):
     def test_collection_installs_one_copy_of_each_credited_wallpaper_and_notice(self):
-        script = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('sh "$REPO_ROOT/base/host/install-originals.sh" "$REPO_ROOT" "$R"', script)
+        script = image_install_scripts()
+        self.assertIn('sh "$REPO_ROOT/base/host/install-originals.sh" "$REPO_ROOT" "$ROOT_ARG"', script)
         source = rootfs.ROOT / 'libs/crowbar-theme/collection'
         originals = (source / 'originals.txt').read_text().splitlines()
         rows = (source / 'community.txt').read_text().splitlines()
@@ -4320,7 +4397,7 @@ class DesktopArtwork(unittest.TestCase):
             self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
 
     def test_themes_share_the_shell_wallpapers(self):
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn('cp -a "$DESKTOP/themes/." "$R/usr/share/crowbaros/themes/"', script)
         for name in ('wallpaper.png', 'nightwatch.png', 'quiet-signal.png'):
             installs = [line for line in script.splitlines() if f'/apps/shell/assets/{name}"' in line]
@@ -4391,7 +4468,7 @@ class AudioBluetoothAndMpv(unittest.TestCase):
         self.assertIn('Terminal=false', entry)
         self.assertIn('Exec=foot ', entry)
         self.assertIn('/usr/local/bin/crowbar-agent login', entry)
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         self.assertIn('com.crowbaros.AgentSignIn.desktop', image_sh)
 
     def test_foot_ini_carries_pipe_bindings_and_helper_is_installed(self):
@@ -4401,13 +4478,13 @@ class AudioBluetoothAndMpv(unittest.TestCase):
         self.assertIn(boot_checks.FOOT_PIPE_SCROLLBACK, foot_ini)
         helper = (rootfs.HERE / 'desktop/crowbar-foot-pipe').read_text()
         self.assertIn('exec /usr/local/bin/crowbar-lever foot-pipe "$@"', helper)
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('install -D -m 755 "$DESKTOP/crowbar-foot-pipe" "$R/usr/local/bin/crowbar-foot-pipe"', image_sh)
+        image_sh = image_install_scripts()
+        self.assertIn('install_bin 755 "$DESKTOP/crowbar-foot-pipe" "$R/usr/local/bin/crowbar-foot-pipe"', image_sh)
 
     def test_gtk_3_prefers_dark_before_an_appearance_is_saved(self):
         settings = (rootfs.HERE / 'desktop/gtk-3.0-settings.ini').read_text()
         self.assertEqual('[Settings]\ngtk-application-prefer-dark-theme=true\n', settings)
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         self.assertIn('install -D -m 644 "$DESKTOP/gtk-3.0-settings.ini" "$R/etc/gtk-3.0/settings.ini"', image_sh)
 
     def test_foot_pipe_bindings_boot_check_parser(self):
@@ -4630,7 +4707,7 @@ class VendorAppsChecks(unittest.TestCase):
         self.assertNotIn('crowbar-install', image.PROGRAMS)
         self.assertNotIn('libs/crowbar-vendor-apps', image.PROGRAMS.values())
         self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes/codex.toml').is_file())
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn('install -d "$R/usr/share/crowbaros/recipes"', script)
         self.assertIn('install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"',
                       script)
@@ -5439,7 +5516,7 @@ class CrowbarActionsChecks(unittest.TestCase):
         text = desktop.read_text()
         self.assertIn('Exec=crowbaros-lever-settings %u', text)
         self.assertIn('Name=Lever Settings', text)
-        script = (rootfs.HERE / 'host/image.sh').read_text()
+        script = image_install_scripts()
         self.assertIn('apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop', script)
         studio_desktop = rootfs.HERE.parent / 'apps/studio-settings/packaging/com.crowbaros.StudioSettings.desktop'
         self.assertIn('Exec=crowbaros-studio-settings %u', studio_desktop.read_text())
@@ -5568,7 +5645,7 @@ class KernelBootMenu(unittest.TestCase):
                               capture_output=True, text=True, check=False)
 
     def test_the_hook_runs_after_dkms_and_dracut_and_settles_the_root_it_runs_in(self):
-        image_sh = (Path(__file__).parent / 'host/image.sh').read_text()
+        image_sh = image_install_scripts()
         self.assertIn('"$R/etc/kernel.d/post-install/90-crowbar-boot-menu"', image_sh)
         with tempfile.TemporaryDirectory() as root:
             helper = Path(root) / 'usr/local/bin/crowbar-boot-kernel'
@@ -5893,8 +5970,8 @@ class StatedInSeveralPlaces(unittest.TestCase):
 
         host_script = (rootfs.HERE / 'desktop/crowbar-quote-native-host').read_text(encoding='utf-8')
         self.assertIn('exec /usr/local/bin/crowbar quote --native-messaging', host_script)
-        image_sh = (rootfs.HERE / 'host/image.sh').read_text(encoding='utf-8')
-        self.assertIn('pack-crx3.py" --source "$DESKTOP/chromium-quote" --root "$R"', image_sh)
+        image_sh = image_install_scripts()
+        self.assertIn('pack-crx3.py" --source "$DESKTOP/chromium-quote" --root "$ROOT_ARG"', image_sh)
         self.assertIn('"$DESKTOP/crowbar-quote-native-host" "$R/usr/local/lib/crowbaros/crowbar-quote-native-host"', image_sh)
 
 

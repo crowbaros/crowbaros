@@ -13,6 +13,7 @@
       "attention": false,
       "fullscreen": false,
       "minimized": false,
+      "placement": "focused",
       "output": "DP-1",
       "thread": null
     },
@@ -24,6 +25,7 @@
       "attention": false,
       "fullscreen": false,
       "minimized": false,
+      "placement": "unavailable",
       "output": "",
       "thread": "t-0123456789ab"
     }

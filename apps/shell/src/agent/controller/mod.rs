@@ -59,6 +59,12 @@ use std::collections::BTreeMap;
 
 use super::state::AgentState;
 use crate::agent::slash::Menu;
+use crowbar_protocol::lever::{RequestLink, RequestQuestion};
+
+pub(crate) struct PendingIntake {
+    target: std::sync::Arc<str>,
+    question: Option<(RequestLink, RequestQuestion)>,
+}
 
 /// Deep in-process MVU controller owning all Agent domain and drawer UI state.
 #[derive(Debug)]
@@ -245,7 +251,12 @@ impl AgentController {
 
     /// Current structured Q&A ask snapshot without cloning full `AgentState`.
     pub(crate) fn pending_question(&self) -> Option<PendingQuestionSnapshot> {
-        self.asks.pending_question_snapshot(&self.state)
+        let mut question = self.asks.pending_question_snapshot(&self.state)?;
+        if self.inserting_text() {
+            question.can_advance = false;
+            question.is_complete = false;
+        }
+        Some(question)
     }
 
     /// Current head of the unified docked-ask queue without cloning full `AgentState`.
@@ -340,13 +351,52 @@ impl AgentController {
         self.shares.current_use_share(&self.state)
     }
 
-    /// Whether an async plain-text paste started for `target_key` still targets the active composer.
-    pub(crate) fn matches_paste_target(&self, target_key: &str) -> bool {
-        self.composer.matches_paste_target(&self.state, target_key)
+    pub(crate) fn track_quote(&mut self) -> std::sync::Arc<str> {
+        self.composer.track_quote(&self.state)
     }
 
-    pub(crate) fn track_files(&mut self, target_key: &str, source: FileIntake) -> std::sync::Arc<str> {
-        self.composer.track_files(target_key, source)
+    pub(crate) fn matches_draft_target(&self, target_key: &str) -> bool {
+        self.composer.matches_draft_target(&self.state, target_key)
+    }
+
+    pub(crate) fn track_intake(&mut self, target_key: &str, source: DraftIntake) -> PendingIntake {
+        if matches!(source, DraftIntake::PasteText | DraftIntake::Reference)
+            && self.matches_draft_target(target_key)
+            && !self.inserting_text()
+        {
+            self.clear_input_notice();
+        }
+        PendingIntake {
+            target: self.composer.track_intake(target_key, source),
+            question: self.input_question(),
+        }
+    }
+
+    fn clear_input_notice(&mut self) {
+        if let Some(question) = &mut self.asks.pending_question {
+            question.input_notice = None;
+        } else {
+            self.composer.notices.text = None;
+        }
+    }
+
+    fn inserting_text(&self) -> bool {
+        self.composer
+            .current_intake(&self.state)
+            .any(|source| matches!(source, DraftIntake::PasteText | DraftIntake::Reference))
+    }
+
+    fn input_question(&self) -> Option<(RequestLink, RequestQuestion)> {
+        let pending = self.asks.pending_question.as_ref()?;
+        let (_, request, _) = self.asks.structured_question(&self.state)?;
+        Some((
+            pending.link.clone(),
+            request.questions.get(pending.question_index)?.clone(),
+        ))
+    }
+
+    pub(crate) fn accepts_files(&self) -> bool {
+        self.asks.pending_question.is_none() && self.state.thread_options_available()
     }
 
     pub(crate) fn file_picker_open(&self) -> bool {

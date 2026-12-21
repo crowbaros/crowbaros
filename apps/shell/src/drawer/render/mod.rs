@@ -87,7 +87,7 @@ use quotes::{
     QuoteLine, anchor_visible_in_area, picture_column, picture_removable, picture_size, place_in_rect, preview_snippet,
     quote_lines, scroll_thumb, tray_height, tray_row_frame, tray_stack, tray_window,
 };
-pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands, quote_preview};
+pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use std::rc::Rc;
 pub(super) use turn::retry_available;
@@ -141,11 +141,11 @@ impl AgentSurface {
             return;
         }
         if self.has_quote_popover() {
-            self.step_quote_focus(forward, window, cx);
+            self.step_quote_focus(window, cx);
             return;
         }
         if forward && self.focus.is_focused(window) && self.control_anchor("selection-copy").is_some() {
-            window.focus(&self.quote_selection().controls.copy, cx);
+            window.focus(&self.quote_selection().copy_focus, cx);
             return;
         }
         if let Some(keys) = self.header_keys()
@@ -961,7 +961,13 @@ impl Render for AgentSurface {
                     .when(fade_top, |area| {
                         area.child(
                             top_fade(p)
-                                .when(compact_thread, |fade| fade.h(px(4.)))
+                                .when(compact_thread, |fade| {
+                                    let reply_with_actions = style::BODY_LINE + style::CONTROL + 8.;
+                                    fade.h_auto()
+                                        .bottom(px(reply_with_actions))
+                                        .min_h(px(4.))
+                                        .max_h(px(14.))
+                                })
                                 .when(view == View::List && !split, |fade| fade.h(px(style::LIST_EDGE - 1.))),
                         )
                     })
@@ -1050,12 +1056,15 @@ impl Render for AgentSurface {
             });
 
         let shown_ask = ask.cloned();
+        let surface_focus = self.focus.clone();
         let root = div()
             .size_full()
             .relative()
             .flex()
             .key_context("AgentSurface")
-            .track_focus(&self.focus)
+            .when(!showing_project_form || controller.fork_folders.is_some(), |root| {
+                root.track_focus(&surface_focus)
+            })
             .when(!self.attachment_tips_ready(), |d| {
                 d.on_mouse_move(cx.listener(Self::resume_attachment_tips))
             })
@@ -1079,7 +1088,7 @@ impl Render for AgentSurface {
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
                 if this.has_quote_popover() {
-                    this.step_quote_focus(true, w, cx);
+                    this.step_quote_focus(w, cx);
                 } else if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
                     this.dispatch_intent(AgentIntent::TakeMenuRow, w, cx);
                 }
@@ -1089,10 +1098,6 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 if this.navigation().choosing_request() || this.thread_menu.is_some() {
                     cx.propagate();
-                } else if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox())
-                    && this.quote_comment_focused(w, cx)
-                {
-                    this.confirm_quote_popover(w, cx);
                 } else if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);
                 } else {
@@ -1107,9 +1112,6 @@ impl Render for AgentSurface {
                     this.thread_menu_key("escape", w, cx);
                 } else if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
-                } else if this.quote_comment_entity().read(cx).has_context_menu() {
-                    this.quote_comment_entity()
-                        .update(cx, crate::composer::Composer::close_context_menu);
                 } else if this.has_lightbox() {
                     this.close_lightbox(w, cx);
                 } else if this.has_quote_popover() {
@@ -1158,24 +1160,10 @@ impl Render for AgentSurface {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                     return;
                 }
-                if key == "escape" && this.quote_comment_entity().read(cx).has_context_menu() {
-                    cx.stop_propagation();
-                    this.quote_comment_entity()
-                        .update(cx, crate::composer::Composer::close_context_menu);
-                    return;
-                }
                 if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
                     if key == "escape" {
                         cx.stop_propagation();
                         this.cancel_quote_popover(w, cx);
-                        return;
-                    }
-                    if key == "enter"
-                        && should_take_composer_enter(event.is_held, modifiers, this.quote_comment_focused(w, cx))
-                    {
-                        cx.stop_propagation();
-                        this.confirm_quote_popover(w, cx);
-                        return;
                     }
                     return;
                 }
@@ -1314,14 +1302,18 @@ impl Render for AgentSurface {
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
-                        (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
-                            let rows = if this.project_step == ProjectStep::Sources {
-                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
-                                    .len()
-                            } else {
+                        (ProjectStep::Sources, "up" | "down") => {
+                            let items =
+                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            if !items.is_empty() {
+                                this.project_row.step_project(&items, key == "up");
+                                cx.notify();
+                            }
+                        }
+                        (ProjectStep::Folder, "up" | "down") => {
+                            let rows =
                                 folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
-                                    .len()
-                            };
+                                    .len();
                             if rows > 0 {
                                 this.project_row.index = stepped_row(this.project_row.index, rows, key == "up");
                                 this.project_row.scroll.scroll_to_item(this.project_row.index);
@@ -1347,7 +1339,7 @@ impl Render for AgentSurface {
                         (ProjectStep::Sources, "enter") if plain => {
                             let items =
                                 project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
-                            if let Some(item) = items.get(this.project_row.index.min(items.len().saturating_sub(1))) {
+                            if let Some(item) = items.get(this.project_row.highlighted(&items)) {
                                 item.activate(this, w, cx);
                             }
                         }
@@ -1586,7 +1578,7 @@ impl Render for AgentSurface {
         let root = if let Some(folder) = controller.fork_folders.as_ref() {
             root.child(self.fork_folder_layer(folder, state.connected(), p, window, cx))
         } else if showing_project_form {
-            root.child(self.project_popup(&controller, viewport_width, p, window, cx))
+            root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
@@ -1663,13 +1655,7 @@ impl Render for AgentSurface {
             })
             .when(
                 quote_writing_takes_keys(self.has_quote_popover(), self.has_lightbox()),
-                |root| {
-                    root.children(crate::composer::Composer::context_menu_overlay(
-                        &self.quote_comment_entity(),
-                        window,
-                        cx,
-                    ))
-                },
+                |root| root.children(self.quote_card().context_menu(window, cx)),
             )
             .children(self.rename_overlay(window, cx))
             .when(!self.popped, |root| {
@@ -1727,7 +1713,9 @@ impl Render for AgentSurface {
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             let _ = moved.update(cx, |this, cx| {
-                                if this.resize_grab.is_some() {
+                                if this.pointer_still_at_close(event, cx) {
+                                    cx.stop_propagation();
+                                } else if this.resize_grab.is_some() {
                                     this.drag_width(event.position.x, event.pressed_button, window, cx);
                                 } else if this.is_selecting() {
                                     this.drag_text_selection(event.position, event.pressed_button, window, cx);

@@ -5,6 +5,7 @@ use super::{
     tray::Tray,
     turn::field_fill,
 };
+use crate::quote_card::{Actions, Button, Card, Excerpt, Keys, Parts, Report, Stop};
 
 const PILL_HEIGHT: f32 = 34.;
 const PILL_BUTTON: f32 = 26.;
@@ -19,25 +20,7 @@ const POPOVER_COMMENT_BOX: f32 = 28.;
 const POPOVER_ROWS: f32 = POPOVER_TITLE + style::CONTROL;
 const POPOVER_EST_ROWS: f32 = POPOVER_ROWS + POPOVER_PREVIEW_LINE * POPOVER_PREVIEW_LINES as f32 + POPOVER_COMMENT_BOX;
 
-/// Compact preview of a quoted excerpt: collapses blank runs and trims to `max_chars`.
-pub(crate) fn preview_snippet(text: &str, max_chars: usize) -> String {
-    quote_preview(text, None, max_chars)
-}
-
-pub(crate) fn quote_preview(text: &str, source: Option<&agent::QuoteSource>, max_chars: usize) -> String {
-    let native = source.filter(|s| s.is_native_document());
-    let compact = match native {
-        Some(s) if s.app_id.as_deref() == Some("com.crowbaros.Files") => text.replace('\n', " · "),
-        Some(_) => text.replace(['\r', '\n'], " "),
-        None => text.split_whitespace().collect::<Vec<_>>().join(" "),
-    };
-    if compact.chars().nth(max_chars).is_none() {
-        return compact;
-    }
-    let head: String = compact.chars().take(max_chars.saturating_sub(1)).collect();
-    let head = if native.is_some() { &head } else { head.trim_end() };
-    format!("{head}…")
-}
+pub(crate) use crate::quote_card::{preview_snippet, quote_preview};
 
 /// Whether `anchor` vertically intersects `area` (used to hide floating pills scrolled out of view).
 pub(crate) fn anchor_visible_in_area(anchor: Bounds<Pixels>, area: Bounds<Pixels>) -> bool {
@@ -210,88 +193,34 @@ fn tray_fill(p: Palette, strength: f32) -> u32 {
     style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
 }
 
-#[derive(Clone, Copy)]
-enum QuoteAction {
-    Remove(u64),
-    Cancel,
-    Confirm,
-}
-
 impl AgentSurface {
-    pub(super) fn step_quote_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_lightbox() {
-            return;
+    /// Tab or Shift+Tab while a quote's card is open but the keyboard is
+    /// elsewhere: back to its comment, unless a picture covers the card.
+    pub(super) fn step_quote_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_lightbox() {
+            self.quote_card().focus_comment(window, cx);
+            cx.notify();
         }
-        let field = self.quote_comment_entity().focus_handle(cx);
-        let controls = &self.quote_selection().controls;
-        let editing = [&field, &controls.remove, &controls.cancel, &controls.confirm];
-        let adding = [&field, &controls.cancel, &controls.confirm];
-        let order = if self.quote_editing_id().is_some() {
-            editing.as_slice()
-        } else {
-            adding.as_slice()
-        };
-        let next = match order.iter().position(|item| item.is_focused(window)) {
-            Some(index) if forward => (index + 1) % order.len(),
-            Some(index) => (index + order.len() - 1) % order.len(),
-            None => 0,
-        };
-        window.focus(order[next], cx);
-        cx.notify();
     }
 
-    fn quote_action(
+    fn edit_action(
         &self,
-        action: QuoteAction,
+        button: Button,
         p: Palette,
+        report: &Report,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let keys = &self.quote_selection().controls;
-        let editing = self.quote_editing_id().is_some();
-        let (id, label, handle) = match action {
-            QuoteAction::Remove(_) => ("staged-quote-open-remove", "Remove quote", &keys.remove),
-            QuoteAction::Cancel if editing => ("staged-quote-open-cancel", "Cancel", &keys.cancel),
-            QuoteAction::Cancel => ("quote-popover-cancel", "Cancel", &keys.cancel),
-            QuoteAction::Confirm if editing => ("staged-quote-open-save", "Save", &keys.confirm),
-            QuoteAction::Confirm => ("quote-popover-confirm", "Add", &keys.confirm),
-        };
-        let button = div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .role(Role::Button)
-            .aria_label(label)
-            .relative()
-            .flex_none()
-            .h(p.grow(style::CONTROL))
-            .px(px(9.))
-            .rounded(px(style::RADIUS_S))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(p.interface.px(style::SMALL))
-            .font_weight(FontWeight::MEDIUM)
-            .border_1()
-            .border_color(transparent_black())
-            .focus(style::button_focus(p))
-            .child(label)
+        let card = self.quote_card();
+        let handle = card.handle(button.stop, cx);
+        let id = button.id.clone();
+        let button = card
+            .action(button, p, report, cx)
             .child(self.visible_control(id.into()));
-        let (button, focus) = track_picker_focus_with(button, Some(handle), window, cx);
-        let button = button.when(editing && focus.reveal, |d| {
+        let (button, focus) = track_picker_focus_with(button, Some(&handle), window, cx);
+        button.when(focus.reveal, |d| {
             d.child(reveal_picker_row(&[&self.quote_tray_scroll()]))
-        });
-        activate_once(
-            button,
-            move |this, w, cx| match action {
-                QuoteAction::Remove(id) => {
-                    this.cancel_quote_popover(w, cx);
-                    this.remove_staged_quotes(AgentIntent::RemoveQuote(id), w, cx);
-                }
-                QuoteAction::Cancel => this.cancel_quote_popover(w, cx),
-                QuoteAction::Confirm => this.confirm_quote_popover(w, cx),
-            },
-            cx,
-        )
+        })
     }
 }
 
@@ -461,7 +390,7 @@ impl AgentSurface {
         };
         pill = pill.child(activate_once(
             button("selection-copy", label, copy_width)
-                .track_focus(&self.quote_selection().controls.copy)
+                .track_focus(&self.quote_selection().copy_focus)
                 .child(icon(glyph, p.muted, 13.))
                 .child(label),
             |this, _, cx| {
@@ -554,172 +483,41 @@ impl AgentSurface {
         };
         let top = top.min(within.1 - estimate - PILL_MARGIN).max(PILL_MARGIN);
         let available = within.1 - top - PILL_MARGIN;
-        let roomy = available >= grown(288.);
-        let preview_lines = if roomy { POPOVER_PREVIEW_LINES } else { 2 };
-        let padding = if roomy { 7. } else { 4. };
-        let insets = 2. * (padding + 1.);
-        let comment_height = composer::whole_line_height(
-            available - (120. - POPOVER_ROWS + rows) - f32::from(preview_line) * preview_lines as f32 - insets,
-            p,
-        );
-        let preview = preview_snippet(&popover.preview, 220);
-        let lang = popover.code_language.clone();
-
-        let card = div()
-            .id("quote-popover")
-            .role(Role::Dialog)
-            .aria_label("Quote")
+        let card = Card {
+            excerpt: Excerpt {
+                text: preview_snippet(&popover.preview, 220),
+            },
+            code_language: popover.code_language,
+            actions: Actions {
+                confirm: "Add",
+                open: None,
+                enabled: true,
+                hint: if width < 360. {
+                    "Shift+Enter for newline"
+                } else {
+                    "Enter to add  ·  Shift+Enter for newline"
+                }
+                .into(),
+            },
+            mark: Some(self.control_mark()),
+            width,
+            room: available,
+            tallest: within.1 - 2. * PILL_MARGIN,
+            ..Card::default()
+        };
+        let report = self.quote_card_report(cx);
+        let card = self
+            .quote_card()
+            .render(card, p, window, cx, report)
             .absolute()
             .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .p(px(12.))
-            .rounded(px(style::RADIUS_L))
-            .bg(rgb(p.elevated()))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .w_full()
-                    .min_h(p.grow(POPOVER_TITLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(p.interface.px(style::UI))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .child("Quote"),
-                            )
-                            .when_some(lang, |d, l| {
-                                d.child(
-                                    div()
-                                        .px(px(5.))
-                                        .py(px(1.))
-                                        .rounded(px(4.))
-                                        .bg(rgb(style::block_fill(p)))
-                                        .font(literal_font(p.mono))
-                                        .text_size(p.mono.px(style::META))
-                                        .text_color(rgb(p.muted))
-                                        .child(l),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("quote-popover-close")
-                            .role(Role::Button)
-                            .aria_label("Close quote")
-                            .size(px(24.))
-                            .rounded(px(style::RADIUS_S))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                            .child(icon("close", p.muted, 13.))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.cancel_quote_popover(w, cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .pl(px(10.))
-                    .pr(px(8.))
-                    .py(px(6.))
-                    .border_l_2()
-                    .border_color(rgb(style::accent_ink(p)))
-                    .rounded_r(px(style::RADIUS_S))
-                    .bg(rgb(style::block_fill(p)))
-                    .text_size(p.interface.px(style::SMALL))
-                    .line_height(preview_line)
-                    .text_color(rgb(p.muted))
-                    .line_clamp(preview_lines)
-                    .text_ellipsis()
-                    .child(preview),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .px(px(10.))
-                    .py(px(padding))
-                    .max_h(px(comment_height + insets))
-                    .rounded(px(style::RADIUS_M))
-                    .bg(rgb(field_fill(p)))
-                    .border_1()
-                    .border_color(rgb(if self.quote_comment_focused(window, cx) {
-                        p.focus
-                    } else {
-                        p.line
-                    }))
-                    .child(self.quote_comment_entity()),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(p.interface.px(style::META))
-                            .text_color(rgb(p.muted))
-                            .min_w_0()
-                            .line_height(hint_line)
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(if width < grown(360.) {
-                                "Shift+Enter for newline"
-                            } else {
-                                "Enter to add  ·  Shift+Enter for newline"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                self.quote_action(QuoteAction::Cancel, p, window, cx)
-                                    .border_color(rgb(p.line))
-                                    .text_color(rgb(p.text))
-                                    .hover(move |s| s.bg(rgb(style::hover_fill(p)))),
-                            )
-                            .child(
-                                self.quote_action(QuoteAction::Confirm, p, window, cx)
-                                    .px(px(11.))
-                                    .bg(rgb(p.accent))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.on_accent))
-                                    .focus(move |s| s.border_dashed().border_color(rgb(p.on_accent)))
-                                    .hover(|s| s.opacity(0.9)),
-                            ),
-                    ),
-            );
+            .top(px(top));
 
         let outside = |this: &mut Self, _: &gpui::MouseDownEvent, w: &mut Window, cx: &mut Context<Self>| {
             w.prevent_default();
             cx.stop_propagation();
             let field = this.quote_comment_entity();
-            if field.read(cx).text().is_empty() {
+            if field.read(cx).text().is_empty() && !field.read(cx).pasting_comment() {
                 this.cancel_quote_popover(w, cx);
             } else {
                 w.focus(&field.focus_handle(cx), cx);
@@ -1189,23 +987,18 @@ impl AgentSurface {
             focused,
         );
         let reveal = marker.read(cx).replace(Some(key)) != Some(key) && focused;
-        let field = div()
+        let field = self
+            .quote_card()
+            .field(p, window, cx)
             .debug_selector(|| "staged-quote-comment".into())
-            .flex()
-            .flex_col()
             .max_h(px(height - 4.))
             .relative()
             .when(reveal, |d| {
                 d.child(reveal_picker_row(&[&self.quote_tray_scroll()]).bottom(px(-8.) - p.grow(style::CONTROL)))
             })
-            .px(px(10.))
-            .py(px(if height < f32::from(p.grow(48.)) { 1. } else { 7. }))
-            .min_h(px(f32::from(p.grow(36.)).min(height - 4.)))
-            .rounded(px(style::RADIUS_S))
-            .bg(rgb(field_fill(p)))
-            .border_1()
-            .border_color(rgb(if focused { p.focus } else { p.line }))
-            .child(self.quote_comment_entity());
+            .py(px(if height < 48. { 1. } else { 7. }))
+            .min_h(px(36_f32.min(height - 4.)))
+            .rounded(px(style::RADIUS_S));
 
         let (media, field) = if beside {
             let row = div()
@@ -1220,10 +1013,19 @@ impl AgentSurface {
             ((!quote.images.is_empty()).then_some(pictures), Some(field.w_full()))
         };
 
-        div()
+        let report = self.quote_card_report(cx);
+        let parts = Parts {
+            remove: true,
+            disabled: self.quote_card().pasting(cx),
+            ..Parts::default()
+        };
+        let keys = Keys {
+            covered: self.has_lightbox(),
+            ..Keys::for_parts(&parts)
+        };
+        let card = div()
             .id(SharedString::from(format!("staged-quote-open-{q_id}")))
-            .debug_selector(|| "staged-quote-open".into())
-            .track_focus(&self.quote_selection().controls.card)
+            .track_focus(self.quote_card().card_focus())
             .map(tray_row_frame)
             .mx(px(OPEN_MARGIN))
             .p(px(OPEN_INSET))
@@ -1245,7 +1047,10 @@ impl AgentSurface {
                                 .text_ellipsis()
                                 .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.muted))
-                                .child(from),
+                                .child(match self.quote_comment_entity().read(cx).comment_paste_status() {
+                                    Some(status) => format!("{status} · {from}"),
+                                    None => from,
+                                }),
                         )
                         .when_some(quote.code_language.clone(), |row, language| {
                             row.child(
@@ -1290,10 +1095,16 @@ impl AgentSurface {
                     .justify_between()
                     .gap(px(8.))
                     .child(
-                        self.quote_action(QuoteAction::Remove(q_id), p, window, cx)
-                            .ml(px(-8.))
-                            .text_color(rgb(p.muted))
-                            .hover(move |s| s.text_color(rgb(p.danger)).bg(rgb(tray_fill(p, 0.16)))),
+                        self.edit_action(
+                            Button::new(Stop::Remove, "staged-quote-open-remove", "Remove quote"),
+                            p,
+                            &report,
+                            window,
+                            cx,
+                        )
+                        .ml(px(-8.))
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.text_color(rgb(p.danger)).bg(rgb(tray_fill(p, 0.16)))),
                     )
                     .child(
                         div()
@@ -1302,24 +1113,39 @@ impl AgentSurface {
                             .items_center()
                             .gap(px(6.))
                             .child(
-                                self.quote_action(QuoteAction::Cancel, p, window, cx)
-                                    .bg(rgb(tray_fill(p, 0.16)))
-                                    .text_color(rgb(p.text))
-                                    .hover(move |s| s.bg(rgb(tray_fill(p, 0.24))))
-                                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Esc", p)).into()),
+                                self.edit_action(
+                                    Button::new(Stop::Cancel, "staged-quote-open-cancel", "Cancel"),
+                                    p,
+                                    &report,
+                                    window,
+                                    cx,
+                                )
+                                .bg(rgb(tray_fill(p, 0.16)))
+                                .text_color(rgb(p.text))
+                                .hover(move |s| s.bg(rgb(tray_fill(p, 0.24))))
+                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Esc", p)).into()),
                             )
                             .child(
-                                self.quote_action(QuoteAction::Confirm, p, window, cx)
-                                    .px(px(13.))
-                                    .bg(rgb(p.text))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(field_fill(p)))
-                                    .focus(move |s| s.border_dashed().border_color(rgb(field_fill(p))))
-                                    .hover(|s| s.opacity(0.9))
-                                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into()),
+                                self.edit_action(
+                                    Button::new(Stop::Confirm, "staged-quote-open-save", "Save")
+                                        .enabled(!self.quote_card().pasting(cx))
+                                        .ink(field_fill(p)),
+                                    p,
+                                    &report,
+                                    window,
+                                    cx,
+                                )
+                                .px(px(13.))
+                                .bg(rgb(p.text))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(field_fill(p)))
+                                .focus(move |s| s.border_dashed().border_color(rgb(field_fill(p))))
+                                .hover(|s| s.opacity(0.9))
+                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into()),
                             ),
                     ),
-            )
+            );
+        self.quote_card().keys(card, keys, report, window, cx)
     }
 
     /// Full-size in-shell image lightbox when clicking a thumbnail in the tray or thread.

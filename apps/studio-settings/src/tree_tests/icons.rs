@@ -314,6 +314,7 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
         for (name, symbol) in [
             ("Appearance", "Button icon: palette"),
             ("Displays", "Button icon: display"),
+            ("Windows", "Button icon: columns"),
             ("Network", "Button icon: wifi"),
             ("Sound", "Button icon: volume"),
             ("Bluetooth", "Button icon: bluetooth"),

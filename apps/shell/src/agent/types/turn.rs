@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
     CompactionState, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT,
-    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_ZOOM, TaskSummary, names_tool,
+    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_ZOOM, TaskSummary, names_tool,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -69,6 +69,30 @@ pub(crate) struct Act {
     pub(crate) cut_bytes: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowRead {
+    Terminal,
+    Controls,
+}
+
+impl WindowRead {
+    fn subject(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal text",
+            Self::Controls => "window controls",
+        }
+    }
+
+    fn request(self, count: usize, running: bool) -> String {
+        let verb = if running { "requesting" } else { "requested" };
+        let mut description = format!("{verb} {}", self.subject());
+        if count > 1 {
+            let _ = write!(description, " {count} times");
+        }
+        description
+    }
+}
+
 impl Act {
     pub(crate) fn kind_label(&self) -> &'static str {
         match self.kind.as_str() {
@@ -132,9 +156,28 @@ impl Act {
         self.is_capture_window() || self.is_capture_display()
     }
 
-    /// Whether this act is a clipboard, selection, or visual share pull.
+    fn window_read(&self) -> Option<WindowRead> {
+        let lower = self.title.trim().to_ascii_lowercase();
+        let plain = self.kind == "other";
+        if names_tool(&lower, TOOL_READ_TERMINAL)
+            || plain
+                && matches!(
+                    lower.as_str(),
+                    TOOL_READ_TERMINAL | "read terminal" | "reading terminal"
+                )
+        {
+            Some(WindowRead::Terminal)
+        } else if names_tool(&lower, TOOL_READ_TREE)
+            || plain && matches!(lower.as_str(), TOOL_READ_TREE | "read tree" | "reading tree")
+        {
+            Some(WindowRead::Controls)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn is_share_read(&self) -> bool {
-        self.is_read_clipboard() || self.is_read_selection() || self.is_capture()
+        self.is_read_clipboard() || self.is_read_selection() || self.is_capture() || self.window_read().is_some()
     }
 
     /// Whether this act is a legacy raw Codex `"Compact context"` act from before
@@ -176,6 +219,12 @@ impl Act {
     }
 
     pub(crate) fn live_icon(&self) -> &'static str {
+        if let Some(read) = self.window_read() {
+            return match read {
+                WindowRead::Terminal => "terminal",
+                WindowRead::Controls => "application",
+            };
+        }
         match self.kind.as_str() {
             "edit" | "write" => "pencil",
             "command" | "execute" | "shell" | "bash" => "terminal",
@@ -254,6 +303,11 @@ impl Act {
             "Clipboard"
         } else if self.is_read_selection() {
             "Selection"
+        } else if let Some(read) = self.window_read() {
+            match read {
+                WindowRead::Terminal => "Terminal",
+                WindowRead::Controls => "Window",
+            }
         } else if self.is_capture_window() {
             "Window"
         } else if self.is_capture_display() {
@@ -282,6 +336,12 @@ impl Act {
                 ActState::Pending | ActState::Working => "Reading primary selection".to_string(),
                 ActState::Done => "Read primary selection".to_string(),
                 ActState::Failed => "Read primary selection".to_string(),
+            }
+        } else if let Some(read) = self.window_read() {
+            match (self.state, read) {
+                (ActState::Pending | ActState::Working, WindowRead::Terminal) => "Terminal text requested".into(),
+                (ActState::Pending | ActState::Working, WindowRead::Controls) => "Window controls requested".into(),
+                _ => format!("Read {}", read.subject()),
             }
         } else if self.is_capture_window() {
             let label = self
@@ -804,6 +864,7 @@ enum BurstCategory {
     DesktopContext,
     ReadClipboard,
     ReadSelection,
+    WindowRead(WindowRead),
     CaptureWindow,
     CaptureDisplay,
     Input,
@@ -818,6 +879,8 @@ impl BurstCategory {
             Self::ReadClipboard
         } else if act.is_read_selection() {
             Self::ReadSelection
+        } else if let Some(read) = act.window_read() {
+            Self::WindowRead(read)
         } else if act.is_capture_window() {
             Self::CaptureWindow
         } else if act.is_capture_display() {
@@ -837,12 +900,15 @@ impl BurstCategory {
 
     fn icon(self) -> WorkBurstIcon {
         match self {
-            Self::Command => WorkBurstIcon::Terminal,
+            Self::Command | Self::WindowRead(WindowRead::Terminal) => WorkBurstIcon::Terminal,
             Self::Edit => WorkBurstIcon::Pencil,
             Self::Read => WorkBurstIcon::File,
             Self::Search => WorkBurstIcon::Search,
             Self::ReadClipboard | Self::ReadSelection => WorkBurstIcon::Clipboard,
-            Self::DesktopContext | Self::CaptureWindow | Self::CaptureDisplay => WorkBurstIcon::Display,
+            Self::DesktopContext
+            | Self::CaptureWindow
+            | Self::CaptureDisplay
+            | Self::WindowRead(WindowRead::Controls) => WorkBurstIcon::Display,
             Self::Fetch | Self::Input | Self::Other => WorkBurstIcon::Wrench,
         }
     }
@@ -913,6 +979,7 @@ impl BurstCategory {
                         format!("reading selection {count} times")
                     }
                 }
+                Self::WindowRead(read) => read.request(count, true),
                 Self::CaptureWindow => {
                     if count == 1 {
                         "capturing 1 window".into()
@@ -1006,6 +1073,7 @@ impl BurstCategory {
                     format!("read selection {count} times")
                 }
             }
+            Self::WindowRead(read) => read.request(count, false),
             Self::CaptureWindow => {
                 if count == 1 {
                     "captured 1 window".into()
@@ -1124,7 +1192,10 @@ pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>], running: bool
     } else if counts.iter().all(|(c, _)| {
         matches!(
             c,
-            BurstCategory::DesktopContext | BurstCategory::CaptureWindow | BurstCategory::CaptureDisplay
+            BurstCategory::DesktopContext
+                | BurstCategory::CaptureWindow
+                | BurstCategory::CaptureDisplay
+                | BurstCategory::WindowRead(WindowRead::Controls)
         )
     }) {
         WorkBurstIcon::Display
@@ -2138,7 +2209,7 @@ pub(crate) fn share_request_view(turn_state: &TurnState, request: &ShareRequest)
         RequestState::Withdrawn => RequestView::Withdrawn,
         RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
         RequestState::Waiting => match &request.sending {
-            Some(answer) => RequestView::Sending(request.answer_label_for(answer).to_string()),
+            Some(answer) => RequestView::Sending(request.sending_label(answer).to_string()),
             None => RequestView::Waiting,
         },
     }

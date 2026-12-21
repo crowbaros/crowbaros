@@ -6,6 +6,7 @@ fn action(glyph: &'static str, name: &str, detail: &str, action: ThreadAction) -
         glyph,
         name: name.into(),
         detail: detail.into(),
+        folder_key: None,
         pick: Pick::Action(action),
     }
 }
@@ -48,6 +49,7 @@ pub(super) fn items(proj: &ProjectFormState) -> Vec<ProjectItem> {
                     glyph: "copy",
                     name: "Paste excerpt".into(),
                     detail: "Use only the text currently on the clipboard.".into(),
+                    folder_key: None,
                     pick: Pick::Source("paste-excerpt"),
                 },
             ]

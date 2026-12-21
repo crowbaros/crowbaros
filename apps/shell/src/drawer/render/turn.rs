@@ -15,13 +15,7 @@ pub(crate) fn yolo_amber(p: Palette) -> u32 {
     crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0)
 }
 
-pub(super) fn field_fill(p: Palette) -> u32 {
-    if p.is_dark() {
-        style::mix(p.canvas, p.surface, 0.6)
-    } else {
-        p.elevated()
-    }
-}
+pub(super) use crate::tokens::field_fill;
 
 pub(crate) fn can_offer_send_again(controller: &agent::AgentRenderSnapshot) -> bool {
     controller.send_blocker().is_none()
@@ -2045,7 +2039,7 @@ impl AgentSurface {
                 }
             }
             for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
-                col = col.child(self.share_request_card(controller, &turn.state, req, p));
+                col = col.child(Self::share_request_card(turn, req, p));
             }
             if !working && has_trailing_answer && (assignment.is_some() || controller.state.task_parent().is_some()) {
                 let heading = match assignment {

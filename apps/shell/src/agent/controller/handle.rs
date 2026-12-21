@@ -823,6 +823,13 @@ impl AgentController {
             && !self.fork_folders_open()
     }
 
+    pub(crate) fn accepts_input(&self, pending: &super::PendingIntake) -> bool {
+        self.composer_visible()
+            && self.matches_draft_target(&pending.target)
+            && self.composer.still_pending(&pending.target)
+            && self.input_question() == pending.question
+    }
+
     pub(crate) fn has_live_shimmer(&self) -> bool {
         if !self.drawer_up
             || !self.state.configured()
@@ -1053,6 +1060,10 @@ impl AgentController {
             }
             AgentIntent::DraftChanged(text) => {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+                let text_changed = text != self.composer.current_draft;
+                if text_changed && !self.inserting_text() {
+                    self.clear_input_notice();
+                }
                 if let Some(pq) = &mut self.asks.pending_question {
                     let active_qid = self
                         .state
@@ -1074,7 +1085,6 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return effects;
                 }
-                let text_changed = text != self.composer.current_draft;
                 self.composer.current_draft.clone_from(&text);
                 self.slash_menu.forget_dismissal_unless_for(&text);
                 if !self.state.list_view() {
@@ -1233,7 +1243,7 @@ impl AgentController {
             }
             AgentIntent::AskToggleCollapsed => {
                 if let Some(link) = self.asks.question_prompt(&self.state) {
-                    self.asks.chosen = Some(link.clone());
+                    self.asks.choose(Some(link.clone()));
                     self.sync_pending_question(&mut effects);
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
@@ -1413,65 +1423,9 @@ impl AgentController {
                 self.state.mark_hands_stopped();
                 self.cancel_before_send(&message, &mut effects);
             }
-            AgentIntent::AddQuote {
-                preview,
-                markdown,
-                is_code,
-                code_language,
-                comment,
-            } => {
-                self.composer
-                    .add_quote(&self.state, preview, markdown, is_code, code_language, comment);
-                self.state.clear_error();
-                self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
-                effects.push(AgentEffect::SyncAgentView);
-                effects.push(AgentEffect::RefreshWindows);
-                effects.push(AgentEffect::NotifyDrawer);
-            }
-            AgentIntent::AddGlobalQuote(mut input) => {
-                if let QuoteTarget::NewInProject(project) = &mut input.target {
-                    let Some(current) = self.project.destination(project) else {
-                        return effects;
-                    };
-                    project.start.clone_from(&current.start);
-                    if project.as_ref() != current {
-                        return effects;
-                    }
-                }
-                if !input.images.is_empty() && !self.accepts_image_quote(&input.target) {
+            AgentIntent::AddQuote(input) => {
+                if !self.add_quote(*input, &mut effects) {
                     return effects;
-                }
-                let super::types::GlobalQuoteInput {
-                    target,
-                    preview,
-                    markdown,
-                    is_code,
-                    code_language,
-                    comment,
-                    source,
-                    images,
-                } = *input;
-                self.composer.add_quote_to_target(
-                    &self.state,
-                    super::types::NewStagedQuote {
-                        target,
-                        preview,
-                        markdown,
-                        is_code,
-                        code_language,
-                        comment,
-                        source,
-                        images,
-                        set_sticky: true,
-                    },
-                );
-                let has_quotes = self.composer.has_current_quotes(&self.state);
-                self.asks
-                    .sync_composer_placeholder(&self.state, has_quotes, &mut effects);
-                effects.push(AgentEffect::SyncAgentView);
-                effects.push(AgentEffect::RefreshWindows);
-                if self.drawer_up {
-                    effects.push(AgentEffect::NotifyDrawer);
                 }
             }
             AgentIntent::UpdateQuote { id, comment } => {
@@ -1522,6 +1476,14 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::TextInputFailed(notice) => {
+                if let Some(question) = &mut self.asks.pending_question {
+                    question.input_notice = Some(notice);
+                } else {
+                    self.composer.notices.text = Some(notice);
+                }
+                effects.push(AgentEffect::NotifyDrawer);
+            }
             AgentIntent::StageAttachments {
                 target_key,
                 images,
@@ -1570,7 +1532,7 @@ impl AgentController {
                 }
             }
             AgentIntent::DismissAttachmentNotice => {
-                if self.composer.attachment_notice.take().is_some() {
+                if self.composer.notices.dismiss() {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -1632,6 +1594,65 @@ impl AgentController {
         }
         self.mark_visible_thread_seen(&mut effects);
         effects
+    }
+
+    fn add_quote(&mut self, input: super::types::QuoteInput, effects: &mut Vec<AgentEffect>) -> bool {
+        let super::types::QuoteInput {
+            at,
+            preview,
+            markdown,
+            is_code,
+            code_language,
+            comment,
+            source,
+            images,
+        } = input;
+        let (target, chosen) = match at {
+            super::types::QuoteAt::Current => (self.composer.quote_target_in_view(&self.state), false),
+            super::types::QuoteAt::Chosen(mut target) => {
+                if let QuoteTarget::NewInProject(project) = &mut target {
+                    let Some(current) = self.project.destination(project) else {
+                        return false;
+                    };
+                    project.start.clone_from(&current.start);
+                    if project.as_ref() != current {
+                        return false;
+                    }
+                }
+                (Some(target), true)
+            }
+        };
+        let accepts = target
+            .as_ref()
+            .map_or(!self.state.in_side(), |target| self.accepts_image_quote(target));
+        if !images.is_empty() && !accepts {
+            return false;
+        }
+        let target = target.unwrap_or_else(|| self.composer.new_draft_in_view());
+        let (_, key) = self.composer.add_quote_to_target(
+            &self.state,
+            super::types::NewStagedQuote {
+                target,
+                preview,
+                markdown,
+                is_code,
+                code_language,
+                comment,
+                source,
+                images,
+                set_sticky: chosen,
+            },
+        );
+        if !chosen {
+            self.state.clear_error();
+        }
+        self.show_quoted_draft(&key, effects);
+        effects.push(AgentEffect::SyncAgentView);
+        effects.push(AgentEffect::RefreshWindows);
+        if !chosen || self.drawer_up {
+            effects.push(AgentEffect::NotifyDrawer);
+        }
+        true
     }
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {

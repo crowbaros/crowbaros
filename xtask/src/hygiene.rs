@@ -113,6 +113,8 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("spelling.json", "libs/crowbar-actions"),
     ("spelling.lock", "libs/crowbar-actions"),
     ("power.json", "libs/crowbar-actions"),
+    ("windows.json", "libs/crowbar-actions"),
+    ("windows.lock", "libs/crowbar-actions"),
     ("drawer.json", "libs/crowbar-protocol"),
     ("lever.json", "libs/crowbar-protocol"),
     ("transfer.json", "libs/crowbar-transfer"),
@@ -1236,15 +1238,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_actions_crate_names_private_draft_storage() {
-        let source = r#"const MANIFEST: &str = "theme-drafts/{id}/draft.json";"#;
+    fn only_the_actions_crate_names_private_draft_and_window_storage() {
+        let source = r#"
+            const MANIFEST: &str = "theme-drafts/{id}/draft.json";
+            const PLACEMENT: &str = "windows.json";
+            const LOCK: &str = "windows.lock";
+        "#;
         let files = [
             ("libs/crowbar-actions/src/store.rs".to_owned(), source.to_owned()),
             ("libs/crowbar-theme/src/store.rs".to_owned(), source.to_owned()),
         ];
         let errors = settings_file_name_errors(&files, SETTINGS_FILE_OWNERS);
-        assert_eq!(errors.len(), 2, "{errors:?}");
-        for name in ["theme-drafts", "draft.json"] {
+        let names = ["theme-drafts", "draft.json", "windows.json", "windows.lock"];
+        assert_eq!(errors.len(), names.len(), "{errors:?}");
+        for name in names {
             let expected = format!(
                 "libs/crowbar-theme/src/store.rs: {}",
                 named_by(name, "libs/crowbar-actions")

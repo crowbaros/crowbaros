@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod clone;
 mod mark;
+mod menu;
 mod moves;
 mod organization;
 
@@ -465,27 +466,6 @@ fn same_named_project_rows_show_separate_paths_and_leave_a_list_open_on_return(c
 }
 
 #[gpui::test]
-fn enter_follows_the_highlight_when_a_project_leaves_the_list(cx: &mut TestAppContext) {
-    bind(cx);
-    let model = new_thread_before_inventory(cx);
-    let (view, win) =
-        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    deliver(&view, win, projects());
-    win.simulate_keystrokes("ctrl-p up");
-    deliver(
-        &view,
-        win,
-        json!({"event":"projects","projects":[{"id":"one","name":"Books","primary":"/work/Books"}]}),
-    );
-    win.simulate_keystrokes("enter");
-    assert_eq!(
-        model.read_with(win, |m, _| m.agent.project().panel.clone()),
-        ProjectPanel::Inspect("one".into())
-    );
-}
-
-#[gpui::test]
 fn a_folder_check_still_in_flight_keeps_creation_disabled(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
@@ -736,6 +716,7 @@ fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(c
     assert!(has(win, Role::Button, "New thread in Books"));
     win.simulate_input("Keep this");
     click_drawer_control(&view, win, "draft-destination");
+    assert!(has(win, Role::TextInput, "Find a project by name or folder"));
     win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));
     win.simulate_input("/OTHER");
     assert!(has(win, Role::Button, "Books, /other/Books"));
@@ -815,7 +796,7 @@ fn project_folder_controls_expose_both_locations_to_keyboard_and_pointer(cx: &mu
 #[gpui::test]
 fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_source(cx: &mut TestAppContext) {
     use crate::{
-        agent::{QuoteSource, QuoteTarget, ThreadAction, controller::GlobalQuoteInput},
+        agent::{QuoteSource, QuoteTarget, ThreadAction},
         compositor::{
             Client, Compositor, CompositorClient, Snapshot,
             test_support::{exchange_versions, framed, read_frame},
@@ -876,8 +857,8 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
                 }))
                 .unwrap(),
             );
-            ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-                target: QuoteTarget::Thread("t-1".into()),
+            ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread("t-1".into())),
                 preview: "Selected".into(),
                 markdown: "Selected".into(),
                 is_code: false,
@@ -3284,12 +3265,16 @@ fn picker_shows_where_a_project_drafts_choices_came_from_and_where_to_reset_them
 }
 
 fn assert_send(win: &mut VisualTestContext, enabled: bool, description: &str) {
+    assert_send_action(win, "Send message", enabled, description);
+}
+
+fn assert_send_action(win: &mut VisualTestContext, label: &str, enabled: bool, description: &str) {
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let (_, send) = tree
         .nodes
         .iter()
-        .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
-        .unwrap();
+        .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label))
+        .unwrap_or_else(|| panic!("Missing {label}"));
     assert_eq!(send.is_disabled(), !enabled, "{description}");
     assert_eq!(send.keyboard_shortcut(), enabled.then_some("Enter"));
     assert_eq!(send.description(), Some(description));
@@ -3357,7 +3342,10 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
 
 #[gpui::test]
 fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Size};
+
     bind(cx);
+    cx.update(crowbar_ui::load_fonts);
     let model = new_thread_before_inventory(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
@@ -3383,10 +3371,48 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
             }),
         },
     );
-    assert_send(win, true, "Check folder and send · Enter");
+    assert_send_action(win, "Check & send", true, "Check folder and send · Enter");
     assert!(has(win, Role::Alert, message));
+    let button = control_bounds(&view, win, "send").unwrap();
+    for y in [button.top() + px(2.), button.center().y, button.bottom() - px(2.)] {
+        win.simulate_mouse_move(gpui::point(button.center().x, y), None, Default::default());
+        show_tip(win);
+        let hint = win.debug_bounds("Tip: Check folder and send · Enter").unwrap();
+        assert!(hint.bottom() <= button.top(), "{hint:?} over {button:?}");
+        win.simulate_mouse_move(gpui::point(px(5.), px(100.)), None, Default::default());
+    }
+    for scale in [Size::Medium, Size::Large] {
+        model.update(win, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            FontEdits {
+                interface_size: Some(scale),
+                ..Default::default()
+            }
+            .apply(&mut catalog.active.typography);
+            m.themes = Some(catalog);
+        });
+        for width in [320., 340., 360., 427., 520., 580., 640., 670., 680., 900.] {
+            win.simulate_resize(size(px(width), px(480.)));
+            win.run_until_parked();
+            let send = control_bounds(&view, win, "send").unwrap();
+            let share = control_bounds(&view, win, "share-use").unwrap();
+            let area = win.debug_bounds("composer-surround").unwrap();
+            let label = win.debug_bounds("send-label:Check & send").unwrap();
+            assert!(
+                label.left() > send.left()
+                    && label.right() < send.right()
+                    && label.top() >= send.top()
+                    && label.bottom() <= send.bottom()
+                    && share.right() + px(6.) <= send.left()
+                    && send.right() < area.right(),
+                "{width} {scale:?}: {share:?}, {send:?}, {label:?} in {area:?}"
+            );
+        }
+    }
     win.simulate_keystrokes("enter");
     assert_send(win, false, "Checking choices for this folder…");
+    assert!(!has(win, Role::Button, "Check & send"));
     assert!(!has(win, Role::Alert, message));
     model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep this draft"));
 }

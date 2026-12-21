@@ -41,6 +41,7 @@ pub(crate) mod timeline;
 pub(crate) mod trees;
 pub(crate) mod virtual_input;
 pub(crate) mod window_actions;
+pub(crate) mod window_placement;
 pub(crate) mod windows;
 pub(crate) mod wlr_toplevels;
 pub(crate) mod workspaces;

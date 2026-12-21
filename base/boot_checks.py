@@ -2422,7 +2422,7 @@ def murmuration_checks():
          lambda out: out.splitlines() == [
              "root crowbar-compositor 750", "root crowbar-compositor 660",
              "--idle-art-socket", "/run/crowbar-idle/socket"]),
-        ("Fjord verifies, reads its offline pack, greets the launcher and cancels while still opted out",
+        ("Fjord starts enabled on Automatic, verifies its pack and accepts cancellation and disable",
          r"""cd /usr/local/lib/murmuration && timeout 45 python3 -I - <<'PYTHON'
 import json, select, subprocess
 from pathlib import Path
@@ -2431,8 +2431,10 @@ for name in ("LICENSE", "THIRD-PARTY.txt", "COPYRIGHT-library.html", "Fjord.json
     if not Path("/usr/share/licenses/murmuration", name).samefile(name):
         raise SystemExit("missing Fjord notice")
 status = json.loads(subprocess.check_output(["crowbar", "idle-art", "get", "--json"]))
-if status["installed"] is not True or status["enabled"] is not False:
-    raise SystemExit("expected a verified, opt-in pair")
+if (status["installed"] is not True or status["enabled"] is not True or status["profile"] != "automatic"
+        or status["wake_on_mouse"] is not True
+        or any(status[key] is not False for key in ("fixed", "gentle", "dim", "natural"))):
+    raise SystemExit("expected a verified, enabled Fjord with the default playback choices")
 manifest = subprocess.check_output(["./fjord", "inspect", "--pack", "Fjord.pack"], timeout=30)
 if json.loads(manifest) != json.loads(Path("Fjord.json").read_bytes()):
     raise SystemExit("unexpected Fjord manifest")
@@ -2447,7 +2449,20 @@ with subprocess.Popen(["./fjord", "watch", "--desktop-v1", "--pack", "Fjord.pack
     finally:
         if child.poll() is None:
             child.kill()
-print("Fjord verified and cancelled")
+subprocess.run(["crowbar", "idle-art", "set", "--wake-on-mouse", "false"], check=True, stdout=subprocess.DEVNULL)
+subprocess.run(["crowbar", "idle-art", "disable"], check=True, stdout=subprocess.DEVNULL)
+manual = json.loads(subprocess.check_output(["crowbar", "idle-art", "get", "--json"]))
+if manual["enabled"] is not False or manual["wake_on_mouse"] is not False:
+    raise SystemExit("could not keep keyboard-only wake with automatic playback off")
+print("Fjord verified and disabled")
 PYTHON""",
-         lambda out: out.strip() == "Fjord verified and cancelled", "person"),
+         lambda out: out.strip() == "Fjord verified and disabled", "person"),
+    ])
+
+
+def murmuration_after_restart():
+    return as_run([
+        ("Fjord keeps manual start and keyboard-only wake across a reboot",
+         "crowbar idle-art get --json | jq -e '.installed == true and .enabled == false and .wake_on_mouse == false'",
+         lambda out: out.strip() == "true", "person"),
     ])

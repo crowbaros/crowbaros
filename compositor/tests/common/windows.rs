@@ -31,6 +31,15 @@ pub(crate) struct ListedWindow {
     pub focused: bool,
     pub minimized: bool,
     pub owned: bool,
+    pub geometry: Option<Geometry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Geometry {
+    pub state: u32,
+    pub rect: (i32, i32, i32, i32),
+    pub usable: (i32, i32),
+    pub bp: (u32, u32, u32, u32),
 }
 
 /// What a list answered.
@@ -147,7 +156,29 @@ impl WindowsClient {
                     focused: focused != 0,
                     minimized: false,
                     owned: false,
+                    geometry: None,
                 }),
+                crowbar_windows_list_v1::Event::WindowGeometry {
+                    id,
+                    state,
+                    x,
+                    y,
+                    width,
+                    height,
+                    usable_width,
+                    usable_height,
+                    x_bp,
+                    y_bp,
+                    width_bp,
+                    height_bp,
+                } => {
+                    windows.iter_mut().find(|w| w.id == id).unwrap().geometry = Some(Geometry {
+                        state,
+                        rect: (x, y, width, height),
+                        usable: (usable_width, usable_height),
+                        bp: (x_bp, y_bp, width_bp, height_bp),
+                    });
+                }
                 crowbar_windows_list_v1::Event::WindowOwned { id } => {
                     windows.iter_mut().find(|w| w.id == id).unwrap().owned = true;
                 }

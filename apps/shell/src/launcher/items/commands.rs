@@ -8,6 +8,7 @@ use crowbar_ui::Icon;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::launcher) enum Command {
     Lock,
+    Screensaver,
     Power(PowerAct),
     Screenshot,
     Clipboard,
@@ -20,6 +21,8 @@ pub(in crate::launcher) enum Command {
     Microphone(bool),
     Transfer(bool),
     Wallpaper,
+    Placement,
+    AppPlacement,
     Scale,
     TextSize,
 }
@@ -41,6 +44,12 @@ impl Command {
     fn details(self) -> (&'static str, &'static str, &'static str, Icon) {
         match self {
             Self::Lock => ("lock", "Lock Screen", "lock security session power", Icon::Lock),
+            Self::Screensaver => (
+                "screensaver",
+                "Start Screensaver",
+                "screen saver murmuration flock idle art",
+                Icon::Image,
+            ),
             Self::Power(PowerAct::Sleep) => ("sleep", "Sleep", "suspend standby power", Icon::Suspend),
             Self::Power(PowerAct::Restart) => ("restart", "Restart", "reboot power", Icon::Reboot),
             Self::Power(PowerAct::Off) => ("shutdown", "Shut Down", "shutdown power off halt", Icon::Power),
@@ -109,6 +118,18 @@ impl Command {
                 "next wallpaper background picture",
                 Icon::Image,
             ),
+            Self::Placement => (
+                "window-placement",
+                "Set as default opening place & size",
+                "focused window placement position size",
+                Icon::Display,
+            ),
+            Self::AppPlacement => (
+                "app-window-placement",
+                "Set as default for focused app",
+                "focused window placement position size app override",
+                Icon::Display,
+            ),
             Self::Scale => ("scale", "Display Scale →", "display scale dpi zoom", Icon::Display),
             Self::TextSize => (
                 "text-size",
@@ -171,6 +192,15 @@ impl Command {
             Self::Wifi(_) => matches!(phrase, "wifi" | "wireless" | "wi-fi" | "wi‑fi"),
             Self::Bluetooth(_) => phrase == "bt",
             Self::Lock => matches!(phrase, "lock" | "lock screen"),
+            Self::Screensaver => matches!(
+                phrase,
+                "screensaver"
+                    | "screen saver"
+                    | "start screensaver"
+                    | "start screen saver"
+                    | crowbar_actions::idle_art::PLAYER
+                    | "murmuration"
+            ),
             Self::Power(PowerAct::Off) => matches!(phrase, "shutdown" | "shut down" | "power off" | "halt"),
             Self::Power(PowerAct::Sleep) => matches!(phrase, "sleep" | "suspend"),
             Self::Power(PowerAct::Restart) => matches!(phrase, "restart" | "reboot"),
@@ -252,9 +282,22 @@ impl Command {
 }
 
 pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
+    if let Some(window) = model
+        .snapshot
+        .clients
+        .iter()
+        .find(|client| client.placement == crate::compositor::PlacementTarget::Focused)
+    {
+        let (_, name, title) = super::windows::identity(model, window);
+        items.push(Command::Placement.item(format!("Use {title} for new windows")));
+        if crowbar_actions::windows::placement::supports_override(&window.class) {
+            items.push(Command::AppPlacement.item(format!("Use {title} for {name}")));
+        }
+    }
     let yolo = model.agent.state().yolo_mode();
     items.extend([
         Command::Lock.item("Require your password to return"),
+        Command::Screensaver.item("Play The Fjord once · Press any key to return"),
         Command::Power(PowerAct::Sleep).item("Suspend this session"),
         Command::Power(PowerAct::Restart).item("Restart this machine after confirmation"),
         Command::Power(PowerAct::Off).item("Power off this machine after confirmation"),

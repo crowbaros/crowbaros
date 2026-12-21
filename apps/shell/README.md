@@ -309,7 +309,8 @@ historical behavior evidence, not a current Fedora workflow.
   activity. **Ask pending**, **Waiting for you**, **Working** and
   **Done** follow the thread. Enter opens it in the Agent's surface.
   Use `:` for Settings pages. For example, `:resolution` finds Displays
-  in Studio Settings and `:harnesses` finds Harnesses in Lever Settings.
+  and `:windows` finds Windows in Studio Settings. Use `:harnesses` for
+  Harnesses in Lever Settings.
   Enter focuses the app's existing window or opens one directly on that
   page. Finish unsaved edits in that window before changing pages.
   Use `#` for windows and workspaces.
@@ -345,7 +346,11 @@ historical behavior evidence, not a current Fedora workflow.
   Escape in search closes the launcher. On small desktops the launcher
   keeps the selected action in view as you move through the list.
 - Choose a window's actions to focus it, close it or move it to the
-  current workspace. For a Settings result, open the page or copy its
+  current workspace. On a floating or snapped window, choose **Set as
+  default opening place & size** for all apps or **Set as default for**
+  the named app. To use the window you were working in when you opened
+  the launcher, search for `>default opening` or `>default for focused app`.
+- For a Settings result, open the page or copy its
   URI to the clipboard. A project's actions open the project or a new
   thread in it, show its primary folder in Files, or open the project's
   page in Lever Settings. Search for a named project action like
@@ -355,6 +360,12 @@ historical behavior evidence, not a current Fedora workflow.
   **New Incognito Window**. Search for these by name or choose them
   from the app's actions. Base reads the declared action from the app's
   desktop entry and runs it through GIO.
+- **Start Screensaver** plays [The Fjord](../../base/README.md#murmuration-idle-art)
+  once. Search for `screensaver`, `screen saver`, `fjord` or `murmuration`, then
+  press Enter. A key returns to the desktop. Search for `wake on mouse`
+  or `:screensaver` to open **Power** in Studio Settings. Turn off
+  **Wake on mouse** for keyboard-only dismissal.
+  Manual starts work with the idle timer off. Lock and suspend take priority.
 - **Lock Screen** locks immediately. **Sleep** asks Base to suspend.
   For **Restart** or **Shut Down**, press Enter once to see the question
   and again to confirm. Escape, changing the selection or editing the
@@ -387,8 +398,11 @@ historical behavior evidence, not a current Fedora workflow.
 - Search by project name or by any of its folder paths. Click the project
   or press Enter to inspect it in the Agent drawer. Opening this menu
   keeps the selected thread and draft. Choose **New thread in** the
-  project or **Open in Files** or **Open terminal here** for the folder
-  shown under the action. Use Up, Down and Enter for the same actions.
+  project, **Open in Files** or **Open terminal here**. The full paths
+  are at the top. When there are several folders, each group of actions
+  names its folder. If a name is too long or appears twice, the path
+  appears below each action. Up and Down move the highlight. Enter
+  chooses the highlighted action.
 - Type a calculation in the search field. Click the result or press Enter
   to copy it. Start with `=` to treat the input as an expression.
   [Launcher in One Light](docs/assets/launcher.webp) ·
@@ -610,11 +624,15 @@ historical behavior evidence, not a current Fedora workflow.
     header with a counter for multiple questions (`1/2`) and **Decline to
     answer** when the request accepts `no`. The choices use
     radio buttons or checkboxes with optional monospace previews.
-    If a question arrives while you have a draft, quote or attachment,
-    the question appears above your draft. You can keep typing. Enter
+    If a question arrives while you write a message or a quote, choose
+    files, paste attachments or have a delegate selected, it appears above
+    your draft. You can keep typing. Enter in the message
     moves focus to **Answer** without sending anything. Activate
     **Answer** to set the draft aside and open the choices. A question
-    arriving at an empty composer opens right away.
+    arriving at an empty composer opens right away. If you add a quote
+    to that thread while the question is open, you return to the message
+    with the quote attached. Choose **Answer** to resume at the same
+    question with your unfinished answer and earlier choices.
     Alt+1 through Alt+9 pick options. Bare digits also work when the input
     lacks focus. Choosing a single option advances or submits after about
     180 ms. Tab and Enter operate the choices and disclosure
@@ -666,8 +684,15 @@ historical behavior evidence, not a current Fedora workflow.
   `read_clipboard`, `read_selection`, `capture_window`, `capture_display`, or an
   input tool (`click`, `type`, `key`, etc.) without an active Share, a Share ask
   docks in the panel above the composer (**Share once** / **Allow in thread** / **Not now**,
-  or **Use this turn** / **Allow use** / **Not now** for window/display use, also
-  keyboard-accessible with Tab/Enter and `Alt+1/2/3`). The shell grants to Fulcrum
+  or **Use this turn** / **Allow in thread** / **Not now** for window/display use, also
+  keyboard-accessible with Tab/Enter and `Alt+1/2/3`). On a request for one of your
+  windows, **Show window** puts the drawer away and brings that window to you.
+  Press Super+L to return to the request. Looking at the window shares nothing.
+  The choices stay in place while the shell sends your decision. In the thread,
+  the result keeps the name recorded when the Agent asked, even if the window
+  has since changed its title or closed.
+  A use share lets the Agent see, click and type in the window. In a terminal
+  that includes running commands. The shell grants to Fulcrum
   over its trusted control channel before answering Lever (using atomic `grant_shares`
   when multiple shares are granted together on one press). An allowance given
   on a card Lever answers holds, even when the act it let through failed; a
@@ -793,10 +818,20 @@ historical behavior evidence, not a current Fedora workflow.
   returns to the draft. A path alone leaves it to the harness to request
   or read the file under the thread's access rules.
 - Send waits for that draft's file choices and pastes to finish.
-  Pressing Enter early leaves the draft unsent. If a file paste takes
-  longer than 30 seconds, the drawer asks you to try attaching it again.
+  The drawer returns as soon as Files closes. You can keep typing while
+  the files are prepared. Pressing Enter early leaves the draft unsent.
+  A stalled paste ends with a warning after at most 30 seconds.
+  The clipboard can time out sooner.
   When a selection exceeds a limit, the notice names the first file
   left out and counts any others over that limit.
+- In a message, answer or quote comment, you can keep typing or paste
+  again while the clipboard is busy. The words stay in the order you
+  entered them. If one transfer fails, the other can finish and the
+  warning stays visible until you edit again. If you change the selection,
+  the drawer keeps it and asks you to paste again. A new question cannot
+  take the paste. Answers accept text, including paths. Wait for a paste
+  to finish before adding a quote, saving a comment or submitting an answer.
+  Canceling a comment drops any paste still on the way.
 - Quotes, attached files and the selected delegate scroll together above
   the message. Tab or Shift+Tab to a file to open it or to its remove
   button to leave it out. Enter and Space activate the focused button.
@@ -989,7 +1024,11 @@ historical behavior evidence, not a current Fedora workflow.
   through **Copy Markdown** when the selection has formatting, **Quote**
   and any available Side action. Enter or Space uses the focused action.
   **Ctrl+C** copies the text, **Ctrl+Shift+C** copies the Markdown and
-  **Super+Q** opens the quote. A long comment scrolls inside its field.
+  **Super+Q** opens the quote card, the same card Quote shows for a quote
+  from another app ([Ask Agent](#ask-agent)). Tab and Shift+Tab move
+  between the comment, **Cancel**, **Add** and **Close quote** in the
+  title row. Enter adds the quote. Escape or **Close quote** cancels it.
+  A long comment scrolls inside its field.
   Clicking outside closes an empty comment. Once you type, the comment
   stays open even if you click outside or the linked thread changes name.
   Escape cancels the comment. Escape on a selection clears it and puts
@@ -1585,11 +1624,14 @@ historical behavior evidence, not a current Fedora workflow.
   checks the choices again. Picking a replacement Model on the same
   harness keeps the access mode you chose. If the project or its folder
   changes, choose the destination again before sending. If the folder
-  is temporarily unavailable, restore it and press Enter to check it
-  and send. The draft stays open while you fix a choice or pick another
+  is temporarily unavailable, restore it and choose **Check & send**
+  or press Enter. The draft stays open while you fix a choice or pick another
   destination. If the folder picker is still waiting for a listing, let
   it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
+  If a project moves in the list, the keyboard highlight follows it.
+  Changing the search starts at the first match. If the folder under a
+  pressed button changes, release it and click again to use the new folder.
   When Lever finds more than one possible project for a thread, **Choose project** or
   `Ctrl+Shift+P` offers the candidates and **No project**. This choice
   keeps the thread’s working folder. Stop remains available in the picker.
@@ -1767,6 +1809,14 @@ Choose **New thread in** a project for a fresh draft in its primary
 folder. You can also choose **New thread** with **No project**, an
 unsent draft or an existing thread. The active app's folder does not
 decide where the quote goes.
+
+Quote shows the same [quote card](src/quote_card.rs) as a selection in a
+thread, at the pointer and with **From**, **To**, any pictures and
+**Attach visible image** added. Tab and Shift+Tab move through
+**Close quote** in the title row, **To**, **Attach visible image**, each
+picture's remove button, the comment, **Cancel**, **Stage** and
+**Open draft** or **Open thread**. A long comment scrolls inside its
+field, above the actions.
 
 Add an optional comment. **Stage** (Enter) saves the quote at that
 destination. **Open draft** or **Open thread** (Ctrl+Enter) also brings

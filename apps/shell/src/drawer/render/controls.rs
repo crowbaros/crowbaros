@@ -383,17 +383,14 @@ impl AgentSurface {
     }
 
     pub(super) fn visible_control(&self, id: String) -> impl IntoElement {
+        visible_in(self.frame.clone(), id)
+    }
+
+    /// What a button drawn by the shared quote card holds to be among the
+    /// drawer's visible controls.
+    pub(super) fn control_mark(&self) -> crate::quote_card::Mark {
         let frame = self.frame.clone();
-        canvas(
-            move |bounds, window, _| {
-                if window.content_mask().bounds.contains(&bounds.center()) {
-                    frame.borrow_mut().controls.push((id, bounds, false));
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .inset_0()
+        Rc::new(move |id: SharedString| visible_in(frame.clone(), id.to_string()).into_any_element())
     }
 
     pub(super) fn start_actions(
@@ -1077,4 +1074,17 @@ impl AgentSurface {
         }
         box_col
     }
+}
+
+fn visible_in(frame: Rc<std::cell::RefCell<ControlFrame>>, id: String) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if window.content_mask().bounds.contains(&bounds.center()) {
+                frame.borrow_mut().controls.push((id, bounds, false));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }

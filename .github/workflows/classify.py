@@ -81,7 +81,7 @@ SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 CONTRACTS = b"compositor/tests/fixtures/"
 CONTRACT_READERS = {
-    b"compositor/tests/fixtures/app-ids/": ("crowbar-ui", "crowbaros-lever-settings", "crowbaros-shell"),
+    b"compositor/tests/fixtures/app-ids/": ("crowbar-actions", "crowbar-ui", "crowbaros-lever-settings", "crowbaros-shell"),
     b"compositor/tests/fixtures/ctrl-alt-del/": ("crowbar-helpers",),
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/idle-art/": ("crowbar-launcher",),
@@ -94,6 +94,7 @@ CONTRACT_READERS = {
     b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/tree-limits/": ("crowbar-lever",),
     b"compositor/tests/fixtures/unlock-authority/": ("crowbar-helpers",),
+    b"compositor/tests/fixtures/window-geometry/": ("crowbar-actions",),
 }
 
 

@@ -70,10 +70,7 @@ impl AppEntry {
     }
 
     pub(crate) fn matches_class(&self, class: &str) -> bool {
-        !class.is_empty()
-            && ((!self.wm_class.is_empty() && self.wm_class.eq_ignore_ascii_case(class))
-                || self.id.trim_end_matches(".desktop").eq_ignore_ascii_case(class)
-                || (self.id.eq_ignore_ascii_case("chromium.desktop") && class.eq_ignore_ascii_case("chromium-browser")))
+        actions_apps::matches_app_id(&self.id, &self.wm_class, class)
     }
 }
 

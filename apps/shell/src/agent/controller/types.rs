@@ -8,7 +8,9 @@ pub(crate) use navigation::{DrawerHistory, Selection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-use super::super::types::{AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
+use super::super::types::{
+    AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name, is_terminal_app,
+};
 use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 pub(crate) use crate::compositor::{ShareKind, ShareScope, YoloDuration};
@@ -116,7 +118,14 @@ pub(crate) struct ShareableWindow {
 }
 
 impl ShareableWindow {
+    pub(crate) fn is_terminal(&self) -> bool {
+        is_terminal_app(&self.app_id)
+    }
+
     pub(crate) fn short_label(&self) -> String {
+        if self.is_terminal() {
+            return "Terminal".into();
+        }
         let app = human_app_name(&self.app_id);
         if !app.is_empty() {
             app
@@ -130,7 +139,7 @@ impl ShareableWindow {
     pub(crate) fn detail_label(&self) -> Option<String> {
         let title = self.title.trim();
         let short = self.short_label();
-        (!title.is_empty() && title != short).then(|| title.to_string())
+        (!title.is_empty() && title != short && title != self.app_id.trim()).then(|| title.to_string())
     }
 }
 
@@ -657,8 +666,9 @@ pub(crate) struct StagedDocument {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FileIntake {
-    Paste,
+pub(crate) enum DraftIntake {
+    PasteText,
+    PasteFiles,
     Attach,
     Reference,
 }
@@ -717,10 +727,21 @@ pub(crate) struct QuoteChoice {
     pub(super) project: Option<String>,
 }
 
-/// Payload for staging a global quote (with optional external source and images).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GlobalQuoteInput {
-    pub(crate) target: QuoteTarget,
+/// Where a quote is staged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum QuoteAt {
+    /// The thread or draft in view, or a new draft when neither is.
+    #[default]
+    Current,
+    /// A destination the person chose, where later quotes go first.
+    Chosen(QuoteTarget),
+}
+
+/// A quote to stage: what it quotes, the person's comment, where it came
+/// from and its pictures.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct QuoteInput {
+    pub(crate) at: QuoteAt,
     pub(crate) preview: String,
     pub(crate) markdown: String,
     pub(crate) is_code: bool,
@@ -855,6 +876,7 @@ pub(crate) struct PendingQuestionSnapshot {
     pub(crate) active_question: RequestQuestion,
     pub(crate) selected_options: Vec<String>,
     pub(crate) custom_answer: String,
+    pub(crate) input_notice: Option<String>,
     pub(crate) collapsed: bool,
     pub(crate) can_advance: bool,
     pub(crate) is_last_question: bool,
@@ -1063,16 +1085,8 @@ pub(crate) enum AgentIntent {
         draft_key: Option<String>,
         message: String,
     },
-    /// Stage a new quoted excerpt with an optional comment above the message box.
-    AddQuote {
-        preview: String,
-        markdown: String,
-        is_code: bool,
-        code_language: Option<String>,
-        comment: String,
-    },
-    /// Stage a global quote (with optional external source and images) into a chosen thread or draft.
-    AddGlobalQuote(Box<GlobalQuoteInput>),
+    /// Stage a quote, with its optional comment, above a message box.
+    AddQuote(Box<QuoteInput>),
     /// Update the comment on an already-staged quote card.
     UpdateQuote {
         id: u64,
@@ -1091,6 +1105,7 @@ pub(crate) enum AgentIntent {
     RestoreQuotes,
     /// Stop offering to put the removed quotes back.
     ForgetRemovedQuotes,
+    TextInputFailed(String),
     /// Stage pasted or picked images and documents into `target_key` (or current draft).
     StageAttachments {
         target_key: String,

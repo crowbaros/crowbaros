@@ -665,7 +665,7 @@ def run_theme_apps(session, theme):
 
 
 SETTINGS_PAGES = (
-    ('', 'displays'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
+    ('', 'displays'), ('0', 'windows'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
     ('e', 'power'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
 )
 
@@ -842,6 +842,9 @@ def check_settings_page(session, page, log_offset):
     if page == 'displays':
         session.check('Settings Displays page loads live outputs from Fulcrum',
                       bool(re.search(r'STUDIO event=displays-loaded count=[1-9]', log)))
+    elif page == 'windows':
+        session.check('Settings Windows page reads live placement from Fulcrum',
+                      'STUDIO event=windows-loaded live=true' in log)
     elif page == 'network':
         session.check('Settings Network page loads Ethernet and calm Wi-Fi unavailable state',
                       'STUDIO event=network-loaded ethernet=1 wifi=unavailable' in log

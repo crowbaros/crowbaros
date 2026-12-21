@@ -9,6 +9,7 @@
 use crate::error::ActionError;
 use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crate::settings_model::power::{POWER_SCHEMA_VERSION, PowerSettings};
+use crate::settings_model::windows::{WindowUpdate, WindowsSettings};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 use crowbar_protocol::settings_bridge::{
     ConfigureInput, ConfigurePower, Field, FieldKind, FrameCapabilities, InputConfig, PowerConfig, Reply, ReplyKind,
@@ -75,6 +76,16 @@ pub trait FulcrumBridge: Send + Sync {
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError>;
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError>;
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError>;
+    fn load_window_placement(&self) -> Result<WindowsSettings, FulcrumError> {
+        Err(FulcrumError::NotConfigured(
+            "Fulcrum window placement is unavailable.".into(),
+        ))
+    }
+    fn update_window_placement(&self, _change: &WindowUpdate) -> Result<(), FulcrumError> {
+        Err(FulcrumError::NotConfigured(
+            "Fulcrum window placement is unavailable.".into(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,7 +212,9 @@ fn unreadable(field: Field, settings: &str) -> FulcrumError {
         FieldKind::WholeNumber
         | FieldKind::RequiredWholeNumber
         | FieldKind::NonNegativeInteger
+        | FieldKind::BasisPoints
         | FieldKind::Boolean => "Invalid",
+        FieldKind::RequiredAppId | FieldKind::AppId | FieldKind::RequiredPlacementMode => "Invalid",
     };
     FulcrumError::Failed(format!("{fault} {} in Fulcrum {settings} reply.", field.name))
 }
@@ -319,6 +332,35 @@ impl FulcrumBridge for SocketFulcrumBridge {
         if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when updating power settings.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn load_window_placement(&self) -> Result<WindowsSettings, FulcrumError> {
+        let reply = self.exchange(
+            &json!(Request::WindowPlacementConfig),
+            "Fulcrum rejected the window placement query.",
+        )?;
+        let Ok(Reply::WindowPlacementConfig(body)) = serde_json::from_value(reply) else {
+            return Err(FulcrumError::Failed(
+                "Unexpected reply when reading window placement.".into(),
+            ));
+        };
+        let settings: WindowsSettings = serde_json::from_value(body)
+            .map_err(|error| FulcrumError::Failed(format!("Invalid window placement from Fulcrum: {error}")))?;
+        settings.validate().map_err(|e| FulcrumError::Failed(e.message))?;
+        Ok(settings)
+    }
+
+    fn update_window_placement(&self, change: &WindowUpdate) -> Result<(), FulcrumError> {
+        let reply = self.exchange(
+            &json!(change.request()),
+            "Fulcrum rejected the window placement change.",
+        )?;
+        if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
+            return Err(FulcrumError::Failed(
+                "Unexpected reply when updating window placement.".into(),
             ));
         }
         Ok(())
@@ -442,6 +484,10 @@ mod tests {
                 contract!("configure_input.reply"),
                 contract!("power_config.reply"),
                 contract!("configure_power.reply"),
+                contract!("window_placement_config.reply"),
+                contract!("configure_window_default.reply"),
+                contract!("configure_window_app.reply"),
+                contract!("clear_window_placement.reply"),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
@@ -472,6 +518,33 @@ mod tests {
         assert_eq!(client.configure_input(&input), Ok(()));
         assert_eq!(client.load_power_config(), Ok(power.clone()));
         assert_eq!(client.configure_power(&power), Ok(()));
+        use crate::windows::placement::{AppRule, Placement};
+        assert_eq!(client.load_window_placement(), Ok(WindowsSettings::default()));
+        let editor = "org.example.Editor".to_owned();
+        for change in [
+            WindowUpdate::Global(Some(Placement {
+                x_bp: 2000,
+                y_bp: 1000,
+                width_bp: 6000,
+                height_bp: 7500,
+                apply_size: true,
+            })),
+            WindowUpdate::App(
+                editor.clone(),
+                Some(AppRule::Custom {
+                    placement: Placement {
+                        x_bp: 1200,
+                        y_bp: 800,
+                        width_bp: 5500,
+                        height_bp: 7000,
+                        apply_size: false,
+                    },
+                }),
+            ),
+            WindowUpdate::App(editor, None),
+        ] {
+            assert_eq!(client.update_window_placement(&change), Ok(()));
+        }
 
         assert_eq!(
             server.join().unwrap(),
@@ -480,6 +553,10 @@ mod tests {
                 contract!("configure_input.request"),
                 contract!("power_config.request"),
                 contract!("configure_power.request"),
+                contract!("window_placement_config.request"),
+                contract!("configure_window_default.request"),
+                contract!("configure_window_app.request"),
+                contract!("clear_window_placement.request"),
             ]
         );
         let _ = std::fs::remove_file(&path);

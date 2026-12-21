@@ -222,16 +222,36 @@ impl Launcher {
                     .spawn(async move { client.power_action(act).map(|()| None) });
                 self.command_result(choice, true, task, window, cx);
             }
-            Command::Lock => {
+            Command::Lock | Command::Screensaver => {
                 let client = model.compositor.clone();
                 let task = cx.background_executor().spawn(async move {
                     client
                         .adapter()
-                        .and_then(|compositor| compositor.lock(true))
+                        .and_then(|compositor| {
+                            if command == Command::Screensaver {
+                                compositor.start_screensaver()
+                            } else {
+                                compositor.lock(true)
+                            }
+                        })
                         .map(|()| None)
                         .map_err(|e| e.to_string())
                 });
                 self.command_result(choice, false, task, window, cx);
+            }
+            Command::Placement | Command::AppPlacement => {
+                let Some(target) = model
+                    .snapshot
+                    .clients
+                    .iter()
+                    .find(|c| c.placement == crate::compositor::PlacementTarget::Focused)
+                else {
+                    self.error = Some("Focus a floating or snapped window first.".into());
+                    cx.notify();
+                    return;
+                };
+                let app_id = (command == Command::AppPlacement).then(|| target.class.clone());
+                self.capture_placement(target.address.clone(), app_id, choice, window, cx);
             }
             Command::Wallpaper => {
                 let client = model.launcher_client.clone();
@@ -248,6 +268,24 @@ impl Launcher {
                 }
             },
         }
+    }
+
+    pub(super) fn capture_placement(
+        &mut self,
+        address: String,
+        app_id: Option<String>,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.model.read(cx).launcher_client.clone();
+        let task = cx.background_executor().spawn(async move {
+            client
+                .capture_window_placement(address, app_id)
+                .map(|()| None)
+                .map_err(|error| error.to_string())
+        });
+        self.command_result(choice, false, task, window, cx);
     }
 
     pub(in crate::launcher) fn set_scale(

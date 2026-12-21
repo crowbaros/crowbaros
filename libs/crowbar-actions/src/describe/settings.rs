@@ -290,7 +290,8 @@ fn idle_art_output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "enabled": { "type": "boolean", "description": "Whether the person has opted in to idle art." },
+            "enabled": { "type": "boolean", "description": "Whether Fjord starts automatically after two idle minutes." },
+            "wake_on_mouse": { "type": "boolean", "description": "Whether mouse or touchpad input dismisses the screensaver." },
             "installed": { "type": "boolean", "description": "Whether this image has a verified Fjord player and pack." },
             "schema_version": { "type": "integer", "const": crate::idle_art::IDLE_ART_SCHEMA_VERSION },
             "profile": { "type": "string", "enum": ["automatic", "eco", "balanced"] },
@@ -299,7 +300,7 @@ fn idle_art_output_schema() -> Value {
             "dim": { "type": "boolean", "description": "Dim the idle-art picture." },
             "natural": { "type": "boolean", "description": "Show ordinary flight without spectacles." }
         },
-        "required": ["enabled", "installed", "schema_version", "profile", "fixed", "gentle", "dim", "natural"],
+        "required": ["enabled", "installed", "schema_version", "profile", "fixed", "gentle", "dim", "natural", "wake_on_mouse"],
         "additionalProperties": false
     })
 }
@@ -308,6 +309,7 @@ fn idle_art_set_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "wake_on_mouse": { "type": "boolean", "description": "Turn off to dismiss Fjord with a key only. Changing this alone keeps the idle timer setting." },
             "profile": { "type": "string", "enum": ["automatic", "eco", "balanced"] },
             "fixed": { "type": "boolean", "description": "Hold the camera still." },
             "gentle": { "type": "boolean" },
@@ -530,7 +532,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Change the person's Murmuration idle-art settings.".into(),
-            description: "Enable Fjord idle art and change one or more playback choices. Unspecified choices keep their saved values. The tested offline pair must be installed by Base before playback can begin.".into(),
+            description: "Choose how to dismiss Fjord or set a playback option to enable automatic starts. Changing only wake_on_mouse keeps automatic starts as they are. Base must install the verified player and pack before playback can begin.".into(),
             mutates: true,
             needs_root: false,
             input_schema: idle_art_set_input_schema(),
@@ -539,8 +541,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::IdleArtDisable => ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
-            summary: "Disable the person's Murmuration idle art.".into(),
-            description: "Remove the saved Fjord idle-art preference. The installed pair remains available for a later enable.".into(),
+            summary: "Turn off automatic starts for Fjord.".into(),
+            description: "Keep playback and wake choices for Start Screensaver in the launcher. The idle timer will no longer start Fjord.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),

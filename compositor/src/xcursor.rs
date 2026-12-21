@@ -415,6 +415,7 @@ impl CursorTheme {
             shape::NWSE_RESIZE,
             shape::NESW_RESIZE,
             shape::POINTER,
+            shape::PROGRESS,
         ]);
         shapes.sort_unstable();
         shapes.dedup();

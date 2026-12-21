@@ -307,6 +307,10 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::Launching).map(drop)
     }
 
+    fn start_screensaver(&self) -> Result<()> {
+        self.request(&ControlRequest::StartScreensaver).map(drop)
+    }
+
     fn lock(&self, locked: bool) -> Result<()> {
         let request = if locked {
             ControlRequest::Lock
@@ -350,6 +354,25 @@ impl Adapter for Compositor {
     }
 
     fn configure_power(&self, request: serde_json::Value) -> Result<()> {
+        self.request(&ControlRequest::Configure(request)).map(drop)
+    }
+
+    fn window_placement_config(&self) -> Result<serde_json::Value> {
+        self.request(&ControlRequest::Settings(
+            settings_bridge::Request::WindowPlacementConfig,
+        ))
+        .map(ReplyBody::into_value)
+    }
+
+    fn configure_window_default(&self, request: serde_json::Value) -> Result<()> {
+        self.request(&ControlRequest::Configure(request)).map(drop)
+    }
+
+    fn configure_window_app(&self, request: serde_json::Value) -> Result<()> {
+        self.request(&ControlRequest::Configure(request)).map(drop)
+    }
+
+    fn clear_window_placement(&self, request: serde_json::Value) -> Result<()> {
         self.request(&ControlRequest::Configure(request)).map(drop)
     }
 

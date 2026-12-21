@@ -46,6 +46,15 @@ pub(super) struct ComposerView {
     pub(super) palette: Palette,
 }
 
+fn checks_folder_on_send(controller: &AgentRenderSnapshot) -> bool {
+    let state = &controller.state;
+    controller.recheck.is_none()
+        && !state.queues_follow_up()
+        && !state.in_side()
+        && state.destination_chosen()
+        && !state.offer_known()
+}
+
 fn send_tip(
     controller: &AgentRenderSnapshot,
     blocked: Option<&'static str>,
@@ -60,7 +69,7 @@ fn send_tip(
         "Send recheck"
     } else if ordinary_message && state.queues_follow_up() {
         "Queue a follow-up"
-    } else if ordinary_message && !state.in_side() && state.destination_chosen() && !state.offer_known() {
+    } else if ordinary_message && checks_folder_on_send(controller) {
         "Check folder and send"
     } else {
         "Send message"
@@ -2250,7 +2259,9 @@ impl AgentSurface {
             || !controller.staged_quotes.is_empty()
             || !controller.staged_images.is_empty()
             || !controller.staged_documents.is_empty();
-        let blocked = if controller.menu.is_some() {
+        let blocked = if self.pasting_comment(cx) {
+            Some("Pasting text…")
+        } else if controller.menu.is_some() {
             Some("Choose an item or press Escape")
         } else {
             controller
@@ -2271,7 +2282,11 @@ impl AgentSurface {
             self.stop_button(label, tip, AgentIntent::StopTurn, p, cx)
         });
         let ordinary_message = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
-        let show_quote_pill = can_send && !controller.staged_quotes.is_empty() && ordinary_message && column >= 520.;
+        let retry_folder = can_send && ordinary_message && state.error().is_some() && checks_folder_on_send(controller);
+        let retry_label = retry_folder.then_some("Check & send");
+        let show_quote_pill = can_send && ordinary_message && !controller.staged_quotes.is_empty() && column >= 520.;
+        let quote_label = if state.queues_follow_up() { "Queue" } else { "Send" };
+        let send_label = retry_label.or(show_quote_pill.then_some(quote_label));
         let stop_room = match (stop_control.is_some(), with_children) {
             (true, true) => 84.,
             (true, false) => 36.,
@@ -2315,7 +2330,7 @@ impl AgentSurface {
             let send_btn = div()
                 .id("send-agent-message")
                 .role(Role::Button)
-                .aria_label("Send message")
+                .aria_label(retry_label.unwrap_or("Send message"))
                 .aria_description(tip)
                 .when(enter_sends, |b| b.aria_keyshortcuts("Enter"))
                 .tooltip(move |_, _| tip_view.clone().into())
@@ -2324,13 +2339,16 @@ impl AgentSurface {
                 .border_color(transparent_black())
                 .relative()
                 .flex_none()
-                .h(if show_quote_pill {
+                .h(if retry_folder || send_label.is_some() {
                     p.grow(style::CONTROL)
                 } else {
                     px(style::CONTROL)
                 })
-                .when(show_quote_pill, |btn| btn.pl(px(12.)).pr(px(10.)).gap(px(5.)))
-                .when(!show_quote_pill, |btn| btn.w(px(style::CONTROL)))
+                .when(retry_folder, |btn| btn.px(px(if column < 340. { 6. } else { 12. })))
+                .when(!retry_folder && send_label.is_some(), |btn| {
+                    btn.pl(px(12.)).pr(px(10.)).gap(px(5.))
+                })
+                .when(send_label.is_none(), |btn| btn.w(px(style::CONTROL)))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -2342,17 +2360,23 @@ impl AgentSurface {
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .map(|button| activate_once(button, send_message, cx))
-                        .when(show_quote_pill, |btn| {
+                        .when_some(send_label, |btn, label| {
                             btn.text_size(p.interface.px(style::SMALL))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.on_accent))
-                                .child(if state.queues_follow_up() { "Queue" } else { "Send" })
+                                .child(div().debug_selector(|| format!("send-label:{label}")).child(label))
                         })
-                        .child(icon("arrow-up", p.on_accent, if show_quote_pill { 14. } else { 16. }))
+                        .when(!retry_folder, |btn| {
+                            btn.child(icon(
+                                "arrow-up",
+                                p.on_accent,
+                                if send_label.is_some() { 14. } else { 16. },
+                            ))
+                        })
                 })
                 .when(!can_send, |btn| {
                     btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28))).child(icon(
-                        if controller.file_progress.is_some() {
+                        if controller.intake_progress.is_some() {
                             "clock"
                         } else {
                             "arrow-up"
@@ -2382,7 +2406,7 @@ impl AgentSurface {
         let compact = tight || short_display(window, p);
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
-        let stacked = column < 580. + stop_room + quote_room || controller.pending_question.is_some();
+        let stacked = retry_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let inline_actions = tight && stacked && !review && !state.in_side();
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
@@ -2394,20 +2418,17 @@ impl AgentSurface {
         );
         let mut buttons = self.composer_action_buttons(controller, p, cx);
         let beside_input = if inline_actions { buttons.take() } else { None };
-        let progress = controller
-            .file_progress
-            .filter(|_| controller.pending_question.is_none() && !inline_settings)
-            .map(|label| {
-                div()
-                    .id("file-progress")
-                    .role(Role::Status)
-                    .aria_label(label)
-                    .min_w_0()
-                    .truncate()
-                    .text_size(p.interface.px(style::META))
-                    .text_color(rgb(p.muted))
-                    .child(label)
-            });
+        let progress = controller.intake_progress.filter(|_| !inline_settings).map(|label| {
+            div()
+                .id("intake-progress")
+                .role(Role::Status)
+                .aria_label(label)
+                .min_w_0()
+                .truncate()
+                .text_size(p.interface.px(style::META))
+                .text_color(rgb(p.muted))
+                .child(label)
+        });
         let mut toolbar = div()
             .w_full()
             .pl(px(12.))
@@ -2420,8 +2441,9 @@ impl AgentSurface {
                 .pr(px(12.))
                 .items_center()
                 .justify_between()
-                .child(
+                .child(progress.unwrap_or_else(|| {
                     div()
+                        .id("answer-hint")
                         .flex_1()
                         .min_w_0()
                         .text_size(p.interface.px(style::SMALL))
@@ -2438,8 +2460,8 @@ impl AgentSurface {
                                     "Enter to submit"
                                 })
                             },
-                        ),
-                )
+                        )
+                }))
                 .child(send)
         } else if review || state.in_side() {
             toolbar
@@ -2832,7 +2854,7 @@ impl AgentSurface {
                     "reference-files",
                 ),
             ] {
-                if !reference && !state.thread_options_available() {
+                if !reference && !self.model.read(cx).agent.accepts_files() {
                     continue;
                 }
                 row = row.child(

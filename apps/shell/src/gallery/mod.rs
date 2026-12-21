@@ -334,6 +334,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                placement: Default::default(),
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,

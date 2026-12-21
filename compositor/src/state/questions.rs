@@ -25,6 +25,7 @@ use crate::{
         output::Output,
         shares::{CaptureOutlineTarget, ShareTarget},
         surface::{MAX_SUBSURFACE_DEPTH, Role, Surface},
+        window_placement::WindowPlacementConfig,
         windows::Window,
         xdg::{XdgRole, XdgSurface},
     },
@@ -53,6 +54,10 @@ impl State {
 
     pub(crate) fn showing_idle_art(&self) -> bool {
         self.lock.idle_client().is_some() && self.outputs.iter().any(|o| self.idle_view(o.number).is_some())
+    }
+
+    pub(crate) fn starting_screensaver(&self) -> bool {
+        self.lock.manual_visit() && !self.showing_idle_art()
     }
 
     pub(crate) fn idle_view(&self, output: u64) -> Option<SurfaceId> {
@@ -531,6 +536,14 @@ impl State {
         }
         self.toplevel_of(root)
             .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
+    }
+
+    pub(crate) fn window_placement(&self) -> &WindowPlacementConfig {
+        self.window_actions.placement()
+    }
+
+    pub(crate) fn window_placement_mut(&mut self) -> &mut WindowPlacementConfig {
+        self.window_actions.placement_mut()
     }
 
     /// Whether the person is typing now.

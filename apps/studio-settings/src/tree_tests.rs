@@ -20,6 +20,7 @@ mod storage;
 mod styles;
 mod text_size;
 mod typography;
+mod windows;
 
 pub(crate) fn publish_accent(
     paths: &crowbar_actions::appearance::AppearancePaths,
@@ -380,6 +381,7 @@ pub(crate) mod tests {
         let backends = Backends {
             watch_settings: false,
             idle_paths: Ok(crowbar_actions::idle_art::IdleArtPaths::in_home(root.path())),
+            windows: Arc::new(super::windows::Desktop::default()),
             spelling_available: || true,
             trial_invitation: None,
             start_app: Arc::new(|_| panic!("unexpected app launch")),

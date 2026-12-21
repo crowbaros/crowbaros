@@ -68,10 +68,11 @@ impl AgentController {
                 request: req.id.clone(),
                 share: false,
             };
-            let writing = !self.composer.current_draft.is_empty()
-                || self.composer.has_current_quotes(&self.state)
-                || self.composer.has_current_attachments(&self.state);
-            if !had_pending && self.asks.keep_draft_in_front(&link, writing) {
+            if !had_pending
+                && self
+                    .asks
+                    .keep_draft_in_front(&link, self.composer.writing_follow_up(&self.state))
+            {
                 self.sync_placeholder(effects);
                 return;
             }
@@ -94,6 +95,7 @@ impl AgentController {
             self.asks.pending_question = Some(PendingQuestionState {
                 link,
                 question_index,
+                input_notice: None,
                 collapsed: false,
                 drafts,
                 stashed_composer_draft: to_stash.map(|s| (key, s)),
@@ -106,6 +108,24 @@ impl AgentController {
         }
 
         let preserve = recovering || self.asks.pending_question_still_waiting(&self.state);
+        self.restore_follow_up(preserve, effects);
+        self.sync_placeholder(effects);
+    }
+
+    pub(super) fn show_quoted_draft(&mut self, target: &str, effects: &mut Vec<AgentEffect>) {
+        let current = self.state.thread() == Some(target);
+        if current && self.pending_question().is_some_and(|q| !q.sending) {
+            self.restore_follow_up(true, effects);
+        }
+        self.asks.pause_answers_for_quote(target);
+        if current {
+            self.sync_pending_question(effects);
+        } else {
+            self.sync_placeholder(effects);
+        }
+    }
+
+    fn restore_follow_up(&mut self, preserve: bool, effects: &mut Vec<AgentEffect>) {
         if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, preserve)
             && !self.state.list_view()
         {
@@ -116,7 +136,6 @@ impl AgentController {
             };
             self.composer.set_composer_text_only(restored, effects);
         }
-        self.sync_placeholder(effects);
     }
 
     pub(super) fn sync_placeholder(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -150,6 +169,7 @@ impl AgentController {
         if pq.link.turn != turn || pq.link.request != request {
             return;
         }
+        pq.input_notice = None;
         let entry = pq.drafts.entry(question_id).or_default();
         entry.custom.clear();
         entry.ignored = Default::default();
@@ -170,7 +190,7 @@ impl AgentController {
     }
 
     pub(super) fn question_advance(&mut self, request: String, effects: &mut Vec<AgentEffect>) {
-        if self.confirm_promotion() {
+        if self.confirm_promotion() || self.inserting_text() {
             return;
         }
         let Some((turn, req, sending)) = self.asks.structured_question(&self.state) else {
@@ -200,6 +220,7 @@ impl AgentController {
                 .map_or_default(|d| d.custom.clone());
             if let Some(pq) = &mut self.asks.pending_question {
                 pq.question_index = next_idx;
+                pq.input_notice = None;
             }
             self.composer.set_composer_text_only(next_custom, effects);
             let has_quotes = self.composer.has_current_quotes(&self.state);
@@ -234,6 +255,7 @@ impl AgentController {
                 return;
             }
             pq.question_index = pq.question_index.saturating_sub(1);
+            pq.input_notice = None;
             req.questions
                 .get(pq.question_index)
                 .and_then(|q| pq.drafts.get(&q.id))

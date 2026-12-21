@@ -32,12 +32,28 @@ fn retry_checks_the_original_and_locate_follows_a_rename_without_losing_the_subf
     let mut repair = h.repair(project, "Manual");
     let original = h.dir.0.join("Manual");
     let renamed = h.dir.0.join("Renamed");
+    let change = h.change_to("Manual");
     fs::rename(&original, &renamed).unwrap();
     for person in [false, true] {
         let outcome = h.svc.handle_thread_request(2, person, &h.caller, &repair, &mut h.log);
         assert_eq!(outcome.reply.unwrap()["code"], "unauthorized");
     }
-    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    let missing = h.person(repair.clone());
+    assert_eq!(missing["code"], "project-error");
+    assert_eq!(
+        missing["message"],
+        "The original folder is missing. If it moved, choose Locate folder."
+    );
+    for action in [json!({"kind":"locate","path":original}), change] {
+        let mut disappeared = repair.clone();
+        disappeared["action"] = action;
+        let chosen = h.person(disappeared);
+        assert_eq!(chosen["code"], "project-error");
+        assert_eq!(
+            chosen["message"],
+            "The selected folder is missing. Go back and choose its current location."
+        );
+    }
     assert!(!original.exists());
     h.assert_at(&request["from"]);
     let history = h.person(json!({"op":"resume","thread":h.target}));
@@ -52,7 +68,9 @@ fn retry_checks_the_original_and_locate_follows_a_rename_without_losing_the_subf
     );
     fs::rename(&original, &renamed).unwrap();
     fs::create_dir(&original).unwrap();
-    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    let replaced = h.person(repair.clone());
+    assert_eq!(replaced["code"], "project-error");
+    assert!(replaced["message"].as_str().unwrap().contains("replaced or redirected"));
     repair["action"] = json!({"kind":"locate","path":original});
     assert_eq!(h.person(repair.clone())["code"], "project-error");
     repair["action"] = json!({"kind":"locate","path":renamed});

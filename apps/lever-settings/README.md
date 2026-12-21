@@ -83,7 +83,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   or focus it with Tab to reach its ordering arrows. Press Space to move the
   focused Model one place. The arrow stays in view and switches direction
   at the end of the list. A Model added by ID also has a remove action on
-  that row. **Refresh**
+  that row. **Disable all**, above the list, hides every Model the harness
+  lists from the picker. Once all are hidden it reads **Enable all** and
+  shows them again. Models added by ID keep their own switch. **Refresh**
   checks the selected instance. When a harness chooses its own Model,
   **Harness default** lets you clear a saved Model for new threads or titles.
   The harness can still take work. Expand the row below the count to

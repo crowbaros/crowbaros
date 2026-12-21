@@ -71,6 +71,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::SnapshotsList
         | ActionId::ServicesList
         | ActionId::WindowsList
+        | ActionId::WindowsPlacementGet
         | ActionId::TransferStatus
         | ActionId::TransferDevices
         | ActionId::VendorAppsList => {
@@ -82,6 +83,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 )));
             }
             Ok(json!({}))
+        }
+        ActionId::WindowsPlacementSet | ActionId::WindowsPlacementCapture | ActionId::WindowsPlacementReset => {
+            placement_flags(id, flags)
         }
         ActionId::TransferSet => parse_transfer_set_flags(flags),
         ActionId::TransferSend => parse_transfer_send_flags(flags),
@@ -682,9 +686,9 @@ fn parse_idle_art_set_flags(flags: &[String]) -> Result<Value, ActionError> {
                 }
                 map.insert("profile".into(), Value::from(value));
             }
-            "--fixed" | "--gentle" | "--dim" | "--natural" => {
+            "--fixed" | "--gentle" | "--dim" | "--natural" | "--wake-on-mouse" => {
                 map.insert(
-                    flag.trim_start_matches("--").into(),
+                    flag.trim_start_matches("--").replace('-', "_"),
                     Value::from(parse_bool(flag, &take_val(&mut i)?)?),
                 );
             }
@@ -698,7 +702,7 @@ fn parse_idle_art_set_flags(flags: &[String]) -> Result<Value, ActionError> {
     }
     if map.is_empty() {
         return Err(ActionError::invalid_input(
-            "Provide at least one setting to change: --profile, --fixed, --gentle, --dim or --natural.",
+            "Choose at least one of --profile, --fixed, --gentle, --dim, --natural or --wake-on-mouse.",
         ));
     }
     Ok(Value::Object(map))
@@ -1283,6 +1287,50 @@ fn parse_window_flags(
             )));
         };
         map.insert("workspace".to_string(), Value::from(workspace));
+    }
+    Ok(Value::Object(map))
+}
+
+fn placement_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    let mut args = flags.iter().map(String::as_str);
+    let mut map = Map::new();
+    while let Some(raw) = args.next() {
+        let (flag, inline) = split_flag(raw);
+        let key = match (id, flag) {
+            (_, "--app-id") => "app_id",
+            (ActionId::WindowsPlacementCapture, "--window") => "window",
+            (ActionId::WindowsPlacementReset, "--all") if inline.is_none() => "all",
+            (ActionId::WindowsPlacementSet, "--mode") => "mode",
+            (ActionId::WindowsPlacementSet, "--x-bp") => "x_bp",
+            (ActionId::WindowsPlacementSet, "--y-bp") => "y_bp",
+            (ActionId::WindowsPlacementSet, "--width-bp") => "width_bp",
+            (ActionId::WindowsPlacementSet, "--height-bp") => "height_bp",
+            (ActionId::WindowsPlacementSet, "--apply-size") => "apply_size",
+            _ => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unexpected option '{raw}' for windows {}.",
+                    id.act()
+                )));
+            }
+        };
+        if map.contains_key(key) {
+            return Err(ActionError::invalid_input(format!(
+                "{flag} may only be specified once."
+            )));
+        }
+        if key == "all" {
+            map.insert(key.into(), Value::Bool(true));
+            continue;
+        }
+        let value = inline
+            .or_else(|| args.next().filter(|s| !s.starts_with("--")))
+            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))?;
+        let parsed = match key {
+            "x_bp" | "y_bp" | "width_bp" | "height_bp" => Value::from(parse_u32(flag, value)?),
+            "apply_size" => Value::Bool(parse_bool(flag, value)?),
+            _ => Value::String(value.to_owned()),
+        };
+        map.insert(key.into(), parsed);
     }
     Ok(Value::Object(map))
 }

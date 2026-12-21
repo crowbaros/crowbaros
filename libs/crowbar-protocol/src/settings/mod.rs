@@ -102,6 +102,7 @@ impl SettingsApp {
 pub enum StudioSettingsPage {
     Appearance,
     Displays,
+    Windows,
     Network,
     Sound,
     Bluetooth,
@@ -114,9 +115,10 @@ pub enum StudioSettingsPage {
 
 impl StudioSettingsPage {
     /// All Studio Settings pages in sidebar order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Displays,
+        Self::Windows,
         Self::Network,
         Self::Sound,
         Self::Bluetooth,
@@ -142,14 +144,15 @@ impl StudioSettingsPage {
         match self {
             Self::Appearance => &STUDIO_SETTINGS_PAGES[0],
             Self::Displays => &STUDIO_SETTINGS_PAGES[1],
-            Self::Network => &STUDIO_SETTINGS_PAGES[2],
-            Self::Sound => &STUDIO_SETTINGS_PAGES[3],
-            Self::Bluetooth => &STUDIO_SETTINGS_PAGES[4],
-            Self::Input => &STUDIO_SETTINGS_PAGES[5],
-            Self::Power => &STUDIO_SETTINGS_PAGES[6],
-            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[7],
-            Self::About => &STUDIO_SETTINGS_PAGES[8],
-            Self::Storage => &STUDIO_SETTINGS_PAGES[9],
+            Self::Windows => &STUDIO_SETTINGS_PAGES[2],
+            Self::Network => &STUDIO_SETTINGS_PAGES[3],
+            Self::Sound => &STUDIO_SETTINGS_PAGES[4],
+            Self::Bluetooth => &STUDIO_SETTINGS_PAGES[5],
+            Self::Input => &STUDIO_SETTINGS_PAGES[6],
+            Self::Power => &STUDIO_SETTINGS_PAGES[7],
+            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[8],
+            Self::About => &STUDIO_SETTINGS_PAGES[9],
+            Self::Storage => &STUDIO_SETTINGS_PAGES[10],
         }
     }
 }
@@ -258,8 +261,8 @@ impl SettingsPageEntry {
     }
 }
 
-/// All 10 Studio Settings pages in sidebar order.
-pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 10] = [
+/// All 11 Studio Settings pages in sidebar order.
+pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 11] = [
     SettingsPageEntry {
         app: SettingsApp::StudioSettings,
         slug: "appearance",
@@ -305,6 +308,26 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 10] = [
             "orientation",
             "arrangement",
             "display",
+        ],
+    },
+    SettingsPageEntry {
+        app: SettingsApp::StudioSettings,
+        slug: "windows",
+        title: "Windows",
+        breadcrumb: "Studio Settings › Windows",
+        uri: "crowbar-studio-settings://windows",
+        icon: "columns",
+        summary: "Opening place, size, and stacking",
+        keywords: &[
+            "windows",
+            "window",
+            "placement",
+            "opening",
+            "size",
+            "position",
+            "stacking",
+            "stagger",
+            "app override",
         ],
     },
     SettingsPageEntry {
@@ -378,13 +401,16 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 10] = [
         breadcrumb: "Studio Settings › Power",
         uri: "crowbar-studio-settings://power",
         icon: "power",
-        summary: "Battery, sleep, idle, lock",
+        summary: "Screen lock, suspend, screensaver",
         keywords: &[
             "battery",
             "sleep",
             "idle",
             "suspend",
             "screen off",
+            "screensaver",
+            "screen saver",
+            "wake on mouse",
             "lock",
             "lid",
             "timeout",
@@ -567,7 +593,7 @@ pub const LEVER_SETTINGS_PAGES: [SettingsPageEntry; 6] = [
 ];
 
 /// Every Settings page entry across both Studio Settings and Lever Settings.
-pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 16] = [
+pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 17] = [
     STUDIO_SETTINGS_PAGES[0],
     STUDIO_SETTINGS_PAGES[1],
     STUDIO_SETTINGS_PAGES[2],
@@ -578,6 +604,7 @@ pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 16] = [
     STUDIO_SETTINGS_PAGES[7],
     STUDIO_SETTINGS_PAGES[8],
     STUDIO_SETTINGS_PAGES[9],
+    STUDIO_SETTINGS_PAGES[10],
     LEVER_SETTINGS_PAGES[0],
     LEVER_SETTINGS_PAGES[1],
     LEVER_SETTINGS_PAGES[2],
@@ -606,6 +633,7 @@ fn parse_studio_slug(raw: &str) -> Option<StudioSettingsPage> {
     match raw.to_ascii_lowercase().as_str() {
         "appearance" => Some(StudioSettingsPage::Appearance),
         "displays" | "display" => Some(StudioSettingsPage::Displays),
+        "windows" | "window" => Some(StudioSettingsPage::Windows),
         "network" => Some(StudioSettingsPage::Network),
         "sound" | "audio" => Some(StudioSettingsPage::Sound),
         "bluetooth" => Some(StudioSettingsPage::Bluetooth),

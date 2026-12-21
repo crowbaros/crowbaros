@@ -1095,15 +1095,17 @@ ACP today:
   Fulcrum so turn-scoped (`once`) use shares and window ownership end immediately.
   When Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
   the tool call and broadcasts an inline `share-request` card (`Share once` /
-  `Allow for this thread` / `Not now` for reads, or `Use once` / `Allow use` /
-  `Not now` for `use_window` input tools), completing the same turn once the person
-  answers via `answer-share` after the shell grants in Fulcrum (or returning a
-  clear error for `locked`, `in_use`, `not_visible`, `not_found`, `stepped_in` —
+  `Allow in thread` / `Not now` for reads, or `Use this turn` / `Allow in thread` /
+  `Not now` for `use_window` input tools). The person can choose `Show window` to
+  check the target before deciding. Lever continues the same turn when the
+  shell sends `answer-share`. For a yes, the shell first shares the target
+  in Fulcrum. Lever returns an error for `locked`, `in_use`, `not_visible`,
+  `not_found`, `stepped_in` —
   telling the Agent the person stepped in, that some or all of its input may
   already have reached the window, and to look again before going on —
   `stopped` — telling the Agent the person stopped its hands across every window
   and to wait for the next message — or when no
-  surface is attached). A card the person answers while it waits ends
+  surface is attached. A card the person answers while it waits ends
   `answered` with their choice, and `answer-share` replies `ok`, even when the
   act it lets through then fails or is cancelled: the share they gave stands,
   and the tool call returns why the act failed. An answer that reaches Lever

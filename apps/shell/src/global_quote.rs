@@ -7,25 +7,28 @@ use snapshot::Snapshot as OfferedSnapshot;
 #[cfg(test)]
 mod destination_tests;
 
-use std::{sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crowbar_protocol::quote::{MAX_APP_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, MAX_WINDOW_ID_CHARS, QuoteMetadata};
 
 use crate::{
-    agent::{AgentIntent, MAX_SEND_IMAGES, QuoteSource, QuoteTarget, StagedImage, controller::QuoteChoice},
-    composer::Composer,
+    agent::{
+        AgentIntent, MAX_SEND_IMAGES, QuoteSource, QuoteTarget, StagedImage,
+        controller::{QuoteAt, QuoteChoice, QuoteInput},
+    },
     compositor::{self, QuoteGesture},
     drawer,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    quote_card::{self, Actions, Attach, Card, CardEvent, Destination, Excerpt, Picture, QuoteCard, Report, Stop},
     quote_intake::{OfferedImage, PreparedQuote, QuoteIntake},
     theme::Palette,
     ui::{Close, icon, layer, with_margin},
 };
 
 const POPOVER_WIDTH: f32 = 420.;
-const POPOVER_EST_HEIGHT: f32 = 250.;
+const CHOOSING_HEIGHT: f32 = 490.;
 const VIEWPORT_PAD: f32 = 14.;
 const LANDING_WIDTH: f32 = 340.;
 const LANDING_HEIGHT: f32 = 44.;
@@ -78,8 +81,8 @@ struct GlobalQuotePopover {
     destination: QuoteChoice,
     picker: Option<destination::Picker>,
     notice: Option<&'static str>,
-    comment_input: Entity<Composer>,
-    _comment_sub: Subscription,
+    card: QuoteCard,
+    chosen_from_destination: bool,
 }
 
 impl Popover for GlobalQuotePopover {
@@ -96,33 +99,41 @@ impl Popover for GlobalQuotePopover {
 }
 
 impl GlobalQuotePopover {
-    fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn may_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.preparing_image()
+            || self.card.pasting(cx)
             || self.model.read(cx).snapshot.locked
             || (self.text.trim().is_empty() && self.images.is_empty())
         {
+            return false;
+        }
+        let agent = &self.model.read(cx).agent;
+        let notice = if !agent.quote_target_options().contains(&self.destination) {
+            "The destination changed. Choose where to stage this quote."
+        } else if !self.images.is_empty() && !agent.accepts_image_quote(&self.destination.target) {
+            "Choose a destination that accepts images."
+        } else {
+            return true;
+        };
+        self.notice = Some(notice);
+        self.open_picker(window, cx);
+        false
+    }
+
+    fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_stage(window, cx) {
             return;
         }
         let agent = &self.model.read(cx).agent;
-        if !agent.quote_target_options().contains(&self.destination) {
-            self.notice = Some("The destination changed. Choose where to stage this quote.");
-            self.open_picker(window, cx);
-            return;
-        }
-        if !self.images.is_empty() && !agent.accepts_image_quote(&self.destination.target) {
-            self.notice = Some("Choose a destination that accepts images.");
-            self.open_picker(window, cx);
-            return;
-        }
         if open_drawer && !agent.can_open_desktop_target() {
             self.notice = Some("The drawer is busy. Stage the quote or try opening it again.");
             cx.notify();
             return;
         }
-        let comment = self.comment_input.read(cx).text().trim().to_string();
+        let comment = self.card.comment_text(cx);
         let staged_images: Vec<StagedImage> = self.images.iter().map(|i| i.staged.clone()).collect();
-        let intent = AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
-            target: self.destination.target.clone(),
+        let intent = AgentIntent::AddQuote(Box::new(QuoteInput {
+            at: QuoteAt::Chosen(self.destination.target.clone()),
             preview: self.text.clone(),
             markdown: self.text.clone(),
             is_code: false,
@@ -163,353 +174,140 @@ impl GlobalQuotePopover {
     }
 }
 
-impl Render for GlobalQuotePopover {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl GlobalQuotePopover {
+    fn on_card(&mut self, event: CardEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            CardEvent::Confirm { open } => self.confirm(open, window, cx),
+            CardEvent::Blocked => {
+                self.may_stage(window, cx);
+            }
+            CardEvent::Cancel => self.close(window, cx),
+            CardEvent::Destination if self.picker.is_some() => self.close_picker(window, cx),
+            CardEvent::Destination => {
+                let from_destination = self.card.handle(Stop::Destination, cx).is_focused(window);
+                self.open_picker(window, cx);
+                self.chosen_from_destination = from_destination && self.picker.is_some();
+            }
+            CardEvent::Attach => self.toggle_snapshot(window, cx),
+            CardEvent::RemovePicture(id) => self.remove_image(id, window, cx),
+            CardEvent::Remove => {}
+        }
+    }
+
+    fn card_content(&self, width: f32, tallest: f32, cx: &mut Context<Self>) -> Card {
         let p = self.model.read(cx).palette();
-        let ui_palette = p;
-        self.comment_input.update(cx, |input, _| input.palette = ui_palette);
-        let viewport = window.viewport_size();
         let source_label = if self.source.from_clipboard {
             "Clipboard".into()
         } else {
             self.source.review_label()
         };
-        let agent = &self.model.read(cx).agent;
-        let preview = drawer::quote_preview(&self.text, Some(&self.source), 220);
         let path_only = self.source.app_id.as_deref() == Some("com.crowbaros.Viewer")
             && !self.source.from_clipboard
             && self.source.file_path.as_deref() == Some(self.text.as_str())
             && source_label.contains(&self.text);
-        let has_preview = !preview.is_empty() && !path_only;
-        let has_images = !self.images.is_empty();
-        let text_only = has_images && !agent.accepts_image_quote(&self.destination.target);
-        let can_confirm = !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
-        let menu_open = self.picker.is_some();
-        let max_card_h = (f32::from(viewport.height) - VIEWPORT_PAD * 2.).max(160.);
-        let width = POPOVER_WIDTH.min((f32::from(viewport.width) - VIEWPORT_PAD * 2.).max(160.));
-        let (thumb_w, thumb_h) = if self.images.len() == 1 {
-            (width - 26., (max_card_h - 364.).clamp(72., 144.))
+        let excerpt = if path_only {
+            Excerpt::default()
         } else {
-            (76., 56.)
+            Excerpt {
+                text: quote_card::quote_preview(&self.text, Some(&self.source), 220),
+            }
         };
-        let columns = ((width - 20.) / (thumb_w + 6.)).floor().max(1.) as usize;
-        let rows = self.images.len().div_ceil(columns);
-        let grown = |designed: f32| f32::from(p.grow(designed));
-        let est_height = if menu_open {
-            grown(490.)
+        let has_images = !self.images.is_empty();
+        let text_only = has_images && !self.model.read(cx).agent.accepts_image_quote(&self.destination.target);
+        let can_confirm = !self.preparing_image() && !text_only && (!self.text.trim().is_empty() || has_images);
+        let hint = if text_only {
+            "Choose another thread for images"
+        } else if self.preparing_image() {
+            "Preparing the image for review…"
+        } else if !can_confirm {
+            "Nothing left to stage · Esc to close"
         } else {
-            grown(POPOVER_EST_HEIGHT)
-                + rows as f32 * (thumb_h + 6.)
-                + if has_preview { grown(86.) } else { 0. }
-                + if self.snapshot.is_some() { grown(38.) } else { 0. }
-        }
-        .min(max_card_h);
-        let (left, top) = place_popover(
-            self.pointer,
-            (viewport.width.into(), viewport.height.into()),
+            "Enter to stage · Ctrl+Enter to review before sending"
+        };
+        Card {
+            excerpt,
+            source: Some(source_label),
+            destination: Some(Destination {
+                title: self.destination.title.clone(),
+                detail: self.destination.detail.clone(),
+                open: self.picker.is_some(),
+            }),
+            notice: self.notice,
+            chooser: self
+                .picker
+                .as_ref()
+                .map(|picker| self.render_picker(picker, p, tallest - 206., cx).into_any_element()),
+            attach: self.snapshot.as_ref().map(|snapshot| Attach {
+                label: snapshot.label(),
+                busy: self.preparing_image(),
+            }),
+            pictures: self
+                .images
+                .iter()
+                .map(|image| Picture {
+                    id: image.staged.id,
+                    label: image.staged.label.clone().unwrap_or_else(|| "Image".into()),
+                    width: image.staged.width,
+                    height: image.staged.height,
+                    render: image.render.clone(),
+                })
+                .collect(),
+            actions: Actions {
+                confirm: "Stage",
+                open: Some(match self.destination.target {
+                    QuoteTarget::Thread(_) => "Open thread",
+                    _ => "Open draft",
+                }),
+                enabled: can_confirm,
+                hint: hint.into(),
+            },
             width,
-            est_height,
-        );
-
-        let mut thumbs = div().flex_none().flex().flex_wrap().items_center().gap(px(6.));
-        for img_item in &self.images {
-            let id = img_item.staged.id;
-            let render = img_item.render.clone();
-            thumbs = thumbs.child(
-                div()
-                    .id(("quote-preview", id))
-                    .role(Role::Image)
-                    .aria_label(format!(
-                        "{} · {} × {}",
-                        img_item.staged.label.as_deref().unwrap_or("Image"),
-                        img_item.staged.width,
-                        img_item.staged.height
-                    ))
-                    .relative()
-                    .w(px(thumb_w))
-                    .h(px(thumb_h))
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .bg(rgb(p.canvas))
-                    .child(
-                        img(render)
-                            .size_full()
-                            .aspect_ratio((thumb_w - 2.) / (thumb_h - 2.))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("global-quote-img-rm-{id}")))
-                            .role(Role::Button)
-                            .aria_label(format!("Remove image {id}"))
-                            .absolute()
-                            .top(px(3.))
-                            .right(px(3.))
-                            .size(px(22.))
-                            .rounded_full()
-                            .bg(rgba(0x0000_00b0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(icon("close", 0xffff_ffff, 10.))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                cx.stop_propagation();
-                                this.remove_image(id, w, cx);
-                            })),
-                    ),
-            );
+            room: tallest,
+            tallest,
+            ..Card::default()
         }
+    }
+}
 
-        let mut card = div()
-            .id("global-quote-card")
+impl Render for GlobalQuotePopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.model.read(cx).palette();
+        self.card.set_palette(p, cx);
+        let viewport = window.viewport_size();
+        let (vw, vh): (f32, f32) = (viewport.width.into(), viewport.height.into());
+        let tallest = (vh - VIEWPORT_PAD * 2.).max(160.);
+        let width = POPOVER_WIDTH.min((vw - VIEWPORT_PAD * 2.).max(160.));
+        let mut card = self.card_content(width, tallest, cx);
+        let height = if self.picker.is_some() {
+            CHOOSING_HEIGHT
+        } else {
+            card.estimated_height(2)
+        };
+        let (left, top) = place_popover(self.pointer, (vw, vh), width, height.min(tallest));
+        card.room = (vh - top - VIEWPORT_PAD).max(100.);
+        let report: Report = Rc::new(cx.listener(|this, event: &CardEvent, w, cx| this.on_card(*event, w, cx)));
+        let card = self
+            .card
+            .render(card, p, window, cx, report)
             .absolute()
             .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .max_h(px((f32::from(viewport.height) - top - VIEWPORT_PAD).max(100.)))
-            .overflow_y_scroll()
-            .p(px(12.))
-            .rounded(px(10.))
-            .bg(rgb(p.elevated()))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("global-quote-source")
-                    .role(Role::Label)
-                    .aria_label(format!("Source, {source_label}"))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(icon("robot", p.accent, 14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(p.interface.px(12.))
-                            .line_height(p.interface.px(17.))
-                            .text_color(rgb(p.text))
-                            .child(format!("From {source_label}")),
-                    ),
-            )
-            .child(self.destination_button(p, cx));
-        if let Some(notice) = self.notice {
-            card = card.child(
-                div()
-                    .id("quote-notice")
-                    .role(Role::Status)
-                    .aria_label(notice)
-                    .text_size(p.interface.px(12.))
-                    .text_color(rgb(p.text))
-                    .child(notice),
-            );
-        }
-        if let Some(picker) = &self.picker {
-            card = card.child(self.render_picker(picker, p, max_card_h - 206., cx));
-        } else {
-            if has_preview {
-                card = card.child(
-                    div()
-                        .w_full()
-                        .px(px(9.))
-                        .py(px(7.))
-                        .rounded(px(6.))
-                        .bg(rgb(p.canvas))
-                        .border_l_2()
-                        .border_color(rgb(p.accent))
-                        .text_size(p.interface.px(12.))
-                        .line_height(p.interface.px(17.))
-                        .text_color(rgb(p.muted))
-                        .child(preview),
-                );
-            }
-
-            if let Some(snapshot) = &self.snapshot {
-                let label = snapshot.label();
-                card = card.child(
-                    div()
-                        .id("quote-attach")
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .aria_keyshortcuts("Control+I")
-                        .aria_disabled(self.preparing_image())
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(8.))
-                        .h(p.grow(30.))
-                        .rounded(px(6.))
-                        .bg(rgb(p.surface))
-                        .text_size(p.interface.px(12.))
-                        .text_color(rgb(p.text))
-                        .child(label)
-                        .child(div().text_color(rgb(p.muted)).child("Ctrl+I"))
-                        .when(!self.preparing_image(), |el| {
-                            el.cursor_pointer()
-                                .hover(move |el| el.bg(rgb(p.line)))
-                                .on_click(cx.listener(|this, _, w, cx| this.toggle_snapshot(w, cx)))
-                        }),
-                );
-            }
-            if has_images {
-                card = card.child(thumbs);
-            }
-
-            let review = match self.destination.target {
-                QuoteTarget::Thread(_) => "Open thread",
-                _ => "Open draft",
-            };
-            let hint = if text_only {
-                "Choose another thread for images"
-            } else if self.preparing_image() {
-                "Preparing the image for review…"
-            } else if !can_confirm {
-                "Nothing left to stage · Esc to close"
-            } else {
-                "Enter to stage · Ctrl+Enter to review before sending"
-            };
-            card = card
-                .child(
-                    div()
-                        .w_full()
-                        .rounded(px(6.))
-                        .bg(rgb(p.canvas))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .child(self.comment_input.clone()),
-                )
-                .child(
-                    div()
-                        .id("quote-hint")
-                        .role(Role::Status)
-                        .aria_label(hint)
-                        .text_size(p.interface.px(11.))
-                        .text_color(rgb(p.muted))
-                        .child(hint),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .id("global-quote-cancel")
-                                .role(Role::Button)
-                                .aria_label("Cancel")
-                                .px(px(8.))
-                                .py(px(5.))
-                                .rounded(px(6.))
-                                .text_size(p.interface.px(12.))
-                                .text_color(rgb(p.muted))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
-                                .on_click(cx.listener(|this, _, w, cx| this.close(w, cx)))
-                                .child("Cancel"),
-                        )
-                        .children(
-                            [
-                                ("global-quote-confirm", "Stage", false),
-                                ("global-quote-open", review, true),
-                            ]
-                            .into_iter()
-                            .map(|(id, label, open)| {
-                                div()
-                                    .id(id)
-                                    .role(Role::Button)
-                                    .aria_label(label)
-                                    .aria_keyshortcuts(if open { "Control+Enter" } else { "Enter" })
-                                    .aria_disabled(!can_confirm)
-                                    .px(px(10.))
-                                    .py(px(5.))
-                                    .rounded(px(6.))
-                                    .bg(rgb(if open && can_confirm { p.accent } else { p.surface }))
-                                    .text_size(p.interface.px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if !can_confirm {
-                                        p.muted
-                                    } else if open {
-                                        p.on_accent
-                                    } else {
-                                        p.text
-                                    }))
-                                    .when(can_confirm, |el| {
-                                        el.cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, w, cx| this.confirm(open, w, cx)))
-                                    })
-                                    .child(label)
-                            }),
-                        ),
-                );
-        }
+            .top(px(top));
         div()
             .id("global-quote-backdrop")
             .key_context("GlobalQuote")
             .size_full()
-            .font_family("Manrope")
+            .font(p.interface.font())
             .on_action(cx.listener(|this, _: &Close, w, cx| {
-                if this.comment_input.read(cx).has_context_menu() {
-                    this.comment_input.update(cx, Composer::close_context_menu);
-                } else if this.picker.is_some() {
-                    this.close_picker(w, cx);
-                } else {
-                    this.close(w, cx);
-                }
-            }))
-            .on_action(|_: &crate::composer::Take, _, cx| cx.stop_propagation())
-            .on_action(|_: &crate::composer::Outdent, _, cx| cx.stop_propagation())
-            .on_action(cx.listener(|this, _: &crate::composer::Dismiss, w, cx| {
-                if this.comment_input.read(cx).has_context_menu() {
-                    this.comment_input.update(cx, Composer::close_context_menu);
-                } else if this.picker.is_some() {
+                if this.picker.is_some() {
                     this.close_picker(w, cx);
                 } else {
                     this.close(w, cx);
                 }
             }))
             .capture_key_down(cx.listener(Self::destination_key))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
-                let key = event.keystroke.key.as_str();
-                let mods = event.keystroke.modifiers;
-                if key == "escape" {
-                    cx.stop_propagation();
-                    if this.comment_input.read(cx).has_context_menu() {
-                        this.comment_input.update(cx, Composer::close_context_menu);
-                    } else if this.picker.is_some() {
-                        this.close_picker(w, cx);
-                    } else {
-                        this.close(w, cx);
-                    }
-                } else if key == "enter"
-                    && !event.is_held
-                    && !mods.shift
-                    && !mods.alt
-                    && !mods.platform
-                    && this.picker.is_none()
-                {
-                    cx.stop_propagation();
-                    this.confirm(mods.control, w, cx);
-                }
-            }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(card)
-            .children(Composer::context_menu_overlay(&self.comment_input, window, cx))
+            .children(self.card.context_menu(window, cx))
     }
 }
 
@@ -619,7 +417,7 @@ fn show_landing_pill(
     display: Option<DisplayId>,
     cx: &mut App,
 ) {
-    let short = drawer::quote_preview(&target_title, None, 28);
+    let short = quote_card::quote_preview(&target_title, None, 28);
     open_right_edge_pill(
         model,
         LandingPillSpec {
@@ -1021,16 +819,10 @@ fn open_quote_popover(
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
-            let comment_input = cx.new(|cx| {
-                let mut c = Composer::new("Add a comment…", 4096, cx);
-                c.palette = palette;
-                c.trap_tab = true;
-                c.begin_comment(String::new(), cx);
-                c
-            });
-            w.focus(&comment_input.focus_handle(cx), cx);
             cx.new(|cx| {
-                let comment_sub = cx.observe(&comment_input, |_, _, cx| cx.notify());
+                let card = QuoteCard::new(palette, cx);
+                card.begin(String::new(), cx);
+                card.focus_comment(w, cx);
                 GlobalQuotePopover {
                     model: view_model,
                     output,
@@ -1042,8 +834,8 @@ fn open_quote_popover(
                     destination,
                     picker: None,
                     notice,
-                    comment_input,
-                    _comment_sub: comment_sub,
+                    card,
+                    chosen_from_destination: false,
                 }
             })
         },
@@ -1371,7 +1163,7 @@ mod tests {
         use super::{GlobalQuotePopover, PendingImage, QuoteSource, StagedImage, open_quote_popover};
         use crate::agent::{AgentIntent, ThreadAction};
         use base64::Engine;
-        use gpui::{Focusable, Role, px, size};
+        use gpui::{Role, px, size};
         let _updates = cx.update(|cx| {
             crowbar_ui::spelling::install_for_tests(
                 || crowbar_spelling::Checker::for_tests(&["installation"]),
@@ -1434,8 +1226,8 @@ mod tests {
             win.update(|w, cx| {
                 let view = w.root::<GlobalQuotePopover>().unwrap().unwrap();
                 let popover = view.read(cx);
-                assert!(popover.comment_input.focus_handle(cx).is_focused(w));
-                assert_eq!(popover.comment_input.read(cx).text(), "installation");
+                assert!(popover.card.comment_focused(w, cx));
+                assert_eq!(popover.card.comment_text(cx), "installation");
                 assert_eq!(popover.text, source);
                 assert_eq!(popover.images[0].staged, image);
             });

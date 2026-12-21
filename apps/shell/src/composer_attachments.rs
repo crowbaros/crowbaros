@@ -127,7 +127,10 @@ pub(crate) fn read_bounded(mut reader: impl io::Read, max_bytes: usize) -> Resul
         .by_ref()
         .take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut buf)
-        .map_err(|e| format!("Could not read clipboard data: {e}"))?;
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "The paste timed out. Try again.",
+            _ => "Couldn’t read the clipboard. Try copying again.",
+        })?;
     if buf.len() > max_bytes {
         return Err("Clipboard item is too large.".to_string());
     }
@@ -592,6 +595,30 @@ mod tests {
             Some(("image/bmp", ClipboardOfferKind::UnsupportedImage))
         );
         assert_eq!(select_paste_mime(&["application/x-custom"]), None);
+    }
+
+    #[test]
+    fn clipboard_timeouts_and_interrupted_transfers_explain_how_to_retry() {
+        use std::io::Read as _;
+
+        struct Failed(io::ErrorKind);
+        impl io::Read for Failed {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+        }
+
+        for (kind, expected) in [
+            (io::ErrorKind::TimedOut, "The paste timed out. Try again."),
+            (io::ErrorKind::WouldBlock, "The paste timed out. Try again."),
+            (
+                io::ErrorKind::BrokenPipe,
+                "Couldn’t read the clipboard. Try copying again.",
+            ),
+        ] {
+            let transfer = (&b"first part"[..]).chain(Failed(kind));
+            assert_eq!(read_bounded(transfer, 256), Err(expected.into()));
+        }
     }
 
     #[test]

@@ -1,0 +1,643 @@
+# SPDX-License-Identifier: MIT
+"""Unit tests for CrowbarOS's self-hosting developer bootstrap and live-apply tool."""
+import io
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+import crowbar_dev
+import image
+import rootfs
+
+
+class SharedInstallDesktop(unittest.TestCase):
+    """`host/image.sh` and `crowbar_dev.py` share `host/install-desktop.sh`."""
+
+    def test_image_sh_calls_install_desktop_for_every_shared_mode(self):
+        image_sh = (rootfs.HERE / "host/image.sh").read_text(encoding="utf-8")
+        for mode in ("system", "services", "spelling", "skills", "assets"):
+            self.assertIn(f'sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" {mode}', image_sh)
+        self.assertIn('sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" helpers opencode', image_sh)
+        self.assertLess(
+            image_sh.index('install-desktop.sh" "$R" helpers opencode'),
+            image_sh.index("crowbar-unlock hash"),
+        )
+        self.assertLess(
+            image_sh.index('install-desktop.sh" "$R" skills'),
+            image_sh.index(".crowbar-factory-home.tar"),
+        )
+
+    def test_install_desktop_populates_assets_services_skills_and_opencode_in_a_staging_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "root"
+            (stage / "home/person").mkdir(parents=True)
+            fake_opencode = Path(tmp) / "opencode"
+            fake_opencode.write_text("#!/bin/sh\necho opencode\n", encoding="utf-8")
+            fake_opencode.chmod(0o755)
+            fake_license = Path(tmp) / "LICENSE"
+            fake_license.write_text("MIT\n", encoding="utf-8")
+
+            env = dict(
+                os.environ,
+                REPO_ROOT=str(rootfs.ROOT),
+                DESKTOP=str(rootfs.HERE / "desktop"),
+                PERSON="person",
+                PERSON_UID=str(image.PERSON_UID),
+                OPENCODE=str(fake_opencode),
+                OPENCODE_LICENSE=str(fake_license),
+                CROWBAR_SKIP_FC_CACHE="1",
+                CROWBAR_SKIP_CHOWN="1",
+            )
+            subprocess.run(
+                [
+                    "sh",
+                    str(rootfs.HERE / "host/install-desktop.sh"),
+                    str(stage),
+                    "services",
+                    "assets",
+                    "skills",
+                    "opencode",
+                ],
+                env=env,
+                check=True,
+            )
+
+            self.assertTrue((stage / "etc/sv/crowbar-shell/run").is_file())
+            self.assertTrue((stage / "etc/sv/crowbar-shell/log/run").is_file())
+            self.assertTrue((stage / "etc/sv/crowbar-compositor/finish").is_file())
+            self.assertEqual(
+                (stage / "etc/runit/runsvdir/default/crowbar-shell").readlink(),
+                Path("/etc/sv/crowbar-shell"),
+            )
+            self.assertTrue((stage / "usr/local/bin/opencode").is_file())
+            self.assertEqual((stage / "usr/local/bin/crowbar-root-helper").readlink(), Path("crowbar-helpers"))
+            self.assertTrue((stage / "usr/share/applications/com.crowbaros.Editor.desktop").is_file())
+            self.assertTrue((stage / "usr/share/crowbaros/recipes/ghostty.toml").is_file())
+            self.assertTrue((stage / "usr/share/crowbaros-shell/mark.png").is_file())
+            self.assertEqual(
+                (stage / "home/person/.agents/skills/crowbaros").readlink(),
+                Path("/usr/share/crowbaros/skills/crowbaros"),
+            )
+
+
+class TargetResolutionAndClassification(unittest.TestCase):
+    def test_resolve_targets_accepts_programs_projects_short_names_and_layers(self):
+        progs, layers = crowbar_dev.resolve_targets(
+            ["shell", "crowbar-lever", "apps/editor", "assets", "packages"]
+        )
+        self.assertEqual(
+            progs,
+            {
+                "crowbaros-shell": "apps/shell",
+                "crowbar-lever": "lever",
+                "crowbaros-editor": "apps/editor",
+            },
+        )
+        self.assertEqual(layers, ["assets", "packages"])
+
+    def test_resolve_targets_excludes_lab_programs_by_project_unless_requested(self):
+        progs, _ = crowbar_dev.resolve_targets(["lever"])
+        self.assertEqual(progs, {"crowbar-lever": "lever"})
+        with_lab, _ = crowbar_dev.resolve_targets(["lever"], include_lab=True)
+        self.assertIn("crowbar-tree-driver", with_lab)
+        probe, _ = crowbar_dev.resolve_targets(["probe"], include_lab=True)
+        self.assertEqual(probe, {"crowbar-probe": "compositor/probe"})
+
+    def test_resolve_targets_rejects_unknown_name(self):
+        with self.assertRaises(SystemExit):
+            crowbar_dev.resolve_targets(["does-not-exist"])
+
+    def test_classify_changed_paths_tracks_workspace_reverse_dependencies(self):
+        progs, layers = crowbar_dev.classify_changed_paths(
+            rootfs.ROOT, ["libs/crowbar-theme/src/example.rs"]
+        )
+        self.assertIn("crowbaros-shell", progs)
+        self.assertIn("crowbaros-theme-studio", progs)
+        self.assertIn("crowbar", progs)
+        self.assertNotIn("crowbar-compositor", progs)
+        self.assertEqual(layers, [])
+
+    def test_classify_changed_paths_tracks_compositor_and_wire_changes(self):
+        comp_only, layers = crowbar_dev.classify_changed_paths(
+            rootfs.ROOT, ["compositor/src/example.rs"]
+        )
+        self.assertEqual(comp_only, {"crowbar-compositor": "compositor"})
+        self.assertEqual(layers, [])
+
+        wire_change, _ = crowbar_dev.classify_changed_paths(
+            rootfs.ROOT, ["compositor/wire/src/example.rs"]
+        )
+        self.assertIn("crowbar-compositor", wire_change)
+        self.assertIn("crowbar-lever", wire_change)
+        self.assertIn("crowbar", wire_change)
+
+    def test_classify_changed_paths_maps_layers_and_ignores_docs(self):
+        progs, layers = crowbar_dev.classify_changed_paths(
+            rootfs.ROOT,
+            [
+                "docs/VISION.md",
+                "README.md",
+                "base/desktop/shell-run",
+                "base/system/sysctl.conf",
+                "base/desktop/skills/crowbaros/SKILL.md",
+                "base/desktop/foot.ini",
+                "base/config.json",
+            ],
+        )
+        self.assertEqual(progs, {})
+        self.assertEqual(
+            set(layers),
+            {"services", "system", "skills", "assets", "packages", "opencode", "spelling"},
+        )
+
+
+class RestartPartitioningAndSnapshots(unittest.TestCase):
+    def test_disruptive_services_are_staged_by_default_and_restarted_with_flag(self):
+        progs = {"crowbar-compositor": "compositor", "crowbaros-shell": "apps/shell"}
+        default = crowbar_dev.partition_restarts(progs, [], restart_now=False)
+        self.assertEqual(default["immediate"], ["crowbar-shell"])
+        self.assertEqual(default["staged"], ["crowbar-compositor"])
+
+        forced = crowbar_dev.partition_restarts(progs, [], restart_now=True)
+        self.assertEqual(forced["immediate"], ["crowbar-compositor", "crowbar-shell"])
+        self.assertEqual(forced["staged"], [])
+
+    def test_root_helper_is_restarted_detached_and_lever_uses_watchdog_in_thread(self):
+        progs = {"crowbar-helpers": "base/helpers", "crowbar-lever": "lever"}
+        in_thread = crowbar_dev.partition_restarts(progs, [], caller_thread_id="t-0123456789ab")
+        self.assertEqual(in_thread["detached"], ["crowbar-root-helper"])
+        self.assertTrue(in_thread["lever_watchdog"])
+        self.assertNotIn("crowbar-lever", in_thread["immediate"])
+        self.assertIn("crowbar-unlock", in_thread["immediate"])
+
+        outside = crowbar_dev.partition_restarts(progs, [], caller_thread_id=None)
+        self.assertFalse(outside["lever_watchdog"])
+        self.assertIn("crowbar-lever", outside["immediate"])
+
+    def test_services_layer_includes_every_installed_service(self):
+        plan = crowbar_dev.partition_restarts({}, ["services"], restart_now=False)
+        all_planned = set(plan["immediate"]) | set(plan["detached"]) | set(plan["staged"])
+        self.assertIn("crowbar-pipewire", plan["staged"])
+        self.assertIn("crowbar-apps", plan["staged"])
+        self.assertIn("crowbar-compositor", plan["staged"])
+        self.assertIn("crowbar-launcher", plan["staged"])
+        self.assertEqual(len(all_planned), 12)
+
+        forced = crowbar_dev.partition_restarts({}, ["services"], restart_now=True)
+        self.assertIn("crowbar-pipewire", forced["immediate"])
+        self.assertIn("crowbar-apps", forced["immediate"])
+
+    def test_needs_snapshot_only_for_disruptive_or_system_changes(self):
+        self.assertFalse(crowbar_dev.needs_snapshot({"crowbaros-shell": "apps/shell"}, ["assets", "skills"]))
+        self.assertFalse(crowbar_dev.needs_snapshot({"crowbaros-editor": "apps/editor"}, []))
+        self.assertTrue(crowbar_dev.needs_snapshot({"crowbar-compositor": "compositor"}, []))
+        self.assertTrue(crowbar_dev.needs_snapshot({"crowbar-helpers": "base/helpers"}, []))
+        self.assertTrue(crowbar_dev.needs_snapshot({}, ["services"]))
+        self.assertTrue(crowbar_dev.needs_snapshot({}, ["system"]))
+        self.assertTrue(crowbar_dev.needs_snapshot({}, ["packages"]))
+
+
+class LeverCgroupAndStatusParsing(unittest.TestCase):
+    def test_detect_lever_thread_matches_cgroup_v2_contract(self):
+        self.assertEqual(
+            crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/t-0123456789ab\n"),
+            "t-0123456789ab",
+        )
+        self.assertEqual(
+            crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/t-abcdef012345/child\n"),
+            "t-abcdef012345",
+        )
+        self.assertEqual(
+            crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/t-deadbeef0001 (deleted)\n"),
+            "t-deadbeef0001",
+        )
+        self.assertIsNone(crowbar_dev.detect_lever_thread("0::/crowbar-lever/lever\n"))
+        self.assertIsNone(crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/.probe-42\n"))
+        self.assertIsNone(crowbar_dev.detect_lever_thread("0::/user.slice/session-1.scope\n"))
+
+    def test_parse_lever_working_threads(self):
+        sample = (
+            "Lever 0.1.0: OpenCode (running).\n"
+            "New threads start in ask-first.\n"
+            "Working: t-111111111111, t-222222222222.\n"
+            "Waiting for you: t-333333333333.\n"
+        )
+        self.assertEqual(
+            crowbar_dev.parse_lever_working_threads(sample),
+            {"t-111111111111", "t-222222222222"},
+        )
+        self.assertEqual(crowbar_dev.parse_lever_working_threads("Lever 0.1.0: OpenCode (idle).\n"), set())
+
+    def test_parse_sv_status(self):
+        self.assertEqual(
+            crowbar_dev.parse_sv_status("run: /var/service/crowbar-shell: (pid 1234) 42s; run: log: (pid 99) 100s\n"),
+            ("run", 1234, 42),
+        )
+        self.assertEqual(
+            crowbar_dev.parse_sv_status("down: /var/service/crowbar-shell: 3s, normally up\n"),
+            ("down", None, 3),
+        )
+        self.assertEqual(
+            crowbar_dev.parse_sv_status("finish: /var/service/crowbar-shell: (pid 55) 0s\n"),
+            ("finish", 55, 0),
+        )
+
+
+class RootHelperFraming(unittest.TestCase):
+    def _serve(self, sock_path, handler):
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(sock_path))
+        server.listen(1)
+
+        def target():
+            try:
+                conn, _ = server.accept()
+                with conn:
+                    handler(conn)
+            finally:
+                server.close()
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        return thread
+
+    def test_batch_request_streams_output_and_handles_password_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "root-helper.sock"
+            seen = {}
+
+            def handler(conn):
+                seen["handshake"] = crowbar_dev.read_frame(conn)
+                crowbar_dev.write_frame(conn, {"version": 1})
+                seen["request"] = crowbar_dev.read_frame(conn)
+                crowbar_dev.write_frame(
+                    conn,
+                    {"reply": "password", "act": "Run command", "account": "alice", "wrong": False},
+                )
+                seen["password"] = crowbar_dev.read_frame(conn)
+                crowbar_dev.write_frame(conn, {"reply": "running"})
+                crowbar_dev.write_frame(conn, {"reply": "output", "stream": "stdout", "text": "installed\n"})
+                crowbar_dev.write_frame(conn, {"reply": "output", "stream": "stderr", "text": "note\n"})
+                crowbar_dev.write_frame(conn, {"reply": "ok", "result": {"status": "ok"}})
+
+            thread = self._serve(sock_path, handler)
+            out, err = io.StringIO(), io.StringIO()
+            req = {
+                "op": "batch",
+                "acts": [
+                    {"kind": "action", "thing": "snapshots", "act": "create", "args": {"label": "dev-apply-1"}},
+                    {"kind": "command", "argv": ["/usr/bin/true"], "cwd": "/"},
+                ],
+            }
+            ok, code, result = crowbar_dev.run_via_root_helper(
+                sock_path,
+                req,
+                password_fn=lambda account, act, wrong: "s3cret",
+                stdout=out,
+                stderr=err,
+            )
+            thread.join(timeout=5)
+            self.assertTrue(ok)
+            self.assertEqual(code, "ok")
+            self.assertEqual(result, {"status": "ok"})
+            self.assertEqual(seen["handshake"], {"version": 1})
+            self.assertEqual(seen["request"], req)
+            self.assertEqual(seen["password"], {"op": "password", "hex": b"s3cret".hex()})
+            self.assertEqual(out.getvalue(), "installed\n")
+            self.assertEqual(err.getvalue(), "note\n")
+
+    def test_refusal_returns_false_with_error_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "root-helper.sock"
+
+            def handler(conn):
+                crowbar_dev.read_frame(conn)
+                crowbar_dev.write_frame(conn, {"version": 1})
+                crowbar_dev.read_frame(conn)
+                crowbar_dev.write_frame(
+                    conn,
+                    {"reply": "error", "code": "permission-denied", "message": "Person said no"},
+                )
+
+            thread = self._serve(sock_path, handler)
+            ok, code, message = crowbar_dev.run_via_root_helper(
+                sock_path,
+                {"op": "act", "act": {"kind": "command", "argv": ["/usr/bin/true"], "cwd": "/"}},
+            )
+            thread.join(timeout=5)
+            self.assertFalse(ok)
+            self.assertEqual(code, "permission-denied")
+            self.assertEqual(message, "Person said no")
+
+    def test_status_reply_returns_true_with_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "root-helper.sock"
+
+            def handler(conn):
+                crowbar_dev.read_frame(conn)
+                crowbar_dev.write_frame(conn, {"version": 1})
+                crowbar_dev.read_frame(conn)
+                crowbar_dev.write_frame(
+                    conn,
+                    {"reply": "status", "version": 1, "caller": {"kind": "person"}},
+                )
+
+            thread = self._serve(sock_path, handler)
+            ok, code, payload = crowbar_dev.run_via_root_helper(sock_path, {"op": "status"})
+            thread.join(timeout=5)
+            self.assertTrue(ok)
+            self.assertEqual(code, "status")
+            self.assertEqual(payload["version"], 1)
+
+
+class AtomicInstallAndAutoRollback(unittest.TestCase):
+    def test_atomic_install_keeps_orig_once_and_updates_prev_each_swap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            store = root / "store"
+            bin_dir.mkdir()
+            (bin_dir / "crowbaros-shell").write_bytes(b"v0-image")
+
+            v1 = root / "v1"
+            v1.write_bytes(b"v1-build")
+            crowbar_dev.atomic_install_binary(v1, "crowbaros-shell", bin_dir=bin_dir, store=store, check_ldd=False)
+            self.assertEqual((bin_dir / "crowbaros-shell").read_bytes(), b"v1-build")
+            self.assertEqual((store / "orig/crowbaros-shell").read_bytes(), b"v0-image")
+            self.assertEqual((store / "prev/crowbaros-shell").read_bytes(), b"v0-image")
+
+            v2 = root / "v2"
+            v2.write_bytes(b"v2-build")
+            crowbar_dev.atomic_install_binary(v2, "crowbaros-shell", bin_dir=bin_dir, store=store, check_ldd=False)
+            self.assertEqual((bin_dir / "crowbaros-shell").read_bytes(), b"v2-build")
+            self.assertEqual((store / "orig/crowbaros-shell").read_bytes(), b"v0-image")
+            self.assertEqual((store / "prev/crowbaros-shell").read_bytes(), b"v1-build")
+
+    def test_atomic_install_refuses_binary_with_missing_shared_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            store = root / "store"
+            bin_dir.mkdir()
+            (bin_dir / "crowbaros-shell").write_bytes(b"good")
+            bad = root / "bad"
+            bad.write_bytes(b"broken")
+
+            missing = subprocess.CompletedProcess(
+                ["ldd"], 0, stdout="\tlibmissing.so.1 => not found\n", stderr=""
+            )
+            with patch("subprocess.run", return_value=missing):
+                with self.assertRaises(RuntimeError) as err:
+                    crowbar_dev.atomic_install_binary(bad, "crowbaros-shell", bin_dir=bin_dir, store=store, check_ldd=True)
+            self.assertIn("libmissing.so.1", str(err.exception))
+            self.assertEqual((bin_dir / "crowbaros-shell").read_bytes(), b"good")
+
+    def test_crash_loop_triggers_automatic_rollback_to_prev(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            svc_dir = root / "service"
+            store = root / "store"
+            log_dir = root / "log"
+            bin_dir.mkdir()
+            (svc_dir / "crowbar-shell").mkdir(parents=True)
+            (log_dir / "crowbar-shell").mkdir(parents=True)
+            (log_dir / "crowbar-shell/current").write_text("panic: boom\n", encoding="utf-8")
+
+            (bin_dir / "crowbaros-shell").write_bytes(b"good-v1")
+            bad = root / "bad-v2"
+            bad.write_bytes(b"crash-v2")
+            crowbar_dev.atomic_install_binary(bad, "crowbaros-shell", bin_dir=bin_dir, store=store, check_ldd=False)
+
+            calls = []
+            statuses = iter(
+                [
+                    "run: /var/service/crowbar-shell: (pid 100) 50s\n",
+                    "run: /var/service/crowbar-shell: (pid 200) 1s\n",
+                    "run: /var/service/crowbar-shell: (pid 201) 0s\n",
+                ]
+            )
+
+            def fake_sv(args):
+                calls.append(args)
+                if args[0] == "status":
+                    return subprocess.CompletedProcess(args, 0, stdout=next(statuses), stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            ok = crowbar_dev.restart_and_verify_service(
+                "crowbar-shell",
+                service_dir=svc_dir,
+                bin_dir=bin_dir,
+                store=store,
+                log_dir=log_dir,
+                stability_seconds=1.5,
+                poll_interval=0.5,
+                sv_runner=fake_sv,
+                sleep_fn=lambda _: None,
+            )
+            self.assertFalse(ok)
+            self.assertEqual((bin_dir / "crowbaros-shell").read_bytes(), b"good-v1")
+            restart_calls = [c for c in calls if c[0] == "restart"]
+            self.assertEqual(len(restart_calls), 2)
+            self.assertIn("auto-rollback crowbar-shell", (store / "log").read_text(encoding="utf-8"))
+
+    def test_crash_loop_rollback_restores_only_binaries_installed_by_this_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            svc_dir = root / "service"
+            store = root / "store"
+            bin_dir.mkdir()
+            (svc_dir / "crowbar-shell").mkdir(parents=True)
+
+            (bin_dir / "crowbar-launcher").write_bytes(b"launcher-orig")
+            new_launcher = root / "launcher-v2"
+            new_launcher.write_bytes(b"launcher-v2")
+            crowbar_dev.atomic_install_binary(
+                new_launcher, "crowbar-launcher", bin_dir=bin_dir, store=store, check_ldd=False
+            )
+
+            (bin_dir / "crowbaros-shell").write_bytes(b"shell-v1")
+            bad_shell = root / "shell-crash"
+            bad_shell.write_bytes(b"shell-crash")
+            crowbar_dev.atomic_install_binary(
+                bad_shell, "crowbaros-shell", bin_dir=bin_dir, store=store, check_ldd=False
+            )
+
+            statuses = iter(
+                [
+                    "run: /var/service/crowbar-shell: (pid 100) 50s\n",
+                    "down: /var/service/crowbar-shell: 1s, normally up\n",
+                ]
+            )
+
+            def fake_sv(args):
+                if args[0] == "status":
+                    return subprocess.CompletedProcess(args, 0, stdout=next(statuses), stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            ok = crowbar_dev.restart_and_verify_service(
+                "crowbar-shell",
+                service_dir=svc_dir,
+                bin_dir=bin_dir,
+                store=store,
+                installed_binaries=("crowbaros-shell",),
+                stability_seconds=1.0,
+                poll_interval=0.5,
+                sv_runner=fake_sv,
+                sleep_fn=lambda _: None,
+            )
+            self.assertFalse(ok)
+            self.assertEqual((bin_dir / "crowbaros-shell").read_bytes(), b"shell-v1")
+            self.assertEqual((bin_dir / "crowbar-launcher").read_bytes(), b"launcher-v2")
+
+    def test_healthy_service_restart_keeps_new_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            svc_dir = root / "service"
+            store = root / "store"
+            bin_dir.mkdir()
+            (svc_dir / "crowbar-shell").mkdir(parents=True)
+            (bin_dir / "crowbaros-shell").write_bytes(b"good-v1")
+            new_bin = root / "good-v2"
+            new_bin.write_bytes(b"good-v2")
+            crowbar_dev.atomic_install_binary(new_bin, "crowbaros-shell", bin_dir=bin_dir, store=store, check_ldd=False)
+
+            statuses = iter(
+                [
+                    "run: /var/service/crowbar-shell: (pid 100) 50s\n",
+                    "run: /var/service/crowbar-shell: (pid 200) 1s\n",
+                    "run: /var/service/crowbar-shell: (pid 200) 2s\n",
+                    "run: /var/service/crowbar-shell: (pid 200) 3s\n",
+                ]
+            )
+
+            def fake_sv(args):
+                if args[0] == "status":
+                    return subprocess.CompletedProcess(args, 0, stdout=next(statuses), stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            ok = crowbar_dev.restart_and_verify_service(
+                "crowbar-shell",
+                service_dir=svc_dir,
+                bin_dir=bin_dir,
+                store=store,
+                stability_seconds=1.0,
+                poll_interval=0.5,
+                sv_runner=fake_sv,
+                sleep_fn=lambda _: None,
+            )
+            self.assertTrue(ok)
+            self.assertEqual((bin_dir / "crowbaros-shell").read_bytes(), b"good-v2")
+
+
+class LeverWatchdog(unittest.TestCase):
+    def test_watchdog_waits_for_thread_turn_to_finish_before_restarting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svc_dir = root / "service"
+            bin_dir = root / "bin"
+            store = root / "store"
+            (svc_dir / "crowbar-lever").mkdir(parents=True)
+            bin_dir.mkdir()
+
+            status_replies = iter(
+                [
+                    "Lever 0.1.0: OpenCode (running).\nWorking: t-abc123.\n",
+                    "Lever 0.1.0: OpenCode (running).\nWorking: t-abc123.\n",
+                    "Lever 0.1.0: OpenCode (idle).\n",
+                ]
+            )
+            polls = []
+
+            def fake_status():
+                text = next(status_replies)
+                polls.append(text)
+                return subprocess.CompletedProcess(["crowbar-agent"], 0, stdout=text, stderr="")
+
+            sv_calls = []
+            sv_states = iter(
+                [
+                    "run: /var/service/crowbar-lever: (pid 10) 100s\n",
+                    *[f"run: /var/service/crowbar-lever: (pid 20) {i}s\n" for i in range(1, 15)],
+                ]
+            )
+
+            def fake_sv(args):
+                sv_calls.append(args)
+                if args[0] == "status":
+                    return subprocess.CompletedProcess(args, 0, stdout=next(sv_states), stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            rc = crowbar_dev.run_lever_watchdog(
+                "t-abc123",
+                timeout=30.0,
+                store=store,
+                service_dir=svc_dir,
+                bin_dir=bin_dir,
+                poll_interval=0.1,
+                settle_seconds=0.1,
+                status_runner=fake_status,
+                sv_runner=fake_sv,
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(polls), 3)
+            self.assertTrue(any(c[0] == "restart" for c in sv_calls))
+            self.assertIn("idle=True", (store / "log").read_text(encoding="utf-8"))
+
+
+class SetupHelpers(unittest.TestCase):
+    def test_ensure_subid_entry_is_idempotent_and_avoids_overlap(self):
+        initial = "alice:100000:65536\n"
+        unchanged, changed = crowbar_dev.ensure_subid_entry(initial, "alice")
+        self.assertFalse(changed)
+        self.assertEqual(unchanged, initial)
+
+        updated, changed = crowbar_dev.ensure_subid_entry(initial, "bob")
+        self.assertTrue(changed)
+        self.assertEqual(updated, "alice:100000:65536\nbob:165536:65536\n")
+
+    def test_find_ovmf_firmware_discovers_available_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = Path(tmp) / "OVMF_CODE.fd"
+            vars_f = Path(tmp) / "OVMF_VARS.fd"
+            code.write_bytes(b"code")
+            vars_f.write_bytes(b"vars")
+            found = crowbar_dev.find_ovmf_firmware([str(code)], [str(vars_f)])
+            self.assertEqual(found, (code, vars_f))
+
+    def test_nested_command_args_populates_required_sockets_and_uids(self):
+        argv = crowbar_dev.nested_command_args("/bin/fulcrum", "/run/nested", 1003)
+        self.assertEqual(
+            argv,
+            [
+                "/bin/fulcrum",
+                "--backend",
+                "nested",
+                "--shell-socket",
+                "/run/nested/shell.sock",
+                "--shell-uid",
+                "1003",
+                "--apps-socket",
+                "/run/nested/apps.sock",
+                "--apps-uid",
+                "1003",
+            ],
+        )
+        custom = crowbar_dev.nested_command_args(
+            "/bin/fulcrum", "/run/nested", 1003, ["--", "--shell-uid", "2000"]
+        )
+        self.assertIn("--apps-uid", custom)
+        self.assertEqual(custom.count("--shell-uid"), 1)
+        self.assertEqual(custom[custom.index("--shell-uid") + 1], "2000")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,15 +27,19 @@ sides hold.
 - When changing what Lever gives the Agent, follow the
   [Lever defaults](docs/development/lever-plan.md#defaults-for-building-lever).
   They apply to prompts, shipped skills, tools and delegated work.
-- When working on UI or design elements, follow the
-  [design system](DESIGN.md) and the [craft guide](docs/design-craft.md).
-  `DESIGN.md` takes precedence where CrowbarOS defines specific tokens,
-  layout, or component rules; the craft guide sets the defaults everywhere
-  else.
+- Before changing anything a person sees or does, read the
+  [design system](DESIGN.md) and the [craft guide](docs/design-craft.md),
+  and follow them. That covers layout and color, and also wording, focus,
+  keyboard paths, motion, feedback, errors and empty states, in the shell,
+  the apps, Studio and what Fulcrum draws. `DESIGN.md` takes precedence
+  where CrowbarOS defines specific tokens, layout, or component rules; the
+  craft guide sets the defaults everywhere else.
 
 ## Check UI/UX changes
 
-For a change to what a person sees or does, start with the
+For a change to what a person sees or does, check the result against the
+[design system](DESIGN.md) and the [craft guide](docs/design-craft.md).
+Start with the
 [desktop feature map](lab/void/README.md#check-a-desktop-change).
 Choose the shortest route that reaches the changed behavior. Run one
 check at a time from the repository root.
@@ -227,6 +231,14 @@ are the plan of record, so the next person builds on them. Flag a change to
 what CrowbarOS does, or to how it is built, that departs from one of them
 unless the same pull request amends it. A refactor or a fix that keeps both
 needs no amendment.
+
+### Design
+
+The [design system](DESIGN.md) and the [craft guide](docs/design-craft.md)
+keep every surface consistent. Flag a change to what a person sees or does
+that departs from them, such as a token not in `DESIGN.md`, a second primary
+action, or a control a keyboard cannot reach, unless the pull request gives
+the reason or amends `DESIGN.md`.
 
 ### Guardrail exceptions
 

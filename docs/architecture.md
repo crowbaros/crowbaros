@@ -283,6 +283,25 @@ serves GTK's `text-scaling-factor`, the launcher gives GSettings the same
 factor for the apps that read it there, and the generated foot settings carry
 the font size a new terminal opens at.
 
+Fulcrum owns floating window placement. Its private
+[model](../compositor/src/model/window_placement.rs) resolves the outer frame
+against the pointer display's usable area. The first free slot on the
+workspace and display wins. Only visible floating windows count. A guide
+opens at the target rule and occupies no slot. Version 7 of
+`crowbar_windows_v1` reports placement state and geometry with the window
+list. The guide identifies its window by both app ID and the protocol's
+process ownership event. Captures use Fulcrum's fractions in whole basis
+points, including when the guide moves between displays.
+
+[`crowbar-actions`](../libs/crowbar-actions/README.md#window-placement)
+owns schema 1 of `windows.json`, validation, locking, live application and
+rollback. The Command Launcher sends a window ID and optional app ID to
+the launcher service on the shell socket. The service calls the same
+capture action as Studio Settings and the CLI under the person's account.
+At startup the shell obtains the document from that service and validates
+it before clearing the live rules. It replays one flat request per rule
+over the existing settings bridge, within Fulcrum's 4096-byte request limit.
+
 For resolution and refresh changes, Studio Settings sends `trial_output`
 with the connector and exact mode. Fulcrum switches without saving, starts
 a 15-second timer and replies with the output name and a deadline in
@@ -527,28 +546,40 @@ that takes no other program's word for who is asking.
 
 ### Art on the idle desktop
 
-The person can opt in to [Murmuration](https://github.com/crowbaros/murmuration)
-on an unlocked desktop with a locally installed player and world. Fulcrum
-owns the idle clock, the waking input and the decision to show a picture.
+[Base](../base/README.md#murmuration-idle-art) bundles a pinned
+[Murmuration](https://github.com/crowbaros/murmuration) player and The Fjord
+for offline playback. The image builder sets Automatic once in the factory
+home. Login and upgrades leave the person's choices alone. Fulcrum owns
+the idle clock, waking input and the decision to show a picture.
 The [launcher](../base/launcher/README.md#idle-art) checks the person's
 preference and the installed pair and runs the player as the person.
 The launcher starts before the person's shell. Studio Settings and
 `crowbar idle-art` share its account file at `~/.config/murmuration/idle.json`
 regardless of a terminal's `XDG_CONFIG_HOME`.
 
-For one idle period Fulcrum can send the launcher a
+After two idle minutes Fulcrum can send the launcher a
 [private invitation](../compositor/tests/fixtures/idle-art/README.md).
+**Start Screensaver** in the command launcher asks Fulcrum for a single
+manual invitation through the [shell control channel](../compositor/tests/fixtures/shell-control/README.md).
+It can play with automatic starts off. The request changes no preference
+or power deadline. Fulcrum waits up to two seconds for the activating
+key or button to come up and checks eligibility again before dispatch.
+Both routes require the same trusted launcher and verified pair.
 The Wayland connection in that invitation identifies the player. A window's
 title, app ID and user ID cannot grant that role. The connection offers
 outputs and drawing, with no seat, clipboard, capture, idle inhibitor or
 lock interface. This limits that connection. The player still runs with
 the person's ordinary file permissions.
 
-Input, a protected ask, a screenshot or stream, a visible idle inhibitor,
-lock, switching away, the suspend deadline or unplugging the last display
-showing the art ends the visit. Fulcrum consumes waking input and hides
-the pointer while showing a picture. Each output drives its own picture's
-frame callbacks.
+The launcher reads the wake choice before starting the player and can
+request keyboard-only dismissal on the invitation stream. Fulcrum hides
+the pointer and consumes the waking input. With **Wake on mouse** off it
+also consumes pointer activity while the picture is visible, without
+moving the idle clock or sending that input to a window. A key ends the
+visit in either mode. A protected ask, a screenshot or stream, a visible
+idle inhibitor, lock, switching away, the suspend deadline or unplugging
+the last display showing the art always ends it. Each output drives its
+own picture's frame callbacks.
 Temporary blockers defer another offer by the art delay. A failed launch
 waits for new activity. Fulcrum removes the picture and closes the
 invitation without waiting for the player. The launcher closes the player's
@@ -1728,7 +1759,12 @@ it. Where no check does, a reviewer holds it.
    result, and carry it out in
    [`base/helpers/src/root_helper/`](../base/helpers/src/root_helper/). Never
    run `sudo`, open a terminal for a password, or add a second program that
-   acts as root.
+   acts as root. The repository's developer-only live-apply script
+   ([`base/crowbar_dev.py`](../base/crowbar_dev.py)), which Base does not
+   ship, is a deliberate exception: it invokes the root helper's explicit
+   command act (with an off-desktop `sudo` fallback) so developer iteration
+   never widens the shipped root helper's pinned closure or adds a shipped
+   root service.
    - Example: `services start`, `services stop`, and `services restart`.
    - Held by: the parity rules, which forbid `sudo` in the apps that call
      the acts as root, and
@@ -2222,7 +2258,7 @@ the programs a crate starts is
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
   in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
-  `spelling.json`, `spelling.lock`, `power.json`, `drawer.json`,
+  `spelling.json`, `spelling.lock`, `power.json`, `windows.json`, `windows.lock`, `drawer.json`,
   `lever.json`, `transfer.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.

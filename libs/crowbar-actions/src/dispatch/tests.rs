@@ -83,6 +83,7 @@ fn a_window_list_for_a_person_never_writes_a_titles_control_characters() {
             display: Some("DP-1".into()),
             focused: true,
             minimized: false,
+            geometry: None,
         }],
     };
     let out = super::format_window_list(&list);
@@ -102,6 +103,7 @@ fn a_window_in_an_agents_workspace_is_listed_as_the_agents() {
         display: None,
         focused: false,
         minimized: false,
+        geometry: None,
     };
     let list = crate::windows::WindowList {
         workspace: 1,
@@ -241,7 +243,9 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
     assert!(run_json("idle-art", "set", json!({}), &paths).is_err());
     let (_, out) = run_json("idle-art", "disable", json!({}), &paths).unwrap();
     assert_eq!(out["enabled"], false);
-    assert_eq!(idle_art::load_saved(&account).unwrap(), None);
+    let manual = idle_art::load_saved(&account).unwrap().unwrap();
+    assert!(!manual.enabled && manual.fixed && manual.wake_on_mouse);
+    assert_eq!(manual.profile, idle_art::Profile::Eco);
     assert!(format_human(ActionId::IdleArtGet, &out).contains("enabled: false"));
 
     let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();
@@ -276,6 +280,7 @@ impl WindowsPort for FakeWindows {
                     display: Some("HDMI-A-1".into()),
                     focused: true,
                     minimized: false,
+                    geometry: None,
                 },
                 windows::WindowInfo {
                     id: "0x1f".into(),
@@ -285,6 +290,7 @@ impl WindowsPort for FakeWindows {
                     display: None,
                     focused: false,
                     minimized: true,
+                    geometry: None,
                 },
             ],
         }))
@@ -416,6 +422,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         input_paths: None,
         spelling_paths: None,
         power_paths: None,
+        windows_paths: None,
         idle_art_paths: None,
         fulcrum: &fulcrum,
         windows: &windows,
@@ -518,6 +525,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         input_paths: None,
         spelling_paths: None,
         power_paths: None,
+        windows_paths: None,
         idle_art_paths: None,
         fulcrum: &fulcrum,
         windows: &port,

@@ -1831,6 +1831,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -2311,6 +2312,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -2446,6 +2448,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -2614,6 +2617,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: output.into(),
         thread: None,
@@ -2756,6 +2760,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -2767,6 +2772,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -2916,13 +2922,17 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         card.prompt_copy(),
         "The Agent wants to use Terminal — ~/Code/crowbaros."
     );
-    assert_eq!(card.answer_label_for("once"), "Use for this turn");
-    assert_eq!(card.answer_label_for("allowance"), "Allowed to use");
+    assert_eq!(card.answer_label_for("once"), "Allowed for one turn");
+    assert_eq!(card.answer_label_for("allowance"), "Allowed for this thread");
 
     let ans_effects = ctrl.handle_intent(AgentIntent::AnswerShare {
         request: "sh-use-card".into(),
         answer: "once".into(),
     });
+    assert!(matches!(
+        ctrl.pending_ask().unwrap().kind,
+        super::controller::PendingAskKind::Share { sending: Some(ref status), .. } if status == "Allowing this turn…"
+    ));
     assert!(ans_effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {
@@ -2968,6 +2978,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -2979,6 +2990,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -3162,6 +3174,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             workspace: Workspace { id: 1 },
             attention: false,
             fullscreen: true,
+            placement: Default::default(),
             minimized: false,
             output: "DP-1".into(),
             thread: None,
@@ -3294,6 +3307,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
             workspace: Workspace { id: 1 },
             attention: false,
             fullscreen: true,
+            placement: Default::default(),
             minimized: false,
             output: "DP-1".into(),
             thread: None,
@@ -3606,6 +3620,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: None,
@@ -6635,20 +6650,22 @@ fn a_thread_is_not_looked_at_while_a_delete_is_asked_about_in_its_place() {
 #[test]
 fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_switches() {
     let mut ctrl = controller_with_two_threads();
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "you should add xyz to your code".into(),
         markdown: "you should add **xyz** to your code".into(),
         is_code: false,
         code_language: None,
         comment: "do this for me".into(),
-    });
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        ..Default::default()
+    })));
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "fn main() {}".into(),
         markdown: "```rust\nfn main() {}\n```".into(),
         is_code: true,
         code_language: Some("rust".into()),
         comment: "refactor this".into(),
-    });
+        ..Default::default()
+    })));
 
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.staged_quotes.len(), 2);
@@ -6724,13 +6741,14 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
     assert_eq!(ctrl.state().current_turn(), Some(2));
     assert_eq!(ctrl.composer_placeholder(), "Write a follow-up");
 
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "quick quote".into(),
         markdown: "quick quote".into(),
         is_code: false,
         code_language: None,
         comment: String::new(),
-    });
+        ..Default::default()
+    })));
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
     let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
     assert!(ctrl.render_snapshot().staged_quotes.is_empty());
@@ -6816,13 +6834,14 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
 fn sent_preserves_in_flight_draft_and_quotes_and_ignores_unrelated_errors() {
     let mut ctrl = controller_with_two_threads();
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("initial text".into()));
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "first quote".into(),
         markdown: "first quote".into(),
         is_code: false,
         code_language: None,
         comment: "first note".into(),
-    });
+        ..Default::default()
+    })));
 
     let _ = ctrl.handle_intent(AgentIntent::Enter);
     let _ = ctrl.handle_event(AgentEvent::Error {
@@ -6831,13 +6850,14 @@ fn sent_preserves_in_flight_draft_and_quotes_and_ignores_unrelated_errors() {
         request: None,
     });
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("initial text + follow-up".into()));
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "second quote".into(),
         markdown: "second quote".into(),
         is_code: false,
         code_language: None,
         comment: "added while sending".into(),
-    });
+        ..Default::default()
+    })));
 
     let _ = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-1".into(),
@@ -6855,13 +6875,14 @@ fn sent_preserves_in_flight_draft_and_quotes_and_ignores_unrelated_errors() {
 #[test]
 fn harness_slash_command_does_not_attach_or_consume_staged_quotes() {
     let mut ctrl = controller_with_two_threads();
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "keep this".into(),
         markdown: "keep this".into(),
         is_code: false,
         code_language: None,
         comment: "later".into(),
-    });
+        ..Default::default()
+    })));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/compact".into()));
 
     let effects = ctrl.handle_intent(AgentIntent::Enter);
@@ -6886,13 +6907,14 @@ fn sent_on_unsent_new_thread_carries_over_in_flight_quotes() {
     let _ = act(&mut ctrl, ThreadAction::New);
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Start a new thread".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "staged in flight".into(),
         markdown: "staged in flight".into(),
         is_code: false,
         code_language: None,
         comment: "carry over".into(),
-    });
+        ..Default::default()
+    })));
     let _ = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-3".into(),
         turn: 1,
@@ -6958,13 +6980,14 @@ fn drawer_slash_command_preserves_existing_thread_draft_and_hides_draft_badge() 
 #[test]
 fn share_grant_failure_does_not_break_in_flight_send_reconciliation() {
     let mut ctrl = controller_with_two_threads();
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "quote".into(),
         markdown: "quote".into(),
         is_code: false,
         code_language: None,
         comment: "note".into(),
-    });
+        ..Default::default()
+    })));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("look here".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
     let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
@@ -7029,13 +7052,14 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
 #[test]
 fn editing_a_staged_quote_comment_while_sending_preserves_the_updated_quote() {
     let mut ctrl = controller_with_two_threads();
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "excerpt".into(),
         markdown: "excerpt".into(),
         is_code: false,
         code_language: None,
         comment: "original".into(),
-    });
+        ..Default::default()
+    })));
     let quote_id = ctrl.render_snapshot().staged_quotes[0].id;
     let _ = ctrl.handle_intent(AgentIntent::Enter);
 
@@ -7064,8 +7088,74 @@ fn harness_slash_command_on_blank_new_thread_creates_no_draft_row() {
 }
 
 #[test]
+fn a_quote_of_the_thread_in_view_stages_as_a_quote_chosen_for_that_thread_without_becoming_the_default() {
+    use super::controller::{QuoteAt, QuoteInput, QuoteTarget};
+
+    let quote = |at| QuoteInput {
+        at,
+        preview: "fn main() {}".into(),
+        markdown: "```rust\nfn main() {}\n```".into(),
+        is_code: true,
+        code_language: Some("rust".into()),
+        comment: "Explain".into(),
+        ..QuoteInput::default()
+    };
+    let mut here = controller_with_two_threads();
+    let mut chosen = controller_with_two_threads();
+    let here_effects = here.handle_intent(AgentIntent::AddQuote(Box::new(quote(QuoteAt::Current))));
+    let chosen_effects = chosen.handle_intent(AgentIntent::AddQuote(Box::new(quote(QuoteAt::Chosen(
+        QuoteTarget::Thread("t-1".into()),
+    )))));
+
+    assert_eq!(
+        here.render_snapshot().staged_quotes,
+        chosen.render_snapshot().staged_quotes
+    );
+    assert_eq!(here.staged_quotes_for_key("t-1"), 1);
+    assert!(here_effects.contains(&AgentEffect::NotifyDrawer));
+    assert!(chosen_effects.contains(&AgentEffect::NotifyDrawer));
+    assert_eq!(here.sticky_quote_target(), None);
+    assert_eq!(chosen.sticky_quote_target(), Some("t-1"));
+}
+
+#[test]
+fn where_a_quote_goes_decides_the_default_destination_the_error_and_the_closed_drawers_notice() {
+    use super::controller::{QuoteAt, QuoteInput, QuoteTarget};
+
+    for (at, chosen) in [
+        (QuoteAt::Current, false),
+        (QuoteAt::Chosen(QuoteTarget::Thread("t-1".into())), true),
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        let _ = act(
+            &mut ctrl,
+            ThreadAction::Copy {
+                thread: "t-2".into(),
+                what: super::controller::CopyWhat::Path,
+            },
+        );
+        let _ = ctrl.handle_intent(AgentIntent::DrawerClosed);
+        assert!(ctrl.state().error().is_some());
+        let effects = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
+            at,
+            preview: "Excerpt".into(),
+            markdown: "Excerpt".into(),
+            ..QuoteInput::default()
+        })));
+        assert_eq!(ctrl.staged_quotes_for_key("t-1"), 1, "chosen: {chosen}");
+        assert_eq!(ctrl.sticky_quote_target() == Some("t-1"), chosen, "chosen: {chosen}");
+        assert_eq!(ctrl.state().error().is_none(), !chosen, "chosen: {chosen}");
+        assert_eq!(
+            effects.contains(&AgentEffect::NotifyDrawer),
+            !chosen,
+            "chosen: {chosen}"
+        );
+    }
+}
+
+#[test]
 fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_sends_images() {
-    use super::controller::{GlobalQuoteInput, QuoteSource, QuoteTarget, StagedImage};
+    use super::controller::{QuoteSource, QuoteTarget, StagedImage};
 
     let mut ctrl = controller_with_two_threads();
     let source = QuoteSource {
@@ -7085,8 +7175,8 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
         source_path: None,
     };
 
-    let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-        target: QuoteTarget::NewThread,
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::NewThread),
         preview: "Borrow checker error".into(),
         markdown: "Borrow checker error".into(),
         is_code: false,
@@ -7107,8 +7197,8 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
     );
     assert_eq!(ctrl.primary_quoted_target(), Some(draft_id.clone()));
 
-    let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-        target: ctrl.default_global_quote_target().0,
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        at: crate::agent::controller::QuoteAt::Chosen(ctrl.default_global_quote_target().0),
         preview: String::new(),
         markdown: String::new(),
         is_code: false,
@@ -7182,7 +7272,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
 
 #[test]
 fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_thread_and_sanitize_header() {
-    use super::controller::{GlobalQuoteInput, QuoteSource, QuoteTarget, StagedImage};
+    use super::controller::{QuoteSource, QuoteTarget, StagedImage};
 
     let mut ctrl = controller_with_two_threads();
     let img = |b64: &str| StagedImage {
@@ -7196,8 +7286,8 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
     };
 
     for idx in 0..7 {
-        let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-            target: QuoteTarget::Thread("t-1".into()),
+        let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+            at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread("t-1".into())),
             preview: String::new(),
             markdown: String::new(),
             is_code: false,
@@ -7220,8 +7310,8 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
     assert!(ctrl.state().error().is_some_and(|e| e.contains("At most 6 images")));
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 7);
 
-    let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-        target: QuoteTarget::Thread("t-deleted".into()),
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread("t-deleted".into())),
         preview: "orphaned".into(),
         markdown: "orphaned".into(),
         is_code: false,
@@ -7320,13 +7410,14 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
 fn add_quote_on_blank_new_thread_stages_under_active_unsent_draft() {
     let mut ctrl = controller_with_two_threads();
     let _ = act(&mut ctrl, ThreadAction::New);
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "excerpt".into(),
         markdown: "excerpt".into(),
         is_code: false,
         code_language: None,
         comment: "note".into(),
-    });
+        ..Default::default()
+    })));
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.staged_quotes.len(), 1);
     assert_eq!(snap.unsent_threads.len(), 1);
@@ -7470,15 +7561,15 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 
 #[test]
 fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
-    use super::FileIntake;
+    use super::DraftIntake;
     for reference_first in [true, false] {
         let mut ctrl = controller_with_two_threads();
         ctrl.handle_intent(AgentIntent::DraftChanged("Keep this note".into()));
-        let elsewhere = ctrl.track_files("t-2", FileIntake::Paste);
-        assert_eq!(ctrl.render_snapshot().file_progress, None);
-        let first = ctrl.track_files("t-1", FileIntake::Paste);
+        let elsewhere = ctrl.track_intake("t-2", DraftIntake::PasteFiles);
+        assert_eq!(ctrl.render_snapshot().intake_progress, None);
+        let first = ctrl.track_intake("t-1", DraftIntake::PasteFiles);
         assert!(!ctrl.file_picker_open());
-        let second = ctrl.track_files("t-1", FileIntake::Reference);
+        let second = ctrl.track_intake("t-1", DraftIntake::Reference);
         assert!(ctrl.file_picker_open());
         let (completed, pending, remaining) = if reference_first {
             (second, first, "Preparing files…")
@@ -7500,7 +7591,7 @@ fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
         assert!(!snap.state.sending());
         drop(pending);
         assert!(!ctrl.file_picker_open());
-        assert!(ctrl.render_snapshot().file_progress.is_none());
+        assert!(ctrl.render_snapshot().intake_progress.is_none());
         assert!(ctrl.render_snapshot().send_blocker().is_none());
         assert!(
             ctrl.handle_intent(AgentIntent::Enter)
@@ -7513,7 +7604,7 @@ fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
 
 #[test]
 fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
-    use super::controller::{GlobalQuoteInput, QuoteTarget, StagedDocument, StagedImage};
+    use super::controller::{QuoteTarget, StagedDocument, StagedImage};
 
     let mut ctrl = controller_with_two_threads();
     let make_img = |label: &str| StagedImage {
@@ -7527,8 +7618,8 @@ fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
     };
 
     for idx in 0..4 {
-        let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-            target: QuoteTarget::Thread("t-1".into()),
+        let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+            at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread("t-1".into())),
             preview: String::new(),
             markdown: String::new(),
             is_code: false,
@@ -7638,7 +7729,7 @@ fn blank_new_thread_rapid_pastes_and_typing_during_intake_share_one_unsent_draft
     };
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("please inspect these".into()));
-    assert!(ctrl.matches_paste_target(&key_before));
+    assert!(ctrl.matches_draft_target(&key_before));
 
     let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
         target_key: key_before.clone(),
@@ -7714,7 +7805,7 @@ fn pending_intake_from_sent_draft_lands_on_resulting_thread() {
         turn: 1,
     });
     assert_eq!(ctrl.state().thread(), Some("t-3"));
-    assert!(ctrl.matches_paste_target(&draft_key));
+    assert!(ctrl.matches_draft_target(&draft_key));
 
     let img = StagedImage {
         id: 0,
@@ -8421,13 +8512,14 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
 fn a_removed_quote_goes_back_where_it_was_until_the_person_sends_or_moves_on() {
     let mut ctrl = controller_with_two_threads();
     for words in ["first", "second", "third"] {
-        let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
             preview: words.into(),
             markdown: words.into(),
             is_code: false,
             code_language: None,
             comment: String::new(),
-        });
+            ..Default::default()
+        })));
     }
     let staged = |ctrl: &AgentController| -> Vec<String> {
         ctrl.render_snapshot()
@@ -8486,13 +8578,14 @@ fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_fro
             turns: Vec::new(),
         })
     };
-    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "first".into(),
         markdown: "first".into(),
         is_code: false,
         code_language: None,
         comment: String::new(),
-    });
+        ..Default::default()
+    })));
     let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
     assert_eq!(ctrl.render_snapshot().removed_quotes, 1);
 
@@ -8719,12 +8812,12 @@ fn typing_an_exact_locked_review_command_never_selects_a_different_command() {
 
 #[test]
 fn global_quote_keeps_an_image_out_of_an_assigned_review_and_allows_text() {
-    use super::controller::{GlobalQuoteInput, QuoteTarget, StagedImage};
+    use super::controller::{QuoteTarget, StagedImage};
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     let quote = |image| {
-        AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-            target: QuoteTarget::Thread("child".into()),
+        AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+            at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread("child".into())),
             preview: "Excerpt".into(),
             markdown: "Excerpt".into(),
             comment: String::new(),
@@ -9757,11 +9850,11 @@ fn prepared_recheck() -> AgentController {
 
 #[test]
 fn review_evidence_a_recheck_includes_a_text_quote_without_attaching_images() {
-    use super::controller::{GlobalQuoteInput, QuoteTarget, StagedImage};
+    use super::controller::{QuoteTarget, StagedImage};
     let mut ctrl = prepared_recheck();
     let original = ctrl.current_draft().to_owned();
-    ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-        target: QuoteTarget::Thread("child".into()),
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        at: crate::agent::controller::QuoteAt::Chosen(QuoteTarget::Thread("child".into())),
         preview: "picture".into(),
         markdown: "picture".into(),
         is_code: false,
@@ -9779,13 +9872,14 @@ fn review_evidence_a_recheck_includes_a_text_quote_without_attaching_images() {
         }],
     })));
     assert!(ctrl.render_snapshot().staged_quotes.is_empty());
-    ctrl.handle_intent(AgentIntent::AddQuote {
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "Just the second attempt".into(),
         markdown: "Just the **second** attempt".into(),
         is_code: false,
         code_language: None,
         comment: String::new(),
-    });
+        ..Default::default()
+    })));
     let snapshot = ctrl.render_snapshot();
     assert_eq!(snapshot.staged_quotes.len(), 1);
     let expected = super::controller::compose_message_with_quotes(&snapshot.staged_quotes, &original);

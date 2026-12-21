@@ -378,6 +378,18 @@ pub enum Request {
     /// The person's saved Power preferences. Replies with
     /// [`SavedPreferences`].
     PowerPreferences {},
+    /// The person's saved window opening placement preferences. Replies with
+    /// [`SavedPreferences`].
+    WindowsPreferences {},
+    CaptureWindowPlacement {
+        window: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_non_null_string"
+        )]
+        app_id: Option<String>,
+    },
     /// Where the person left the Agent's surface. Replies with
     /// [`SavedDrawerPlace`].
     DrawerPlace {},
@@ -1160,7 +1172,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 49;
+    const REQUEST_VARIANTS: usize = 51;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1212,7 +1224,9 @@ mod tests {
             Request::RecordLauncherUse { .. } => 45,
             Request::InspectViewer { .. } => 46,
             Request::LaunchAction { .. } => 47,
-            Request::SetTextSize { .. } => 48,
+            Request::WindowsPreferences {} => 48,
+            Request::CaptureWindowPlacement { .. } => 49,
+            Request::SetTextSize { .. } => 50,
         }
     }
 
@@ -1339,6 +1353,14 @@ mod tests {
             ),
             (Request::InputPreferences {}, json!({"op": "input_preferences"})),
             (Request::PowerPreferences {}, json!({"op": "power_preferences"})),
+            (Request::WindowsPreferences {}, json!({"op": "windows_preferences"})),
+            (
+                Request::CaptureWindowPlacement {
+                    window: "0x2".into(),
+                    app_id: Some("org.example.Editor".into()),
+                },
+                json!({"op": "capture_window_placement","window":"0x2","app_id":"org.example.Editor"}),
+            ),
             (Request::DrawerPlace {}, json!({"op": "drawer_place"})),
             (
                 Request::SaveDrawerColumns {

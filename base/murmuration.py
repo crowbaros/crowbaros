@@ -1,4 +1,4 @@
-"""Check a privately staged Void player and offline Fjord pack for a Base image."""
+"""Check a Void player and offline Fjord pack for a Base image."""
 
 from contextlib import contextmanager
 import hashlib
@@ -114,8 +114,6 @@ def verify(folder, trusted=None):
 
 
 def prepare(pair, record):
-    if pair is None and record is None:
-        return "", ""
     if pair is None or record is None:
         raise ValueError("--murmuration-pair and --murmuration-record must be supplied together")
     source, external = Path(pair).expanduser(), Path(record).expanduser()

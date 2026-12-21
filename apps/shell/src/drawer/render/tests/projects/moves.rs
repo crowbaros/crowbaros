@@ -420,6 +420,34 @@ fn reviewing_the_destination_keeps_back_paste_and_undo_within_a_short_drawer(cx:
 }
 
 #[gpui::test]
+fn pressing_a_disabled_project_action_cannot_retry_a_failed_request(cx: &mut TestAppContext) {
+    for (keys, control) in [
+        ("ctrl-shift-m down enter enter", "move-conversation"),
+        ("ctrl-shift-p up enter enter", "confirm-recovery"),
+    ] {
+        let (view, win) = opened(cx, 427., 920.);
+        win.simulate_keystrokes(keys);
+        let saving = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving);
+        assert!(saving(win), "{control}");
+        let point = control_bounds(&view, win, control).unwrap().center();
+        win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+        deliver(
+            &view,
+            win,
+            json!({"reply":"error","code":"project-error","message":"Folder is missing."}),
+        );
+        assert!(!saving(win));
+        assert!(control_bounds(&view, win, control).unwrap().contains(&point));
+        win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert!(!saving(win), "{control}");
+        assert!(has(win, Role::Alert, "Folder is missing."));
+        click_drawer_control(&view, win, control);
+        assert!(saving(win), "{control}");
+    }
+}
+
+#[gpui::test]
 fn retry_locate_and_change_remain_reachable_with_errors_and_back(cx: &mut TestAppContext) {
     let (view, win) = opened(cx, 360., 620.);
     win.simulate_keystrokes("ctrl-shift-p");
@@ -522,6 +550,109 @@ fn a_single_project_folder_labels_the_group_and_all_actions_fit_together(cx: &mu
             .draft_project()
             .is_some_and(|project| project.id == "one")
     }));
+}
+
+#[gpui::test]
+fn distinct_folder_names_keep_the_actions_grouped_and_the_full_paths_available(cx: &mut TestAppContext) {
+    assert!(
+        gpui::AssetSource::load(&crate::ui::Assets, "refresh")
+            .unwrap()
+            .is_some()
+    );
+    let (view, win) = opened(cx, 427., 960.);
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[
+            {"id":"one","name":"Books","primary":"/work/Books","folders":["/reference/Maps"],
+             "folder_identities":{"/work/Books":"1:1","/reference/Maps":"1:2"}}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-shift-p");
+    let mut previous = control_bounds(&view, win, "project-new-thread:one").unwrap().bottom();
+    for (index, kind, path) in [(0, "Primary", "/work/Books"), (1, "Additional", "/reference/Maps")] {
+        assert!(has(win, Role::Label, &format!("{kind} folder: {path}")));
+        for (id, name) in [
+            (format!("project-files:one:{index}"), "Open in Files"),
+            (format!("project-terminal:one:{index}"), "Open terminal here"),
+            (format!("recover-folder:{path}"), "Recover folder"),
+        ] {
+            assert!(has(win, Role::Button, &format!("{name}, {path}")));
+            let bounds = control_bounds(&view, win, &id).unwrap();
+            assert!((px(32.)..=px(42.)).contains(&bounds.size.height), "{id}: {bounds:?}");
+            let gap = bounds.top() - previous;
+            if name == "Open in Files" {
+                assert!(gap >= px(8.), "{id}: {gap:?}");
+            } else {
+                assert!(gap < px(8.), "{id}: {gap:?}");
+            }
+            previous = bounds.bottom();
+        }
+    }
+    let target = control_bounds(&view, win, "project-terminal:one:1").unwrap();
+    let mut edge = None;
+    for key in [
+        "folder-target:project-files:one:0:Books",
+        "folder-target:project-terminal:one:0:Books",
+        "folder-target:recover-folder:/work/Books:Books",
+        "folder-target:project-files:one:1:Maps",
+        "folder-target:project-terminal:one:1:Maps",
+        "folder-target:recover-folder:/reference/Maps:Maps",
+    ] {
+        let text = win.debug_bounds(key).unwrap_or_else(|| panic!("Missing {key}"));
+        assert!(
+            text.right() < target.right() && text.left() > target.center().x,
+            "{key}: {text:?}"
+        );
+        assert_eq!(*edge.get_or_insert(text.right()), text.right());
+    }
+    win.simulate_mouse_move(target.center(), None, Default::default());
+    show_tip(win);
+    assert!(win.debug_bounds("Tip: Open terminal here, /reference/Maps").is_some());
+}
+
+#[gpui::test]
+fn a_narrow_project_menu_falls_back_to_paths_only_where_the_folder_name_would_be_unclear(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Size};
+
+    cx.update(crowbar_ui::load_fonts);
+    let (view, win) = opened(cx, 340., 930.);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    model.update(win, |m, _| {
+        let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+        catalog.active = crate::theme::embedded(&m.preferences);
+        FontEdits {
+            interface_size: Some(Size::Large),
+            monospace_size: Some(Size::Large),
+            ..Default::default()
+        }
+        .apply(&mut catalog.active.typography);
+        m.themes = Some(catalog);
+    });
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[
+            {"id":"one","name":"Books","primary":"/work/Books",
+             "folders":["/old/books","/drafts/Reference notes for the northern crossing","/work/Map"]}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-shift-p up");
+    visible(&view, win, "project-terminal:one:3");
+    assert!(win.debug_bounds("folder-target:project-terminal:one:3:Map").is_some());
+    for (index, path) in [
+        "/work/Books",
+        "/old/books",
+        "/drafts/Reference notes for the northern crossing",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(has(win, Role::Button, &format!("Open terminal here, {path}")));
+        let key = format!("project-terminal:one:{index}");
+        let row = control_bounds(&view, win, &key).unwrap();
+        assert!(row.size.height >= px(50.) && row.right() <= px(340.), "{key}: {row:?}");
+    }
 }
 
 #[gpui::test]

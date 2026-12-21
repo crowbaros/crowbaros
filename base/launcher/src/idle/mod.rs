@@ -27,6 +27,11 @@ const READY: &[u8] = b"murmuration/1 ready\n";
 const GREETING_TIMEOUT: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 
+struct Invitation {
+    display: OwnedFd,
+    manual: bool,
+}
+
 pub(super) struct Host {
     listener: UnixListener,
     compositor: u32,
@@ -58,11 +63,11 @@ impl Host {
                         continue;
                     }
                 };
-                let Some(display) = invitation(&permission, self.compositor) else {
+                let Some(visit) = invitation(&permission, self.compositor) else {
                     continue;
                 };
                 let edition = Path::new(EDITION);
-                if let Err(error) = play(&permission, display, &paths, edition, 0, || player(&person)) {
+                if let Err(error) = play(&permission, visit, &paths, edition, 0, || player(&person)) {
                     eprintln!("crowbar-launcher: idle playback failed: {error}");
                 }
             }
@@ -74,14 +79,15 @@ impl Host {
 }
 
 fn play(
-    permission: &UnixStream,
-    display: OwnedFd,
+    mut permission: &UnixStream,
+    invitation: Invitation,
     paths: &IdleArtPaths,
     edition: &Path,
     owner: u32,
     command: impl FnOnce() -> Command,
 ) -> io::Result<()> {
-    if preferences(paths).is_none() || disconnected(permission) {
+    let Invitation { display, manual } = invitation;
+    if preferences(paths, manual).is_none() || disconnected(permission) {
         return Ok(());
     }
     if !idle_art::verify_pair(edition, owner) {
@@ -92,10 +98,13 @@ fn play(
         display,
         command(),
         || {
-            let settings = preferences(paths)?;
+            let settings = preferences(paths, manual)?;
             if !idle_art::verify_pair(edition, owner) {
                 eprintln!("crowbar-launcher: Fjord verification failed during startup");
                 return None;
+            }
+            if !settings.wake_on_mouse {
+                permission.write_all(b"K").ok()?;
             }
             Some(start(&settings, Path::new("/sys/class/power_supply")))
         },
@@ -103,7 +112,7 @@ fn play(
     )
 }
 
-fn invitation(permission: &UnixStream, compositor: u32) -> Option<OwnedFd> {
+fn invitation(permission: &UnixStream, compositor: u32) -> Option<Invitation> {
     if sys::peer_uid(permission).ok()? != compositor {
         return None;
     }
@@ -118,9 +127,14 @@ fn invitation(permission: &UnixStream, compositor: u32) -> Option<OwnedFd> {
         RecvFlags::CMSG_CLOEXEC,
     )
     .ok()?;
-    if message.bytes != 1 || tag[0] != b'1' || message.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
+    if message.bytes != 1 || message.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
         return None;
     }
+    let manual = match tag[0] {
+        b'1' => false,
+        b'M' => true,
+        _ => return None,
+    };
     let mut descriptors = Vec::new();
     for item in control.drain() {
         if let RecvAncillaryMessage::ScmRights(rights) = item {
@@ -135,14 +149,14 @@ fn invitation(permission: &UnixStream, compositor: u32) -> Option<OwnedFd> {
     {
         return None;
     }
-    Some(display)
+    Some(Invitation { display, manual })
 }
 
-fn preferences(paths: &IdleArtPaths) -> Option<IdleArtSettings> {
+fn preferences(paths: &IdleArtPaths, manual: bool) -> Option<IdleArtSettings> {
     let path = paths.idle_path();
     let relative = path.strip_prefix("/").ok()?;
     let settings = match open_regular_beneath_nofollow(Path::new("/"), relative, Some(1024)) {
-        Err(ReadError::NotFound(_)) => return None,
+        Err(ReadError::NotFound(_)) => return manual.then(IdleArtSettings::manual),
         Ok((input, _)) => {
             let mut bytes = Vec::new();
             input.take(1025).read_to_end(&mut bytes).ok()?;
@@ -155,7 +169,7 @@ fn preferences(paths: &IdleArtPaths) -> Option<IdleArtSettings> {
     if settings.is_none() {
         eprintln!("crowbar-launcher: invalid or unreadable idle art preferences");
     }
-    settings
+    settings.filter(|choice| manual || choice.enabled)
 }
 
 fn on_battery(supplies: &Path) -> bool {

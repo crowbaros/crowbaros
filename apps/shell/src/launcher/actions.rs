@@ -27,6 +27,10 @@ pub(super) enum Action {
     Remove,
     Full,
     Focus,
+    Placement {
+        label: String,
+        app_id: Option<String>,
+    },
     Theme(super::themes::Command),
     Close,
     Move(i32),
@@ -57,6 +61,7 @@ impl Action {
             Self::Remove => "Remove from Dock",
             Self::Full => "Dock is full",
             Self::Focus => "Focus window",
+            Self::Placement { label, .. } => label,
             Self::Theme(command) => command.label(),
             Self::Close => "Close window",
             Self::Move(_) => "Move to current workspace",
@@ -96,12 +101,31 @@ impl Action {
                 actions.push(Self::About(format!("Ask Agent about {}…", item.title)));
                 actions
             }
-            ItemKind::Window { .. } => vec![
-                Self::Focus,
-                Self::Close,
-                Self::Move(m.snapshot.workspace),
-                Self::About(format!("Ask Agent about {}…", item.title)),
-            ],
+            ItemKind::Window { address, app } => {
+                let mut actions = vec![Self::Focus, Self::Close, Self::Move(m.snapshot.workspace)];
+                if let Some(client) =
+                    m.snapshot.clients.iter().find(|w| {
+                        w.address == *address && w.placement != crate::compositor::PlacementTarget::Unavailable
+                    })
+                {
+                    actions.push(Self::Placement {
+                        label: super::Command::Placement.title().into(),
+                        app_id: None,
+                    });
+                    if crowbar_actions::windows::placement::supports_override(&client.class) {
+                        let name = app
+                            .as_ref()
+                            .and_then(|id| m.apps.iter().find(|entry| entry.id == *id))
+                            .map_or(&client.class, |entry| &entry.name);
+                        actions.push(Self::Placement {
+                            label: format!("Set as default for {name}"),
+                            app_id: Some(client.class.clone()),
+                        });
+                    }
+                }
+                actions.push(Self::About(format!("Ask Agent about {}…", item.title)));
+                actions
+            }
             ItemKind::Project { primary, identity, .. } => vec![
                 Self::Primary("Open project in Agent"),
                 Self::ProjectThread(format!("New thread in {}", item.title)),
@@ -324,6 +348,9 @@ impl Sheet {
                 if m.agent.project().get(id).is_some_and(|p| p.primary == *primary))
             }
             Action::Keep | Action::Remove => *action == Action::dock(item, m),
+            Action::Placement { app_id, .. } => matches!(&item.kind, ItemKind::Window { address, .. } if
+                m.snapshot.clients.iter().any(|c| &c.address == address && c.placement != crate::compositor::PlacementTarget::Unavailable
+                && app_id.as_ref().is_none_or(|app| app == &c.class))),
             Action::Move(workspace) => {
                 *workspace > 0
                     && *workspace == m.snapshot.workspace
@@ -565,6 +592,11 @@ impl Launcher {
             Action::Remove => unpin_app(&self.model, &id, cx),
             Action::New => self.launch_new(cx),
             Action::Desktop(action, _) => self.launch_action(id, action, cx),
+            Action::Placement { app_id, .. } => {
+                let Some(address) = window else { return };
+                let choice = super::Choice::new(&id, super::Query::parse(&self.query).text);
+                self.capture_placement(address, app_id, choice, w, cx);
+            }
             Action::Focus | Action::Close | Action::Move(_) => {
                 let Some(address) = window else { return };
                 self.close(w, cx);

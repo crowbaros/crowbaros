@@ -286,6 +286,11 @@ fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx:
             ),
             ("shield", Command::Yolo(on), if on { "Active" } else { "Off" }),
             ("lock", Command::Lock, "password"),
+            ("screensaver", Command::Screensaver, "Fjord"),
+            ("screen saver", Command::Screensaver, "Fjord"),
+            (">start screensaver", Command::Screensaver, "Press any key"),
+            ("fjord", Command::Screensaver, "once"),
+            ("murmuration", Command::Screensaver, "Fjord"),
             ("power off", Command::Power(PowerAct::Off), "confirmation"),
             ("reboot", Command::Power(PowerAct::Restart), "confirmation"),
             ("next wallpaper", Command::Wallpaper, "background"),
@@ -322,6 +327,31 @@ fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx:
                 .unwrap();
         }
     }
+}
+
+#[gpui::test]
+fn wake_on_mouse_opens_power_and_start_screensaver_remains_a_separate_choice(cx: &mut TestAppContext) {
+    let (_, handle, mut win) = opened(cx);
+    for text in ["wake on mouse", ":screensaver"] {
+        query(&mut win, text);
+        handle
+            .read_with(cx, |v, _| {
+                assert_eq!(v.selected_item().unwrap().id, "crowbar-studio-settings://power");
+            })
+            .unwrap();
+    }
+    query(&mut win, "screensaver");
+    handle
+        .read_with(cx, |v, _| {
+            assert_eq!(v.selected_item().unwrap().kind, ItemKind::Command(Command::Screensaver));
+            assert!(
+                v.matches
+                    .iter()
+                    .take(8)
+                    .any(|hit| v.items[hit.index].id == "crowbar-studio-settings://power")
+            );
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -597,7 +627,9 @@ fn shell_tools_dismiss_search_before_the_existing_surface_opens(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_picker(cx: &mut TestAppContext) {
+fn lock_screensaver_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_picker(
+    cx: &mut TestAppContext,
+) {
     let (model, _, mut win) = opened(cx);
     let (tx, rx) = crate::events::channel();
     model.update(cx, |m, _| m.tx = tx);
@@ -606,7 +638,11 @@ fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_pick
     win.run_until_parked();
     cx.update(|cx| crate::handle_events(&model, vec![rx.try_recv().unwrap()], cx));
     assert!(model.read_with(cx, |m, _| m.popover::<crate::yolo::YoloPopover>().is_some()));
-    for (text, op) in [("lock", r#"{"op":"lock"}"#), ("shield", r#"{"op":"yolo_mode_off"}"#)] {
+    for (text, op) in [
+        ("lock", r#"{"op":"lock"}"#),
+        ("screensaver", r#"{"op":"start_screensaver"}"#),
+        ("shield", r#"{"op":"yolo_mode_off"}"#),
+    ] {
         let (model, _, mut win) = opened(cx);
         let (tx, rx) = crate::events::channel();
         model.update(cx, |m, _| m.tx = tx);
@@ -636,6 +672,34 @@ fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_pick
         model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
         peer.join().unwrap();
     }
+}
+
+#[gpui::test]
+fn an_unavailable_screensaver_leaves_the_launcher_open_with_the_reason(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    let (adapter, peer) = scripted(vec![(
+        r#"{"op":"start_screensaver"}"#,
+        &[r#"{"reply":"error","message":"The screensaver is unavailable in this image."}"#],
+    )]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+    });
+    query(&mut win, "fjord");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| {
+            assert!(!v.busy);
+            assert!(
+                v.error
+                    .as_ref()
+                    .is_some_and(|e| e.contains("unavailable in this image"))
+            );
+        })
+        .unwrap();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
+    peer.join().unwrap();
 }
 
 #[gpui::test]
@@ -840,4 +904,113 @@ fn a_failed_refresh_removes_stale_controls_and_explains_why(cx: &mut TestAppCont
         win.simulate_keystrokes("escape");
     });
     assert_eq!(seen, [json!({"op":"quick_status"})]);
+}
+
+#[gpui::test]
+fn lever_settings_can_supply_a_global_frame_but_cannot_have_an_override(cx: &mut TestAppContext) {
+    use crate::compositor::{Client, PlacementTarget, Snapshot, Workspace};
+    let (model, handle, mut win) = opened(cx);
+    let id = crowbar_protocol::settings::SettingsApp::LeverSettings.app_id();
+    let snapshot = Snapshot {
+        workspace: 1,
+        connected: true,
+        clients: vec![Client {
+            address: "0x1".into(),
+            class: id.into(),
+            workspace: Workspace { id: 1 },
+            placement: PlacementTarget::Focused,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    query(&mut win, ">default opening");
+    handle
+        .read_with(cx, |view, _| {
+            let item = view.selected_item().unwrap();
+            assert_eq!(item.kind, ItemKind::Command(Command::Placement));
+            assert!(!item.subtitle.contains("Use  for"), "{}", item.subtitle);
+        })
+        .unwrap();
+    query(&mut win, ">default for focused app");
+    assert!(
+        handle
+            .read_with(cx, |v, _| {
+                !v.items
+                    .iter()
+                    .any(|entry| entry.kind == ItemKind::Command(Command::AppPlacement))
+            })
+            .unwrap()
+    );
+    query(&mut win, "#leversettings");
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(Role::MenuItem, "Set as default opening place & size")
+            .is_some()
+    );
+    assert!(
+        !tree
+            .controls
+            .iter()
+            .any(|row| row.name.starts_with("Set as default for "))
+    );
+}
+
+#[gpui::test]
+fn placement_commands_and_window_actions_send_only_the_selected_identity_to_the_person(cx: &mut TestAppContext) {
+    use crate::compositor::{Client, PlacementTarget, Snapshot, Workspace};
+    for (text, keys, id, per_app) in [
+        (">default opening", "enter", "0x1", false),
+        (">default for focused app", "enter", "0x1", true),
+        ("#notes", "tab down down down enter", "0x2", false),
+        ("#notes", "tab down down down down enter", "0x2", true),
+    ] {
+        let seen = requests(cx, json!({"ok":true}), |win| {
+            win.update(|w, cx| {
+                let model = w.root::<Launcher>().unwrap().unwrap().read(cx).model.clone();
+                let client = |id: &str, title: &str, placement| Client {
+                    address: id.into(),
+                    class: "org.example.Writer".into(),
+                    title: title.into(),
+                    workspace: Workspace { id: 1 },
+                    placement,
+                    ..Default::default()
+                };
+                let snapshot = Snapshot {
+                    clients: vec![
+                        client("0x1", "Draft", PlacementTarget::Focused),
+                        client("0x2", "Notes", PlacementTarget::Available),
+                        client("0x3", "Ineligible", PlacementTarget::Unavailable),
+                    ],
+                    workspace: 1,
+                    connected: true,
+                    ..Default::default()
+                };
+                model.update(cx, |m, _| m.update_snapshot(snapshot));
+                let apps = model.read(cx).apps.clone();
+                w.root::<Launcher>()
+                    .unwrap()
+                    .unwrap()
+                    .update(cx, |view, cx| view.set_apps(apps, cx));
+            });
+            query(win, "#Ineligible");
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert!(
+                tree.find(Role::MenuItem, "Set as default opening place & size")
+                    .is_none()
+            );
+            win.simulate_keystrokes("escape");
+            query(win, text);
+            win.simulate_keystrokes(keys);
+        });
+        let mut expected = json!({"op":"capture_window_placement","window":id});
+        if per_app {
+            expected["app_id"] = json!("org.example.Writer");
+        }
+        assert_eq!(seen, [expected], "{text} {keys}");
+    }
 }
