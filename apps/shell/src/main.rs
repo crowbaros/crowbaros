@@ -934,7 +934,7 @@ mod tests {
     fn a_single_display_prepares_the_drawer_without_showing_it_or_taking_focus(cx: &mut gpui::TestAppContext) {
         let model = test_model(LauncherClient::default(), cx);
         let display = |names: &[&str], cx: &mut gpui::TestAppContext| {
-            let names = names.iter().map(|s| s.to_string()).collect();
+            let names = names.iter().map(ToString::to_string).collect();
             cx.update(|cx| super::handle_events(&model, vec![events::Event::Displays(names)], cx));
         };
         display(&["Left", "Right"], cx);
