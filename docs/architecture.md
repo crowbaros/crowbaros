@@ -174,6 +174,20 @@ routes pointer input to it only while its display shows a fullscreen
 window. The bar takes over as soon as the window leaves fullscreen,
 even if the shell still has the floating layer open.
 
+The shell keeps pinned screenshots in memory on one transparent
+`crowbaros-capture-pins` overlay per display. It stretches across that
+display without reserving space. The shell draws and moves the cards
+there, limiting the Wayland input region to the pictures and visible
+controls. Fulcrum keeps this layer above windows on every workspace and
+below the other overlays. It takes keyboard focus on demand. Closing a
+card clears the input region before restoring the other cards’ targets.
+Clearing that region or closing the layer gives the keyboard back to the
+previous visible window. The region has room for 255 cards and one strip
+of controls within Fulcrum’s limit of 256 rectangles. Pins are part
+of an ordinary screenshot. The shell unmaps them on lock and maps them
+again on unlock. The [layer names](../compositor/tests/fixtures/shell-layers/README.md)
+are shared by the two workspaces.
+
 The app keeps its own toolbar and answers the normal Wayland close request,
 including any prompt to save. Fulcrum handles the frame buttons, movement,
 floating resize and the split between snapped windows. A snapped window’s

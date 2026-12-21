@@ -997,3 +997,128 @@ fn a_remapped_kept_overlay_draws_above_and_wins_pointer_over_a_newer_overlay() {
         newer_overlay.surface
     );
 }
+
+pub(super) fn pin_layer() -> LayerRequest<'static> {
+    LayerRequest {
+        namespace: "crowbaros-capture-pins",
+        layer: OVERLAY,
+        anchor: TOP | BOTTOM | LEFT | RIGHT,
+        size: (0, 0),
+        exclusive_zone: -1,
+        keyboard: ON_DEMAND,
+    }
+}
+
+#[test]
+fn screenshot_pins_share_the_desktop_without_taking_input_outside_the_cards() {
+    use fulcrum_wire::protocol::wayland::{wl_compositor, wl_region};
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.open_toplevel("App", "test.app", (350, 250), 0xff20_6040).unwrap();
+    compositor.click(80, 80);
+    let before = compositor.with(|state| state.window_rects());
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    let pin = shell.open_layer(pin_layer(), 0xff20_4060).unwrap();
+    let global = shell.bind(wl_compositor::NAME, 6).unwrap();
+    let set_card = |shell: &mut Client, x| {
+        let region = shell.new_id(wl_region::NAME);
+        shell
+            .request(global, wl_compositor::Request::CreateRegion { id: region })
+            .unwrap();
+        if let Some(x) = x {
+            shell
+                .request(
+                    region.0,
+                    wl_region::Request::Add {
+                        x,
+                        y: 60,
+                        width: 100,
+                        height: 100,
+                    },
+                )
+                .unwrap();
+        }
+        shell
+            .request(
+                pin.surface,
+                wl_surface::Request::SetInputRegion {
+                    region: Some(fulcrum_wire::ObjectId(region.0)),
+                },
+            )
+            .unwrap();
+        shell.request(region.0, wl_region::Request::Destroy).unwrap();
+        shell.request(pin.surface, wl_surface::Request::Commit).unwrap();
+        shell.roundtrip().unwrap();
+    };
+    let tap = || {
+        compositor.key(30, true);
+        compositor.key(30, false);
+    };
+    set_card(&mut shell, Some(60));
+    assert_eq!(compositor.with(|state| state.window_rects()), before);
+    tap();
+    assert_eq!(common::keys_heard(&mut app), [30, 30]);
+    assert!(common::keys_heard(&mut shell).is_empty());
+    compositor.click(80, 80);
+    tap();
+    assert_eq!(common::keys_heard(&mut shell), [30, 30]);
+    set_card(&mut shell, Some(190));
+    compositor.click(80, 80);
+    tap();
+    assert_eq!(common::keys_heard(&mut app), [30, 30]);
+    compositor.click(210, 80);
+    tap();
+    assert_eq!(common::keys_heard(&mut shell), [30, 30]);
+    set_card(&mut shell, None);
+    set_card(&mut shell, Some(60));
+    tap();
+    assert_eq!(common::keys_heard(&mut app), [30, 30]);
+    assert!(common::keys_heard(&mut shell).is_empty());
+    compositor.click(80, 80);
+    tap();
+    assert_eq!(common::keys_heard(&mut shell), [30, 30]);
+    shell
+        .request(pin.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    shell.roundtrip().unwrap();
+    tap();
+    assert_eq!(common::keys_heard(&mut app), [30, 30]);
+}
+
+#[test]
+fn screenshot_pins_follow_workspace_switches_and_captures_below_shell_controls_and_the_lock() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-launcher",
+                anchor: TOP | LEFT,
+                size: (80, 80),
+                keyboard: 0,
+                ..pin_layer()
+            },
+            0xff00_00ff,
+        )
+        .unwrap();
+    let color = 0xff20_4060;
+    shell.open_layer(pin_layer(), color).unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(compositor.screen(0).pixel(20, 20), Some(0xff00_00ff));
+    assert_eq!(compositor.screen(0).pixel(100, 100), Some(color));
+    compositor.chord(&[125, 3]);
+    assert_eq!(compositor.with(|state| state.workspace()), 2);
+    let mut app = compositor.app();
+    app.open_toplevel("App", "test.app", (350, 250), 0xff20_6040).unwrap();
+    assert_eq!(compositor.screen(0).pixel(100, 100), Some(color));
+    assert_eq!(super::ask::screencopy(&compositor, Rect::new(100, 100, 1, 1)), [color]);
+    compositor.with(|state| state.lock("test"));
+    assert_eq!(
+        compositor.screen(0).pixel(100, 100),
+        Some(crowbar_compositor::lock::LOCKED_BACKGROUND)
+    );
+    compositor.with(crowbar_compositor::State::unlock);
+    assert_eq!(compositor.screen(0).pixel(100, 100), Some(color));
+}

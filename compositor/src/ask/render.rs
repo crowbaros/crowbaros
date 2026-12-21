@@ -48,6 +48,7 @@ impl State {
             let covered_by_layer = self.mapped_layers().any(|layer| {
                 layer.output == output
                     && layer.namespace != crate::agent::MARK_NAMESPACE
+                    && layer.namespace != crate::model::layer::CAPTURE_PINS_NAMESPACE
                     && layer.layer()
                         == fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::layer::OVERLAY
                     && layer.rect.overlaps(&rect)
