@@ -49,12 +49,12 @@ pub(super) struct Lines {
 
 impl Lines {
     pub(super) fn height(self, spacing: Spacing, face: Typeface) -> f32 {
-        let mut height = 2. * (spacing.pad + BORDER) + f32::from(face.px(APP_LINE));
+        let mut height = 2. * (spacing.pad + BORDER) + f32::from(face.line(APP_LINE));
         if self.summary > 0 {
-            height += spacing.row_gap + self.summary as f32 * f32::from(face.px(SUMMARY_LINE));
+            height += spacing.row_gap + self.summary as f32 * f32::from(face.line(SUMMARY_LINE));
         }
         if self.body > 0 {
-            height += spacing.row_gap + self.body as f32 * f32::from(face.px(BODY_LINE));
+            height += spacing.row_gap + self.body as f32 * f32::from(face.line(BODY_LINE));
         }
         height
     }
@@ -112,7 +112,7 @@ impl Layout {
         let text_width = px((width - 2. * (pad_x + BORDER)).max(1.));
         let space = area.usable_height();
         let count = MAX_CARDS as f32;
-        let spare = space - count * (f32::from(face.px(APP_LINE)) + 2. * BORDER);
+        let spare = space - count * (f32::from(face.line(APP_LINE)) + 2. * BORDER);
         let edge = (spare / (count + 1.)).floor().clamp(1., EDGE);
         let rows = cards
             .iter()

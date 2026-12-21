@@ -77,7 +77,7 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
         label.flex_1()
     };
     div()
-        .h(p.interface.px(APP_LINE))
+        .h(p.interface.line(APP_LINE))
         .flex_none()
         .flex()
         .items_center()
@@ -142,7 +142,7 @@ impl CardsView {
             .when(lines.summary > 0, |d| {
                 d.child(
                     div()
-                        .h(p.interface.px(SUMMARY_LINE) * lines.summary as f32)
+                        .h(p.interface.line(SUMMARY_LINE) * lines.summary as f32)
                         .flex_none()
                         .text_size(p.interface.px(SUMMARY_SIZE))
                         .line_height(p.interface.line(SUMMARY_LINE))
@@ -156,7 +156,7 @@ impl CardsView {
             .when(lines.body > 0, |d| {
                 d.child(
                     div()
-                        .h(p.interface.px(BODY_LINE) * lines.body as f32)
+                        .h(p.interface.line(BODY_LINE) * lines.body as f32)
                         .flex_none()
                         .text_size(p.interface.px(BODY_SIZE))
                         .line_height(p.interface.line(BODY_LINE))
