@@ -131,6 +131,24 @@ fn reading_editor_shortcuts_does_not_change_or_export_the_picture(cx: &mut TestA
 }
 
 #[gpui::test]
+fn editor_shortcuts_describe_the_visible_layout(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e ctrl-a");
+    win.run_until_parked();
+    win.simulate_keystrokes("shift-/");
+    win.run_until_parked();
+    for (width, height, inline) in [(639., 600., false), (640., 600., true), (800., 180., false)] {
+        resize(&mut win, width, height);
+        assert!(win.debug_bounds("M · P").is_some());
+        assert!(win.debug_bounds("O").is_some());
+        for row in ["Top bar", "Below tools"] {
+            assert_eq!(win.debug_bounds(row).is_some(), inline, "{row} at {width} × {height}");
+        }
+    }
+}
+
+#[gpui::test]
 fn shortcuts_keep_the_close_control_and_last_entry_in_view_on_a_short_desktop(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = show(&model, cx);

@@ -205,7 +205,7 @@ pub(super) fn step_size(editor: &mut Editor, up: bool) -> Option<f32> {
         .filter(|_| ToolStyle::current(editor).is_some_and(ToolStyle::has_width))
     else {
         editor.change_size(up, None);
-        return editor.selected.is_none().then(|| stroke_width(editor));
+        return (editor.selected.is_none() && editor.label.is_none()).then_some(editor.width);
     };
     let original = &editor.document.picture.layers[i];
     if (up && original.width >= 48.) || (!up && original.width <= 1.) {

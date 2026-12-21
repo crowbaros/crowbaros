@@ -518,7 +518,9 @@ impl Overlay {
             Action::Redo => editor.history(true),
             Action::Color(color) => {
                 editor.color(color);
-                self.model.update(cx, |m, _| m.screenshots.ink = Some(color));
+                if editor.label.is_none() {
+                    self.model.update(cx, |m, _| m.screenshots.ink = Some(color));
+                }
             }
             Action::Size(up) => {
                 if let Some(width) = step_size(editor, up) {
@@ -545,7 +547,8 @@ impl Overlay {
         if matches!(
             action,
             Action::Zoom(_) | Action::Fit | Action::Choose(_) | Action::InsertBand
-        ) || (editor.selected.is_none() && (styling || matches!(action, Action::WheelSize(_) | Action::Nudge(..))))
+        ) || (matches!(action, Action::Color(_)) && editor.selected_ink_layer().is_none())
+            || (editor.selected.is_none() && (styling || matches!(action, Action::WheelSize(_) | Action::Nudge(..))))
         {
             cx.notify();
         } else {
@@ -659,7 +662,7 @@ impl Overlay {
                         } else if let Some(color) = sample(&self.preview, viewport.crop, at) {
                             editor.sample(color);
                             self.model.update(cx, |m, _| m.screenshots.ink = Some(color));
-                            if editor.selected.is_some() {
+                            if editor.selected_ink_layer().is_some() {
                                 self.redraw(w, cx);
                                 return;
                             }

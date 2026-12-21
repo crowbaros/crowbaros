@@ -311,23 +311,58 @@ fn reusing_the_same_picture_keeps_the_saved_file_and_copy_status_until_the_pictu
 }
 
 #[gpui::test]
-fn explicit_label_ink_and_size_carry_to_the_next_editor(cx: &mut TestAppContext) {
+fn styling_an_open_label_keeps_the_pen_settings_here_and_in_the_next_capture(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut first = edit_region(&model, cx);
-    first.simulate_keystrokes("t");
+    first.simulate_keystrokes("f 3 p = = escape t");
     first.simulate_click(point(px(280.), px(240.)), Default::default());
     first.run_until_parked();
     first.simulate_input("Label");
     click(&mut first, "Color 5");
     click(&mut first, "Increase size");
-    first.simulate_keystrokes("enter ctrl-c");
+    first.simulate_keystrokes("enter f");
+    editing(&mut first).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        let label = &e.picture().layers[0];
+        assert_eq!((label.color, label.width), (crowbar_markup::COLORS[4], 10.5));
+        assert_eq!((e.color, e.width), (crowbar_markup::COLORS[2], 9.));
+    });
+    first.simulate_keystrokes("ctrl-c");
     cx.update(|cx| super::super::close_notice(&model, cx));
     let mut second = edit_region(&model, cx);
     editing(&mut second).read_with(cx, |v, _| {
         let Screen::Edit(e) = &v.screen else {
             panic!("not editing")
         };
-        assert_eq!((e.color, e.width), (crowbar_markup::COLORS[4], 7.5));
+        assert_eq!((e.color, e.width), (crowbar_markup::COLORS[2], 9.));
+    });
+}
+
+#[gpui::test]
+fn a_selected_redaction_keeps_its_preview_when_choosing_or_sampling_ink(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    win.simulate_keystrokes("d");
+    drag(&mut win, (340., 260.), (460., 340.));
+    win.simulate_keystrokes("v");
+    win.simulate_click(point(px(400.), px(300.)), Default::default());
+    win.run_until_parked();
+    let view = editing(&mut win);
+    let preview = view.read_with(cx, |v, _| v.preview.clone());
+    win.simulate_keystrokes("5");
+    view.read_with(cx, |v, _| assert!(Arc::ptr_eq(&preview, &v.preview)));
+    win.simulate_keystrokes("i");
+    win.simulate_click(point(px(300.), px(220.)), Default::default());
+    win.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.selected, Some(0));
+        assert_eq!(e.color, 0x64aad2);
+        assert!(Arc::ptr_eq(&preview, &v.preview));
     });
 }
 

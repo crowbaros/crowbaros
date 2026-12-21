@@ -4,6 +4,7 @@ use super::{Overlay, Palette, Pt, Screen, Sheet, button, menu_item, panel};
 use crate::{
     screenshot::{
         SHORTCUT_HEIGHT,
+        editor::EditorLayout,
         menu::{Choice, EditMenu},
         picker::Mode,
     },
@@ -29,7 +30,7 @@ impl Overlay {
         let count = (available / SHORTCUT_HEIGHT).floor().max(1.) as usize;
         let (content, scrollable) = match sheet {
             Sheet::Shortcuts(scroll) => {
-                let rows = shortcut_rows(matches!(self.screen, Screen::Edit(_)), narrow);
+                let rows = shortcut_rows(&self.screen, size, narrow);
                 (shortcuts(rows, scroll, count, narrow, p), count < rows.len())
             }
             Sheet::Modes(highlighted) => (self.modes(*highlighted, compact, p, cx), false),
@@ -149,12 +150,12 @@ impl Overlay {
 
 type Shortcut = (&'static str, &'static str);
 
-fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
-    if edit {
-        &[
-            ("M · P", "Tools and style"),
+fn shortcut_rows(screen: &Screen, size: Pt, narrow: bool) -> &'static [Shortcut] {
+    if matches!(screen, Screen::Edit(_)) {
+        const EDITOR: &[Shortcut] = &[
             ("Top bar", "Drawing tools"),
             ("Below tools", "Variants, ink and size"),
+            ("M · P", "Tools and style"),
             ("O", "Finish"),
             ("V", "Select and move"),
             ("A · L", "Arrow and line"),
@@ -179,7 +180,12 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("Ctrl+S", "Save"),
             ("Ctrl+Shift+A", "Ask Agent"),
             ("Enter", "Export or edit text"),
-        ]
+        ];
+        if EditorLayout::new(size).inline {
+            EDITOR
+        } else {
+            &EDITOR[2..]
+        }
     } else if narrow {
         &[
             ("Drag", "Select a region"),

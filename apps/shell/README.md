@@ -2187,7 +2187,9 @@ and size at any width. A [dashed outline](docs/assets/capture-tool-focus.webp)
 shows where Enter or Space will act. While typing a label, choose **Pill**
 or **Plain**, a color and a size in the row above the picture. On narrow
 displays, click the dot to style the label and close the menu to resume
-typing. **Done** places the label and **Cancel** abandons that label edit.
+typing. Color and size choices while typing apply only to that label.
+The pen keeps its settings. **Done** places the label and **Cancel**
+abandons that label edit.
 
 Right-click inside the field or press **Shift+F10** or **Menu** to edit
 the text and check spelling. Use the arrow keys and Enter to choose a

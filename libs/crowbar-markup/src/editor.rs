@@ -394,7 +394,7 @@ impl<I> Editor<I> {
         self.gesture = None;
     }
 
-    fn selected_ink_layer(&self) -> Option<usize> {
+    pub fn selected_ink_layer(&self) -> Option<usize> {
         self.selected
             .filter(|&index| !matches!(self.picture().layers[index].shape, Shape::Redact(_)))
     }
