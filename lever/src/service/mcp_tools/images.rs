@@ -431,8 +431,9 @@ impl Service {
             answers: &answers,
             questions: &[],
         };
-        let Some(event) = self.record().request_waits(&request, RequestTarget::Bridge(peer), log) else {
-            return refused("Could not record the image generation request.");
+        let event = match self.record().request_waits(&request, RequestTarget::Bridge(peer), log) {
+            Ok(event) => event,
+            Err((_, message)) => return refused(message),
         };
         self.mcp
             .confirmations

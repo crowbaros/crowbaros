@@ -317,8 +317,8 @@ impl Service {
             .record()
             .request_waits(&request, super::turns::RequestTarget::Harness(handle), log)
         {
-            Some(event) => effects.broadcasts.push(event),
-            None => {
+            Ok(event) => effects.broadcasts.push(event),
+            Err(_) => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }

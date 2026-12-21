@@ -653,7 +653,7 @@ impl Service {
         let event = self
             .record()
             .request_waits(&request, RequestTarget::Bridge(peer), log)
-            .ok_or_else(storage)?;
+            .map_err(|(code, message)| error_outcome(code, message))?;
         self.mcp
             .confirmations
             .insert(peer, Confirmation::Launch(Box::new(launch)));
@@ -1195,7 +1195,7 @@ mod tests {
             fx.service
                 .record()
                 .request_waits(&req, RequestTarget::Bridge(20), &mut fx.log)
-                .is_some()
+                .is_ok()
         );
 
         let opening_retry = fx.pending_launch(

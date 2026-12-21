@@ -652,7 +652,7 @@ gets no file from its parent. A program can save a credential when the
 person's task calls for it. Lever cannot erase a copy that program keeps.
 
 Lever holds a wipeable copy of each masked value of six bytes or more
-while its file exists. If Stop, Move or a Model change clears the files
+while its file exists. If Stop, archive, Move or a Model change clears the files
 during a turn, matching continues until the turn and its subagents finish,
 within the same 24-hour limit. Lever replaces exact matches in the
 thread's text, thoughts and act output with `[redacted]` before saving or

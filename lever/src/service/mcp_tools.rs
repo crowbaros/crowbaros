@@ -524,12 +524,14 @@ impl Service {
                     answers: &answers,
                     questions: &[],
                 };
-                let Some(event) =
-                    self.record()
+                let event =
+                    match self
+                        .record()
                         .request_waits(&request, super::turns::RequestTarget::Bridge(peer_id), log)
-                else {
-                    return mcp_error("Could not record the request.");
-                };
+                    {
+                        Ok(event) => event,
+                        Err((_, message)) => return mcp_error(message),
+                    };
                 self.mcp.confirmations.insert(
                     peer_id,
                     Confirmation::Action(ConfirmedAction {

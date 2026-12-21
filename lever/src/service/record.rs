@@ -21,7 +21,7 @@ use crate::store::{
     SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
-use crowbar_protocol::lever::{ActState, TOOL_GENERATE_IMAGE};
+use crowbar_protocol::lever::{ActState, ErrorCode, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
@@ -1683,7 +1683,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn archive(&mut self, thread_id: &str, archived: bool, children: &[String]) -> Result<(), String> {
         self.store.archive_thread(thread_id, archived)?;
         if archived {
-            self.turns.secrets_mut().clear(Some(thread_id));
+            self.turns.retire_secret_files(thread_id);
             self.forget_branch_returns(Some(thread_id), None, children);
         }
         Ok(())
@@ -2613,16 +2613,18 @@ impl<'a> Recorder<'a> {
         request: &NewRequest<'_>,
         target: super::turns::RequestTarget,
         log: &mut Log,
-    ) -> Option<Broadcast> {
+    ) -> Result<Broadcast, (ErrorCode, &'static str)> {
         if matches!(target, super::turns::RequestTarget::Bridge(_))
             && [Some(request.title), request.detail, request.path]
                 .into_iter()
                 .flatten()
                 .any(|text| self.turns.secrets().redact(request.thread_id, text) != text)
         {
-            return None;
+            return Err((ErrorCode::Refused, "The action cannot be shown for confirmation."));
         }
-        self.hold_request(request, target, None, log).map(|(_, event)| event)
+        self.hold_request(request, target, None, log)
+            .map(|(_, event)| event)
+            .ok_or((ErrorCode::StorageError, "Could not record the request."))
     }
 
     pub(super) fn hold_request(
