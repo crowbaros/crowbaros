@@ -1,3 +1,4 @@
+import json
 import shlex
 
 from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP, canvas_fraction, drawer_reached_lever_idle, frames_differ
@@ -6,6 +7,19 @@ from scenarios.agent_threads import StubModelSession
 
 
 DRAFT = 'please\nshow-markdown'
+PRIVATE_INPUTS = ('sampleuser', 'previewonly')
+PRIVATE_REQUESTS = [
+    {'match': 'Connect the sample account', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
+        'label': 'Example sign-in', 'reason': 'Sign in to sync the reading list.',
+        'url': 'https://example.org/sign-in',
+        'fields': [{'name': 'login', 'label': 'Login', 'secret': False},
+                   {'name': 'passphrase', 'label': 'Passphrase'},
+                   {'name': 'code', 'label': 'Code', 'optional': True}]}},
+     'after_tool': 'The example is complete.'},
+    {'match': 'Pair the sample device', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
+        'label': 'Pairing code', 'reason': 'Pair the reading tablet.', 'placeholder': 'Code on the tablet'}},
+     'after_tool': 'The tablet is still unpaired.'},
+]
 
 
 def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, chooser=False):
@@ -326,7 +340,7 @@ def exercise_projects(stub, first):
 
 
 def run(session):
-    with StubModelSession(session, seed_clipboard=False) as stub:
+    with StubModelSession(session, seed_clipboard=False, rules=PRIVATE_REQUESTS, forbidden=PRIVATE_INPUTS) as stub:
         exercise(stub)
 
 
@@ -379,6 +393,7 @@ def exercise(stub):
                   sum(r['has_tools'] for r in stub.stub_requests()) == 1)
     exercise_project_starts(stub, terminal)
     exercise_project_requests(stub, terminal)
+    exercise_private_requests(stub, terminal)
 
 
 def send_and_reopen(stub, draft):
@@ -785,3 +800,84 @@ def exercise_project_requests(stub, terminal):
     session.wait('the terminal regains focus after the last request',
                  lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)
     frame(session, '28-closed', terminal=terminal)
+
+
+def exercise_private_requests(stub, terminal):
+    session = stub.session
+
+    def click(control):
+        stub.click_control(control, click=session.click)
+
+    def private(view):
+        return all(sample not in json.dumps(view) for sample in PRIVATE_INPUTS)
+
+    def open_request(rule):
+        sent = stub.lever_surface({'op': 'send', 'text': rule['match'], 'model': 'stub/stub-1', 'mode': 'ask-first'})
+        session.check('Lever started the private request in Ask first', sent.get('reply') == 'sent')
+        thread = sent['thread']
+
+        def waiting():
+            view = session.agent_view()
+            links = waiting_links(view)
+            return (view['state']['mark'] == 'waiting' and len(links) == 1 and links[0]['thread'] == thread
+                    and links[0]['request'])
+
+        request = session.wait('the mark and Waiting for you include the private request', waiting, timeout=45)
+        if not session.agent_view()['drawer_up']:
+            session.key(*AGENT_SUMMON)
+            session.wait('the drawer opens for the private request', lambda: session.agent_view()['drawer_up'])
+        session.key('ctrl', 'shift', 'l')
+        session.wait('the shortcut reaches the private fields in the right thread',
+                     lambda: (v := session.agent_view()) and v['state'].get('thread') == thread
+                     and stub.control(v, 'secret-field:' + request + ':0') and stub.control(v, 'secret-submit:' + request)
+                     and stub.control(v, 'secret-decline:' + request))
+        return thread, request
+
+    def settled(thread, request, outcome, stage):
+        view = session.wait('the card settles with a private receipt',
+                            lambda: (v := session.agent_view()) and v['state'].get('thread') == thread
+                            and not waiting_links(v) and v['state']['turns'][0]['state']['kind'] == 'done'
+                            and not stub.control(v, 'secret-submit:' + request) and v, timeout=45)
+        receipts = [r for r in view['state']['turns'][0]['requests'] if r['request'] == request]
+        session.check('the receipt, drawer and scripted Model contain no supplied input',
+                      len(receipts) == 1 and receipts[0].get('answer') == outcome and 'secret' not in receipts[0]
+                      and private(view) and not any(r.get('forbidden_found') for r in stub.stub_requests()))
+        frame(session, stage, min_canvas=0.24)
+
+    thread, request = open_request(PRIVATE_REQUESTS[0])
+    session.check('the sign-in link and per-field reveal buttons match the form',
+                  all(stub.control(session.agent_view(), control) for control in
+                      ('secret-open:' + request, 'secret-reveal:' + request + ':1', 'secret-reveal:' + request + ':2'))
+                  and not stub.control(session.agent_view(), 'secret-reveal:' + request + ':0'))
+    frame(session, '29-private-fields', min_canvas=0.20)
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[0])
+    session.key('tab')
+    session.type(PRIVATE_INPUTS[1])
+    masked = frame(session, '30-masked', min_canvas=0.20)
+    session.key('tab')
+    session.key('spc')
+    frame(session, '31-revealed', previous=masked, min_canvas=0.20)
+    session.check('revealing a field keeps its text out of the drawer state', private(session.agent_view()))
+    session.key('spc')
+    session.key('tab')
+    session.key('ret')
+    settled(thread, request, 'provided', '32-provided')
+    click('request-back')
+    thread, request = open_request(PRIVATE_REQUESTS[1])
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[1])
+    frame(session, '33-pairing', min_canvas=0.24)
+    session.key('esc')
+    settled(thread, request, 'declined', '34-declined')
+    click('request-back')
+    thread, request = open_request(PRIVATE_REQUESTS[1])
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[1])
+    reply = stub.lever_surface({'op': 'answer-secret', 'thread': thread, 'request': request, 'values': None})
+    session.check('a different client can decline while the drawer is editing', reply.get('reply') == 'ok')
+    settled(thread, request, 'declined', '35-other-client')
+    click('close')
+    session.wait('the terminal regains focus after private input',
+                 lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)
+    frame(session, '36-closed', terminal=terminal)

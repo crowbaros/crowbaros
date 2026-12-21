@@ -17,7 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 50 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
@@ -233,6 +233,10 @@ Open `drawer-*.png` in order in the printed run directory.
 | Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
 | Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
 | Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, **Stopped** on the row that was waiting and the return to the terminal. |
+| Ctrl+Shift+L, type the sample login, Tab, type the sample passphrase | 29 → 30 | The reason, scope and Open example.org are legible. Only the login is visible. Submit becomes available. |
+| Tab, Space twice, Tab, Enter | 31 → 32 | The eye reveals only the sample passphrase. Skipping the optional code leaves a compact **Provided** receipt. |
+| Open a pairing request, type a sample code, press Escape | 33 → 34 | The single field is masked. Only the label and **Declined** remain. |
+| Have another client decline during entry, then close | 35 → 36 | The drawer discards the unfinished input. Focus returns to the terminal. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
 compares pixels on the right, checks that all five project IDs survive
@@ -244,6 +248,8 @@ the replies and compares Lever's working directories and project IDs.
 The two scripted tool calls reuse a harness ID. Lever assigns its own
 request IDs. The check uses each request's thread, turn, kind and ID to
 find its control and verifies that only the chosen thread ran the command.
+The private input checks use invented values. The scripted Model reports
+whether either appears in a request. The sign-in link stays unopened.
 Inspect wrapping, overlap and readability yourself. Keep the raw Model
 and Lever logs local. This covers the default drawer on one display.
 Use the full desktop check for locking, two displays and recovery.

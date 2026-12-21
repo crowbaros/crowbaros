@@ -202,6 +202,7 @@ class FocusedDrawer(unittest.TestCase):
         with patch.object(drawer, 'frame') as capture, patch.object(drawer, 'StubModelSession') as factory, \
                 patch.object(drawer, 'exercise_projects') as projects, patch.object(drawer, 'exercise_project_starts') as starts, \
                 patch.object(drawer, 'exercise_project_requests') as waiting, \
+                patch.object(drawer, 'exercise_private_requests') as private, \
                 patch.object(desktop_check, 'unlock_desktop') as unlock:
             factory.return_value.__enter__.return_value = stub
             desktop_check.ONLY['drawer'](session, built)
@@ -210,7 +211,9 @@ class FocusedDrawer(unittest.TestCase):
         projects.assert_called_once_with(stub, capture.return_value)
         starts.assert_called_once_with(stub, "terminal")
         waiting.assert_called_once_with(stub, "terminal")
-        factory.assert_called_once_with(session, seed_clipboard=False)
+        private.assert_called_once_with(stub, "terminal")
+        factory.assert_called_once_with(session, seed_clipboard=False, rules=drawer.PRIVATE_REQUESTS,
+                                        forbidden=drawer.PRIVATE_INPUTS)
         stub.write_opencode_cfg.assert_called_once_with(include_spare=False, allow_spare=True)
         return [c.args[1] for c in capture.call_args_list]
 
