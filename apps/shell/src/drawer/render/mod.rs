@@ -868,13 +868,8 @@ impl Render for AgentSurface {
         } else {
             (None, None)
         };
-        let main = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
+        let main_column = || div().relative().flex_1().min_w_0().h_full().flex().flex_col();
+        let main = main_column()
             .child(self.header(
                 &controller,
                 HeaderContext {
@@ -1057,24 +1052,30 @@ impl Render for AgentSurface {
             .when(!split && view == View::List, |main| {
                 main.children(below)
                     .child(self.thread_list_footer("list-settings", p, cx))
-            })
-            .when(composing, |main| {
-                main.child(self.composer_area(
-                    &controller,
-                    chrome::ComposerView {
-                        column,
-                        focused: composer_focused,
-                        waiting: Some(chrome::WaitingView {
-                            shimmer_phase,
-                            now,
-                            log_size: controls::log_size(column, window.viewport_size().height, p),
-                        }),
-                        palette: p,
-                    },
-                    window,
-                    cx,
-                ))
             });
+        let available = attachments::decision_height(&controller, window, p);
+        let main = if decision.is_some_and(|ask| asks::needs_room(ask, available, p)) {
+            main_column()
+        } else {
+            main
+        };
+        let main = main.when(composing, |main| {
+            main.child(self.composer_area(
+                &controller,
+                chrome::ComposerView {
+                    column,
+                    focused: composer_focused,
+                    waiting: Some(chrome::WaitingView {
+                        shimmer_phase,
+                        now,
+                        log_size: controls::log_size(column, window.viewport_size().height, p),
+                    }),
+                    palette: p,
+                },
+                window,
+                cx,
+            ))
+        });
 
         let shown_ask = ask.cloned();
         let surface_focus = self.focus.clone();
@@ -1569,7 +1570,7 @@ impl Render for AgentSurface {
                         }
                         agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
                             if alt_shortcut
-                                && this.decision_focus().is_some_and(DecisionFocus::ready)
+                                && this.choice_ready(digit as usize - 1)
                                 && should_answer_with_alt_digit(
                                     event.is_held,
                                     list_view,

@@ -2316,6 +2316,9 @@ impl AgentSurface {
                 .or((!has_message).then_some("Write a message first"))
         };
         let can_send = blocked.is_none();
+        let available = attachments::decision_height(controller, window, p);
+        let ask = self.docked_ask(controller);
+        let minimal = ask.is_some_and(|ask| asks::needs_room(ask, available, p));
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
         let stop_control = (state.can_stop() && !review).then(|| {
             let tip = if state.attached_work() {
@@ -2326,7 +2329,7 @@ impl AgentSurface {
             let label = with_children
                 .then_some("Stop all")
                 .or_else(|| (column < 580.).then_some("Stop"));
-            self.stop_button(label, tip, AgentIntent::StopTurn, p, cx)
+            self.stop_button(label.filter(|_| !minimal), tip, AgentIntent::StopTurn, p, cx)
         });
         let ordinary_message = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
         let check_folder = can_send
@@ -2449,15 +2452,13 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let available = attachments::decision_height(controller, window, p);
         let short = available < p.grow(560.);
-        let ask = self.docked_ask(controller);
         let tight = available < p.grow(448.) && ask.is_some_and(|a| !a.collapsed);
         let compact = tight || short_display(window, p);
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
-        let inline_actions = tight && stacked && !review && !state.in_side();
+        let inline_actions = minimal || (tight && stacked && !review && !state.in_side());
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
             state,
@@ -2466,8 +2467,12 @@ impl AgentSurface {
             picker::ComposerModelTip(self.model.clone(), self.height()),
             cx,
         );
-        let mut buttons = self.composer_action_buttons(controller, p, cx);
-        let beside_input = if inline_actions { buttons.take() } else { None };
+        let mut buttons = if minimal {
+            None
+        } else {
+            self.composer_action_buttons(controller, p, cx)
+        };
+        let mut beside_input = if inline_actions { buttons.take() } else { None };
         let progress = controller.intake_progress.filter(|_| !inline_settings).map(|label| {
             div()
                 .id("intake-progress")
@@ -2486,7 +2491,10 @@ impl AgentSurface {
             .pb(px(if compact { 4. } else { 8. }))
             .when(inline_actions, |row| row.px(px(6.)).pb(px(2.)))
             .flex();
-        toolbar = if review && let Some(q) = &controller.pending_question {
+        toolbar = if minimal {
+            beside_input = Some(div().flex_none().child(send));
+            div()
+        } else if review && let Some(q) = &controller.pending_question {
             toolbar
                 .pr(px(12.))
                 .items_center()
@@ -2573,13 +2581,16 @@ impl AgentSurface {
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )
+            .when(minimal, Styled::flex_1)
             .w_full()
             .pt(px(if compact { 2. } else { 4. }))
-            .pb(px(if compact { 4. } else { 12. }));
+            .pb(px(if compact { 4. } else { 12. }))
+            .when(minimal, |area| area.py(px(1.)));
         area.child(
             div()
                 .min_h_0()
                 .w(px(column - 2. * style::GUTTER))
+                .when(minimal, |d| d.w(px(column - 8.)).flex_1())
                 .mx_auto()
                 .flex()
                 .flex_col()
@@ -2604,7 +2615,9 @@ impl AgentSurface {
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
                 .when_some(
-                    waiting.and_then(|w| self.waiting_bar(controller, w, p, cx)),
+                    waiting
+                        .filter(|_| !minimal)
+                        .and_then(|w| self.waiting_bar(controller, w, p, cx)),
                     gpui::ParentElement::child,
                 )
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
@@ -2612,9 +2625,12 @@ impl AgentSurface {
                     div()
                         .w_full()
                         .when(list_open, gpui::Styled::flex_none)
+                        .when(minimal, Styled::flex_1)
                         .flex()
                         .flex_col()
-                        .gap(px(if question.is_some() {
+                        .gap(px(if minimal {
+                            3.
+                        } else if question.is_some() {
                             0.
                         } else if tight {
                             4.
@@ -2638,7 +2654,10 @@ impl AgentSurface {
                                 .when(!tight, |d| {
                                     d.max_h((window.viewport_size().height - px(reserved)).max(px(270.)))
                                 })
-                                .child(self.pending_ask_panel(controller, ask, p, window, cx))
+                                .child(
+                                    self.pending_ask_panel(controller, ask, p, window, cx)
+                                        .when(minimal, |d| d.flex_1().min_h_0()),
+                                )
                         })
                         .child(
                             div()
@@ -2817,7 +2836,7 @@ impl AgentSurface {
                                         )
                                     },
                                 )
-                                .child(toolbar),
+                                .when(!minimal, |b| b.child(toolbar)),
                         ),
                 ),
         )

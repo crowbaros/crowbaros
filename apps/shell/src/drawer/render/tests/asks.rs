@@ -2856,6 +2856,152 @@ fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut Test
     }
 }
 
+fn compact_permission(share: bool) -> Value {
+    let mut thread = monitoring_thread(json!([]));
+    thread["turns"][0]["acts"] = json!([]);
+    if share {
+        thread["turns"][0]["share_requests"] = json!([{"request":"ask","kind":"clipboard","state":"waiting"}]);
+    } else {
+        thread["turns"][0]["requests"] = json!([{
+            "request":"ask","kind":"command","state":"waiting","detail":"printf JETTY",
+            "answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},
+                {"answer":"no","name":"Reject"}]
+        }]);
+    }
+    thread
+}
+
+#[test]
+fn the_smallest_drawer_separates_the_request_from_typing_and_stop() {
+    use super::projects::control_bounds;
+    use gpui::Focusable;
+    for share in [false, true] {
+        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        model.update(&mut cx, |m, _| {
+            m.agent
+                .handle_event(parse_agent_event(&compact_permission(share)).unwrap());
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this note");
+        for (width, height) in [
+            (213., 133.),
+            (256., 160.),
+            (320., 200.),
+            (340., 240.),
+            (360., 299.),
+            (340., 320.),
+        ] {
+            win.simulate_resize(size(px(width), px(height)));
+            win.run_until_parked();
+            let scale = win.update(|w, _| f64::from(w.scale_factor()));
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let field = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == gpui::Role::MultilineTextInput)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            let details = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Request details"))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            let (prefix, scope) = if share {
+                ("share-answer", "allowance")
+            } else {
+                ("answer", "always")
+            };
+            let mut controls = vec![];
+            for name in ["once", scope, "no"] {
+                let id = format!("{prefix}:ask:{name}");
+                let b = control_bounds(&view, win, &id).unwrap();
+                assert!(
+                    b.left() >= px(0.)
+                        && b.right() <= px(width)
+                        && b.size.width >= px(24.)
+                        && b.size.height >= px(24.)
+                        && b.top() >= px(0.)
+                        && b.bottom() <= px(height)
+                        && f64::from(f32::from(b.top())) * scale >= details.y1 - 1.
+                        && f64::from(f32::from(b.bottom())) * scale <= field.y0 + 1.,
+                    "{id} at {width} × {height}, {b:?}, details {details:?}, input {field:?}"
+                );
+                controls.push(b);
+            }
+            for name in ["stop", "send"] {
+                let b = control_bounds(&view, win, name).unwrap();
+                assert!(b.bottom() <= px(height) && b.right() <= px(width), "{name} {b:?}");
+                assert!(
+                    f64::from(f32::from(b.left())) * scale >= field.x1 - 1.
+                        || f64::from(f32::from(b.top())) * scale >= field.y1 - 1.
+                );
+                controls.push(b);
+            }
+            for (index, b) in controls.iter().enumerate() {
+                assert!(
+                    controls[..index].iter().all(|other| !other.intersects(b)),
+                    "{controls:?}"
+                );
+            }
+            assert!(
+                field.width() >= 106. * scale && field.height() >= 26. * scale,
+                "Input {field:?}"
+            );
+            assert!(
+                details.height() >= 24. * scale && details.y0 >= 0.,
+                "Details {details:?}, {controls:?}, {field:?}, {width} × {height}, share {share}"
+            );
+            if !share {
+                let command = win.debug_bounds("requested-command").unwrap();
+                assert!(
+                    f64::from(f32::from(command.bottom())) * scale <= details.y1 + 1.,
+                    "{command:?} in {details:?}"
+                );
+            }
+        }
+        win.simulate_resize(size(px(213.), px(133.)));
+        win.run_until_parked();
+        win.simulate_input(" here");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "Keep this note here");
+            assert!(m.agent.pending_ask().is_some());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_clipped_decision_cannot_be_answered_by_shortcut(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&compact_permission(false)).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    for (height, answer) in [(60., None), (133., Some("no"))] {
+        win.simulate_resize(size(px(213.), px(height)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.simulate_keystrokes("alt-3");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().turns()[0].requests[0].sending.as_deref(), answer);
+        });
+    }
+}
+
 #[gpui::test]
 fn high_display_scale_keeps_the_command_choices_and_followup_inside_the_drawer(cx: &mut TestAppContext) {
     let model = review_drawer(cx);

@@ -27,6 +27,27 @@ struct DockedChoiceRow<'a> {
     shown: &'a Arc<agent::PendingAskSnapshot>,
     index: usize,
     waiting: bool,
+    narrow: bool,
+}
+
+pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
+    !ask.collapsed
+        && matches!(
+            ask.kind,
+            agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
+        )
+        && available < p.grow(300.)
+}
+
+fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
+    match (key, label) {
+        ("once", "Allow once" | "Share once") => "Once",
+        ("once", "Use this turn") => "This turn",
+        ("always", "Always allow" | "Allow always") => "Always",
+        ("allowance", "Allow in thread") => "In thread",
+        ("never", "Never allow") => "Never",
+        _ => label,
+    }
 }
 
 struct ChoiceColors {
@@ -748,6 +769,10 @@ impl AgentSurface {
             .child(right)
     }
 
+    pub(super) fn choice_ready(&self, index: usize) -> bool {
+        self.decision_focus().is_some_and(DecisionFocus::ready) && self.frame.borrow().decision_choices.contains(&index)
+    }
+
     fn docked_choice_row(
         &self,
         row: DockedChoiceRow<'_>,
@@ -763,10 +788,12 @@ impl AgentSurface {
             shown,
             index,
             waiting,
+            narrow,
         } = row;
         let answerable = waiting && self.reachable;
         let once = answer_key == "once";
         let (name, warning) = choice_warning(&label).map_or((label.as_str(), None), |(name, note)| (name, Some(note)));
+        let name = if narrow { brief_choice(answer_key, name) } else { name };
         let long = long_choice_name(&label, compact);
         let separate = long || warning.is_some_and(|note| warning_in_details(note, compact));
         let caption = long.then_some(match answer_key {
@@ -778,7 +805,7 @@ impl AgentSurface {
         let shown = Arc::clone(shown);
         let answer = answer_key.to_owned();
         let choose = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            if !waiting || !this.reachable || !this.decision_focus().is_some_and(DecisionFocus::ready) {
+            if !waiting || !this.reachable || !this.choice_ready(index) {
                 return;
             }
             let Some(ask) = this.answering_ask(&shown.link.thread, cx) else {
@@ -809,6 +836,7 @@ impl AgentSurface {
             .when(compact, |d| d.flex_1().min_w_0().flex_col().px(px(4.)).gap(px(2.)))
             .py(px(if compact { 4. } else { 6. }))
             .when(tight, |d| d.p(px(2.)).gap_0())
+            .when(narrow, |d| d.py_0())
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
@@ -865,6 +893,7 @@ impl AgentSurface {
                     .line_height(p.interface.line(16.))
                     .px(px(5.))
                     .py(px(1.))
+                    .when(narrow, |d| d.py_0())
                     .rounded(px(4.))
                     .bg(rgb(p.canvas))
                     .font(literal_font(p.mono))
@@ -874,16 +903,34 @@ impl AgentSurface {
             );
         }
 
-        activate_once(row_btn.child(tracked(&self.frame, id, false)), choose, cx)
+        let frame = self.frame.clone();
+        let visible = canvas(
+            move |bounds, window, _| {
+                let screen = Bounds::new(Point::default(), window.viewport_size());
+                let mask = screen.intersect(&window.content_mask().bounds);
+                if !bounds.is_empty() && bounds.is_contained_within(&mask) {
+                    let mut frame = frame.borrow_mut();
+                    frame.controls.push((id, bounds, false));
+                    frame.decision_choices.push(index);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        activate_once(row_btn.child(visible), choose, cx)
     }
 
-    fn request_details(body: Stateful<Div>, scroll: ScrollHandle, p: Palette) -> Div {
+    fn request_details(body: Stateful<Div>, scroll: ScrollHandle, fill: bool, p: Palette) -> Div {
         controls::scroll_panel(
-            body.role(Role::Group).aria_label("Request details"),
+            body.role(Role::Group)
+                .aria_label("Request details")
+                .when(fill, Styled::flex_1),
             scroll,
             p.interface.line(20.),
             p,
         )
+        .when(fill, Styled::flex_1)
     }
 
     fn show_window_button(
@@ -975,6 +1022,8 @@ impl AgentSurface {
             .read(cx)
             .clone();
         let available = attachments::decision_height(controller, window, p);
+        let minimal = needs_room(ask, available, p);
+        let narrow = minimal && window.viewport_size().width < px(320.);
         let compact = available < p.grow(620.);
         let tight = available < p.grow(448.);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
@@ -1011,6 +1060,7 @@ impl AgentSurface {
                 .px(px(if tight { 6. } else { 12. }))
                 .pt(px(if compact { 4. } else { 6. }))
                 .pb(px(tray_bottom))
+                .when(minimal, |d| d.p(px(2.)))
                 .child(buttons)
         };
         match &ask.kind {
@@ -1149,7 +1199,8 @@ impl AgentSurface {
                         p,
                         cx,
                     )
-                    .when(tight, |d| d.py(px(3.))),
+                    .when(tight, |d| d.py(px(3.)))
+                    .when(minimal, |d| d.py_0().px(px(6.)).gap_0()),
                 );
 
                 if ask.collapsed {
@@ -1200,7 +1251,7 @@ impl AgentSurface {
                         );
                     }
                 }
-                panel = panel.child(Self::request_details(body, scroll, p));
+                panel = panel.child(Self::request_details(body, scroll, minimal, p));
 
                 if !request.answers.is_empty() {
                     let mut choices_col = choices();
@@ -1214,6 +1265,7 @@ impl AgentSurface {
                                 answer_key: &choice.answer,
                                 index: i,
                                 waiting,
+                                narrow,
                             },
                             compact,
                             tight,
@@ -1258,7 +1310,8 @@ impl AgentSurface {
                         p,
                         cx,
                     )
-                    .when(tight, |d| d.py(px(3.))),
+                    .when(tight, |d| d.py(px(3.)))
+                    .when(minimal, |d| d.py_0().px(px(6.)).gap_0()),
                 );
 
                 if ask.collapsed {
@@ -1285,7 +1338,7 @@ impl AgentSurface {
                             .flex()
                             .items_start()
                             .gap(px(6.))
-                            .child(prompt.flex_1().min_w_0())
+                            .child(prompt.flex_1().min_w_0().min_h(p.grow(24.)))
                             .when_some(show, |row, w| row.child(self.show_window_button(ask, w, p, cx))),
                     );
 
@@ -1321,7 +1374,7 @@ impl AgentSurface {
                             .child(err.to_string()),
                     );
                 }
-                panel = panel.child(Self::request_details(body, scroll, p));
+                panel = panel.child(Self::request_details(body, scroll, minimal, p));
 
                 let mut choices_col = choices();
                 for (i, (answer_key, label)) in share_request_choices(request).iter().enumerate() {
@@ -1335,13 +1388,16 @@ impl AgentSurface {
                                 answer_key,
                                 index: i,
                                 waiting,
+                                narrow,
                             },
                             compact,
                             tight,
                             p,
                             cx,
                         )
-                        .when(tight && *answer_key == "allowance", |b| b.flex_basis(px(30.))),
+                        .when(tight && !narrow && *answer_key == "allowance", |b| {
+                            b.flex_basis(px(30.))
+                        }),
                     );
                 }
                 panel = panel.child(tray(choices_col));
@@ -1684,7 +1740,7 @@ impl AgentSurface {
             body = body.child(opts_col);
         }
 
-        panel = panel.child(Self::request_details(body, scroll, p));
+        panel = panel.child(Self::request_details(body, scroll, false, p));
         panel
     }
 
