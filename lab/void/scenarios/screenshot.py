@@ -163,7 +163,7 @@ print(hashlib.sha256(p.stdout).hexdigest())
     opened(session, 'sysrq')
     session.key('c')
     session.wait('the eyedropper restores Calculator focus', focused)
-    color = session.clipboard('text/plain;charset=utf-8', app)
+    color = session.clipboard('text/plain;charset=utf-8', app, refocus=(100, 100))
     session.check('C copies the color at the anchored corner', color == b'#' + rows[0][:3].hex().upper().encode())
     session.check('sampling a color creates no screenshot', files() == before)
 

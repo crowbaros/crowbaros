@@ -56,18 +56,23 @@ fn magnify(bounds: Bounds<Pixels>, center: (u32, u32), scale: u8, frozen: &Froze
                 };
                 if let Some(color) = frozen.rgb((x, y)) {
                     let at = origin + point(step * col as f32, step * row as f32);
-                    w.paint_quad(fill(Bounds::new(at, size(step, step)), rgb(color)));
+                    let mut tile = fill(Bounds::new(at, size(step, step)), rgb(color));
+                    if scale >= 8 {
+                        let grid = if crowbar_theme::contrast_ratio(color, 0) >= 4.5 {
+                            rgba(0x00000032)
+                        } else {
+                            rgba(0xffffff27)
+                        };
+                        tile = tile
+                            .border_widths(Edges {
+                                top: pixel,
+                                left: pixel,
+                                ..Default::default()
+                            })
+                            .border_color(grid);
+                    }
+                    w.paint_quad(tile);
                 }
-            }
-        }
-        if scale >= 8 {
-            for col in -cols..=cols {
-                let at = point(origin.x + step * col as f32, bounds.top());
-                w.paint_quad(fill(Bounds::new(at, size(pixel, bounds.size.height)), rgba(0x080d123b)));
-            }
-            for row in -rows..=rows {
-                let at = point(bounds.left(), origin.y + step * row as f32);
-                w.paint_quad(fill(Bounds::new(at, size(bounds.size.width, pixel)), rgba(0x080d123b)));
             }
         }
         let cell = Bounds::new(origin, size(step, step));

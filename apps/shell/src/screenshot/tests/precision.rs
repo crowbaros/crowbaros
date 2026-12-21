@@ -130,6 +130,8 @@ fn the_loupe_flips_inside_the_display_and_samples_the_frozen_native_pixel(cx: &m
         windows: vec![],
     };
     let mut image = pixels(1200, 900);
+    image.put_pixel(1197, 899, image::Rgba([0x08, 0x0d, 0x12, 255]));
+    image.put_pixel(1198, 899, image::Rgba([0xfc, 0xfd, 0xfe, 255]));
     image.put_pixel(1199, 899, image::Rgba([0x1a, 0x6f, 0xd9, 255]));
     let frame = Frame::from_pixels(target, image).unwrap();
     cx.update(|cx| open(&model, frame, cx).unwrap());
@@ -158,6 +160,24 @@ fn the_loupe_flips_inside_the_display_and_samples_the_frozen_native_pixel(cx: &m
     assert_eq!(center(&mut win), ((1199, 899), Some(8)));
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(tree.find(Role::Status, "8× · 1199, 899 · #1A6FD9").is_some());
+    win.update(|w, _| {
+        let quads = w.painted_quads();
+        for color in [0x080d12, 0xfcfdfe] {
+            let tile = quads
+                .iter()
+                .find(|q| {
+                    q.bounds.size == size(px(8.), px(8.)).scale(w.scale_factor())
+                        && q.border_widths != gpui::Edges::default()
+                        && q.background.as_solid() == Some(gpui::rgb(color).into())
+                })
+                .unwrap();
+            assert_eq!(tile.border_widths.left, gpui::ScaledPixels(1.));
+            assert_eq!(tile.border_widths.top, gpui::ScaledPixels(1.));
+            let ink = u32::from(tile.border_color.to_rgb()) >> 8;
+            assert!(crowbar_theme::contrast_ratio(ink, color) >= 4.5);
+            assert!((0.1..0.3).contains(&tile.border_color.a));
+        }
+    });
     win.simulate_keystrokes("c");
     assert_eq!(
         cx.read_from_clipboard(),
