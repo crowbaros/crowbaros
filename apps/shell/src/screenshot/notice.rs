@@ -29,7 +29,7 @@ enum Outcome {
     Ask(Box<crate::quote_intake::PreparedQuote>),
     Pin(Arc<RenderImage>),
     Edit(Box<Frame>),
-    Saved(String),
+    Saved,
 }
 
 struct Notice {
@@ -90,7 +90,6 @@ impl Notice {
     fn perform(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         let Some(saved) = &self.saved else { return };
         let model = self.model.read(cx);
-        let launcher = model.launcher_client.clone();
         let work = match action {
             Action::Ask => {
                 let document = saved.document.clone();
@@ -117,6 +116,7 @@ impl Notice {
             }
             Action::Open => {
                 let Some(name) = saved.name.clone() else { return };
+                let launcher = model.launcher_client.clone();
                 cx.background_executor()
                     .spawn(async move { launcher.open_screenshot(&name).map(|()| Outcome::Opened) })
             }
@@ -124,9 +124,7 @@ impl Notice {
                 if saved.name.is_some() {
                     return;
                 }
-                let image = saved.image.clone();
-                cx.background_executor()
-                    .spawn(async move { launcher.save_screenshot(&image.bytes).map(Outcome::Saved) })
+                saved.save(&self.model, Outcome::Saved, cx)
             }
         };
         self.message = Some(match action {
@@ -168,11 +166,7 @@ impl Notice {
                         }
                         s.message = Some("Editor unavailable");
                     }
-                    Ok(Outcome::Saved(name)) => {
-                        if let Some(saved) = &mut s.saved {
-                            saved.name = Some(name);
-                        }
-                    }
+                    Ok(Outcome::Saved) => {}
                     Err(err) => {
                         log::warn!("Screenshot preview: {err}");
                         s.message = Some(match action {

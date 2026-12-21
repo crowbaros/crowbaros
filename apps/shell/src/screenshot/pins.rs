@@ -236,7 +236,7 @@ enum Action {
 
 enum Outcome {
     Edit,
-    Saved(String),
+    Saved,
     Ask(Box<PreparedQuote>),
 }
 
@@ -333,12 +333,11 @@ impl Pins {
             }
             Action::Save => {
                 if card.saved.name.is_some() {
+                    card.feedback(Some("Saved"), cx);
+                    cx.notify();
                     return;
                 }
-                let image = card.saved.image.clone();
-                let launcher = model.launcher_client.clone();
-                cx.background_executor()
-                    .spawn(async move { launcher.save_screenshot(&image.bytes).map(Outcome::Saved) })
+                card.saved.save(&self.model, Outcome::Saved, cx)
             }
             Action::Edit => {
                 if !available(model) {
@@ -353,6 +352,11 @@ impl Pins {
                 })
             }
             Action::Ask => {
+                if !available(model) {
+                    card.feedback(Some("Quote unavailable"), cx);
+                    cx.notify();
+                    return;
+                }
                 let document = card.saved.document.clone();
                 let origin = card.saved.origin;
                 cx.background_executor().spawn(async move {
@@ -399,11 +403,7 @@ impl Pins {
                     Some("Quote unavailable")
                 }
             }
-            Ok(Outcome::Saved(name)) => {
-                card.saved.name = Some(name);
-                card.saved.report_output(&self.model, cx);
-                Some("Saved")
-            }
+            Ok(Outcome::Saved) => Some("Saved"),
             Err(err) => {
                 log::warn!("Screenshot pin: {err}");
                 Some(match action {

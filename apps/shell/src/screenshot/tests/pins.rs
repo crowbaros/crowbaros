@@ -568,6 +568,91 @@ fn exporting_an_unchanged_pin_keeps_a_save_made_while_editing(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn closing_a_saving_pin_still_marks_the_matching_pin_and_recent_saved(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-save-after-close");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    edit(&model, &mut win, cx).simulate_keystrokes("ctrl-c");
+    let copied = clipboard(cx);
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut view = VisualTestContext::from_window(notice, cx);
+    view.run_until_parked();
+    click(&mut view, "Pin");
+    let first = hover(&mut win, "Pinned screenshot 1");
+    win.simulate_click(first.center(), Default::default());
+    let peer = saves_one_png(server);
+    win.simulate_keystrokes("ctrl-s escape");
+    assert!(win.debug_bounds("Pinned screenshot 1").is_none());
+    hover(&mut win, "Pinned screenshot 2");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Button, "Save").unwrap().disabled);
+    assert_eq!(
+        model
+            .read_with(cx, |m, _| m.screenshots.recent()[0].name.clone())
+            .as_deref(),
+        Some("screenshot-20261204-120000.png")
+    );
+    assert_eq!(peer.join().unwrap(), copied);
+}
+
+#[gpui::test]
+fn closing_the_last_card_does_not_cancel_its_save_or_reopen_the_layer(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("last-pin-save");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    let card = hover(&mut win, "Pinned screenshot 1");
+    win.simulate_click(card.center(), Default::default());
+    let peer = saves_one_png(server);
+    win.simulate_keystrokes("ctrl-s escape");
+    cx.run_until_parked();
+    assert!(layer(cx).is_none());
+    model.read_with(cx, |m, _| {
+        assert!(m.screenshot_notice.is_none());
+        let recent = &m.screenshots.recent()[0];
+        assert_eq!(recent.name.as_deref(), Some("screenshot-20261204-120000.png"));
+        assert_eq!(peer.join().unwrap(), recent.image.bytes);
+    });
+}
+
+#[gpui::test]
+fn matching_saves_share_one_file_and_never_restore_recents_after_lock(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-save-lock");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    let saved = model.read_with(cx, |m, _| m.screenshots.recent()[0].clone());
+    let peer = saves_one_png(server.try_clone().unwrap());
+    cx.update(|cx| {
+        drop(saved.save(&model, (), cx));
+        drop(saved.save(&model, (), cx));
+        model.update(cx, |m, _| m.snapshot.locked = true);
+        crate::lock::set_lock_screen(&model, true, cx);
+    });
+    cx.run_until_parked();
+    assert!(!win.update(|w, _| w.is_layer_mapped()));
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent().is_empty()));
+    assert_eq!(peer.join().unwrap(), saved.image.bytes);
+    server.set_nonblocking(true).unwrap();
+    assert_eq!(server.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    model.update(cx, |m, _| m.snapshot.locked = false);
+    cx.update(|cx| crate::lock::set_lock_screen(&model, false, cx));
+    win.run_until_parked();
+    let card = hover(&mut win, "Pinned screenshot 1");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Button, "Save").unwrap().disabled);
+    win.simulate_click(card.center(), Default::default());
+    win.simulate_keystrokes("ctrl-s");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Status, "Saved")
+            .is_some()
+    );
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent().is_empty()));
+}
+
+#[gpui::test]
 fn saving_an_unchanged_picture_marks_both_pins_but_leaves_their_histories_independent(cx: &mut TestAppContext) {
     let (_dir, path) = TempSocketDir::new("pin-save-both");
     let server = UnixListener::bind(&path).unwrap();

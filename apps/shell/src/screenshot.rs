@@ -331,6 +331,35 @@ impl Saved {
         model.update(cx, |m, cx| cx.emit(m.screenshots.update_output(self)));
     }
 
+    fn save<T: 'static>(&self, model: &Entity<Model>, success: T, cx: &mut App) -> Task<Result<T>> {
+        let (reply, completion) = async_channel::bounded(1);
+        if model.update(cx, |m, _| m.screenshots.begin_save(&self.image, reply)) {
+            let launcher = model.read(cx).launcher_client.clone();
+            let version = self.image.clone();
+            let owner = model.downgrade();
+            let work = cx.background_executor().spawn(async move {
+                let result = launcher.save_screenshot(&version.bytes);
+                (version, result)
+            });
+            cx.spawn(async move |cx| {
+                let (version, result) = work.await;
+                if let Err(err) = &result {
+                    log::warn!("Saving screenshot: {err}");
+                }
+                let _ = owner.update(cx, |m, cx| {
+                    if let Some(status) = m.screenshots.finish_save(version, result.ok()) {
+                        cx.emit(status);
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.spawn(async move |_| {
+            anyhow::ensure!(completion.recv().await?, "Could not save screenshot");
+            Ok(success)
+        })
+    }
+
     fn encode(document: Document, origin: (u32, u32)) -> Result<Self> {
         let pixels = document.picture.render()?;
         Self::from_pixels(document, origin, &pixels)
