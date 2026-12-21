@@ -619,7 +619,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let Ok(ClientRequest::SearchHistory(query)) = serde_json::from_value(value.clone()) else {
                 return refused("Enter text to find in saved messages.");
             };
-            if query.text.chars().count() > crowbar_protocol::lever::HistoryQuery::MAX_CHARS
+            if query.text.len() > crowbar_protocol::lever::HistoryQuery::MAX_BYTES
                 || query.project.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256)
                 || query.cursor.is_some_and(|cursor| cursor.record <= 0)
             {

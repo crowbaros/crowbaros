@@ -205,7 +205,7 @@ impl AgentSurface {
         let palette = self.palette(cx).to_ui_palette();
         let field = cx.new(|cx| {
             let input =
-                TextInput::new("Find work or a command", HistoryQuery::MAX_CHARS, cx).with_submit_cancel_keys(false);
+                TextInput::new("Find work or a command", HistoryQuery::MAX_BYTES, cx).with_submit_cancel_keys(false);
             crate::drawer::SEARCH_FIELD.fit(input, palette)
         });
         let changes = cx.subscribe(&field, |this, field, event, cx| {

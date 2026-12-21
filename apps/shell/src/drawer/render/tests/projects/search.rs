@@ -53,8 +53,9 @@ fn setup(
 }
 
 fn query(commands: &Receiver<AgentCommand>) -> HistoryQuery {
-    commands
-        .try_iter()
+    let sent: Vec<_> = commands.try_iter().collect();
+    no_harness(&sent);
+    sent.into_iter()
         .filter_map(|cmd| match cmd {
             AgentCommand::SearchHistory(query) => Some(query),
             _ => None,
@@ -77,8 +78,9 @@ fn no_harness(commands: &[AgentCommand]) {
 }
 
 fn open(commands: &Receiver<AgentCommand>) -> (u64, HistoryLink) {
-    commands
-        .try_iter()
+    let sent: Vec<_> = commands.try_iter().collect();
+    no_harness(&sent);
+    sent.into_iter()
         .find_map(|cmd| match cmd {
             AgentCommand::OpenHistory { request, link } => Some((request, link)),
             _ => None,
@@ -277,6 +279,61 @@ fn check_older_reply(width: f32, popped: bool, pointer: bool, theme: crate::them
         assert_eq!(agent.selected_project(), Some("one"));
         assert!(agent.state().thread().is_none());
     });
+}
+
+#[gpui::test]
+fn the_same_words_in_a_message_and_two_follow_ups_open_the_chosen_follow_up(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("Please check");
+    let request = query(&commands).request;
+    let hits = [json!("message"), json!({"steer":0}), json!({"steer":1})].map(|part| {
+        let mut item = hit("old", "one", 2, "Please check");
+        item["link"]["point"]["message"] = part;
+        item
+    });
+    deliver(&view, win, results(request, &hits));
+    assert!(selected(win).contains("Message 2"));
+    for number in 1..=2 {
+        win.simulate_keystrokes("down");
+        win.run_until_parked();
+        assert!(selected(win).contains(&format!("Follow-up {number} in turn 2")));
+    }
+    win.simulate_keystrokes("enter");
+    let (request, link) = open(&commands);
+    assert_eq!(
+        link.point,
+        Some(ForkPoint {
+            turn: 2,
+            message: ForkMessage::Steer(1)
+        })
+    );
+    let mut page = turns(1, 10);
+    page[1]["message"] = json!("Please check");
+    let before = "Earlier text. ".repeat(180);
+    page[1]["answer"] = json!(format!("{before}{}", "Later text. ".repeat(180)));
+    page[1]["steered"] = json!([
+        {"text":"Please check","at":5},{"text":"Please check","at":before.len()}
+    ]);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"history-source","request":request,
+        "source":{"thread":"old","cwd":"/studio/Books","turns":page}}),
+    );
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let target = control_bounds(&view, win, "message-menu:2:steer-1").unwrap();
+    let area = view.read_with(win, |v, _| v.scroll.active.bounds());
+    assert!(
+        target.top() >= area.top() && target.bottom() <= area.bottom(),
+        "{target:?} in {area:?}"
+    );
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert!(selected(win).contains("Follow-up 2 in turn 2"));
+    assert_eq!(focused(win), "Find work or a command");
 }
 
 #[gpui::test]
@@ -661,4 +718,25 @@ fn duplicate_names_keep_the_folder_and_thread_number_when_background_activity_re
     assert!(third.contains("other/Books") && !third.contains('#'), "{third}");
     win.simulate_keystrokes("enter");
     assert_eq!(open(&commands).1.thread, "third");
+}
+
+#[gpui::test]
+fn a_long_unicode_title_search_includes_the_distinguishing_last_character(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    let prefix = "旅行".repeat(25);
+    let query_text = format!("{prefix}秋");
+    let mut list = threads();
+    list["threads"][0]["title"] = json!(format!("{prefix}冬"));
+    list["threads"][1]["title"] = json!(query_text);
+    deliver(&view, win, list);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input(&query_text);
+    let sent = query(&commands);
+    assert_eq!(sent.text, query_text);
+    deliver(&view, win, results(sent.request, &[]));
+    assert!(selected(win).contains(&query_text));
+    assert!(control_bounds(&view, win, "search-thread:parent").is_none());
+    win.simulate_keystrokes("enter");
+    assert_eq!(open(&commands).1.thread, "old");
 }

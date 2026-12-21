@@ -86,6 +86,26 @@ fn global_and_project_search_open_stored_messages_without_loading_a_session() {
 }
 
 #[test]
+fn the_search_limit_counts_utf8_bytes_for_every_script() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    fixture(&db);
+    for ch in ["a", "É", "界", "🙂"] {
+        let text = ch.repeat(512 / ch.len()) + &"a".repeat(512 % ch.len());
+        db.execute("UPDATE turns SET message=?1 WHERE thread_id='t-route'", [&text])
+            .unwrap();
+        let query = json!({"op":"search-history","request":1,"text":text});
+        let page = search(&mut svc, &mut log, query);
+        assert_eq!(page["matches"][0]["excerpt"], text);
+        let oversized = json!({"op":"search-history","request":2,"text":format!("{text}a")});
+        let invalid = svc.handle_request(3, false, false, &oversized, &mut log);
+        assert_eq!(invalid.reply.unwrap()["reply"], "error");
+    }
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn a_cursor_visits_each_matching_message_once_across_page_and_turn_boundaries() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);

@@ -260,7 +260,7 @@ pub struct HistoryQuery {
 }
 
 impl HistoryQuery {
-    pub const MAX_CHARS: usize = 128;
+    pub const MAX_BYTES: usize = 512;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -34,12 +34,12 @@ impl Label {
             title = format!("#{} · {title}", hint.number);
         }
         if let Some(point) = link.point {
-            let kind = match point.message {
-                ForkMessage::Message => "Message",
-                ForkMessage::Reply => "Reply",
-                ForkMessage::Steer(_) => "Steer",
+            let turn = point.turn;
+            title = match point.message {
+                ForkMessage::Message => format!("Message {turn} · {title}"),
+                ForkMessage::Reply => format!("Reply {turn} · {title}"),
+                ForkMessage::Steer(index) => format!("Follow-up {} in turn {turn} · {title}", u64::from(index) + 1),
             };
-            title = format!("{kind} {} · {title}", point.turn);
         }
         let id = match link.point {
             Some(p) => format!(
