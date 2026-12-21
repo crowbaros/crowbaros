@@ -748,6 +748,21 @@ impl<'a> SelectionRenderCtx<'a> {
         }
     }
 
+    pub(super) fn quoted_message(&self, place: &QuotePlace) -> Option<&str> {
+        use crowbar_protocol::lever::ForkMessage;
+
+        let point = place.point?;
+        if self.state.thread()? != place.thread {
+            return None;
+        }
+        let turn = self.state.turns().iter().rev().find(|t| t.turn == point.turn)?;
+        match point.message {
+            ForkMessage::Message => Some(&turn.message),
+            ForkMessage::Steer(index) => Some(&turn.steered.get(usize::try_from(index).ok()?)?.text),
+            ForkMessage::Reply => None,
+        }
+    }
+
     pub(crate) fn linked_thread(&self, id: &str) -> Option<&ThreadSummary> {
         self.link_targets
             .get_or_init(|| {

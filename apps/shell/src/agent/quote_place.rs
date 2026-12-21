@@ -154,6 +154,22 @@ impl QuotePlace {
         })
     }
 
+    pub(crate) fn quotes_person(&self) -> bool {
+        self.point
+            .is_some_and(|point| matches!(point.message, ForkMessage::Message | ForkMessage::Steer(_)))
+    }
+
+    pub(crate) fn marks_words(&self, text: &str, words: &str) -> bool {
+        let Some(nth) = usize::try_from(self.nth).ok().and_then(|n| n.checked_sub(1)) else {
+            return false;
+        };
+        places(text, &self.before, words, &self.after)
+            .nth(nth)
+            .and_then(|start| Self::record(text, start..start + words.len(), &self.thread, self.point, &self.title))
+            .as_ref()
+            == Some(self)
+    }
+
     /// The address of the message, or of the thread when the words were not
     /// in a message. `None` for a thread that is not a local one.
     pub(crate) fn link(&self) -> Option<String> {

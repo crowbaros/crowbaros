@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 use crate::agent::quote_place::{QuotePlace, message_name};
-use crowbar_protocol::lever::{ForkMessage, LinkTarget, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
@@ -756,6 +756,66 @@ fn thread_source(
         .into_any_element()
 }
 
+fn source_words(message: &str) -> String {
+    let mut previous = None;
+    let mut words = Vec::new();
+    for block in parse_bubble_blocks(message) {
+        match block {
+            BubbleBlock::Text(text) => words.push(
+                text.split('\n')
+                    .map(|row| markdown::code_spans(row).text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            BubbleBlock::Code { text, .. } => words.push(text),
+            BubbleBlock::Quote(text) => words.push(match previous.take() {
+                Some(BubbleBlock::Thread(source)) => {
+                    markdown::quoted_line(&text, &source.before, source.quotes_person()).text
+                }
+                Some(BubbleBlock::Source { .. }) => text,
+                _ => markdown::line(&text).text,
+            }),
+            source => {
+                previous = Some(source);
+                continue;
+            }
+        }
+        previous = None;
+    }
+    words.join("\n\n")
+}
+
+fn excerpt_line(place: &QuotePlace, quoted: &str, sel: &SelectionRenderCtx<'_>) -> markdown::Line {
+    let personal = place.quotes_person();
+    let shown = markdown::quoted_line(quoted, &place.before, personal);
+    if !personal {
+        return shown;
+    }
+    let Some(message) = sel.quoted_message(place).filter(|text| text.contains("> ")) else {
+        return shown;
+    };
+    let nested = quoted.starts_with("> ") && (place.before.is_empty() || place.before.ends_with('\n'));
+    let other = if nested {
+        let Some(rows) = quoted
+            .split('\n')
+            .map(|row| row.strip_prefix("> "))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return shown;
+        };
+        markdown::code_spans(&rows.join("\n"))
+    } else {
+        markdown::line(quoted)
+    };
+    if other.text != shown.text && !other.text.is_empty() {
+        let original = source_words(message);
+        if place.marks_words(&original, &other.text) && !place.marks_words(&original, &shown.text) {
+            return other;
+        }
+    }
+    shown
+}
+
 fn thread_excerpt(
     scope: &str,
     place: &QuotePlace,
@@ -764,8 +824,7 @@ fn thread_excerpt(
     p: Palette,
     sel: &SelectionRenderCtx<'_>,
 ) -> AnyElement {
-    let from_message = place.point.is_some_and(|point| point.message == ForkMessage::Message);
-    let words = markdown::quoted_line(quoted, &place.before, from_message);
+    let words = excerpt_line(place, quoted, sel);
     let before = place.shown_before();
     let after = place.shown_after();
     let line = markdown::Line {

@@ -205,3 +205,90 @@ fn a_partial_table_quote_leaves_out_the_padding_for_unselected_cells(cx: &mut Te
     select_in(&view, win, "turn-user-2", "Ferry\nTue");
     assert_eq!(quote_now(&view, win).extracted.plain, "Ferry\nTue");
 }
+
+#[gpui::test]
+fn quoting_an_excerpt_again_keeps_literal_punctuation_in_the_original_note(cx: &mut TestAppContext) {
+    for (written, words) in [
+        ("**first**", "**first**"),
+        (
+            "Try **first** in `this` file. Then ~~later~~.",
+            "Try **first** in this file. Then ~~later~~.",
+        ),
+        ("[plan](here)", "[plan](here)"),
+    ] {
+        let first = json!({"turn":1,"message":written,"state":"done","answer":"Ok."});
+        let (view, win) = drawer_with(cx, json!([first]));
+        select_in(&view, win, "turn-user-1", words);
+        let sent = sent_for(&quote_now(&view, win));
+        let second = json!({"turn":2,"message":sent,"state":"done","answer":"Thanks."});
+        resume(&view, win, json!([first, second]));
+        assert_eq!(segment_text(&view, win, "turn-user-2", 1), words);
+        select_in(&view, win, "turn-user-2", words);
+        let again = sent_for(&quote_now(&view, win));
+        resume(
+            &view,
+            win,
+            json!([first,second,{"turn":3,"message":again,"state":"done","answer":"Ok."}]),
+        );
+        assert_eq!(segment_text(&view, win, "turn-user-3", 1), words, "{again}");
+    }
+}
+
+#[gpui::test]
+fn quoting_part_of_an_excerpt_keeps_the_formatting_of_the_original_reply(cx: &mut TestAppContext) {
+    let first = json!({"turn":1,"message":"How?","state":"done","answer":"Try **first** in this file."});
+    let (view, win) = drawer_with(cx, json!([first]));
+    select_in(&view, win, "md-1", "Try first in this file.");
+    let sent = sent_for(&quote_now(&view, win));
+    let second = json!({"turn":2,"message":sent,"state":"done","answer":"Thanks."});
+    resume(&view, win, json!([first, second]));
+    select_in(&view, win, "turn-user-2", "first");
+    let later = quote_now(&view, win);
+    assert_eq!(later.extracted.plain, "first");
+    let again = sent_for(&later);
+    assert!(again.ends_with("\n> **first**"), "{again}");
+    resume(
+        &view,
+        win,
+        json!([first,second,{"turn":3,"message":again,"state":"done","answer":"Ok."}]),
+    );
+    assert_eq!(
+        segment_text(&view, win, "turn-user-3", 1),
+        "Try first in this file.",
+        "{again}"
+    );
+}
+
+#[gpui::test]
+fn a_quote_from_a_follow_up_sent_during_a_reply_keeps_the_persons_punctuation(cx: &mut TestAppContext) {
+    let words = "## **First** or ~~last~~?";
+    let first = json!({"turn":1,"message":"Check","state":"done","answer":"Ok.",
+        "steered":[{"text":"One","at":0},{"text":words,"at":1}]});
+    let (view, win) = drawer_with(cx, json!([first]));
+    let scope = view.read_with(win, |v, _| {
+        v.quotes
+            .last_frame
+            .borrow()
+            .segments
+            .iter()
+            .find(|seg| seg.display_text == words)
+            .unwrap()
+            .scope
+            .clone()
+    });
+    select_in(&view, win, &scope, words);
+    let quote = quote_now(&view, win);
+    assert_eq!(
+        quote.place.as_ref().unwrap().point.unwrap().message,
+        ForkMessage::Steer(1)
+    );
+    assert_eq!(quote.extracted.plain, words);
+    let sent = sent_for(&quote);
+    assert!(sent.ends_with(&format!("\n> {words}")));
+    resume(
+        &view,
+        win,
+        json!([first,{"turn":2,"message":sent,"state":"done","answer":"Thanks."}]),
+    );
+    assert_eq!(segment_text(&view, win, "turn-user-2", 1), words);
+}
