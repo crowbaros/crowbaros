@@ -232,7 +232,7 @@ impl<'a> Rows<'a> {
             control(focus, p, w, enabled).when(self.single_line, |row| {
                 row.min_h(p.grow(24.))
                     .py_0()
-                    .line_height(p.interface.px(16.))
+                    .line_height(p.interface.line(16.))
                     .text_size(p.interface.px(TEXT_SUPPORTING))
             })
         };
@@ -283,7 +283,7 @@ impl<'a> Rows<'a> {
             let group = group
                 .debug_selector(move || name.into())
                 .when(layout::Layout::fit(w) == layout::Layout::Compact, |group| {
-                    group.line_height(p.interface.px(16.))
+                    group.line_height(p.interface.line(16.))
                 });
             return with_note(
                 group.child(

@@ -157,7 +157,7 @@ impl Workspace {
             .rounded(px(5.))
             .cursor_pointer()
             .text_size(p.interface.px(11.))
-            .line_height(p.interface.px(14.))
+            .line_height(p.interface.line(14.))
             .text_color(rgb(ink))
             .when(selected, |d| d.bg(rgb(p.accent)).font_weight(p.interface.emphasis()))
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
@@ -612,7 +612,7 @@ impl Render for Bar {
             .gap(px(fit.gap))
             .font(p.interface.font())
             .text_size(p.interface.px(11.5))
-            .line_height(p.interface.px(15.))
+            .line_height(p.interface.line(15.))
             .text_color(rgb(p.text))
             .bg(p.surface_fill(style))
             .when(designed > 20. && (!stacked || designed > 22.), |d| {

@@ -78,7 +78,7 @@ impl Studio {
             .max_h(p.grow(if short { 80. } else { 112. }))
             .overflow_y_scroll()
             .track_scroll(&self.decision_scroll)
-            .line_height(p.interface.px(20.))
+            .line_height(p.interface.line(20.))
             .child(div().font_weight(p.interface.emphasis()).child(title.clone()))
             .when(!detail.is_empty(), |d| {
                 d.child(
@@ -178,7 +178,7 @@ impl Studio {
                             .id("theme-name-error")
                             .role(Role::Status)
                             .aria_label(self.message.clone())
-                            .line_height(p.interface.px(20.))
+                            .line_height(p.interface.line(20.))
                             .max_h(if short { p.interface.px(20.) * 2. } else { p.grow(96.) })
                             .overflow_y_scroll()
                             .text_color(rgb(p.danger))
@@ -261,7 +261,7 @@ impl Studio {
                         .when(!stacked && !hide_status, Styled::flex_1)
                         .when(hide_status, |d| d.w(px(0.)))
                         .when(stacked, Styled::w_full)
-                        .line_height(p.interface.px(status_line))
+                        .line_height(p.interface.line(status_line))
                         .max_h(if short {
                             p.interface.px(status_line) * 2.
                         } else {

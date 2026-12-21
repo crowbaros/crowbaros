@@ -388,7 +388,7 @@ impl Render for WindowMenu {
             .border_color(rgb(p.line))
             .text_color(rgb(p.text))
             .text_size(p.interface.px(12.))
-            .line_height(p.interface.px(15.))
+            .line_height(p.interface.line(15.))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()

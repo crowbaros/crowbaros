@@ -385,7 +385,7 @@ fn render_setup(
         .w_full()
         .flex()
         .flex_col()
-        .line_height(palette.interface.px(if roomy { 18. } else { 16. }));
+        .line_height(palette.interface.line(if roomy { 18. } else { 16. }));
     let delegation_id = format!("harness-delegation-{id}");
     let delegation_focus = view.focus_for(&delegation_id, cx);
     let target = id.clone();

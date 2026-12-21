@@ -229,7 +229,7 @@ fn details(
                 status(p, id, text, p.text)
                     .aria_label(format!("{label}: {value}"))
                     .when(!narrow, |item| item.flex_1().truncate())
-                    .when(narrow, |item| item.w_full().line_height(p.interface.px(16.))),
+                    .when(narrow, |item| item.w_full().line_height(p.interface.line(16.))),
             )
     };
     let reset = if state.photo_lock() {
@@ -619,7 +619,7 @@ impl AppearancePage {
             .flex()
             .flex_col()
             .gap_1()
-            .when(tight, |d| d.gap_0().line_height(p.interface.px(16.)))
+            .when(tight, |d| d.gap_0().line_height(p.interface.line(16.)))
             .child(
                 div()
                     .flex()
@@ -653,7 +653,7 @@ impl AppearancePage {
                         d.child(
                             status(p, "appearance-unsaved", text, signal)
                                 .truncate()
-                                .line_height(p.interface.px(18.))
+                                .line_height(p.interface.line(18.))
                                 .bg(gpui::rgba((signal << 8) | 0x16))
                                 .rounded(px(6.))
                                 .px_2()

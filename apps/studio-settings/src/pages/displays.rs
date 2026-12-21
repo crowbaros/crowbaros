@@ -1314,7 +1314,7 @@ fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
         .flex_col()
         .min_w_0()
         .gap(px(1.))
-        .line_height(p.interface.px(if Layout::single_line_controls(window) {
+        .line_height(p.interface.line(if Layout::single_line_controls(window) {
             14.
         } else if compact {
             16.

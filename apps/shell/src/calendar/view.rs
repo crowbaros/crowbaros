@@ -262,7 +262,7 @@ impl CalendarPopover {
                     .min_w_0()
                     .truncate()
                     .text_size(p.interface.px(if compact { 14. } else { 16. }))
-                    .line_height(p.interface.px(22.))
+                    .line_height(p.interface.line(22.))
                     .font_weight(FontWeight::BOLD)
                     .child(label),
             )
@@ -343,7 +343,7 @@ impl CalendarPopover {
                     .child(
                         div()
                             .text_size(p.interface.px(if compact { 11.5 } else { 12. }))
-                            .line_height(p.interface.px(if compact { 15. } else { 18. }))
+                            .line_height(p.interface.line(if compact { 15. } else { 18. }))
                             .font_weight(p.interface.emphasis())
                             .text_color(rgb(if timer.phase == Phase::Finished {
                                 signal(p.ui)
@@ -356,7 +356,7 @@ impl CalendarPopover {
                         div()
                             .font(p.mono.font())
                             .text_size(p.mono.px(if compact { 18. } else { 22. }))
-                            .line_height(p.mono.px(if compact { 21. } else { 27. }))
+                            .line_height(p.mono.line(if compact { 21. } else { 27. }))
                             .font_weight(p.mono.emphasis())
                             .child(time),
                     ),
@@ -479,7 +479,7 @@ impl Render for CalendarPopover {
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
             .text_color(rgb(p.text))
             .text_size(p.interface.px(13.))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let content = div()
             .id("calendar-content")

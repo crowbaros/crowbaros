@@ -96,7 +96,7 @@ impl View<'_> {
             .role(Role::Status)
             .text_color(rgb(self.palette.muted))
             .text_size(self.palette.interface.px(if tiny { 10. } else { 12. }))
-            .when(tiny, |d| d.line_height(self.palette.interface.px(13.)).text_center())
+            .when(tiny, |d| d.line_height(self.palette.interface.line(13.)).text_center())
     }
 
     fn toolbar(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
@@ -340,7 +340,7 @@ impl View<'_> {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .line_height(p.interface.px(12.))
+                        .line_height(p.interface.line(12.))
                         .text_size(p.interface.px(10.))
                         .child(
                             div()

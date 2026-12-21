@@ -17,7 +17,7 @@ fn space(bytes: u64) -> String {
 
 pub(super) fn section(p: Palette, window: &Window) -> Div {
     if Layout::fit(window) == Layout::Compact {
-        div().flex().flex_col().gap_3().line_height(p.interface.px(17.))
+        div().flex().flex_col().gap_3().line_height(p.interface.line(17.))
     } else {
         card(p)
     }
@@ -164,7 +164,7 @@ pub(super) fn snapshot(
         .when(stacked, |d| {
             d.font(p.mono.font())
                 .text_size(p.mono.px(TEXT_SUPPORTING))
-                .line_height(p.mono.px(14.))
+                .line_height(p.mono.line(14.))
                 .w_full()
         })
         .when(!stacked, gpui::Styled::flex_1)

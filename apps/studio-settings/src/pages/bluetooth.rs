@@ -234,7 +234,7 @@ fn section(p: Palette, w: &Window) -> Div {
             .flex()
             .flex_col()
             .min_w_0()
-            .line_height(p.interface.px(16.))
+            .line_height(p.interface.line(16.))
             .gap_1()
     } else {
         card(p)

@@ -75,7 +75,7 @@ fn detail(label: &'static str, value: SharedString, stacked: bool, p: Palette) -
         .items_start()
         .gap(px(12.))
         .when(stacked, |row| {
-            row.flex_col().gap(px(2.)).line_height(p.interface.px(16.))
+            row.flex_col().gap(px(2.)).line_height(p.interface.line(16.))
         })
         .child(
             div()

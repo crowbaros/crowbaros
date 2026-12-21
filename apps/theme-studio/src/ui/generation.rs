@@ -302,7 +302,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
             .aria_label(text.clone())
             .w_full()
             .min_w_0()
-            .line_height(p.interface.px(20.))
+            .line_height(p.interface.line(20.))
             .child(text)
     };
     let recipient = page.offer.as_ref().map(ArtworkOffer::disclosure);
@@ -393,7 +393,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
         .child(
             div()
                 .text_color(rgb(p.muted))
-                .line_height(p.interface.px(19.))
+                .line_height(p.interface.line(19.))
                 .child(if recipient.is_ok() {
                     "Lever requests 16:9 for a private draft. Your desktop stays unchanged."
                 } else if s.previews.len() == drafts::PICTURE_LIMIT {

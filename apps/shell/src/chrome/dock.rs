@@ -574,7 +574,7 @@ impl Render for Dock {
                                 .border_1()
                                 .border_color(rgb(p.line))
                                 .text_size(p.interface.px(12.))
-                                .line_height(p.interface.px(DOCK_LABEL_LINE))
+                                .line_height(p.interface.line(DOCK_LABEL_LINE))
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))

@@ -956,7 +956,7 @@ impl AppearancePage {
                     .aria_label(empty)
                     .py_3()
                     .when(self.mini_card(row, window).is_some(), |d| {
-                        d.py(px(2.)).line_height(p.interface.px(20.))
+                        d.py(px(2.)).line_height(p.interface.line(20.))
                     })
                     .text_color(rgb(p.muted))
                     .text_size(p.interface.px(13.))

@@ -393,7 +393,7 @@ pub(crate) fn page(state: &LeverSettingsState, palette: UiPalette) -> Div {
 pub(crate) fn page_title(title: &'static str, palette: UiPalette) -> Stateful<Div> {
     section_title(title, palette)
         .text_size(palette.interface.px(20.))
-        .line_height(palette.interface.px(32.))
+        .line_height(palette.interface.line(32.))
         .font_weight(FontWeight::BOLD)
 }
 
@@ -403,7 +403,7 @@ pub(crate) fn section_title(title: &'static str, palette: UiPalette) -> Stateful
         .role(Role::Heading)
         .aria_label(title)
         .text_size(palette.interface.px(16.))
-        .line_height(palette.interface.px(23.))
+        .line_height(palette.interface.line(23.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(palette.text))
         .child(title)

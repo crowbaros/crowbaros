@@ -190,7 +190,7 @@ impl Render for YoloPopover {
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
             .text_color(rgb(p.text))
             .text_size(p.interface.px(13.))
-            .line_height(p.interface.px(17.))
+            .line_height(p.interface.line(17.))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
         let mut rows = div()
             .id("yolo-durations")

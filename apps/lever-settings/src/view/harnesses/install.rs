@@ -47,7 +47,7 @@ pub(super) fn confirmation(
                 message("install-source", source, palette.text, palette)
                     .font_family(FONT_MONO)
                     .text_size(palette.mono.px(TEXT_TECHNICAL))
-                    .line_height(palette.mono.px(16.)),
+                    .line_height(palette.mono.line(16.)),
             )
             .child(
                 div()
@@ -61,7 +61,7 @@ pub(super) fn confirmation(
                             .text_size(palette.interface.px(TEXT_BODY))
                             .text_color(rgb(palette.text))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(palette.interface.px(16.))
+                            .line_height(palette.interface.line(16.))
                             .line_clamp(3)
                             .child(question),
                     )

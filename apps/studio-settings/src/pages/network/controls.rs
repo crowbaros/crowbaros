@@ -264,11 +264,11 @@ impl Controls<'_> {
             .aria_label(net.ssid.clone())
             .aria_description(details)
             .aria_expanded(open)
-            .line_height(p.interface.px(14.))
+            .line_height(p.interface.line(14.))
             .px(px(4.))
             .py(px(2.))
             .when(short, |row| {
-                row.min_h(p.grow(30.)).line_height(p.interface.px(13.)).py_0()
+                row.min_h(p.grow(30.)).line_height(p.interface.line(13.)).py_0()
             })
             .child(
                 div()
@@ -409,7 +409,7 @@ impl Controls<'_> {
             .when(short, |d| {
                 d.font(p.mono.font())
                     .text_size(p.mono.px(TEXT_SUPPORTING))
-                    .line_height(p.mono.px(12.))
+                    .line_height(p.mono.line(12.))
             })
             .child(if short { ssid.to_owned() } else { title.clone() });
         let focused = typing || page.show.is_focused(w) || page.cancel.is_focused(w) || page.submit.is_focused(w);

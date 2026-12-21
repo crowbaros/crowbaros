@@ -294,7 +294,7 @@ impl Settings {
         )
         .role(Role::Tab)
         .aria_selected(selected)
-        .line_height(p.interface.px(23.))
+        .line_height(p.interface.line(23.))
         .justify_start()
         .flex_none()
         .px_2()
@@ -599,7 +599,7 @@ impl Settings {
                                     .role(Role::Alert)
                                     .aria_label(message.clone())
                                     .text_size(p.interface.px(13.))
-                                    .line_height(p.interface.px(18.))
+                                    .line_height(p.interface.line(18.))
                                     .child(message),
                             ),
                     )

@@ -258,7 +258,7 @@ impl Controls {
                     .px_2()
                     .when(small, |d| {
                         d.text_size(p.interface.px(12.))
-                            .line_height(p.interface.px(18.))
+                            .line_height(p.interface.line(18.))
                             .text_center()
                             .px_0()
                     })

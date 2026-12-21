@@ -172,7 +172,7 @@ impl Workspace {
         let note = |text| {
             div()
                 .text_color(rgb(p.muted))
-                .line_height(p.interface.px(21.))
+                .line_height(p.interface.line(21.))
                 .child(text)
         };
         let status = |text: String| {

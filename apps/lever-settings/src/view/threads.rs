@@ -117,9 +117,11 @@ fn thread_row(
 ) -> gpui::Div {
     settings_row(title, description, control, palette)
         .when(window.viewport_size().height < px(760.), |d| {
-            d.py(px(6.)).line_height(palette.interface.px(19.))
+            d.py(px(6.)).line_height(palette.interface.line(19.))
         })
-        .when(compact(window), |d| d.py(px(5.)).line_height(palette.interface.px(17.)))
+        .when(compact(window), |d| {
+            d.py(px(5.)).line_height(palette.interface.line(17.))
+        })
 }
 
 fn manage_limits(

@@ -405,7 +405,7 @@ impl Controls {
             .min_w_0()
             .flex_1()
             .text_size(p.interface.px(TEXT_SECTION))
-            .line_height(p.interface.px(if compact { 16. } else { 20. }))
+            .line_height(p.interface.line(if compact { 16. } else { 20. }))
             .font_weight(p.interface.emphasis())
             .when(leading, |title| {
                 let lines = ((name_space - top) / f32::from(p.interface.px(16.))).max(1.) as usize;
@@ -419,7 +419,7 @@ impl Controls {
         let kind = div()
             .text_size(p.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
-            .line_height(p.interface.px(if compact { 15. } else { 18. }))
+            .line_height(p.interface.line(if compact { 15. } else { 18. }))
             .child(if short_mic { "Mic" } else { label });
         let percent = div()
             .flex_shrink_0()
@@ -427,7 +427,7 @@ impl Controls {
             .w(p.grow(38.))
             .text_right()
             .text_size(p.mono.px(TEXT_SUPPORTING))
-            .line_height(p.mono.px(if compact { 15. } else { 18. }))
+            .line_height(p.mono.line(if compact { 15. } else { 18. }))
             .child(format!("{level}%"));
         let switch = choices::control(&self.mute, p, window, enabled)
             .role(Role::Switch)

@@ -380,7 +380,7 @@ pub(super) fn render_models_section(
                         }
                     })
                 })
-                .line_height(palette.interface.px(18.))
+                .line_height(palette.interface.line(18.))
                 .rounded(px(8.))
                 .hover(move |s| s.bg(rgb(palette.surface_elevated)))
                 .flex()
@@ -422,7 +422,7 @@ pub(super) fn render_models_section(
                                         .aria_label(row.id.clone())
                                         .line_clamp(2)
                                         .text_ellipsis()
-                                        .line_height(palette.mono.px(16.))
+                                        .line_height(palette.mono.line(16.))
                                         .font_family(FONT_MONO)
                                         .text_size(palette.mono.px(TEXT_SUPPORTING))
                                         .text_color(rgb(palette.muted))

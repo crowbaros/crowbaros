@@ -101,7 +101,7 @@ pub(super) fn device_button(
     .map(fresh_click)
     .map(|b| crate::layout::small(p, b))
     .when(crate::layout::Layout::short(window), |button| {
-        button.h(p.grow(22.)).line_height(p.interface.px(15.))
+        button.h(p.grow(22.)).line_height(p.interface.line(15.))
     })
     .map(|button| crate::scroll::target(button, focus.is_focused(window)))
 }

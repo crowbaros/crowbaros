@@ -131,7 +131,7 @@ impl Picker {
             .aria_label(spoken)
             .h(p.grow(15.))
             .text_size(p.interface.px(12.))
-            .line_height(p.interface.px(15.))
+            .line_height(p.interface.line(15.))
             .font_weight(p.interface.emphasis())
             .text_ellipsis()
             .child(text)
@@ -147,7 +147,7 @@ impl Picker {
                 .role(Role::Heading)
                 .aria_label(self.title())
                 .text_size(p.interface.px(if layout.holds(350.) { 16. } else { 15. }))
-                .line_height(p.interface.px(21.))
+                .line_height(p.interface.line(21.))
                 .font_weight(p.interface.emphasis())
                 .text_ellipsis()
                 .child(self.title())
@@ -174,7 +174,7 @@ impl Picker {
                                 .whitespace_nowrap()
                                 .text_color(rgb(p.muted))
                                 .text_size(p.interface.px(11.5))
-                                .line_height(p.interface.px(15.))
+                                .line_height(p.interface.line(15.))
                                 .child("Clears on lock"),
                         )
                     }),
@@ -328,7 +328,7 @@ impl Picker {
                         .items_center()
                         .justify_center()
                         .text_size(p.interface.px(if compact { 20. } else { 24. }))
-                        .when(compact, |d| d.line_height(p.interface.px(26.)))
+                        .when(compact, |d| d.line_height(p.interface.line(26.)))
                         .when(detail == "Emoji", |d| d.font_family("Noto Color Emoji"))
                         .when(selected && detail != "Emoji", |d| d.text_color(rgb(color)))
                         .child(text.to_owned()),

@@ -216,7 +216,7 @@ impl View<'_> {
                     .w(px(width))
                     .h(px(36.))
                     .text_center()
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .child(self.status(false)),
             );
         }
@@ -325,7 +325,7 @@ impl View<'_> {
             .text_size(p.interface.px(if brief { 11. } else { 12. }))
             .when(brief, |d| {
                 d.w(px(108.))
-                    .line_height(p.interface.px(15.))
+                    .line_height(p.interface.line(15.))
                     .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
             })
             .child(if brief { short } else { message }.to_owned())

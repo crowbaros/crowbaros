@@ -243,7 +243,7 @@ fn preview<F: std::fmt::Display>(
                             div()
                                 .font(p.interface.font())
                                 .text_size(p.interface.px(11.))
-                                .line_height(p.interface.px(16.))
+                                .line_height(p.interface.line(16.))
                                 .text_color(rgb(p.muted))
                                 .child(format!("Missing {}", font.choice.family)),
                         )

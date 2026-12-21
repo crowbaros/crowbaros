@@ -176,7 +176,7 @@ impl ThemeSwitcher {
             .when_some(detail, StatefulInteractiveElement::aria_description)
             .flex_1()
             .h(p.grow(16.))
-            .line_height(p.interface.px(16.))
+            .line_height(p.interface.line(16.))
             .text_size(p.interface.px(11.5))
             .text_color(rgb(p.muted));
         let help = match detail {

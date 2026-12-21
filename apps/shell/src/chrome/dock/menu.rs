@@ -669,7 +669,7 @@ impl Render for DockMenu {
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
             .text_color(rgb(p.text))
             .text_size(p.interface.px(13.))
-            .line_height(p.interface.px(17.))
+            .line_height(p.interface.line(17.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(limited && layout.compact, |d| {
                 d.on_scroll(cx.listener(move |this, event, w, cx| {

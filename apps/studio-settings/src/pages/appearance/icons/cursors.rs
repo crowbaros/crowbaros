@@ -228,7 +228,7 @@ impl Controls {
                         .debug_selector(|| "Cursor caption".into())
                         .flex()
                         .flex_col()
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .text_size(p.interface.px(12.))
                         .child(div().font_weight(p.interface.emphasis()).child(family.to_string()))
                         .child(div().text_color(rgb(p.muted)).child(size.to_string())),

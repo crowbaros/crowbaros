@@ -273,7 +273,7 @@ impl Overlay {
                             .border_color(rgb(p.line))
                             .font(p.mono.font())
                             .text_size(p.mono.px(12.))
-                            .line_height(p.mono.px(READOUT_LINE))
+                            .line_height(p.mono.line(READOUT_LINE))
                             .child(label),
                     )
                 },

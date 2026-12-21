@@ -48,7 +48,7 @@ impl super::Editor<'_> {
                         )
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(if tiny { 11. } else { 12. }))
-                        .when(tiny, |d| d.line_height(p.interface.px(14.)).text_center())
+                        .when(tiny, |d| d.line_height(p.interface.line(14.)).text_center())
                         .child(short),
                 );
             }
@@ -343,7 +343,7 @@ impl super::Editor<'_> {
             None => self.color_usage(),
         }
         .text_size(p.interface.px(if tight { 11. } else { 12. }))
-        .when(tight, |d| d.line_height(p.interface.px(17.)))
+        .when(tight, |d| d.line_height(p.interface.line(17.)))
         .truncate();
         let (under_field, under_ramp) = if tight && message.is_none() {
             (None, Some(feedback))

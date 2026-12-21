@@ -90,7 +90,7 @@ fn import_details(report: &ImportReport, p: UiPalette, width: f32) -> Stateful<D
                 .flex_none()
                 .w_full()
                 .text_size(p.interface.px(13.))
-                .line_height(p.interface.px(21.))
+                .line_height(p.interface.line(21.))
                 .when(stacked, Styled::flex_col)
                 .child(
                     div()
@@ -531,7 +531,7 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap(px(if w.viewport_size().height < px(180.) { 1. } else { 9. }))
-                    .child(heading(p, "Draft name").line_height(p.interface.px(21.)))
+                    .child(heading(p, "Draft name").line_height(p.interface.line(21.)))
                     .child(crowbar_ui::component_input(&self.name, w, cx).disabled(!self.interactive())),
                 naming,
             ))
@@ -760,7 +760,7 @@ impl Studio {
                                 label
                                     .flex()
                                     .flex_col()
-                                    .line_height(p.interface.px(17.))
+                                    .line_height(p.interface.line(17.))
                                     .child(recipe.settings.generator.label())
                                     .child(recipe.settings.seed.to_string())
                             } else {

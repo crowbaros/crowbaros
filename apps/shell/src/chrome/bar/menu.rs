@@ -433,7 +433,7 @@ impl Render for Menu {
             .items_start()
             .font(p.interface.font())
             .text_size(p.interface.px(12.5))
-            .line_height(p.interface.px(17.))
+            .line_height(p.interface.line(17.))
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
             .on_any_mouse_down(cx.listener(|this, _, w, cx| this.close(w, cx)))

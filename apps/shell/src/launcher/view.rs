@@ -219,7 +219,7 @@ fn item_details(
                     div()
                         .debug_selector(|| "Application name".into())
                         .text_size(p.interface.px(13.5))
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .font_weight(p.interface.emphasis())
                         .text_ellipsis()
                         .child(title),
@@ -228,7 +228,7 @@ fn item_details(
                     d.child(
                         div()
                             .text_size(p.interface.px(12.))
-                            .line_height(p.interface.px(16.))
+                            .line_height(p.interface.line(16.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
                             .child(subtitle),
@@ -385,7 +385,7 @@ impl Launcher {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .line_height(p.interface.px(22.))
+                    .line_height(p.interface.line(22.))
                     .child(self.input.clone()),
             )
             .child(hint(button, label.into(), p))
@@ -489,7 +489,7 @@ impl Launcher {
                             .px(px(8.))
                             .rounded(px(10.))
                             .bg(rgb(p.surface))
-                            .line_height(p.interface.px(20.))
+                            .line_height(p.interface.line(20.))
                             .text_size(p.interface.px(11.5))
                             .text_color(rgb(p.muted))
                             .child(if pinned { "In Dock" } else { item.kind.label() }),
@@ -691,7 +691,7 @@ impl Launcher {
                         d.font(p.mono.font())
                             .text_size(p.mono.px(self.layout.answer_size(text.len())))
                     })
-                    .when(wrap, |d| d.line_height(p.interface.px(16.)).line_clamp(3))
+                    .when(wrap, |d| d.line_height(p.interface.line(16.)).line_clamp(3))
                     .when(!wrap, gpui::Styled::text_ellipsis)
                     .child(text),
             )
@@ -972,7 +972,7 @@ impl Render for Launcher {
                                     .pl(px(layout.row_start()))
                                     .text_color(rgb(p.muted))
                                     .text_size(p.interface.px(12.))
-                                    .line_height(p.interface.px(18.))
+                                    .line_height(p.interface.line(18.))
                                     .font_weight(p.interface.emphasis())
                                     .child(label),
                             ),
