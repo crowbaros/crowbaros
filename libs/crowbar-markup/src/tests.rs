@@ -32,6 +32,23 @@ fn all_tool_shortcuts_select_their_original_tool() {
 }
 
 #[test]
+fn choosing_ink_with_a_redaction_selected_keeps_undo_for_the_visible_edit() {
+    for style in [Redaction::Solid, Redaction::Mosaic, Redaction::Blur] {
+        let mut e = editor(RgbaImage::new(64, 64));
+        e.redaction = style;
+        draw(&mut e, Tool::Redact, Point::from_xy(8., 8.), Point::from_xy(40., 40.));
+        e.choose(Tool::Select);
+        e.selected = Some(0);
+        let ink = e.picture().layers[0].color ^ 0xffffff;
+        e.color(ink);
+        assert_eq!(e.current_color(), ink);
+        e.history(false);
+        assert!(e.picture().layers.is_empty());
+        assert_eq!(e.current_color(), ink);
+    }
+}
+
+#[test]
 fn lasso_clips_both_axes_and_rounds_partial_pixels_outward() {
     let region = Region {
         start: (5.25, -1.),

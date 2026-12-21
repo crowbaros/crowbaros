@@ -77,6 +77,12 @@ fn guides_cover_both_axes_follow_the_ratio_corner_and_hide_in_explicit_modes(cx:
             assert!(quads.iter().any(|q| q.bounds == line));
         }
     });
+    win.simulate_keystrokes("z");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(Role::Status, "8× · 570, 465 · 240 × 240 px · #64AAD2")
+            .is_some()
+    );
 }
 
 #[gpui::test]

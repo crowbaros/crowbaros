@@ -394,11 +394,16 @@ impl<I> Editor<I> {
         self.gesture = None;
     }
 
+    fn selected_ink_layer(&self) -> Option<usize> {
+        self.selected
+            .filter(|&index| !matches!(self.picture().layers[index].shape, Shape::Redact(_)))
+    }
+
     pub fn current_color(&self) -> u32 {
         if let Some(label) = &self.label {
             return label.color;
         }
-        self.selected
+        self.selected_ink_layer()
             .map_or(self.color, |index| self.picture().layers[index].color)
     }
 
@@ -425,7 +430,7 @@ impl<I> Editor<I> {
             return;
         }
         self.color = color;
-        if let Some(index) = self.selected {
+        if let Some(index) = self.selected_ink_layer() {
             let mut picture = self.document.picture.clone();
             if picture.layers[index].color != color {
                 picture.layers[index].color = color;

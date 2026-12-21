@@ -113,6 +113,10 @@ pub(super) fn loupe(
     let source = frozen.clone();
     let coords = format!("{}, {}", center.0, center.1);
     let hex = format!("#{color:06X}");
+    let readout = match &dimensions {
+        Some(size) => format!("{scale}× · {coords} · {size} · {hex}"),
+        None => format!("{scale}× · {coords} · {hex}"),
+    };
     rect(x, y, side, side)
         .debug_selector(|| "Pixel loupe".into())
         .flex()
@@ -140,7 +144,7 @@ pub(super) fn loupe(
             div()
                 .id("loupe-readout")
                 .role(Role::Status)
-                .aria_label(format!("{scale}× · {coords} · {hex}"))
+                .aria_label(readout)
                 .flex()
                 .flex_col()
                 .px(px(2.))
