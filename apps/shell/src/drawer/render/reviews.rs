@@ -30,7 +30,7 @@ impl Activity {
         if active && task.independent {
             return Self::Independent;
         }
-        if !task.independent && child.map_or(task.waiting, |c| c.waiting) {
+        if !task.independent && (task.waiting || child.is_some_and(|c| c.waiting)) {
             return Self::Waiting;
         }
         if active {
@@ -835,11 +835,7 @@ impl AgentSurface {
         let model = state.model_label_for(Some(&task.instance), &task.model);
         let child = linked(task, state.threads());
         let activity = Activity::of(task, child, state.connected());
-        let status = task_status(
-            task,
-            !task.independent && child.map_or(task.waiting, |c| c.waiting),
-            state.connected(),
-        );
+        let status = task_status(task, activity == Activity::Waiting, state.connected());
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
         let has_draft = !task.independent && child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
         let stale = controller

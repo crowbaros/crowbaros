@@ -4720,6 +4720,9 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
         task_preview(&task, Some(&child), true).as_deref(),
         Some("Parent waiting for research")
     );
+    task.waiting = true;
+    assert!(task_preview(&task, Some(&child), true).is_none());
+    task.waiting = false;
     task.state = TaskState::Done;
     task.ended = Some(25);
     task.excerpt = Some("Score: 9/10. All checks pass.".into());
@@ -8867,7 +8870,8 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                 "event": "threads",
                 "threads": [
                     {"thread": "parent", "title": "Parent", "working": false},
-                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}}
+                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}},
+                    {"thread": "other", "title": "Trace a restart", "working": true, "waiting": false, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-active"}}
                 ]
             }))
             .unwrap(),
@@ -8895,6 +8899,18 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                         "started": now.saturating_sub(90),
                         "ended": now.saturating_sub(30),
                         "child": {"thread": "child", "turn": 1}
+                    }, {
+                        "id": "task-active",
+                        "group": "g-1",
+                        "turn": 1,
+                        "position": 1,
+                        "state": "working",
+                        "waiting": true,
+                        "purpose": "Trace a restart",
+                        "instance": "work",
+                        "model": "example",
+                        "started": now.saturating_sub(10),
+                        "child": {"thread": "other", "turn": 1}
                     }]
                 }]
             }))
@@ -8918,6 +8934,12 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         row_label.contains("Waiting for you") && !row_label.contains("· Done ·") && !row_label.contains("· Working"),
         "waiting delegated follow-up must announce Waiting for you without Done or Working, got: {row_label}"
     );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == gpui::Role::Button
+            && node
+                .label()
+                .is_some_and(|s| s.starts_with("Trace a restart · Waiting for you"))
+    }));
     let _ = view;
 }
 
