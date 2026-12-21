@@ -62,6 +62,37 @@ fn draft_destinations_follow_the_highlight_through_a_reorder_until_the_search_ch
 }
 
 #[gpui::test]
+fn destination_tooltips_only_expand_a_clipped_name(cx: &mut TestAppContext) {
+    for (tip, clipped) in [
+        ("Tip: Books, /work/Books", false),
+        (
+            "Tip: A complete guide to the islands of the Pacific Northwest, /work/Books",
+            true,
+        ),
+    ] {
+        let label = tip.strip_prefix("Tip: ").unwrap();
+        let (name, _) = label.split_once(", ").unwrap();
+        let (view, win) = project_menu(cx);
+        let mut changed = projects();
+        changed["projects"][0]["name"] = json!(name);
+        deliver(&view, win, changed);
+        win.simulate_keystrokes("ctrl-shift-p");
+        assert!(has(win, Role::Button, label));
+        let row = control_bounds(&view, win, "destination:one").unwrap();
+        for (y, expected) in [(row.top() + px(18.), clipped), (row.bottom() - px(15.), false)] {
+            win.simulate_mouse_move(gpui::point(row.left() + px(52.), y), None, Default::default());
+            show_tip(win);
+            assert_eq!(win.debug_bounds(tip).is_some(), expected, "{name} at {y:?}");
+        }
+        win.simulate_keystrokes("enter");
+        assert_eq!(
+            view.read_with(win, |v, cx| v.model.read(cx).agent.state().cwd().map(str::to_owned)),
+            Some("/work/Books".to_owned())
+        );
+    }
+}
+
+#[gpui::test]
 fn releasing_a_project_action_never_picks_a_replacement_folder(cx: &mut TestAppContext) {
     for (keys, control, changing_primary) in [
         ("ctrl-p down down down enter", "project-terminal:one:1", false),

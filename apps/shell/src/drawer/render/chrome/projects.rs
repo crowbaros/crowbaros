@@ -822,6 +822,18 @@ impl AgentSurface {
                     let target = item.folder_action().filter(|_| multiple_folders);
                     let short_name = target.and_then(|path| folder_names.get(path).copied());
                     let show_detail = !inspecting || (target.is_some() && short_name.is_none());
+                    let name = div()
+                        .w_full()
+                        .text_size(p.interface.px(style::BODY))
+                        .line_height(p.interface.px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .text_ellipsis();
+                    let name = if inspecting {
+                        name.child(item.name.clone())
+                    } else {
+                        name.child(style::clipped_text(item.name.clone().into(), title.clone().into(), p))
+                    };
                     rows = rows.child(
                         div()
                             .id(("project-option", key))
@@ -851,39 +863,24 @@ impl AgentSurface {
                                 r.hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
                             })
                             .child(div().flex_none().child(icon(item.glyph, p.text, 18.)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
+                            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name).when(
+                                show_detail,
+                                |row| {
+                                    row.child(
                                         div()
                                             .w_full()
-                                            .text_size(p.interface.px(style::BODY))
-                                            .line_height(p.interface.px(20.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(p.text))
-                                            .text_ellipsis()
-                                            .child(item.name.clone()),
+                                            .text_size(p.interface.px(style::SMALL))
+                                            .line_height(p.interface.px(18.))
+                                            .when(target.is_some(), |line| {
+                                                line.font(literal_font(p.mono))
+                                                    .text_size(p.mono.px(style::SMALL))
+                                                    .line_height(p.mono.px(18.))
+                                            })
+                                            .text_color(rgb(p.muted))
+                                            .child(item.detail.clone()),
                                     )
-                                    .when(show_detail, |row| {
-                                        row.child(
-                                            div()
-                                                .w_full()
-                                                .text_size(p.interface.px(style::SMALL))
-                                                .line_height(p.interface.px(18.))
-                                                .when(target.is_some(), |line| {
-                                                    line.font(literal_font(p.mono))
-                                                        .text_size(p.mono.px(style::SMALL))
-                                                        .line_height(p.mono.px(18.))
-                                                })
-                                                .text_color(rgb(p.muted))
-                                                .child(item.detail.clone()),
-                                        )
-                                    }),
-                            )
+                                },
+                            ))
                             .when_some(short_name, |r, name| {
                                 r.child(
                                     div()
@@ -901,7 +898,9 @@ impl AgentSurface {
                                 r.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
                             })
                             .child(self.visible_control(id))
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
+                            .when(inspecting, |row| {
+                                row.tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
+                            })
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                             .when(enabled, |r| {
                                 r.cursor_pointer()
