@@ -1,7 +1,4 @@
-use super::{
-    CHANGED, Commit, DIRECTORY, DefinitionPath, INVALID_HOME, MAX_DEFINITION_BYTES, Oid, Repository, Result, history,
-    refused,
-};
+use super::{CHANGED, Commit, DIRECTORY, DefinitionPath, INVALID_HOME, Oid, Repository, Result, history, refused};
 use crowbar_fs::{FileTarget, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
 use git2::{
     FileMode, Index, ObjectType, RepositoryInitOptions, RepositoryOpenFlags, RepositoryState, Signature, Time,
@@ -22,6 +19,7 @@ const PRIVATE: Mode = Mode::from_raw_mode(0o700);
 const DIRTY: &str = "This definition has local edits. Review its file and Git staging area before saving.";
 const BUSY: &str = "Git is busy in the Agent's home. Let it finish and try again.";
 const MAX_INDEX: u64 = 8 * 1024 * 1024;
+const MAX_ROLLBACK_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn open(home: &Path, create: bool) -> Result<Option<Repository>> {
     let relative = home.strip_prefix("/").map_err(|_| refused(INVALID_HOME))?;
@@ -124,16 +122,21 @@ impl LockedIndex {
             .open(&lock)
             .map_err(|_| refused(BUSY))?;
         let guard = Self { lock, published: false };
-        match open_regular_beneath_nofollow(repo.path(), Path::new("index"), Some(MAX_INDEX)) {
+        let index_time = match open_regular_beneath_nofollow(repo.path(), Path::new("index"), Some(MAX_INDEX)) {
             Ok((source, meta)) => {
                 if meta.nlink() != 1 || io::copy(&mut source.take(MAX_INDEX + 1), &mut file)? != meta.len() {
                     return Err(refused(INVALID_HOME));
                 }
+                drop(file);
                 index.read(true)?;
+                meta.mtime()
             }
-            Err(ReadError::NotFound(_)) if unborn => index.clear()?,
+            Err(ReadError::NotFound(_)) if unborn => {
+                index.clear()?;
+                0
+            }
             _ => return Err(refused(INVALID_HOME)),
-        }
+        };
         let staged = index.get_path(path, 0);
         if index.has_conflicts()
             || staged.as_ref().map(|item| item.id) != current
@@ -144,6 +147,16 @@ impl LockedIndex {
             })
         {
             return Err(refused(DIRTY));
+        }
+        let racy_entries: Vec<_> = index
+            .iter()
+            .filter(|entry| {
+                entry.mode != 0o160000 && entry.file_size != 0 && i64::from(entry.mtime.seconds()) >= index_time
+            })
+            .collect();
+        for mut entry in racy_entries {
+            entry.file_size = 0;
+            index.add(&entry)?;
         }
         Ok((guard, index))
     }
@@ -184,10 +197,19 @@ fn target(root: &Path, path: &Path, current: Option<Oid>) -> Result<(FileTarget,
         return Ok((dest, None));
     };
     let (file, meta) =
-        open_regular_beneath_nofollow(root, path, Some(MAX_DEFINITION_BYTES as u64)).map_err(|_| refused(DIRTY))?;
+        open_regular_beneath_nofollow(root, path, Some(MAX_ROLLBACK_BYTES)).map_err(|error| match error {
+            ReadError::TooLarge { .. } => refused(
+                "This file exceeds 1 MiB. Review it in Git and commit a definition of up to 64 KiB before saving.",
+            ),
+            _ => refused(DIRTY),
+        })?;
     let mut contents = Vec::new();
-    file.take(MAX_DEFINITION_BYTES as u64 + 1).read_to_end(&mut contents)?;
-    if meta.nlink() != 1 || meta.mode() & 0o111 != 0 || Oid::hash_object(ObjectType::Blob, &contents)? != id {
+    file.take(MAX_ROLLBACK_BYTES + 1).read_to_end(&mut contents)?;
+    if contents.len() as u64 != meta.len()
+        || meta.nlink() != 1
+        || meta.mode() & 0o111 != 0
+        || Oid::hash_object(ObjectType::Blob, &contents)? != id
+    {
         return Err(refused(DIRTY));
     }
     Ok((dest, Some(contents)))

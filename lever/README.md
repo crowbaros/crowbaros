@@ -682,6 +682,11 @@ staging area, refuses a local edit to the same path and commits only the
 requested change. Recover copies one version forward. Identical text keeps
 the current revision. The repository holds up to 4,096 definitions.
 
+If a manual commit left an invalid definition, use its revision from
+`history` with `--expect` to recover an earlier valid version. Lever can
+keep up to 1 MiB of the original file for rollback while Git saves the
+change. Repair larger files directly in Git before using Lever again.
+
 Lever never imports a project's guidance or the harness's files here.
 It keeps credentials, local folder associations, permissions, command
 trust and thread records separate. Keep secrets out of names and text.

@@ -123,7 +123,11 @@ pub(crate) fn execute(lever: &mut Connection, request: &Request, json: bool) -> 
         }
         AgentHomeReply::History { versions, before } => {
             if versions.is_empty() && before.is_none() {
-                println!("No saved versions for this path.");
+                if matches!(request, Request::History { before: Some(_), .. }) {
+                    println!("No older versions for this path.");
+                } else {
+                    println!("No saved versions for this path.");
+                }
             }
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

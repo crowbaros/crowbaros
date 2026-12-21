@@ -1103,6 +1103,14 @@ fn personal_definitions_have_inspectable_sources_and_history_without_starting_a_
     assert_eq!(history["versions"][0]["change"], "removed");
     assert_eq!(history["versions"][1]["revision"], current);
     assert_eq!(history["versions"][2]["revision"], first);
+    assert_eq!(
+        run_home(&["history", instruction, "--before", first], "").out.trim(),
+        "No older versions for this path."
+    );
+    assert_eq!(
+        run_home(&["history", "global/instructions/missing.md"], "").out.trim(),
+        "No saved versions for this path."
+    );
     run_home(&["recover", instruction, first], "");
     assert_eq!(run_home(&["read", instruction], "").out, words);
     assert_eq!(run_home(&["read", skill], "").out, body);

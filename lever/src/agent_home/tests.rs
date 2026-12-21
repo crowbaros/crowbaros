@@ -243,6 +243,37 @@ fn commits_keep_unrelated_staged_unstaged_and_untracked_work_out_of_every_revisi
 }
 
 #[test]
+fn saving_one_definition_keeps_same_size_edits_to_other_files_visible_to_git() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Start small.");
+    home.save(SKILL, None, CHECK);
+    let root = home.root();
+    let repo = home.repo();
+    let path = Path::new(SKILL);
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::write(root.join(path), "cccc").unwrap();
+    fs::File::open(root.join(path)).unwrap().set_modified(stamp).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(path).unwrap();
+    let mut entry = index.get_path(path, 0).unwrap();
+    let staged = repo.blob(b"bbbb").unwrap();
+    entry.id = staged;
+    index.add(&entry).unwrap();
+    index.write().unwrap();
+    fs::File::open(root.join(".git/index"))
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let status = || home.repo().status_file(path).unwrap();
+    assert!(status().is_wt_modified());
+    home.save(STYLE, Some(&first), "Check the example.");
+    assert!(status().is_index_modified());
+    assert!(status().is_wt_modified());
+    assert_eq!(home.repo().index().unwrap().get_path(path, 0).unwrap().id, staged);
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"cccc");
+}
+
+#[test]
 fn invalid_updates_and_dirty_targets_cannot_replace_a_persons_work() {
     let home = Home::new();
     for text in [
@@ -439,7 +470,9 @@ fn a_manually_committed_invalid_skill_is_never_selected_or_recovered() {
     let repo = home.repo();
     let mut index = repo.index().unwrap();
     let malformed = CHECK.replace("---\n\n", "allowed-tools: all\n---\n\n");
-    for invalid in [malformed.as_bytes(), &[0xff]] {
+    let oversized = vec![b'x'; MAX_DEFINITION_BYTES + 1];
+    let at_limit = vec![b'z'; 1024 * 1024];
+    for invalid in [malformed.as_bytes(), &[0xff], oversized.as_slice(), at_limit.as_slice()] {
         fs::write(home.root().join(path), invalid).unwrap();
         index.add_path(Path::new(path)).unwrap();
         index.write().unwrap();
@@ -472,10 +505,25 @@ fn a_manually_committed_invalid_skill_is_never_selected_or_recovered() {
             assert_eq!(home.request(request).unwrap_err().code, ErrorCode::Refused);
         }
         assert_eq!(fs::read(home.root().join(path)).unwrap(), invalid);
+        let local = vec![b'y'; invalid.len()];
+        fs::write(home.root().join(path), &local).unwrap();
+        assert_eq!(
+            home.request(recover(path, Some(&bad), &good)).unwrap_err().code,
+            ErrorCode::Refused
+        );
+        assert_eq!(fs::read(home.root().join(path)).unwrap(), local);
+        fs::write(home.root().join(path), invalid).unwrap();
         home.request(recover(path, Some(&bad), &good)).unwrap();
         assert!(resolve("p-a").is_ok());
         assert_eq!(home.read(path, None), CHECK);
     }
+    let current = home.repo().head().unwrap().target().unwrap().to_string();
+    let large = vec![b'z'; 1024 * 1024 + 1];
+    fs::write(home.root().join(path), &large).unwrap();
+    let err = home.request(recover(path, Some(&current), &good)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused);
+    assert!(err.message.contains("1 MiB"));
+    assert_eq!(fs::read(home.root().join(path)).unwrap(), large);
 }
 
 #[test]
