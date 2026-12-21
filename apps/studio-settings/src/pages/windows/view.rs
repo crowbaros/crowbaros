@@ -11,7 +11,7 @@ use crate::{
     theme::Palette,
 };
 use crowbar_actions::windows::placement::Placement;
-use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, card, section_header, toggle_pill};
+use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, card, section_header, toggle_pill};
 use gpui::{Context, Div, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) fn percent(bp: u16) -> String {
@@ -44,14 +44,6 @@ fn description(rule: Option<&AppRule>) -> String {
             format!("Position only · Left {}, Top {}", percent(p.x_bp), percent(p.y_bp))
         }
     }
-}
-
-fn icon(id: &str) -> Icon {
-    Icon::native(&format!("{id}.desktop")).unwrap_or(match id {
-        "foot" | "com.mitchellh.ghostty" => Icon::Terminal,
-        "chromium" | "chromium-browser" | "firefox" => Icon::Browser,
-        _ => Icon::Application,
-    })
 }
 
 fn preview(rect: Option<Placement>, display: (i32, i32), usable: Option<(i32, i32)>, p: Palette, narrow: bool) -> Div {
@@ -335,7 +327,7 @@ impl View<'_> {
             .flex()
             .items_center()
             .gap_2()
-            .child(p.icon(icon(&app), p.text, 20.).flex_none())
+            .child(p.icon(self.page.desktop.icon(&app), p.text, 20.).flex_none())
             .child(
                 div()
                     .flex_1()
@@ -382,7 +374,7 @@ impl View<'_> {
         let row = choices::control(&self.page.focus[&key], p, self.w, enabled)
             .aria_label(format!("{title} · {subtitle}"))
             .role(Role::Button)
-            .child(p.icon(icon(app), p.text, 20.).flex_none())
+            .child(p.icon(self.page.desktop.icon(app), p.text, 20.).flex_none())
             .child(
                 div()
                     .min_w_0()

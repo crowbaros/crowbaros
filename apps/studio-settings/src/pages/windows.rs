@@ -16,6 +16,7 @@ use crowbar_actions::{
     },
 };
 use crowbar_protocol::{settings::SettingsApp, settings_bridge::valid_app_id};
+use crowbar_ui::Icon;
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Window, WindowHandle};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -70,9 +71,27 @@ impl Backend {
     }
 }
 
+fn app_icon(id: &str) -> Option<Icon> {
+    match id {
+        "" => None,
+        "foot" | "footclient" | "foot-server" | "com.mitchellh.ghostty" | "utilities-terminal" => Some(Icon::Terminal),
+        "chromium" | "chromium-browser" | "firefox" | "web-browser" => Some(Icon::Browser),
+        "accessories-text-editor" => Some(Icon::Pencil),
+        "accessories-calculator" => Some(Icon::Calculator),
+        "system-file-manager" => Some(Icon::Folder),
+        "utilities-system-monitor" => Some(Icon::Monitor),
+        _ => Icon::native(&format!("{id}.desktop")),
+    }
+}
+
+struct AppLabel {
+    name: String,
+    icon: Icon,
+}
+
 #[derive(Default)]
 struct Desktop {
-    apps: BTreeMap<String, String>,
+    apps: BTreeMap<String, AppLabel>,
     open: Vec<WindowInfo>,
     usable: Option<(i32, i32)>,
     list_error: Option<String>,
@@ -99,10 +118,17 @@ impl DesktopSource for SocketWindows {
 }
 
 impl Desktop {
-    fn app_names(entries: Vec<apps::DesktopEntry>, known: BTreeSet<String>) -> BTreeMap<String, String> {
-        let mut names = BTreeMap::new();
+    fn app_labels(entries: Vec<apps::DesktopEntry>, known: BTreeSet<String>) -> BTreeMap<String, AppLabel> {
+        let mut labels = BTreeMap::new();
         for entry in entries {
             let id = entry.id.strip_suffix(".desktop").unwrap_or(&entry.id);
+            let label = |app: &str| AppLabel {
+                name: entry.name.clone(),
+                icon: [app, id, &entry.icon_name]
+                    .into_iter()
+                    .find_map(app_icon)
+                    .unwrap_or(Icon::Application),
+            };
             let mut matched = false;
             for app in known
                 .iter()
@@ -110,9 +136,9 @@ impl Desktop {
             {
                 matched = true;
                 if app == id {
-                    names.insert(app.clone(), entry.name.clone());
+                    labels.insert(app.clone(), label(app));
                 } else {
-                    names.entry(app.clone()).or_insert_with(|| entry.name.clone());
+                    labels.entry(app.clone()).or_insert_with(|| label(app));
                 }
             }
             if !matched
@@ -120,13 +146,16 @@ impl Desktop {
                     .into_iter()
                     .find(|id| valid_app_id(id) && !placement::is_guide(id))
             {
-                names.entry(id.to_owned()).or_insert(entry.name);
+                labels.entry(id.to_owned()).or_insert_with(|| label(id));
             }
         }
         for app in known {
-            names.entry(app.clone()).or_insert(app);
+            labels.entry(app.clone()).or_insert_with(|| AppLabel {
+                icon: app_icon(&app).unwrap_or(Icon::Application),
+                name: app,
+            });
         }
-        names
+        labels
     }
 
     fn load(windows: &dyn DesktopSource, report: Option<&PlacementReport>) -> Self {
@@ -151,7 +180,7 @@ impl Desktop {
             }
             Err(error) => desktop.list_error = Some(error.message),
         }
-        desktop.apps = Self::app_names(windows.installed(), known);
+        desktop.apps = Self::app_labels(windows.installed(), known);
         desktop.usable = windows
             .own(SettingsApp::StudioSettings.app_id())
             .ok()
@@ -162,7 +191,11 @@ impl Desktop {
     }
 
     fn name<'a>(&'a self, app: &'a str) -> &'a str {
-        self.apps.get(app).map_or(app, String::as_str)
+        self.apps.get(app).map_or(app, |label| &label.name)
+    }
+
+    fn icon(&self, app: &str) -> Icon {
+        self.apps.get(app).map_or(Icon::Application, |label| label.icon)
     }
 }
 
@@ -234,7 +267,7 @@ impl WindowsPage {
                     .iter()
                     .filter(|(id, _)| placement::supports_override(id) && !report.settings.apps.contains_key(*id))
                     .collect::<Vec<_>>();
-                apps.sort_by_cached_key(|(_, name)| name.to_lowercase());
+                apps.sort_by_cached_key(|(_, label)| label.name.to_lowercase());
                 order.extend(apps.into_iter().map(|(id, _)| Control::App(id.clone())));
                 order.push(Control::Back);
             }
@@ -615,5 +648,32 @@ impl SettingsPage for WindowsPage {
 
     fn render(&self, p: Palette, w: &Window, cx: &Context<Settings>) -> Div {
         view::render(self, p, w, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_shipped_terminals_share_the_terminal_symbol() {
+        for id in ["foot", "footclient", "foot-server"] {
+            assert_eq!(app_icon(id), Some(Icon::Terminal), "{id}");
+        }
+    }
+
+    #[test]
+    fn observed_apps_keep_their_desktop_symbol_and_unknown_apps_have_a_fallback() {
+        let text = "[Desktop Entry]\nType=Application\nName=Writer\nExec=writer\nIcon=accessories-text-editor\nStartupWMClass=Writer\n";
+        let entry = crowbar_actions::apps::parse_desktop_entry(
+            "org.example.Writer.desktop".into(),
+            "writer".into(),
+            text,
+            "en",
+        )
+        .unwrap();
+        let labels = Desktop::app_labels(vec![entry], ["Writer".into(), "Unlisted".into()].into());
+        assert_eq!(labels["Writer"].icon, Icon::Pencil);
+        assert_eq!(labels["Unlisted"].icon, Icon::Application);
     }
 }
