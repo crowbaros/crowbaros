@@ -119,6 +119,14 @@ fn a_private_form_tabs_through_fields_and_controls_and_only_submits_complete_ans
             .flatten()
             .any(|s| s.contains("private-fixture"))
     }));
+    win.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into())));
+    win.simulate_keystrokes("shift-tab ctrl-a ctrl-c");
+    assert_focus(win, "Password");
+    assert_eq!(
+        win.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("untouched")
+    );
+    win.simulate_keystrokes("tab");
     assert_disabled(win, false);
     for label in ["Code (optional)", "Show Code", "Decline", "Submit"] {
         win.simulate_keystrokes("tab");
@@ -161,6 +169,53 @@ fn private_input_is_cleared_on_collapse_and_escape_declines_only_the_visible_req
     frame(win);
     assert_sending(&view, win, Some("declined"));
     assert_cleared(win, &new);
+}
+
+#[gpui::test]
+fn a_private_request_from_a_native_helper_names_it_and_uses_the_same_submit_button(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","working":true, "turns":[{
+                    "turn":1,"state":"working","message":"Connect",
+                    "subagents":[{"subagent":"helper","title":"Check account","state":"working"}],
+                    "requests":[{"request":"ask","kind":"request_secret","title":"Example sign-in","subagent":"helper",
+                        "state":"waiting","secret":{"reason":"Connect to the service","ttl_seconds":86400,
+                            "expires_at":4102444800_i64,"fields":[{"name":"secret","label":"Passphrase"}]}}]
+                }]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    frame(win);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Collapse Subagent · Check account · Example sign-in"))
+    );
+    let fields = inputs(&view, win);
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    let limit = crowbar_protocol::lever::MAX_SECRET_FIELD_BYTES;
+    win.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("a".repeat(limit + 1))));
+    win.simulate_keystrokes("ctrl-v");
+    frame(win);
+    assert_disabled(win, true);
+    win.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("a".repeat(limit))));
+    win.simulate_keystrokes("ctrl-v");
+    win.simulate_input("z");
+    frame(win);
+    assert_eq!(fields[0].read_with(win, |input, _| input.text().len()), limit);
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("private-fixture");
+    frame(win);
+    click_drawer_control(&view, win, "secret-submit:ask");
+    frame(win);
+    assert_sending(&view, win, Some("provided"));
+    assert_cleared(win, &fields);
 }
 
 #[gpui::test]

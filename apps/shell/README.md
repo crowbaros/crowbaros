@@ -1165,6 +1165,17 @@ historical behavior evidence, not a current Fedora workflow.
   In a tall drawer, **Review** (`review-request`) beside the waiting status
   unfolds the request and puts the keyboard on its heading. It leaves the
   draft and every choice untouched.
+  For an external credential, the drawer shows who asked, the reason and
+  how long the temporary file can last. **Open** names the sign-in host
+  and opens it in your default browser. Check the host before signing in.
+  A private field hides what you type. Use its eye button to check it.
+  Tab and Shift+Tab move between the link, fields and buttons. Enter
+  advances to the next field or submits from the last field. Leave an
+  optional field empty to skip it. Escape declines the request.
+  Closing the drawer or folding the card clears the fields. The first
+  answer from any client settles the request. History keeps the label and
+  outcome. Never enter your local CrowbarOS password here. Fulcrum
+  handles requests to act as root.
   When there are live details, press the status (`working-footer:<turn>`)
   to fold or reopen them. A folded row names the current action. Compaction,
   reasoning and tool rows shimmer only while visible and connected, and stay

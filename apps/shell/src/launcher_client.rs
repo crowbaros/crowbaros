@@ -813,6 +813,10 @@ mod tests {
                 (json!({"op":"power","action":"suspend"}), json!({"ok":true})),
                 (json!({"op":"open_terminal"}), json!({"ok":true})),
                 (
+                    json!({"op":"open_url","url":"https://example.org/login?scope=one&state=two"}),
+                    json!({"ok":true}),
+                ),
+                (
                     json!({"op":"pick_files","multiple":true}),
                     json!({"ok":true,"paths":[]}),
                 ),
@@ -855,6 +859,10 @@ mod tests {
         let (tx, rx) = crate::channel::channel();
         client.open_terminal(CompositorClient::disconnected(), tx.clone());
         assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
+        assert!(client.open_url("file:///tmp/login".into()).is_err());
+        client
+            .open_url("https://example.org/login?scope=one&state=two".into())
+            .unwrap();
         assert!(client.pick_files_for_draft(false).unwrap().is_empty());
         assert_eq!(
             client.pick_files_for_draft(true).unwrap(),
