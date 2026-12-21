@@ -634,6 +634,11 @@ historical behavior evidence, not a current Fedora workflow.
     These shortcuts stay off while the keyboard is in **Threads**.
     A number alone never grants or declines access. The choices must be
     visible, and the request must still match what you saw.
+    On the shortest screens the request takes the place of the conversation.
+    If there is too little room to review both the request and the material
+    attached to a draft, the paperclip **Review draft before sending** takes
+    the place of Send. Click it or press Enter in the message to fold the
+    request and review the draft. This sends nothing.
     Answering returns focus to the composer. A double-click or a click
     started on another request cannot answer the next one.
     When the same Agent or subagent asks
@@ -653,7 +658,8 @@ historical behavior evidence, not a current Fedora workflow.
     request with no act row keeps a compact card in the turn.
   - *Structured `question` asks* (`kind == "question"` with `questions`) show a
     header with a counter for multiple questions (`1/2`) and **Decline to
-    answer** when the request accepts `no`. The choices use
+    answer** when the request accepts `no`. The button reads **Decline**
+    on a narrow screen. The choices use
     radio buttons or checkboxes with optional monospace previews.
     If a question arrives while you write a message or a quote, choose
     files, paste attachments or have a delegate selected, it appears above
@@ -669,7 +675,9 @@ historical behavior evidence, not a current Fedora workflow.
     180 ms. Tab and Enter operate the choices and disclosure
     (`pending-question-toggle:<request>`).
     Typing a custom answer takes precedence over the selected options.
-    Clearing it restores those options. Enter advances or submits.
+    Clearing it restores those options. When several choices are allowed,
+    the question lists your selections, including when you go back to a
+    previous question and return. Enter advances or submits.
     The drawer keeps the ordinary draft separate and leaves slash completion
     closed. After you answer, the turn shows a read-only summary. Answering
     or stopping returns you to your draft. **Stop** stays clear of **Send**
@@ -697,6 +705,10 @@ historical behavior evidence, not a current Fedora workflow.
   **File changes unavailable** means there is no reliable result.
   Only a complete comparison can say **No changes found**. It covers
   the [files Lever checks](../../lever/README.md#read-changes).
+- On a short screen, choose **…** beside the message to reach the model,
+  permission mode, attachments and sharing controls. Press Esc or use the
+  up arrow button to return to the draft. A scroll indicator appears when
+  the message or custom answer has more lines than the box can show.
 - The composer also includes quiet **Clipboard**, **Window/Display**, and
   **Use** (`share-use`) Share icon buttons in its bottom toolbar on new and
   open threads outside a review.
@@ -1520,8 +1532,9 @@ historical behavior evidence, not a current Fedora workflow.
   reply. You can fork while the Agent works on a later turn. Before the
   first reply finishes, there is no reply to fork from. To start at an
   earlier reply, a question or a follow-up, open **…** on that message or
-  right-click it and choose **Branch from here**. Under a completed reply,
-  **Copy reply** copies its text with Markdown. For a reply that has only
+  right-click it and choose **Branch from here**. **Copy reply** copies a
+  completed reply with Markdown. On very short screens its buttons sit
+  above the text so the final line stays in view. For a reply that has only
   partly loaded, **Copy visible reply** copies the loaded text. The **…**
   menu also offers **Copy link** for the reply. Person messages and steered
   follow-ups have an **…** menu beside the time under the message.
@@ -1549,6 +1562,8 @@ historical behavior evidence, not a current Fedora workflow.
   cannot fork at the chosen reply, a new session starts with up to 64 KiB
   of that text. The Agent can read more of the saved conversation on demand.
 - **New thread**, `/new` or `Ctrl+N` opens a draft in the focused project.
+  When the header is too narrow for **New thread**, open **Threads** to
+  find it or press `Ctrl+N` directly.
   In **All projects** it opens a draft in **No project**. Its first message
   starts in the person's home, even after working in a project.
   A terminal thread keeps its terminal's working directory.

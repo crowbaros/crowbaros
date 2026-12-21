@@ -56,6 +56,268 @@ fn projects() -> Value {
     ]})
 }
 
+fn small_project_thread(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
+    let model = super::review_drawer(cx);
+    model.update(cx, |m, _| {
+        for message in [
+            json!({"event":"projects","projects":[
+                {"id":"one","name":"Books","primary":"/studio/Books"},
+                {"id":"two","name":"Books","primary":"/other/Books"}
+            ]}),
+            json!({"event":"threads","threads":[
+                {"thread":"parent","project":"one","title":"Check the work","cwd":"/studio/Books"}
+            ]}),
+            json!({"reply":"resumed","thread":"parent","cwd":"/studio/Books","turns":[
+                {"turn":1,"state":"stopped","message":"Read the note","changes":{"files":1,"incomplete":true},
+                    "requests":[{"request":"ask","state":"answered","kind":"command","detail":"printf JETTY","answer":"no"}]}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&message).unwrap());
+        }
+    });
+    model
+}
+
+#[test]
+fn both_message_tools_icons_are_available() {
+    use gpui::AssetSource;
+    for icon in ["more", "chevron-up"] {
+        assert!(crate::ui::Assets.load(icon).unwrap().is_some(), "missing {icon}");
+    }
+}
+
+#[test]
+fn a_small_screen_keeps_the_draft_and_the_last_reply_together_after_a_decision() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    bind(&mut cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Keep this note");
+    win.run_until_parked();
+    for (width, height) in [(213., 133.), (256., 160.), (320., 200.), (360., 240.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        let send = control_bounds(&view, win, "send").unwrap();
+        let thread = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+        let field = win.debug_bounds("composer-surround").unwrap();
+        assert!(
+            send.bottom() <= px(height)
+                && send.right() <= px(width)
+                && field.bottom() <= px(height)
+                && thread.size.height >= px(24.)
+                && thread.bottom() <= field.top(),
+            "{width} × {height}, Send {send:?}, draft {field:?}, conversation {thread:?}"
+        );
+    }
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "composer-tools");
+    let thread = view.read_with(win, |v, _| v.frame.borrow().thread_area);
+    assert!(
+        thread.is_none_or(|b| b.size.height >= px(24.)),
+        "partial reply {thread:?}"
+    );
+    let settings = win.debug_bounds("composer-model").unwrap();
+    let files = control_bounds(&view, win, "reference-files").unwrap();
+    let send = control_bounds(&view, win, "send").unwrap();
+    assert!(
+        settings.size.width >= px(32.)
+            && settings.top() >= px(0.)
+            && files.bottom() <= px(133.)
+            && send.bottom() <= px(133.)
+    );
+    assert!(!settings.intersects(&files) && !files.intersects(&send));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(win.debug_bounds("composer-model").is_none());
+    win.simulate_input(" here");
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Keep this note here");
+        assert_eq!(m.agent.state().turns().len(), 1);
+    });
+}
+
+#[test]
+fn a_short_thread_lands_on_the_reply_and_reveals_its_actions_by_keyboard() {
+    for text_size in [14, 20] {
+        check_reply_and_actions(text_size);
+    }
+}
+
+fn check_reply_and_actions(text_size: u8) {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    bind(&mut cx);
+    model.update(&mut cx, |m, _| {
+        m.themes.as_mut().unwrap().active.text_size = super::text_size(text_size);
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","cwd":"/studio/Books","turns":[
+                    {"turn":1,"state":"done","ended":2,"message":"Prepare the exhibit","answer":"The map and signs are ready. Night watch is ready."}
+                ]
+            }))
+            .unwrap(),
+        );
+        m.agent.handle_intent(AgentIntent::DraftChanged("Keep the map".into()));
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    for (width, height) in [(213., 133.), (256., 160.), (320., 200.), (342., 320.), (213., 133.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let field = win.debug_bounds("composer-surround").unwrap();
+        let fade = win.debug_bounds("drawer-top-fade");
+        view.read_with(win, |v, _| {
+            let area = v.scroll.active.bounds();
+            let frame = v.quotes.last_frame.borrow();
+            let line = frame.scope_segments("md-1")[0];
+            assert_eq!(line.display_text, "The map and signs are ready. Night watch is ready.");
+            let rows = crate::drawer::selection::selection_rects(&line.layout, 0..line.display_text.len());
+            let last = rows.last().unwrap();
+            if height < 180. {
+                assert!(v.scroll.active.fade_top);
+                let space = (last.top() - area.top()).min(px(14.));
+                assert_eq!(fade.unwrap().size.height, space, "{last:?} in {area:?}");
+            }
+            assert!(
+                last.top() >= area.top()
+                    && last.bottom() <= area.bottom()
+                    && last.bottom() <= field.top()
+                    && fade.is_none_or(|fade| last.top() >= fade.bottom()),
+                "{width} × {height}, line {last:?}, area {area:?}, fade {fade:?}, field {field:?}"
+            );
+        });
+    }
+    for (label, id) in [
+        ("More for reply 1", "message-menu:1:reply"),
+        ("Copy reply", "reply-copy:1"),
+    ] {
+        super::focus_button(win, label);
+        let target = control_bounds(&view, win, id).unwrap();
+        let area = view.read_with(win, |v, _| v.scroll.active.bounds());
+        assert!(
+            target.top() >= area.top() && target.bottom() <= area.bottom(),
+            "{label} {target:?} in {area:?}"
+        );
+    }
+}
+
+#[test]
+fn the_smallest_header_keeps_a_long_title_on_one_line_and_exposes_its_full_name() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let title = "Lighthouse exhibition";
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "event":"threads","threads":[{"thread":"parent","project":"one","title":title,"cwd":"/studio/Books"}]
+            }))
+            .unwrap(),
+        );
+    });
+    let (_view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.run_until_parked();
+    assert!(has(win, Role::Heading, title));
+    let name = win.debug_bounds("current-thread-title").unwrap();
+    assert!(name.size.width >= px(52.) && name.size.height <= px(17.), "{name:?}");
+}
+
+#[test]
+fn a_folded_request_keeps_its_heading_and_project_above_the_draft() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let mut request = super::asks::compact_permission(false);
+    request["cwd"] = json!("/studio/Books");
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&request).unwrap());
+        m.agent.handle_intent(AgentIntent::AskToggleCollapsed);
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.run_until_parked();
+    let heading = control_bounds(&view, win, "pending-ask-toggle:ask").unwrap();
+    let send = control_bounds(&view, win, "send").unwrap();
+    let project = win.debug_bounds("thread-project-name").expect("project in view");
+    assert!(
+        heading.size.width >= px(180.)
+            && heading.top() >= project.bottom()
+            && heading.bottom() <= send.top()
+            && send.bottom() <= px(133.),
+        "{project:?}, {heading:?}, {send:?}"
+    );
+    assert!(has(win, Role::Button, "Expand Allow this command?"));
+    assert!(control_bounds(&view, win, "answer:ask:once").is_none());
+}
+
+#[test]
+fn a_short_request_leaves_the_thread_and_project_in_view_when_they_fit() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let mut request = super::asks::compact_permission(false);
+    request["cwd"] = json!("/studio/Books");
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&request).unwrap())
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 240., false, cx));
+    for (width, height) in [(213., 180.), (256., 224.), (340., 240.), (360., 299.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        let title = win.debug_bounds("current-thread-title").expect("thread name");
+        let panel = control_bounds(&view, win, "pending-ask-toggle:ask").expect("question");
+        let command = win.debug_bounds("requested-command").unwrap();
+        let choice = control_bounds(&view, win, "answer:ask:no").expect("reject");
+        let send = control_bounds(&view, win, "send").expect("send");
+        assert!(
+            title.bottom() <= panel.top()
+                && command.top() >= panel.bottom()
+                && choice.top() >= command.bottom()
+                && send.top() >= choice.bottom()
+                && send.bottom() <= px(height),
+            "{width} × {height}: {title:?}, {panel:?}, {command:?}, {choice:?}, {send:?}"
+        );
+        if height >= 224. {
+            let project = win.debug_bounds("thread-project-name").expect("project name");
+            assert!(
+                title.bottom() <= project.top() && project.bottom() <= panel.top() && project.size.width >= px(72.),
+                "{title:?}, {project:?}, {panel:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_smallest_project_header_keeps_its_name_between_the_icons() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(540.), px(320.)));
+    win.run_until_parked();
+    let full_name = win.debug_bounds("thread-project-name").unwrap().size.width;
+    assert!(full_name >= px(72.));
+    for width in [213., 256., 294., 320., 340., 360.] {
+        win.simulate_resize(size(px(width), px(320.)));
+        win.run_until_parked();
+        let name = win.debug_bounds("thread-project-name").unwrap();
+        let title = win.debug_bounds("current-thread-title").unwrap();
+        let project = control_bounds(&view, win, "project:one").unwrap();
+        let move_thread = control_bounds(&view, win, "move-thread").unwrap();
+        let change = control_bounds(&view, win, "change-view").unwrap();
+        assert!(
+            name.size.width == full_name
+                && title.size.width >= px(52.)
+                && name.left() >= project.left()
+                && name.right() <= project.right()
+                && project.right() <= move_thread.left()
+                && move_thread.right() <= change.left()
+                && change.right() <= px(width),
+            "{width} title {title:?}, name {name:?}, project {project:?}, move {move_thread:?}, changes {change:?}"
+        );
+    }
+}
+
 fn connected_before_first_model() -> AgentEvent {
     AgentEvent::Connected {
         status: StatusInfo {
@@ -2539,7 +2801,7 @@ fn back_from_a_request_restores_the_passage_and_keyboard_in_a_thread_with_an_uns
     }
 }
 
-fn focus_outline(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) -> gpui::Quad {
+pub(super) fn focus_outline(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) -> gpui::Quad {
     let center = control_bounds(view, win, id).unwrap().center();
     win.update(|w, _| {
         let point = center.scale(w.scale_factor());

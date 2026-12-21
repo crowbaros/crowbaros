@@ -336,6 +336,7 @@ impl AgentSurface {
                     pane.child(self.composer_area(
                         controller,
                         chrome::ComposerView {
+                            layout: chrome::ComposerLayout::Full,
                             column,
                             focused: composer_focused,
                             waiting: None,

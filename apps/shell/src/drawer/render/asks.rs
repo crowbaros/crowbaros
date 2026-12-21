@@ -7,6 +7,7 @@ use std::sync::Arc;
 struct QuestionDismiss {
     request: String,
     interactive: bool,
+    short_label: bool,
 }
 
 struct DockedAskHeader {
@@ -27,6 +28,29 @@ struct DockedChoiceRow<'a> {
     shown: &'a Arc<agent::PendingAskSnapshot>,
     index: usize,
     waiting: bool,
+    narrow: bool,
+}
+
+pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
+    !ask.collapsed
+        && matches!(
+            ask.kind,
+            agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
+        )
+        && available < p.grow(300.)
+}
+
+fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
+    match (key, label) {
+        ("once", "Allow once" | "Share once") => "Once",
+        ("once", "Use this turn" | "Allow for this turn") => "This turn",
+        ("once", "Allow for this session") => "This session",
+        ("cancel", "Cancel turn") => "End turn",
+        ("always", "Always allow" | "Allow always") => "Always",
+        ("allowance", "Allow in thread") => "In thread",
+        ("never", "Never allow" | "Always reject") => "Never",
+        _ => label,
+    }
 }
 
 struct ChoiceColors {
@@ -689,7 +713,12 @@ impl AgentSurface {
                     .child(badge),
             );
         }
-        if let Some(QuestionDismiss { request, interactive }) = dismiss {
+        if let Some(QuestionDismiss {
+            request,
+            interactive,
+            short_label,
+        }) = dismiss
+        {
             let id = format!("pending-question-dismiss:{request}");
             let decline = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
                 if this.reachable && this.answering_question(cx) {
@@ -729,7 +758,7 @@ impl AgentSurface {
                             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.08))))
                     })
                     .when(!interactive, |d| d.opacity(0.45))
-                    .child("Decline to answer")
+                    .child(if short_label { "Decline" } else { "Decline to answer" })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Send no answer to this request", p)).into())
                     .when(interactive, |button| activate_once(button, decline, cx)),
             );
@@ -748,6 +777,10 @@ impl AgentSurface {
             .child(right)
     }
 
+    pub(super) fn choice_ready(&self, index: usize) -> bool {
+        self.decision_focus().is_some_and(DecisionFocus::ready) && self.frame.borrow().decision_choices.contains(&index)
+    }
+
     fn docked_choice_row(
         &self,
         row: DockedChoiceRow<'_>,
@@ -763,13 +796,17 @@ impl AgentSurface {
             shown,
             index,
             waiting,
+            narrow,
         } = row;
         let answerable = waiting && self.reachable;
         let once = answer_key == "once";
         let (name, warning) = choice_warning(&label).map_or((label.as_str(), None), |(name, note)| (name, Some(note)));
+        let name = if narrow { brief_choice(answer_key, name) } else { name };
         let long = long_choice_name(&label, compact);
         let separate = long || warning.is_some_and(|note| warning_in_details(note, compact));
         let caption = long.then_some(match answer_key {
+            "once" | "always" if narrow => "Allow",
+            "no" | "never" if narrow => "Reject",
             "once" | "always" => "Allow as shown",
             "no" | "never" => "Reject as shown",
             _ => "Choose",
@@ -778,7 +815,7 @@ impl AgentSurface {
         let shown = Arc::clone(shown);
         let answer = answer_key.to_owned();
         let choose = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            if !waiting || !this.reachable || !this.decision_focus().is_some_and(DecisionFocus::ready) {
+            if !waiting || !this.reachable || !this.choice_ready(index) {
                 return;
             }
             let Some(ask) = this.answering_ask(&shown.link.thread, cx) else {
@@ -809,6 +846,7 @@ impl AgentSurface {
             .when(compact, |d| d.flex_1().min_w_0().flex_col().px(px(4.)).gap(px(2.)))
             .py(px(if compact { 4. } else { 6. }))
             .when(tight, |d| d.p(px(2.)).gap_0())
+            .when(narrow, |b| b.py_0().px(px(1.)))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
@@ -825,6 +863,10 @@ impl AgentSurface {
                 div()
                     .when(!compact, gpui::Styled::flex_1)
                     .when(compact, Styled::text_center)
+                    .when(
+                        narrow && caption.unwrap_or(name).chars().count() <= 6,
+                        Styled::whitespace_nowrap,
+                    )
                     .line_height(p.interface.line(if compact { 18. } else { 22. }))
                     .when_some(caption, |text, caption| {
                         text.debug_selector(move || format!("decision-caption:{caption}"))
@@ -862,9 +904,11 @@ impl AgentSurface {
                     .flex_none()
                     .when(!answerable, |d| d.opacity(0.))
                     .when(compact, Styled::mt_auto)
+                    .whitespace_nowrap()
                     .line_height(p.interface.line(16.))
                     .px(px(5.))
                     .py(px(1.))
+                    .when(narrow, |b| b.py_0().px(px(1.)))
                     .rounded(px(4.))
                     .bg(rgb(p.canvas))
                     .font(literal_font(p.mono))
@@ -874,16 +918,34 @@ impl AgentSurface {
             );
         }
 
-        activate_once(row_btn.child(tracked(&self.frame, id, false)), choose, cx)
+        let frame = self.frame.clone();
+        let visible = canvas(
+            move |bounds, window, _| {
+                let screen = Bounds::new(Point::default(), window.viewport_size());
+                let mask = screen.intersect(&window.content_mask().bounds);
+                if !bounds.is_empty() && bounds.is_contained_within(&mask) {
+                    let mut frame = frame.borrow_mut();
+                    frame.controls.push((id, bounds, false));
+                    frame.decision_choices.push(index);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        activate_once(row_btn.child(visible), choose, cx)
     }
 
-    fn request_details(body: Stateful<Div>, scroll: ScrollHandle, p: Palette) -> Div {
+    fn request_details(body: Stateful<Div>, scroll: ScrollHandle, fill: bool, p: Palette) -> Div {
         controls::scroll_panel(
-            body.role(Role::Group).aria_label("Request details"),
+            body.role(Role::Group)
+                .aria_label("Request details")
+                .when(fill, Styled::flex_1),
             scroll,
             p.interface.line(20.),
             p,
         )
+        .when(fill, |panel| panel.flex_1().min_h(p.interface.line(18.)))
     }
 
     fn show_window_button(
@@ -975,6 +1037,9 @@ impl AgentSurface {
             .read(cx)
             .clone();
         let available = attachments::decision_height(controller, window, p);
+        let minimal = needs_room(ask, available, p);
+        let small = window.viewport_size().width < px(320.);
+        let narrow = minimal && small;
         let compact = available < p.grow(620.);
         let tight = available < p.grow(448.);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
@@ -1011,6 +1076,7 @@ impl AgentSurface {
                 .px(px(if tight { 6. } else { 12. }))
                 .pt(px(if compact { 4. } else { 6. }))
                 .pb(px(tray_bottom))
+                .when(minimal, |d| d.p(px(2.)))
                 .child(buttons)
         };
         match &ask.kind {
@@ -1055,7 +1121,7 @@ impl AgentSurface {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .line_clamp(if compact { 1 } else { 2 })
+                            .when_else(compact, gpui::Styled::text_ellipsis, |d| d.line_clamp(2))
                             .child(prompt.clone()),
                     )
                     .child(
@@ -1142,14 +1208,15 @@ impl AgentSurface {
                             label,
                             topic: None,
                             collapsed: ask.collapsed,
-                            collapsed_summary: summary,
+                            collapsed_summary: summary.filter(|_| !small),
                             badges,
                             dismiss: None,
                         },
                         p,
                         cx,
                     )
-                    .when(tight, |d| d.py(px(3.))),
+                    .when(tight, |d| d.py(px(3.)))
+                    .when(minimal || (small && ask.collapsed), |d| d.py_0().px(px(6.)).gap_0()),
                 );
 
                 if ask.collapsed {
@@ -1200,7 +1267,7 @@ impl AgentSurface {
                         );
                     }
                 }
-                panel = panel.child(Self::request_details(body, scroll, p));
+                panel = panel.child(Self::request_details(body, scroll, minimal, p));
 
                 if !request.answers.is_empty() {
                     let mut choices_col = choices();
@@ -1214,6 +1281,7 @@ impl AgentSurface {
                                 answer_key: &choice.answer,
                                 index: i,
                                 waiting,
+                                narrow,
                             },
                             compact,
                             tight,
@@ -1251,14 +1319,15 @@ impl AgentSurface {
                             label: heading,
                             topic: None,
                             collapsed: ask.collapsed,
-                            collapsed_summary: summary,
+                            collapsed_summary: summary.filter(|_| !small),
                             badges,
                             dismiss: None,
                         },
                         p,
                         cx,
                     )
-                    .when(tight, |d| d.py(px(3.))),
+                    .when(tight, |d| d.py(px(3.)))
+                    .when(minimal || (small && ask.collapsed), |d| d.py_0().px(px(6.)).gap_0()),
                 );
 
                 if ask.collapsed {
@@ -1285,7 +1354,7 @@ impl AgentSurface {
                             .flex()
                             .items_start()
                             .gap(px(6.))
-                            .child(prompt.flex_1().min_w_0())
+                            .child(prompt.flex_1().min_w_0().min_h(p.grow(24.)))
                             .when_some(show, |row, w| row.child(self.show_window_button(ask, w, p, cx))),
                     );
 
@@ -1321,7 +1390,7 @@ impl AgentSurface {
                             .child(err.to_string()),
                     );
                 }
-                panel = panel.child(Self::request_details(body, scroll, p));
+                panel = panel.child(Self::request_details(body, scroll, minimal, p));
 
                 let mut choices_col = choices();
                 for (i, (answer_key, label)) in share_request_choices(request).iter().enumerate() {
@@ -1335,13 +1404,16 @@ impl AgentSurface {
                                 answer_key,
                                 index: i,
                                 waiting,
+                                narrow,
                             },
                             compact,
                             tight,
                             p,
                             cx,
                         )
-                        .when(tight && *answer_key == "allowance", |b| b.flex_basis(px(30.))),
+                        .when(tight && !narrow && *answer_key == "allowance", |b| {
+                            b.flex_basis(px(30.))
+                        }),
                     );
                 }
                 panel = panel.child(tray(choices_col));
@@ -1354,12 +1426,14 @@ impl AgentSurface {
         input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
         focused: bool,
-        short: bool,
+        window: &Window,
         actions: Option<Div>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tight = actions.is_some();
+        let tiny = chrome::tiny_display(window, p);
+        let tight = tiny || actions.is_some();
+        let short = style::shorter_than(window, 560., p);
         let entered = !q.custom_answer.trim().is_empty();
         let label = if entered {
             "Custom answer"
@@ -1371,6 +1445,40 @@ impl AgentSurface {
             this.focus_composer(w, cx);
         };
         let tone = if entered { style::accent_ink(p) } else { p.muted };
+        let mut other = (!q.active_question.options.is_empty()).then(|| {
+            div()
+                .id("custom-answer")
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .tab_index(0)
+                .rounded(px(style::RADIUS_S))
+                .focus(move |s| {
+                    s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18)))
+                        .text_color(rgb(p.text))
+                })
+                .aria_toggled(if entered { Toggled::True } else { Toggled::False })
+                .pl(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(p.interface.px(style::UI))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tone))
+                .child(question_indicator(entered, false, p))
+                .when_else(
+                    tiny,
+                    |b| {
+                        b.flex_none()
+                            .size(px(26.))
+                            .pl_0()
+                            .justify_center()
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label, p)).into())
+                    },
+                    |b| b.child(if tight { "Other answer" } else { label }),
+                )
+                .cursor_text()
+                .map(|button| activate_button(button, focus_answer, cx))
+        });
         div()
             .w_full()
             .p(px(12.))
@@ -1380,39 +1488,14 @@ impl AgentSurface {
             .flex_col()
             .gap(px(if short { 4. } else { 8. }))
             .when(tight, |row| row.py_0().px(px(6.)).gap(px(2.)))
-            .when(tight || !q.active_question.options.is_empty(), |col| {
+            .when(!tiny && (tight || other.is_some()), |col| {
                 col.child(
                     div()
                         .w_full()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .when(!q.active_question.options.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .id("custom-answer")
-                                    .role(Role::RadioButton)
-                                    .aria_label(label)
-                                    .tab_index(0)
-                                    .rounded(px(style::RADIUS_S))
-                                    .focus(move |s| {
-                                        s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18)))
-                                            .text_color(rgb(p.text))
-                                    })
-                                    .aria_toggled(if entered { Toggled::True } else { Toggled::False })
-                                    .pl(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .text_size(p.interface.px(style::UI))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(tone))
-                                    .child(question_indicator(entered, false, p))
-                                    .child(if tight { "Other answer" } else { label })
-                                    .cursor_text()
-                                    .map(|button| activate_button(button, focus_answer, cx)),
-                            )
-                        })
+                        .children(other.take())
                         .children(actions),
                 )
             })
@@ -1448,7 +1531,16 @@ impl AgentSurface {
                             .min_h(px(0.))
                             .h(composer::box_height(1, p) + px(2.))
                     })
-                    .child(input),
+                    .child(input)
+                    .when(tiny, |input| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(other)
+                            .child(input.flex_1().min_w_0().px(px(5.)))
+                    }),
             )
     }
 
@@ -1462,6 +1554,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let tight = chrome::short_display(window, p);
+        let tiny = chrome::tiny_display(window, p);
         let interactive = self.reachable && !pq.sending;
         let q = &pq.active_question;
         let topic = q
@@ -1483,6 +1576,7 @@ impl AgentSurface {
         let dismiss = pq.dismissible.then(|| QuestionDismiss {
             request: pq.request_id.clone(),
             interactive,
+            short_label: window.viewport_size().width < p.grow(320.),
         });
 
         let mut panel = div()
@@ -1511,7 +1605,8 @@ impl AgentSurface {
                     p,
                     cx,
                 )
-                .when(tight, |d| d.py(px(2.))),
+                .when(tight, |d| d.py(px(2.)))
+                .when(tiny, |d| d.py_0().px(px(4.)).gap(px(4.))),
             );
 
         if pq.collapsed {
@@ -1539,11 +1634,23 @@ impl AgentSurface {
             );
 
         if q.multi_select {
+            let summary = match pq.selected_options.as_slice() {
+                [] => "Choose one or more".to_string(),
+                [label] => format!("Selected · {label}"),
+                labels => format!("{} selected · {}", labels.len(), labels.join(", ")),
+            };
             body = body.child(
                 div()
+                    .id("question-selection")
+                    .role(Role::Status)
+                    .aria_label(summary.clone())
+                    .flex_none()
+                    .w_full()
+                    .truncate()
                     .text_size(p.interface.px(style::META))
+                    .line_height(p.interface.line(16.))
                     .text_color(rgb(p.muted))
-                    .child("Choose one or more"),
+                    .child(summary),
             );
         }
 
@@ -1586,7 +1693,13 @@ impl AgentSurface {
                                 .child(format!("Alt+{}", opt_idx + 1)),
                         )
                     });
-                let mut text_col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(title);
+                let mut text_col = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if tiny { 0. } else { 2. }))
+                    .child(title);
                 if let Some(desc) = opt
                     .description
                     .as_deref()
@@ -1617,7 +1730,14 @@ impl AgentSurface {
                     .aria_toggled(if is_selected { Toggled::True } else { Toggled::False })
                     .w_full()
                     .px(px(8.))
-                    .py(px(if tight { 3. } else { 6. }))
+                    .py(px(if tiny {
+                        1.
+                    } else if tight {
+                        3.
+                    } else {
+                        6.
+                    }))
+                    .min_h(px(style::CONTROL))
                     .rounded(px(style::RADIUS_S))
                     .when(is_selected, |b| {
                         b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.14)))
@@ -1684,7 +1804,7 @@ impl AgentSurface {
             body = body.child(opts_col);
         }
 
-        panel = panel.child(Self::request_details(body, scroll, p));
+        panel = panel.child(Self::request_details(body, scroll, tiny, p));
         panel
     }
 

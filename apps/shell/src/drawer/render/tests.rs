@@ -4219,8 +4219,9 @@ fn the_tray_and_open_card_preserve_native_paths_and_selected_text() {
 
 #[test]
 fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_half_of_the_surface() {
-    use super::{picture_column, picture_size, scroll_thumb, tray_height};
+    use super::{picture_column, picture_size, tray_height};
     use crate::drawer::selection::crop_to_shape;
+    use crate::ui::scroll_thumb;
 
     assert_eq!(picture_column(339., 3), 109.);
     assert_eq!(picture_column(339., 1), 339.);
@@ -10885,8 +10886,8 @@ fn each_focused_starter_action_is_visible_above_the_message_box_at_high_scale(cx
 fn the_model_picker_keeps_keyboard_choices_in_the_scrolling_panel_at_high_scale(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
     let (view, win) = picker_for_move(cx);
-    for height in [320., 384., 480.] {
-        win.simulate_resize(size(px(340.), px(height)));
+    for (width, height) in [(213., 133.), (256., 160.), (340., 320.), (340., 384.), (340., 480.)] {
+        win.simulate_resize(size(px(width), px(height)));
         win.update(|w, cx| w.focus(&view.read(cx).picker_search.focus_handle(cx), cx));
         win.run_until_parked();
         let panel = win.debug_bounds("picker-panel").unwrap();
@@ -10910,7 +10911,7 @@ fn the_model_picker_keeps_keyboard_choices_in_the_scrolling_panel_at_high_scale(
                     && b.y1 <= f64::from(f32::from(panel.bottom())) * scale + 1.
                     && b.height() >= 22. * scale
                     && b.x0 >= 0.
-                    && b.x1 <= 340. * scale + 1.,
+                    && b.x1 <= f64::from(width) * scale + 1.,
                 "{name} {b:?} in {panel:?} at {height}"
             );
             found.push(name.to_owned());

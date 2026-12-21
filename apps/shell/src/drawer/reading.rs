@@ -65,6 +65,7 @@ pub(super) struct ScrollState {
     pub(super) subagent_id: Option<String>,
     pub(super) live_motion: LiveMotion,
     pub(super) composer_focused: bool,
+    pub(super) composer_tools: bool,
     pub(super) decision: Option<super::focus::DecisionFocus>,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,

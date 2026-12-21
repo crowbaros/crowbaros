@@ -721,6 +721,37 @@ fn holding_more_never_takes_a_thread_action_or_reopens_the_menu(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_thread_menu_fits_a_short_display_and_keeps_the_focused_item_in_view(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    for (width, height) in [(213., 133.), (256., 160.), (340., 200.), (360., 480.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        focus_more(&view, win);
+        for (key, label, target) in [
+            ("enter", "Fork · Through reply 2", "fork:source:2"),
+            ("down", "Act as root", "root-allowance"),
+        ] {
+            assert_eq!(press(win, key).as_deref(), Some(label));
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            super::projects::focus_outline(&view, win, target);
+            for name in ["fork:source:2", "root-allowance", "make-project"] {
+                let b = super::projects::control_bounds(&view, win, name).unwrap();
+                assert!(
+                    b.left() >= px(0.)
+                        && b.top() >= px(0.)
+                        && b.right() <= px(width)
+                        && b.bottom() <= px(height)
+                        && b.size.height >= px(24.),
+                    "{width} × {height} {name} {b:?}"
+                );
+            }
+        }
+        assert_eq!(press(win, "escape").as_deref(), Some("More for this thread"));
+    }
+}
+
+#[gpui::test]
 fn the_keyboard_opens_the_header_menu_and_forks_from_it(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
     focus_more(&view, win);

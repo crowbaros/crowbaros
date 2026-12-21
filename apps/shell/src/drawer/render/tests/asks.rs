@@ -1327,7 +1327,7 @@ fn stopping_a_question_does_not_put_send_under_the_pointer(cx: &mut TestAppConte
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    for (width, height) in [(360., 480.), (428., 960.), (720., 820.)] {
+    for (width, height) in [(213., 133.), (360., 480.), (428., 960.), (720., 820.)] {
         let model = review_drawer(cx);
         model.update(cx, |m, _| {
             m.agent
@@ -2182,6 +2182,8 @@ fn a_warning_can_be_read_to_the_end_by_keyboard_before_rejecting(cx: &mut TestAp
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for (width, height, separator) in [
+        (213., 133., "\n"),
+        (213., 133., " "),
         (360., 720., "\n"),
         (360., 720., " "),
         (340., 320., "\n"),
@@ -2227,7 +2229,8 @@ fn a_warning_can_be_read_to_the_end_by_keyboard_before_rejecting(cx: &mut TestAp
         win.simulate_keystrokes("alt-3");
         assert!(
             model.read_with(win, |m, _| m.agent.state().turns()[0].requests[0].sending.as_deref()
-                == Some("no"))
+                == Some("no")),
+            "rejection unavailable at {width} by {height}, {separator:?}"
         );
     }
 }
@@ -2732,7 +2735,12 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
         assert_eq!(m.agent.pending_question().unwrap().question_index, 1);
     });
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    for (width, height) in [(340., 320.), (340., 384.), (360., 480.)] {
+    for (width, height, whole_option) in [
+        (340., 320., true),
+        (340., 384., true),
+        (360., 480., true),
+        (213., 133., false),
+    ] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -2753,7 +2761,7 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
             for id in ["previous-question", "submit-answer", "stop"] {
                 let target = frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
                 assert!(
-                    target.top() >= choice.bottom()
+                    f64::from(f32::from(target.top())) * scale >= viewport.y1
                         && target.bottom() <= px(height)
                         && target.left() >= px(0.)
                         && target.right() <= px(width),
@@ -2764,12 +2772,141 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
         assert!(labels.contains(&"Collapse Question · Safeguards"), "{labels:?}");
         assert!(!labels.contains(&"Waiting for you"), "{labels:?}");
+        if !whole_option {
+            let title = bounds("Collapse Question · Safeguards");
+            let decline = bounds("Decline to answer");
+            assert!(
+                title.width() >= 96. * scale && title.x1 < decline.x0 && decline.x1 <= f64::from(width) * scale,
+                "heading {title:?}, decline {decline:?}"
+            );
+            assert!(viewport.height() >= 30. * scale, "{viewport:?}");
+            let field = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == gpui::Role::MultilineTextInput)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            assert!(
+                field.width() >= 106. * scale && field.y0 >= viewport.y1 && field.y1 <= f64::from(height) * scale,
+                "{field:?}"
+            );
+            continue;
+        }
         assert!(
             f64::from(f32::from(choice.top())) * scale >= viewport.y0
                 && f64::from(f32::from(choice.bottom())) * scale <= viewport.y1,
             "{choice:?} outside {viewport:?}"
         );
     }
+}
+
+#[gpui::test]
+fn revisiting_a_multi_select_question_shows_which_answers_will_be_sent(cx: &mut TestAppContext) {
+    use super::projects::{deliver, has};
+    use gpui::{Focusable, Role};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    let mut request = day_question("When?");
+    request["turns"][0]["requests"][0]["questions"] = json!([
+        {"id":"day","prompt":"When?"},
+        {"id":"sizes","prompt":"Which sizes?","multi_select":true,
+            "options":[{"id":"s","label":"Small"},{"id":"xl","label":"Extra large"}]}
+    ]);
+    deliver(&view, win, request);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Tomorrow");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    win.simulate_keystrokes("alt-2");
+    win.run_until_parked();
+    super::click_drawer_control(&view, win, "previous-question");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let q = v.model.read(cx).agent.pending_question().unwrap();
+        assert_eq!(q.selected_options, ["Extra large"]);
+        assert!(!q.sending);
+    });
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let summary = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Status && n.label() == Some("Selected · Extra large"))
+        .expect("the selection is summarized on return")
+        .1
+        .bounds()
+        .expect("the summary is on screen");
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let input = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::MultilineTextInput)
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        summary.height() >= 14. * scale && summary.y1 <= input.y0,
+        "{summary:?} above {input:?}"
+    );
+    win.simulate_keystrokes("alt-1");
+    win.run_until_parked();
+    assert!(has(win, Role::Status, "2 selected · Extra large, Small"));
+    win.simulate_input("A custom size");
+    win.run_until_parked();
+    assert!(!has(win, Role::Status, "2 selected · Extra large, Small"));
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.run_until_parked();
+    assert!(has(win, Role::Status, "2 selected · Extra large, Small"));
+}
+
+#[gpui::test]
+fn a_focused_option_has_room_for_its_description_above_the_answer_box(cx: &mut TestAppContext) {
+    use gpui::{Focusable, Role};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    let mut request = day_question("Which size?");
+    request["turns"][0]["requests"][0]["questions"][0]["options"] = json!([
+        {"id":"xl","label":"Extra large","description":"An outside wall"}
+    ]);
+    super::projects::deliver(&view, win, request);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("shift-tab shift-tab");
+    win.run_until_parked();
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let option = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(option.1.label(), Some("Extra large"));
+    let clip = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Group && n.label() == Some("Request details"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    let target = win.debug_bounds("first-question-option").unwrap();
+    win.update(|w, _| {
+        let row = target.scale(w.scale_factor());
+        assert!(
+            f64::from(row.top().0) >= clip.y0
+                && f64::from(row.bottom().0) <= clip.y1
+                && !w
+                    .painted_quads()
+                    .iter()
+                    .any(|q| q.background.as_solid().is_none() && q.bounds.intersects(&row)),
+            "{row:?} in {clip:?}"
+        );
+    });
 }
 
 #[gpui::test]
@@ -2793,7 +2930,7 @@ fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut Test
         );
     });
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    for (width, height) in [(360., 480.), (340., 320.)] {
+    for (width, height) in [(360., 480.), (340., 320.), (213., 133.)] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
@@ -2853,6 +2990,219 @@ fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut Test
                 });
             }
         }
+    }
+}
+
+pub(super) fn compact_permission(share: bool) -> Value {
+    let mut thread = monitoring_thread(json!([]));
+    thread["turns"][0]["acts"] = json!([]);
+    if share {
+        thread["turns"][0]["share_requests"] = json!([{"request":"ask","kind":"clipboard","state":"waiting"}]);
+    } else {
+        thread["turns"][0]["requests"] = json!([{
+            "request":"ask","kind":"command","state":"waiting","detail":"printf JETTY",
+            "answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},
+                {"answer":"no","name":"Reject"}]
+        }]);
+    }
+    thread
+}
+
+#[test]
+fn the_smallest_drawer_separates_the_request_from_typing_and_stop() {
+    use super::projects::control_bounds;
+    use gpui::Focusable;
+    for share in [false, true] {
+        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        model.update(&mut cx, |m, _| {
+            m.agent
+                .handle_event(parse_agent_event(&compact_permission(share)).unwrap());
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this note");
+        for (width, height) in [
+            (213., 133.),
+            (256., 160.),
+            (320., 200.),
+            (340., 240.),
+            (360., 299.),
+            (340., 320.),
+        ] {
+            win.simulate_resize(size(px(width), px(height)));
+            win.run_until_parked();
+            let scale = win.update(|w, _| f64::from(w.scale_factor()));
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let field = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == gpui::Role::MultilineTextInput)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            let details = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Request details"))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            let (prefix, scope) = if share {
+                ("share-answer", "allowance")
+            } else {
+                ("answer", "always")
+            };
+            let mut controls = vec![];
+            for name in ["once", scope, "no"] {
+                let id = format!("{prefix}:ask:{name}");
+                let b = control_bounds(&view, win, &id).unwrap();
+                assert!(
+                    b.left() >= px(0.)
+                        && b.right() <= px(width)
+                        && b.size.width >= px(24.)
+                        && b.size.height >= px(24.)
+                        && b.top() >= px(0.)
+                        && b.bottom() <= px(height)
+                        && f64::from(f32::from(b.top())) * scale >= details.y1 - 1.
+                        && f64::from(f32::from(b.bottom())) * scale <= field.y0 + 1.,
+                    "{id} at {width} × {height}, {b:?}, details {details:?}, input {field:?}"
+                );
+                controls.push(b);
+            }
+            for name in ["stop", "send"] {
+                let b = control_bounds(&view, win, name).unwrap();
+                assert!(b.bottom() <= px(height) && b.right() <= px(width), "{name} {b:?}");
+                assert!(
+                    f64::from(f32::from(b.left())) * scale >= field.x1 - 1.
+                        || f64::from(f32::from(b.top())) * scale >= field.y1 - 1.
+                );
+                controls.push(b);
+            }
+            for (index, b) in controls.iter().enumerate() {
+                assert!(
+                    controls[..index].iter().all(|other| !other.intersects(b)),
+                    "{controls:?}"
+                );
+            }
+            assert!(
+                field.width() >= 106. * scale && field.height() >= 26. * scale,
+                "Input {field:?}"
+            );
+            assert!(
+                details.height() >= 24. * scale && details.y0 >= 0.,
+                "Details {details:?}, {controls:?}, {field:?}, {width} × {height}, share {share}"
+            );
+            if !share {
+                let command = win.debug_bounds("requested-command").unwrap();
+                assert!(
+                    f64::from(f32::from(command.bottom())) * scale <= details.y1 + 1.,
+                    "{command:?} in {details:?}"
+                );
+            }
+        }
+        win.simulate_resize(size(px(213.), px(133.)));
+        win.run_until_parked();
+        win.simulate_input(" here");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "Keep this note here");
+            assert!(m.agent.pending_ask().is_some());
+        });
+    }
+}
+
+#[gpui::test]
+fn short_command_choices_keep_their_scope_and_do_not_cover_the_command(cx: &mut TestAppContext) {
+    let model = review_drawer(cx);
+    check_short_scopes(cx, model);
+}
+
+#[test]
+fn short_command_choices_fit_with_the_interface_font() {
+    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    check_short_scopes(&mut cx, model);
+}
+
+fn check_short_scopes(cx: &mut TestAppContext, model: gpui::Entity<crate::model::Model>) {
+    use super::projects::control_bounds;
+    for choices in [
+        vec![("once", "Allow for this session"), ("no", "Decline")],
+        vec![("once", "Allow for this turn"), ("no", "Decline")],
+        vec![("once", "Allow once"), ("no", "Decline"), ("cancel", "Cancel turn")],
+        vec![
+            ("once", "Allow once"),
+            ("always", "Allow git diff in this folder"),
+            ("no", "Reject"),
+            ("never", "Always reject"),
+        ],
+    ] {
+        let mut event = compact_permission(false);
+        event["turns"][0]["requests"][0]["answers"] = Value::Array(
+            choices
+                .iter()
+                .map(|(key, label)| json!({"answer":key,"name":label}))
+                .collect(),
+        );
+        model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&event).unwrap()));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+        win.simulate_resize(size(px(213.), px(133.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let command = win.debug_bounds("requested-command").unwrap();
+        let cases = choices.len();
+        for (key, label) in choices {
+            let b = control_bounds(&view, win, &format!("answer:ask:{key}"))
+                .unwrap_or_else(|| panic!("{label} is clipped in {cases} choices"));
+            assert!(
+                b.top() >= command.bottom() && b.right() <= px(213.),
+                "{b:?} for {label}, command {command:?}"
+            );
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some(label))
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_clipped_decision_cannot_be_answered_by_shortcut(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&compact_permission(false)).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    for (height, painted, answer) in [
+        (60., true, None),
+        (106., true, None),
+        (133., false, None),
+        (133., true, Some("no")),
+    ] {
+        win.simulate_resize(size(px(213.), px(height)));
+        win.run_until_parked();
+        if painted {
+            win.update(gpui::Window::simulate_next_frame);
+        }
+        win.simulate_keystrokes("alt-3");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(
+                m.agent.state().turns()[0].requests[0].sending.as_deref(),
+                answer,
+                "height {height}, painted {painted}"
+            );
+        });
     }
 }
 

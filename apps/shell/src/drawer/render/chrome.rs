@@ -24,6 +24,49 @@ pub(super) fn short_display(window: &Window, p: Palette) -> bool {
     style::shorter_than(window, 448., p)
 }
 
+pub(super) fn tiny_display(window: &Window, p: Palette) -> bool {
+    style::shorter_than(window, 240., p)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ComposerLayout {
+    Full,
+    ToolsButton,
+    Question,
+    Decision,
+    DecisionWithDraftButton,
+}
+
+impl ComposerLayout {
+    pub(super) fn fit(
+        controller: &AgentRenderSnapshot,
+        ask: Option<&agent::PendingAskSnapshot>,
+        window: &Window,
+        p: Palette,
+    ) -> Self {
+        let available = attachments::decision_height(controller, window, p);
+        if ask.is_some_and(|ask| asks::needs_room(ask, available, p)) {
+            if available < p.grow(133.) && attachments::has_material(controller) {
+                return Self::DecisionWithDraftButton;
+            }
+            return Self::Decision;
+        }
+        if tiny_display(window, p) {
+            if controller.pending_question.is_none() {
+                return Self::ToolsButton;
+            }
+            if ask.is_some() {
+                return Self::Question;
+            }
+        }
+        Self::Full
+    }
+
+    pub(super) fn decision(self) -> bool {
+        matches!(self, Self::Decision | Self::DecisionWithDraftButton)
+    }
+}
+
 fn header_height(window: &Window, p: Palette) -> Pixels {
     p.grow(if short_display(window, p) {
         36.
@@ -41,6 +84,7 @@ pub(super) struct WaitingView {
 
 #[derive(Clone, Copy)]
 pub(super) struct ComposerView {
+    pub(super) layout: ComposerLayout,
     pub(super) column: f32,
     pub(super) focused: bool,
     pub(super) waiting: Option<WaitingView>,
@@ -741,6 +785,7 @@ impl AgentSurface {
             0.
         };
         let available = width - workspace_width - if root.is_some() { 56. } else { 0. };
+        let narrow_thread = view == View::Thread && available < 272.;
         let mut bar = div()
             .flex_none()
             .h(header_height(window, p))
@@ -752,6 +797,7 @@ impl AgentSurface {
                 style::GUTTER
             }))
             .pr(px(8.))
+            .when(narrow_thread, |bar| bar.px(px(4.)))
             .flex()
             .items_center()
             .gap(px(if available < 304. { 0. } else { 4. }))
@@ -836,7 +882,9 @@ impl AgentSurface {
                             .line_height(p.interface.line(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
-                            .when(origin.is_none() && folder.is_none(), |d| d.line_clamp(2))
+                            .when(!narrow_thread && origin.is_none() && folder.is_none(), |d| {
+                                d.line_clamp(2)
+                            })
                             .when(asked.is_some() || state.thread().is_some(), |d| {
                                 let tip = style::Tip::new(title.clone(), p).live("thread-title-tip", window, cx);
                                 d.tooltip(move |_, _| tip.clone().into())
@@ -938,6 +986,7 @@ impl AgentSurface {
         if !beside
             && (view != View::Thread || state.beside_parent().is_none())
             && bar_offers_new_thread(view, layout)
+            && !narrow_thread
             && (view != View::Thread || state.thread().is_some())
         {
             let labeled =
@@ -1109,7 +1158,9 @@ impl AgentSurface {
         ))
         .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
 
-        let dock_button = dock_button.when(!popped && state.task_parent().is_none(), |d| d.ml(px(8.)));
+        let dock_button = dock_button.when(!popped && state.task_parent().is_none() && !narrow_thread, |d| {
+            d.ml(px(8.))
+        });
         if !popped {
             let close = style::icon_button("close-agent-surface", "close", "Put away the drawer (Super+L)", true, p)
                 .child(tracked(&self.frame, "close".into(), false))
@@ -1292,6 +1343,8 @@ impl AgentSurface {
         }
         let [_, can_root, can_project] = self.header_menu_takes(controller);
         let why_not = header_action_off(state.connected());
+        let viewport = window.viewport_size();
+        let tiny = tiny_display(window, p);
         let focus = keys.items.clone();
         let item = move |index: usize,
                          id: &'static str,
@@ -1304,22 +1357,26 @@ impl AgentSurface {
                 .role(Role::MenuItem)
                 .aria_label(label.clone())
                 .aria_disabled(!enabled)
+                .border_1()
+                .border_color(transparent_black())
                 .when(enabled, |d| {
                     d.track_focus(&focus[index])
                         .tab_index(0)
-                        .focus(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                        .focus(move |s| style::button_focus(p)(s.bg(rgb(style::popover_row_focus(p)))))
                 })
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .relative()
+                .flex_none()
                 .w_full()
-                .min_h(p.grow(32.))
+                .min_h(p.grow(if tiny { 28. } else { 32. }))
                 .px(px(10.))
-                .py(px(6.))
+                .py(px(if tiny { 2. } else { 6. }))
                 .rounded(px(style::RADIUS_S))
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .text_size(p.interface.px(style::UI))
+                .when(tiny, |d| d.line_height(p.interface.line(17.)))
                 .text_color(rgb(if enabled { p.text } else { p.muted }))
                 .when(enabled, |row| {
                     row.cursor_pointer()
@@ -1341,10 +1398,9 @@ impl AgentSurface {
         };
         let mut menu = div()
             .id("agent-thread-menu")
-            .absolute()
-            .top(header_height(window, p) - px(6.))
-            .right(px(44.))
-            .w(p.grow(248.))
+            .w(p.grow(248.).min((viewport.width - px(8.)).max(px(0.))))
+            .max_h((viewport.height - px(8.)).max(px(0.)))
+            .overflow_y_scroll()
             .p(px(4.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(p.elevated()))
@@ -1437,7 +1493,13 @@ impl AgentSurface {
                             }
                         }),
                     )
-                    .child(menu),
+                    .child(
+                        gpui::anchored()
+                            .anchor(gpui::Anchor::TopRight)
+                            .position(point(viewport.width - px(44.), header_height(window, p) - px(6.)))
+                            .snap_to_window_with_margin(px(4.))
+                            .child(menu),
+                    ),
             )
             .with_priority(2),
         )
@@ -2294,6 +2356,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let ComposerView {
+            layout,
             column,
             focused,
             waiting,
@@ -2316,6 +2379,14 @@ impl AgentSurface {
                 .or((!has_message).then_some("Write a message first"))
         };
         let can_send = blocked.is_none();
+        let available = attachments::decision_height(controller, window, p);
+        let ask = self.docked_ask(controller);
+        let answering = layout == ComposerLayout::Question;
+        let minimal = layout.decision() || answering;
+        let folded = layout == ComposerLayout::ToolsButton;
+        let single_line = folded || layout.decision();
+        let review_draft = layout == ComposerLayout::DecisionWithDraftButton;
+        let tools = folded && self.composer_tools_open();
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
         let stop_control = (state.can_stop() && !review).then(|| {
             let tip = if state.attached_work() {
@@ -2326,7 +2397,13 @@ impl AgentSurface {
             let label = with_children
                 .then_some("Stop all")
                 .or_else(|| (column < 580.).then_some("Stop"));
-            self.stop_button(label, tip, AgentIntent::StopTurn, p, cx)
+            self.stop_button(
+                label.filter(|_| layout == ComposerLayout::Full),
+                tip,
+                AgentIntent::StopTurn,
+                p,
+                cx,
+            )
         });
         let ordinary_message = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
         let check_folder = can_send
@@ -2349,7 +2426,7 @@ impl AgentSurface {
                 "Submitting…"
             } else if !pq.is_last_question {
                 if compact { "Next" } else { "Next question" }
-            } else if compact && (!review || pq.question_count > 1) {
+            } else if answering || (compact && (!review || pq.question_count > 1)) {
                 "Submit"
             } else if pq.question_count > 1 {
                 "Submit answers"
@@ -2436,6 +2513,15 @@ impl AgentSurface {
                     ))
                 })
                 .child(tracked(&self.frame, "send".into(), false));
+            let send_btn = if let Some(shown) = ask.filter(|_| review_draft) {
+                let shown = shown.clone();
+                let button = style::icon_button("review-draft", "paperclip", "Review draft before sending", true, p)
+                    .aria_keyshortcuts("Enter")
+                    .child(tracked(&self.frame, "review-draft".into(), false));
+                activate_once(button, move |this, w, cx| this.review_draft(&shown, w, cx), cx)
+            } else {
+                send_btn
+            };
             if let Some(stop_btn) = stop_control {
                 div()
                     .flex_none()
@@ -2449,25 +2535,31 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let available = attachments::decision_height(controller, window, p);
         let short = available < p.grow(560.);
-        let ask = self.docked_ask(controller);
         let tight = available < p.grow(448.) && ask.is_some_and(|a| !a.collapsed);
         let compact = tight || short_display(window, p);
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
-        let inline_actions = tight && stacked && !review && !state.in_side();
+        let inline_actions = single_line || (tight && stacked && !review && !state.in_side());
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
             state,
             view,
-            inline_settings,
+            inline_settings && !single_line,
             picker::ComposerModelTip(self.model.clone(), self.height()),
             cx,
         );
-        let mut buttons = self.composer_action_buttons(controller, p, cx);
-        let beside_input = if inline_actions { buttons.take() } else { None };
+        let mut buttons = if (single_line && !tools) || answering {
+            None
+        } else {
+            self.composer_action_buttons(controller, p, cx)
+        };
+        let mut beside_input = if inline_actions && !single_line {
+            buttons.take()
+        } else {
+            None
+        };
         let progress = controller.intake_progress.filter(|_| !inline_settings).map(|label| {
             div()
                 .id("intake-progress")
@@ -2486,7 +2578,12 @@ impl AgentSurface {
             .pb(px(if compact { 4. } else { 8. }))
             .when(inline_actions, |row| row.px(px(6.)).pb(px(2.)))
             .flex();
-        toolbar = if review && let Some(q) = &controller.pending_question {
+        toolbar = if single_line {
+            beside_input = Some(div().flex_none().child(send));
+            toolbar.flex_col().gap(px(2.)).child(settings).children(buttons)
+        } else if answering {
+            toolbar.px(px(3.)).pt(px(2.)).pb(px(1.)).items_center().child(send)
+        } else if review && let Some(q) = &controller.pending_question {
             toolbar
                 .pr(px(12.))
                 .items_center()
@@ -2573,13 +2670,17 @@ impl AgentSurface {
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )
+            .when(minimal, Styled::flex_1)
             .w_full()
             .pt(px(if compact { 2. } else { 4. }))
-            .pb(px(if compact { 4. } else { 12. }));
+            .pb(px(if compact { 4. } else { 12. }))
+            .when(single_line || answering, |area| area.py(px(1.)));
         area.child(
             div()
                 .min_h_0()
                 .w(px(column - 2. * style::GUTTER))
+                .when(single_line || answering, |d| d.w(px(column - 8.)))
+                .when(minimal, Styled::flex_1)
                 .mx_auto()
                 .flex()
                 .flex_col()
@@ -2604,7 +2705,9 @@ impl AgentSurface {
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
                 .when_some(
-                    waiting.and_then(|w| self.waiting_bar(controller, w, p, cx)),
+                    waiting
+                        .filter(|_| !minimal && !tools)
+                        .and_then(|w| self.waiting_bar(controller, w, p, cx)),
                     gpui::ParentElement::child,
                 )
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
@@ -2612,16 +2715,19 @@ impl AgentSurface {
                     div()
                         .w_full()
                         .when(list_open, gpui::Styled::flex_none)
+                        .when(minimal, Styled::flex_1)
                         .flex()
                         .flex_col()
                         .gap(px(if question.is_some() {
                             0.
+                        } else if minimal || folded {
+                            3.
                         } else if tight {
                             4.
                         } else {
                             8.
                         }))
-                        .when_some(ask, |d, ask| {
+                        .when_some(ask.filter(|_| !tools), |d, ask| {
                             let alert =
                                 state.error().is_some() || state.missing_model().is_some() || !state.connected();
                             let reserved = if alert {
@@ -2638,7 +2744,10 @@ impl AgentSurface {
                                 .when(!tight, |d| {
                                     d.max_h((window.viewport_size().height - px(reserved)).max(px(270.)))
                                 })
-                                .child(self.pending_ask_panel(controller, ask, p, window, cx))
+                                .child(
+                                    self.pending_ask_panel(controller, ask, p, window, cx)
+                                        .when(minimal, |d| d.flex_1().min_h_0()),
+                                )
                         })
                         .child(
                             div()
@@ -2678,11 +2787,11 @@ impl AgentSurface {
                                 .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
                                     box_div.child(strip.when(tight, |d| d.py(px(2.))))
                                 })
-                                .when(question.is_none(), |b| {
+                                .when(question.is_none() && !review_draft, |b| {
                                     b.when_some(
                                         self.staged_material(
                                             controller,
-                                            column - 2. * style::GUTTER - 2.,
+                                            column - if single_line { 10. } else { 2. * style::GUTTER + 2. },
                                             list_open || ask.is_some_and(|a| !a.collapsed),
                                             p,
                                             window,
@@ -2753,7 +2862,7 @@ impl AgentSurface {
                                         self.input.clone(),
                                         q,
                                         focused && self.reachable,
-                                        short,
+                                        window,
                                         beside_input,
                                         p,
                                         cx,
@@ -2768,6 +2877,11 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .gap(px(4.))
+                                        .when(folded, |row| {
+                                            row.px(px(2.))
+                                                .gap(px(2.))
+                                                .child(self.composer_tools_button(tools, p, cx))
+                                        })
                                         .child(
                                             div()
                                                 .flex_1()
@@ -2817,10 +2931,28 @@ impl AgentSurface {
                                         )
                                     },
                                 )
-                                .child(toolbar),
+                                .when(!single_line || tools, |b| b.child(toolbar)),
                         ),
                 ),
         )
+    }
+
+    fn composer_tools_button(&self, expanded: bool, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
+        let icon = if expanded { "chevron-up" } else { "more" };
+        let button = style::icon_button("composer-tools", icon, "Message tools and model settings", true, p)
+            .aria_expanded(expanded)
+            .child(tracked(&self.frame, "composer-tools".into(), false));
+        activate_once(button, Self::toggle_composer_tools, cx)
+    }
+
+    pub(super) fn review_draft(&mut self, shown: &agent::PendingAskSnapshot, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .answering_ask(&shown.link.thread, cx)
+            .is_some_and(|ask| !ask.collapsed && shown.same_request(&ask))
+        {
+            self.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
+            self.focus_composer(w, cx);
+        }
     }
 
     fn fixed_harness_actions(&self, problem: agent::InstanceUnusable, p: Palette, cx: &mut Context<Self>) -> Div {

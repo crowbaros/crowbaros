@@ -961,6 +961,7 @@ struct ComposerText {
     text: SharedString,
     font_size: Pixels,
     inset: Pixels,
+    trailing: Pixels,
     runs: Vec<TextRun>,
     fenced_blocks: Vec<Range<usize>>,
     wrap: Option<Pixels>,
@@ -1003,6 +1004,7 @@ impl ComposerText {
             text: display_text,
             font_size: input.palette.interface.px(TEXT_SIZE),
             inset: px(if is_empty { 4. } else { 0. }),
+            trailing: px(if input.is_thread_input && !is_empty { 7. } else { 2. }),
             runs: styled.runs,
             fenced_blocks: styled.fenced_blocks,
             wrap: None,
@@ -1011,7 +1013,7 @@ impl ComposerText {
     }
 
     fn lines(&mut self, width: Option<Pixels>, window: &Window) -> &mut Vec<WrappedLine> {
-        let wrap = width.map(|width| (width - self.inset - px(2.)).max(px(20.)));
+        let wrap = width.map(|width| (width - self.inset - self.trailing).max(px(20.)));
         if self.lines.is_empty() || self.wrap != wrap {
             self.wrap = wrap;
             self.lines = window
@@ -1067,12 +1069,11 @@ impl Element for ComposerElement {
                 _ => None,
             });
             let mut text = measure.borrow_mut();
-            let inset = text.inset;
+            let padding = text.inset + text.trailing;
             let lines = text.lines(width, window);
             let rows = lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>();
-            let width = width.unwrap_or_else(|| {
-                lines.iter().map(|line| line.width()).max().unwrap_or_default().ceil() + inset + px(2.)
-            });
+            let width = width
+                .unwrap_or_else(|| lines.iter().map(|line| line.width()).max().unwrap_or_default().ceil() + padding);
             size(width, line_height * rows.clamp(1, limit) as f32)
         });
         (layout, text)
@@ -1223,9 +1224,12 @@ impl Element for ComposerElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, line_height) = {
+        let (focus_handle, line_height, scroll_ink) = {
             let input = self.input.read(cx);
-            (input.focus_handle.clone(), line_height(input.palette))
+            let p = input.palette;
+            let ink = (input.is_thread_input && !input.state.is_empty())
+                .then(|| rgb(crate::tokens::mix(p.canvas, p.text, 0.45)));
+            (input.focus_handle.clone(), line_height(p), ink)
         };
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let inset = request_layout.borrow().inset.min(bounds.size.width);
@@ -1262,6 +1266,17 @@ impl Element for ComposerElement {
             }
             if focused && let Some(caret) = caret {
                 window.paint_quad(caret);
+            }
+            let shown = bounds.size.height;
+            let hidden = line_height * prepaint.rows as f32 - shown;
+            if let Some(ink) = scroll_ink
+                && let Some((top, height)) = crate::ui::scroll_thumb(shown.into(), hidden.into(), (-scroll_y).into())
+            {
+                let thumb = Bounds::new(
+                    point(bounds.right() - px(3.), bounds.top() + px(top)),
+                    size(px(3.), px(height)),
+                );
+                window.paint_quad(fill(thumb, ink).corner_radii(px(2.)));
             }
         });
 
@@ -1622,6 +1637,53 @@ mod tests {
                     px(visible as f32 * super::LINE_HEIGHT)
                 );
                 assert_eq!(input.scroll_y, px((rows - visible) as f32 * super::LINE_HEIGHT));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn the_draft_shows_which_lines_are_in_view_when_only_one_fits(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, ParentElement, Styled, div, point, px, size};
+        let window = cx.add_empty_window();
+        window.simulate_resize(size(px(213.), px(133.)));
+        let input = window.new(|cx| super::Composer::for_thread("", 4096, cx));
+        for (text, at_top) in [
+            ("Night watch", None),
+            ("Night watch\nMap", Some(false)),
+            ("Night watch\nMap", Some(true)),
+            ("Map", None),
+        ] {
+            input.update(window, |input, cx| {
+                input.set_text(text, cx);
+                if at_top == Some(true) {
+                    input.move_to(0, cx);
+                }
+            });
+            window.draw(point(px(0.), px(0.)), size(px(160.), px(133.)), |_, _| {
+                div()
+                    .w(px(160.))
+                    .flex()
+                    .flex_col()
+                    .max_h(super::box_height(1, crate::theme::Palette::default()))
+                    .child(input.clone())
+            });
+            window.update(|w, cx| {
+                let scale = w.scale_factor();
+                let bounds = input.read(cx).laid.bounds.unwrap().scale(scale);
+                let thumb = w.painted_quads().into_iter().find(|q| {
+                    (q.bounds.size.width.0 - 3. * scale).abs() < 1.
+                        && q.bounds.size.height.0 > 6. * scale
+                        && q.bounds.left().0 >= bounds.right().0 - 5. * scale
+                });
+                assert_eq!(thumb.is_some(), at_top.is_some(), "{text} {at_top:?}");
+                if let (Some(thumb), Some(top)) = (thumb, at_top) {
+                    let edge = if top {
+                        thumb.bounds.top().0 - bounds.top().0
+                    } else {
+                        bounds.bottom().0 - thumb.bounds.bottom().0
+                    };
+                    assert!(edge.abs() < 1. && thumb.bounds.size.height.0 < bounds.size.height.0);
+                }
             });
         }
     }

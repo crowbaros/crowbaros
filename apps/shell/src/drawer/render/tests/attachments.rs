@@ -351,6 +351,61 @@ fn quotes_and_files_leave_the_highlighted_command_in_view(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_full_draft_cannot_hide_a_permission_or_send_unseen_files(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for by_key in [true, false] {
+        let model = super::review_drawer(cx);
+        model.update(cx, |m, _| {
+            let event = super::asks::compact_permission(false);
+            m.agent
+                .handle_event(crate::agent::wire::parse_agent_event(&event).unwrap());
+            let (target, _) = m.agent.attachment_intake_context();
+            m.agent.handle_intent(files(target, MAX_SEND_DOCUMENTS));
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+        win.simulate_resize(size(px(213.), px(133.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let note = "Keep these notes.\n".repeat(8);
+        win.simulate_input(&note);
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        let command = win.debug_bounds("requested-command").unwrap();
+        let first = projects::control_bounds(&view, win, "answer:ask:once").unwrap();
+        assert!(
+            command.top() >= px(0.) && command.bottom() <= first.top(),
+            "{command:?}, {first:?}"
+        );
+        assert!(projects::control_bounds(&view, win, "send").is_none());
+        let review = projects::control_bounds(&view, win, "review-draft").unwrap();
+        assert!(review.bottom() <= px(133.) && review.right() <= px(213.));
+        if by_key {
+            win.simulate_keystrokes("enter");
+        } else {
+            click_drawer_control(&view, win, "review-draft");
+        }
+        win.run_until_parked();
+        let staged = win.debug_bounds("staged-material").unwrap();
+        let heading = projects::control_bounds(&view, win, "pending-ask-toggle:ask").unwrap();
+        let send = projects::control_bounds(&view, win, "send").unwrap();
+        assert!(
+            heading.top() >= px(0.)
+                && heading.bottom() <= staged.top()
+                && staged.bottom() <= send.top()
+                && send.bottom() <= px(133.),
+            "{heading:?} {staged:?} {send:?}"
+        );
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.render_snapshot().staged_documents.len(), MAX_SEND_DOCUMENTS);
+            assert_eq!(m.agent.current_draft(), note);
+            assert!(m.agent.pending_ask().unwrap().collapsed);
+            assert!(m.agent.state().turns()[0].requests[0].sending.is_none());
+        });
+    }
+}
+
+#[gpui::test]
 fn an_approval_leaves_the_attachments_and_stop_available_with_a_long_draft(cx: &mut TestAppContext) {
     let model = super::review_drawer(cx);
     let request = serde_json::json!({

@@ -208,6 +208,7 @@ pub(crate) struct ControlFrame {
     behind_file_picker: bool,
     after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
+    decision_choices: Vec<usize>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     parent_area: Option<Bounds<Pixels>>,
@@ -902,6 +903,18 @@ impl AgentSurface {
             self.input
                 .update(cx, |input, cx| input.continue_typing(key, window, cx));
         }
+    }
+
+    fn composer_tools_open(&self) -> bool {
+        self.scroll.composer_tools
+    }
+
+    fn toggle_composer_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.composer_tools = !self.scroll.composer_tools;
+        if !self.scroll.composer_tools {
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
     }
 
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {

@@ -21,11 +21,11 @@ pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_b
         move |bounds, (), window, _| {
             let hidden = scroll.max_offset().y;
             let offset = scroll.offset().y;
-            let Some((top, height)) = quotes::scroll_thumb(bounds.size.height.into(), hidden.into(), offset.into())
+            let Some((top, height)) = crate::ui::scroll_thumb(bounds.size.height.into(), hidden.into(), offset.into())
             else {
                 return;
             };
-            if fade_bottom && hidden + offset > px(1.) {
+            if fade_bottom && bounds.size.height >= px(4. * FADE) && hidden + offset > px(1.) {
                 let fade = Bounds::new(
                     point(bounds.left(), bounds.bottom() - px(FADE)),
                     size(bounds.size.width, px(FADE)),

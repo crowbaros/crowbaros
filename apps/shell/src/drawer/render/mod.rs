@@ -82,7 +82,7 @@ use quotes::quote_writing_takes_keys;
 #[cfg(test)]
 use quotes::{
     QuoteLine, anchor_visible_in_area, picture_column, picture_removable, picture_size, place_in_rect, preview_snippet,
-    quote_lines, scroll_thumb, tray_height, tray_row_frame, tray_stack, tray_window,
+    quote_lines, tray_height, tray_row_frame, tray_stack, tray_window,
 };
 pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
@@ -246,6 +246,7 @@ impl Render for AgentSurface {
         };
         if self.code_thread.as_deref() != state.thread() {
             self.code_thread = state.thread().map(str::to_string);
+            self.scroll.composer_tools = false;
             self.unwrapped_code.clear();
             self.copied_code = None;
             self.clear_live_tails();
@@ -402,6 +403,11 @@ impl Render for AgentSurface {
         let inline_question = state.task_parent().is_some()
             && ask.is_some_and(|ask| matches!(ask.kind, agent::PendingAskKind::Question(_)) && !ask.collapsed);
         let decision = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_)));
+        let composer_layout = chrome::ComposerLayout::fit(&controller, ask.map(AsRef::as_ref), window, p);
+        let compact_composer = composing && composer_layout == chrome::ComposerLayout::ToolsButton;
+        if !compact_composer || self.picker_open || controller.menu.is_some() || controller.share_menu.is_some() {
+            self.scroll.composer_tools = false;
+        }
         let short = style::shorter_than(window, 560., p);
         let changed = match (&self.scroll.decision, ask) {
             (Some(focus), Some(ask)) => !focus.same_panel(ask),
@@ -436,7 +442,7 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            focus.show_choices(visible, window);
+            focus.show_choices(visible, !previous.decision_choices.is_empty(), window);
         }
         let compact_thread = in_thread && chrome::short_display(window, p);
         let bottom_padding = if compact_thread {
@@ -868,14 +874,19 @@ impl Render for AgentSurface {
         } else {
             (None, None)
         };
-        let main = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(self.header(
+        let reviewing = composer_layout == chrome::ComposerLayout::Question || composer_layout.decision();
+        let available = attachments::decision_height(&controller, window, p);
+        let tucked =
+            compact_composer && (ask.is_some() || self.scroll.composer_tools) && style::shorter_than(window, 180., p);
+        let show_header = if reviewing {
+            available >= p.grow(180.)
+        } else {
+            !tucked || !attachments::has_material(&controller)
+        };
+        let show_thread = !reviewing && !tucked;
+        let main_column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
+        let main = main_column.when(show_header, |main| {
+            main.child(self.header(
                 &controller,
                 HeaderContext {
                     beside: parent.is_some(),
@@ -890,7 +901,7 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
-            .when(view != View::Form && !split, |main| {
+            .when(show_thread && view != View::Form && !split, |main| {
                 main.children(self.scope_bar(&controller, p, cx))
             })
             .when(view == View::List && !split, |main| {
@@ -909,10 +920,15 @@ impl Render for AgentSurface {
                     && state.task_parent().is_none()
                     && (!state.in_side() || !in_thread)
                     && !self.picker_open
+                    && !self.scroll.composer_tools
+                    && (!reviewing || available >= p.grow(224.))
+                    && !(tucked && ask.is_some_and(|a| matches!(a.kind, agent::PendingAskKind::QuestionPrompt { .. })))
                     && !(chrome::short_display(window, p) && controller.menu.is_some()),
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
-            .when(in_thread && !self.picker_open, |main| {
+        });
+        let main = main.when(show_thread, |main| {
+            main.when(in_thread && !self.picker_open, |main| {
                 main.children(self.fork_origin(&controller, p, cx))
             })
             .when(
@@ -972,11 +988,12 @@ impl Render for AgentSurface {
                         area.child(
                             top_fade(p)
                                 .when(compact_thread, |fade| {
-                                    let reply_with_actions = style::BODY_LINE + style::CONTROL + 8.;
-                                    fade.h_auto()
-                                        .bottom(px(reply_with_actions))
-                                        .min_h(px(4.))
-                                        .max_h(px(14.))
+                                    let reply = if chrome::tiny_display(window, p) {
+                                        style::BODY_LINE + bottom_padding
+                                    } else {
+                                        style::BODY_LINE + style::CONTROL + 8.
+                                    };
+                                    fade.h_auto().bottom(px(reply)).min_h(px(4.)).max_h(px(14.))
                                 })
                                 .when(view == View::List && !split, |fade| fade.h(px(style::LIST_EDGE - 1.))),
                         )
@@ -1058,10 +1075,13 @@ impl Render for AgentSurface {
                 main.children(below)
                     .child(self.thread_list_footer("list-settings", p, cx))
             })
-            .when(composing, |main| {
-                main.child(self.composer_area(
+        });
+        let main = main.when(composing, |main| {
+            main.child(
+                self.composer_area(
                     &controller,
                     chrome::ComposerView {
+                        layout: composer_layout,
                         column,
                         focused: composer_focused,
                         waiting: Some(chrome::WaitingView {
@@ -1073,8 +1093,10 @@ impl Render for AgentSurface {
                     },
                     window,
                     cx,
-                ))
-            });
+                )
+                .when(tucked, Styled::mt_auto),
+            )
+        });
 
         let shown_ask = ask.cloned();
         let surface_focus = self.focus.clone();
@@ -1140,6 +1162,8 @@ impl Render for AgentSurface {
                 } else if this.has_selection() {
                     this.clear_text_selection(cx);
                     this.focus_composer(w, cx);
+                } else if this.composer_tools_open() {
+                    this.toggle_composer_tools(w, cx);
                 } else {
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
@@ -1471,7 +1495,14 @@ impl Render for AgentSurface {
                         && !this.activate_share_menu_row(false, w, cx)
                         && !this.reveal_hidden_choice(cx)
                     {
-                        this.dispatch_intent(AgentIntent::Enter, w, cx);
+                        if let Some(shown) = shown_ask
+                            .as_ref()
+                            .filter(|_| composer_layout == chrome::ComposerLayout::DecisionWithDraftButton)
+                        {
+                            this.review_draft(shown, w, cx);
+                        } else {
+                            this.dispatch_intent(AgentIntent::Enter, w, cx);
+                        }
                     }
                 } else if !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt
@@ -1569,7 +1600,7 @@ impl Render for AgentSurface {
                         }
                         agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
                             if alt_shortcut
-                                && this.decision_focus().is_some_and(DecisionFocus::ready)
+                                && this.choice_ready(digit as usize - 1)
                                 && should_answer_with_alt_digit(
                                     event.is_held,
                                     list_view,
@@ -1588,6 +1619,9 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.model.read(cx).agent.share_menu_open() {
                     cx.stop_propagation();
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                } else if key == "escape" && this.composer_tools_open() {
+                    cx.stop_propagation();
+                    this.toggle_composer_tools(w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
