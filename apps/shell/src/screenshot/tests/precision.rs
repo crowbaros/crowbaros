@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MIT
+use super::{Frame, LauncherClient, Overlay, Screen, Target, open, pixels, test_model, window};
+use gpui::{MouseButton, Role, TestAppContext, point, px, size};
+
+#[gpui::test]
+fn the_first_frame_uses_the_pointer_on_the_selected_output_without_motion(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let pointer = (459.5, 324.25);
+    let target = Target {
+        output: "Virtual-1".into(),
+        width: 800,
+        height: 600,
+        scale_120: 180,
+        pointer: Some(pointer),
+        windows: vec![],
+    };
+    let frame = Frame::from_pixels(target, pixels(1200, 900)).unwrap();
+    cx.update(|cx| open(&model, frame, cx).unwrap());
+    let mut win = window(&model, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "689, 486").is_some());
+    assert!(win.debug_bounds("Capture guides").is_some());
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+            panic!("not picking")
+        };
+        assert_eq!(picker.pointer, pointer);
+    });
+}
+
+fn center(win: &mut gpui::VisualTestContext) -> ((u32, u32), Option<u8>) {
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Pick(picker, frozen) = &view.read(cx).screen else {
+            panic!("not picking")
+        };
+        (frozen.pixel_at(picker.crosshair()), picker.loupe.scale())
+    })
+}
+
+fn selected(win: &mut gpui::VisualTestContext) -> crate::capture::PixelRect {
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Pick(picker, frozen) = &view.read(cx).screen else {
+            panic!("not picking")
+        };
+        frozen.pixel_rect(picker.selection().unwrap()).unwrap()
+    })
+}
+
+#[gpui::test]
+fn guides_cover_both_axes_follow_the_ratio_corner_and_hide_in_explicit_modes(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    assert!(win.debug_bounds("Capture guides").is_some());
+    assert!(win.debug_bounds("Pointer coordinates").is_some());
+    win.simulate_mouse_move(point(px(200.), px(180.)), None, Default::default());
+    win.run_until_parked();
+    assert!(win.debug_bounds("Selection dimensions").is_some());
+    win.simulate_keystrokes("w");
+    assert!(win.debug_bounds("Capture guides").is_none());
+    win.simulate_keystrokes("d");
+    assert!(win.debug_bounds("Capture guides").is_none());
+    win.simulate_keystrokes("r tab");
+    win.simulate_mouse_down(point(px(220.), px(150.)), MouseButton::Left, Default::default());
+    win.simulate_mouse_move(point(px(380.), px(170.)), MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert_eq!(center(&mut win).0, (570, 465));
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "240 × 240 px").is_some());
+    win.update(|w, _| {
+        let quads = w.painted_quads();
+        let hairline = 1. / w.scale_factor();
+        for (x, y, width, height) in [(380., 0., hairline, 600.), (0., 310., 800., hairline)] {
+            let line = gpui::Bounds::new(point(px(x), px(y)), size(px(width), px(height))).scale(w.scale_factor());
+            assert!(quads.iter().any(|q| q.bounds == line));
+        }
+    });
+}
+
+#[gpui::test]
+fn region_enter_and_arrows_can_capture_a_single_native_pixel_at_fractional_scale(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_mouse_move(point(px(103.), px(161.)), None, Default::default());
+    win.simulate_keystrokes("e r left shift-up");
+    assert_eq!(center(&mut win), ((153, 231), Some(8)));
+    win.simulate_keystrokes("enter right down");
+    assert_eq!(center(&mut win), ((154, 232), Some(8)));
+    let rect = selected(&mut win);
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (153, 231, 1, 1));
+    win.simulate_keystrokes("enter");
+    super::editing(&mut win).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(v.origin, (153, 231));
+        assert_eq!(e.picture().source.dimensions(), (1, 1));
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn smart_arrows_change_the_window_under_the_crosshair_without_anchoring(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_mouse_move(point(px(420.), px(120.)), None, Default::default());
+    win.simulate_keystrokes("e left");
+    assert_eq!(center(&mut win), ((629, 180), Some(8)));
+    win.simulate_keystrokes("enter");
+    super::editing(&mut win).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(v.origin, (150, 120));
+        assert_eq!(e.picture().source.dimensions(), (480, 360));
+    });
+}
+
+#[gpui::test]
+fn the_loupe_flips_inside_the_display_and_samples_the_frozen_native_pixel(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let target = Target {
+        output: "Virtual-1".into(),
+        width: 800,
+        height: 600,
+        scale_120: 180,
+        pointer: Some((0., 0.)),
+        windows: vec![],
+    };
+    let mut image = pixels(1200, 900);
+    image.put_pixel(1199, 899, image::Rgba([0x1a, 0x6f, 0xd9, 255]));
+    let frame = Frame::from_pixels(target, image).unwrap();
+    cx.update(|cx| open(&model, frame, cx).unwrap());
+    let mut win = window(&model, cx);
+    win.simulate_keystrokes("z");
+    for (width, height) in [(213., 133.), (800., 600.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        for (x, y) in [
+            (0., 0.),
+            (width, 0.),
+            (0., height),
+            (width, height),
+            (width / 2., height / 2.),
+        ] {
+            win.simulate_mouse_move(point(px(x), px(y)), None, Default::default());
+            win.run_until_parked();
+            let b = win.debug_bounds("Pixel loupe").unwrap();
+            assert!(b.left() >= px(0.) && b.right() <= px(width));
+            assert!(b.top() >= px(0.) && b.bottom() <= px(height));
+            assert_eq!(b.size.width, b.size.height);
+            assert!(!b.contains(&point(px(x), px(y))));
+        }
+    }
+    win.simulate_mouse_move(point(px(799.8), px(599.8)), None, Default::default());
+    win.run_until_parked();
+    assert_eq!(center(&mut win), ((1199, 899), Some(8)));
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "8× · 1199, 899 · #1A6FD9").is_some());
+    win.simulate_keystrokes("c");
+    assert_eq!(
+        cx.read_from_clipboard(),
+        Some(gpui::ClipboardItem::new_string("#1A6FD9".into()))
+    );
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()
+        && m.screenshots.recent().is_empty()));
+}
+
+#[gpui::test]
+fn alt_wheel_toggle_and_nudging_work_before_and_during_a_drag(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    for dragging in [false, true] {
+        if dragging {
+            win.simulate_mouse_down(point(px(250.), px(240.)), MouseButton::Left, Default::default());
+            win.simulate_mouse_move(point(px(290.), px(370.)), MouseButton::Left, Default::default());
+        }
+        for alt in [true, false] {
+            win.simulate_event(gpui::ModifiersChangedEvent {
+                modifiers: gpui::Modifiers {
+                    alt,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            win.run_until_parked();
+            assert_eq!(win.debug_bounds("Pixel loupe").is_some(), alt);
+        }
+        for (delta, zoom) in [
+            (1., Some(8)),
+            (1., Some(16)),
+            (1., Some(16)),
+            (-1., Some(8)),
+            (-1., Some(4)),
+            (-1., None),
+        ] {
+            win.simulate_event(gpui::ScrollEvent {
+                position: point(px(290.), px(370.)),
+                delta: gpui::ScrollDelta::Lines(point(0., delta)),
+                ..Default::default()
+            });
+            win.run_until_parked();
+            assert_eq!(center(&mut win).1, zoom);
+        }
+        win.simulate_keystrokes("right");
+        assert!(win.debug_bounds("Pixel loupe").is_some());
+        win.simulate_keystrokes("z");
+        assert!(win.debug_bounds("Pixel loupe").is_none());
+    }
+}
+
+#[gpui::test]
+fn space_slides_both_drag_corners_and_release_keeps_the_nudged_corner(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_keystrokes("r");
+    let start = point(px(420.), px(320.));
+    let end = point(px(240.), px(210.));
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    let original = selected(&mut win);
+    let space = gpui::Keystroke::parse("space").unwrap();
+    win.simulate_event(gpui::KeyDownEvent {
+        keystroke: space.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    let moved = point(px(40.), px(60.));
+    win.simulate_mouse_move(moved, MouseButton::Left, Default::default());
+    let slide = selected(&mut win);
+    assert_eq!((slide.width, slide.height), (original.width, original.height));
+    assert_eq!((slide.x, slide.y), (60, 90));
+    win.simulate_event(gpui::KeyUpEvent { keystroke: space });
+    win.simulate_keystrokes("right");
+    win.simulate_mouse_up(moved, MouseButton::Left, Default::default());
+    let confirmed = selected(&mut win);
+    assert_eq!(confirmed.x, slide.x + 1);
+    assert_eq!(confirmed.width, slide.width - 1);
+}
+
+#[gpui::test]
+fn scrolling_below_four_hides_the_loupe_even_while_alt_is_held(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    let alt = gpui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    win.simulate_event(gpui::ModifiersChangedEvent {
+        modifiers: alt,
+        ..Default::default()
+    });
+    for expected in [Some(4), None] {
+        win.simulate_event(gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+            modifiers: alt,
+            ..Default::default()
+        });
+        win.run_until_parked();
+        assert_eq!(center(&mut win).1, expected);
+    }
+}
+
+#[gpui::test]
+fn nudging_a_fractional_mouse_corner_preserves_the_other_edge(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_keystrokes("r");
+    win.simulate_mouse_down(point(px(100.), px(100.)), MouseButton::Left, Default::default());
+    win.simulate_mouse_move(point(px(201.), px(185.)), MouseButton::Left, Default::default());
+    let original = selected(&mut win);
+    win.simulate_keystrokes("right");
+    let moved = selected(&mut win);
+    assert_eq!(moved.height, original.height);
+    assert_eq!(moved.width, original.width + 1);
+    win.simulate_keystrokes("left");
+    assert_eq!(selected(&mut win), original);
+}

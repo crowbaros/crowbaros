@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
-use crate::{capture::Selection, compositor::Target};
+use crate::{
+    capture::{FrozenOutput, Selection},
+    compositor::Target,
+};
 use crowbar_markup::{Aspect, LassoView, Point, Region};
 
 type Position = (f64, f64);
@@ -59,11 +62,83 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    Mouse,
+    Guide,
+    Keyboard,
+}
+
 #[derive(Clone, Copy)]
 struct Press {
     start: Position,
+    offset: Position,
     dragged: bool,
-    drag_only: bool,
+    anchor: Anchor,
+    slide: Option<Position>,
+}
+
+impl Press {
+    fn new(start: Position, anchor: Anchor) -> Self {
+        Self {
+            start,
+            offset: (0., 0.),
+            dragged: anchor == Anchor::Keyboard,
+            anchor,
+            slide: None,
+        }
+    }
+
+    fn translate(&mut self, end: Position, to: Position, size: Position, unit: Position) -> Position {
+        let shift = |a: f64, b: f64, to: f64, limit: f64, pixel: f64| {
+            let back = (a.min(b).max(0.) / pixel + 1e-9).floor();
+            let forward = ((limit - a.max(b)).max(0.) / pixel + 1e-9).floor();
+            ((to - b) / pixel).round().clamp(-back, forward) * pixel
+        };
+        let dx = shift(self.start.0, end.0, to.0, size.0, unit.0);
+        let dy = shift(self.start.1, end.1, to.1, size.1, unit.1);
+        self.start = (self.start.0 + dx, self.start.1 + dy);
+        (end.0 + dx, end.1 + dy)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Loupe {
+    alt: bool,
+    temporary: bool,
+    zoom: Option<u8>,
+}
+
+impl Loupe {
+    pub(super) fn scale(&self) -> Option<u8> {
+        self.zoom
+    }
+
+    pub(super) fn hold(&mut self, alt: bool) {
+        if alt && !self.alt && self.zoom.is_none() {
+            self.temporary = true;
+            self.zoom = Some(8);
+        } else if !alt && self.temporary {
+            self.temporary = false;
+            self.zoom = None;
+        }
+        self.alt = alt;
+    }
+
+    pub(super) fn toggle(&mut self) {
+        self.temporary = false;
+        self.zoom = self.zoom.is_none().then_some(8);
+    }
+
+    pub(super) fn scroll(&mut self, up: bool) {
+        self.temporary = false;
+        self.zoom = match (self.scale(), up) {
+            (None, true) => Some(8),
+            (Some(n), true) => Some((n * 2).min(16)),
+            (Some(n), false) if n > 4 => Some(n / 2),
+            _ => None,
+        };
+    }
 }
 
 pub(super) struct Picker {
@@ -74,6 +149,8 @@ pub(super) struct Picker {
     pub tools_at_top: bool,
     pub aspect: Aspect,
     pub pointer: Position,
+    pub loupe: Loupe,
+    last_mouse: Position,
     keyboard_window: Option<usize>,
     pressed: Option<Press>,
     region: Option<Selection>,
@@ -89,6 +166,8 @@ impl Picker {
             tools_at_top: false,
             aspect: Aspect::Free,
             pointer,
+            loupe: Loupe::default(),
+            last_mouse: pointer,
             keyboard_window: None,
             pressed: None,
             region: None,
@@ -129,10 +208,24 @@ impl Picker {
         }
     }
 
-    pub(super) fn move_to(&mut self, position: Position) {
-        self.pointer = position;
+    pub(super) fn crosshair(&self) -> Position {
+        if let Some(press) = self.pressed
+            && press.dragged
+            && matches!(self.mode, Mode::Smart | Mode::Region)
+        {
+            return self.aspect.end(press.start, self.pointer, self.target.logical_size());
+        }
+        self.pointer
+    }
+
+    fn aim(&mut self, position: Position) {
         self.keyboard_window = None;
+        let size = self.target.logical_size();
+        let mut position = (position.0.clamp(0., size.0), position.1.clamp(0., size.1));
         if let Some(press) = &mut self.pressed {
+            if let Some(unit) = press.slide {
+                position = press.translate(self.pointer, position, size, unit);
+            }
             let (width, height) = Region {
                 start: press.start,
                 end: position,
@@ -140,25 +233,78 @@ impl Picker {
             .size();
             press.dragged |= width.max(height) >= DRAG_THRESHOLD;
         }
+        self.pointer = position;
+    }
+
+    pub(super) fn move_to(&mut self, position: Position) {
+        if position == self.last_mouse {
+            return;
+        }
+        self.last_mouse = position;
+        let offset = self.pressed.map_or((0., 0.), |p| p.offset);
+        self.aim((position.0 + offset.0, position.1 + offset.1));
+    }
+
+    fn track_corner(&mut self) {
+        if let Some(press) = &mut self.pressed {
+            press.offset = (self.pointer.0 - self.last_mouse.0, self.pointer.1 - self.last_mouse.1);
+        }
+    }
+
+    pub(super) fn nudge(&mut self, delta: (i32, i32), frozen: &FrozenOutput) {
+        if !matches!(self.mode, Mode::Smart | Mode::Region) {
+            return;
+        }
+        if self.mode == Mode::Region && !self.dragging() {
+            self.region = None;
+        }
+        self.aim(frozen.nudge(self.crosshair(), delta, self.dragging()));
+        self.track_corner();
+        self.loupe.temporary = false;
+        self.loupe.zoom.get_or_insert(8);
+    }
+
+    pub(super) fn enter(&mut self, frozen: &FrozenOutput) -> Option<Selection> {
+        if let Some(press) = self.pressed {
+            return if press.anchor == Anchor::Keyboard {
+                self.selection()
+            } else {
+                None
+            };
+        }
+        if self.mode == Mode::Region && self.region.is_none() {
+            self.pointer = frozen.nudge(self.pointer, (0, 0), false);
+            self.pressed = Some(Press::new(self.pointer, Anchor::Keyboard));
+            self.track_corner();
+            return None;
+        }
+        self.selection()
+    }
+
+    pub(super) fn space(&mut self, held: bool, frozen: &FrozenOutput) {
+        let corner = self.crosshair();
+        if let Some(press) = &mut self.pressed {
+            if matches!(self.mode, Mode::Smart | Mode::Region) {
+                self.pointer = corner;
+                press.slide = held.then(|| frozen.pixel_size());
+                self.track_corner();
+            }
+        } else if held {
+            self.tools_at_top = !self.tools_at_top;
+        }
     }
 
     pub(super) fn press(&mut self, position: Position) {
         self.move_to(position);
-        self.pressed = Some(Press {
-            start: position,
-            dragged: false,
-            drag_only: false,
-        });
+        self.pressed = Some(Press::new(self.pointer, Anchor::Mouse));
+        self.track_corner();
     }
 
     pub(super) fn press_guide(&mut self, position: Position) {
         if matches!(self.mode, Mode::Smart | Mode::Region) {
             self.move_to(position);
-            self.pressed = Some(Press {
-                start: position,
-                dragged: false,
-                drag_only: true,
-            });
+            self.pressed = Some(Press::new(self.pointer, Anchor::Guide));
+            self.track_corner();
         }
     }
 
@@ -173,7 +319,7 @@ impl Picker {
     pub(super) fn selection(&self) -> Option<Selection> {
         let region = |start| Selection::Region {
             start,
-            end: self.aspect.end(start, self.pointer, self.target.logical_size()),
+            end: self.crosshair(),
         };
         let window = || {
             let point = self.pressed.filter(|p| !p.dragged).map_or(self.pointer, |p| p.start);
@@ -202,9 +348,11 @@ impl Picker {
     }
 
     pub(super) fn release(&mut self, position: Position) -> Option<Selection> {
-        self.pressed?;
+        if self.pressed?.anchor == Anchor::Keyboard {
+            return None;
+        }
         self.move_to(position);
-        if self.pressed?.drag_only && !self.pressed?.dragged {
+        if self.pressed?.anchor == Anchor::Guide && !self.pressed?.dragged {
             self.pressed = None;
             return None;
         }
@@ -243,6 +391,7 @@ mod tests {
                 width: 800,
                 height: 600,
                 scale_120: 150,
+                pointer: None,
                 windows: vec![[20, 20, 100, 80], [0, 0, 200, 200]],
             },
             (20., 20.),

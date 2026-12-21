@@ -4,6 +4,15 @@ use crate::quote_intake::PreparedQuote;
 use crowbar_protocol::quote::{QuoteMetadata, QuoteRegion, QuoteRequest};
 
 pub(super) fn prepare(document: Document, origin: (u32, u32)) -> Option<PreparedQuote> {
+    let pixels = document.picture.render().ok()?;
+    prepare_pixels(&document, origin, &pixels)
+}
+
+pub(super) fn prepare_pixels(
+    document: &Document,
+    origin: (u32, u32),
+    pixels: &image::RgbaImage,
+) -> Option<PreparedQuote> {
     let region = match document.picture.source_bounds() {
         Some(bounds) => Some(QuoteRegion {
             x: origin.0.checked_add(bounds.x)?,
@@ -13,8 +22,7 @@ pub(super) fn prepare(document: Document, origin: (u32, u32)) -> Option<Prepared
         }),
         None => None,
     };
-    let pixels = document.picture.render().ok()?;
-    let image = crowbar_ui::quote::png(&pixels, "Screenshot").ok()?;
+    let image = crowbar_ui::quote::png(pixels, "Screenshot").ok()?;
     PreparedQuote::local(QuoteRequest::Submit {
         destination: None,
         text: None,

@@ -573,6 +573,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     model.update(cx, |m, _| {
         m.pending_screenshot = None;
         m.last_region = None;
+        m.screenshots.clear();
     });
     crate::screenshot::close_editor(model, cx);
     crate::screenshot::close_notice(model, cx);

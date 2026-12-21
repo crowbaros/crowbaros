@@ -19,11 +19,13 @@ impl Overlay {
         let (name, close, width) = match sheet {
             Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", 360.),
             Sheet::Modes(_) => ("Capture mode", "Close modes", 252.),
+            Sheet::Recents(_) => ("Recent screenshots", "Close recents", 516.),
             Sheet::Edit { menu, .. } => menu.heading(),
         };
         let padding = if compact { 5. } else { 9. };
         let button_size = if compact { 24. } else { 30. };
-        let available = size.y - 12. - 2. * (padding + 1.) - button_size - 4.;
+        let margin = if compact { 12. } else { (size.y * 0.2).min(184.) };
+        let available = size.y - margin - 2. * (padding + 1.) - button_size - 4.;
         let count = (available / SHORTCUT_HEIGHT).floor().max(1.) as usize;
         let (content, scrollable) = match sheet {
             Sheet::Shortcuts(scroll) => {
@@ -31,6 +33,7 @@ impl Overlay {
                 (shortcuts(rows, scroll, count, narrow, p), count < rows.len())
             }
             Sheet::Modes(highlighted) => (self.modes(*highlighted, compact, p, cx), false),
+            Sheet::Recents(index) => (self.thumbnails(Some(*index), available.clamp(24., 68.), p, cx), false),
             Sheet::Edit { menu, cursor, .. } => (self.menu_choices(*menu, *cursor, size, p, cx), false),
         };
         let tool = match sheet {
@@ -150,6 +153,8 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
     if edit {
         &[
             ("M · P", "Tools and style"),
+            ("Top bar", "Tools and variants"),
+            ("Below tools", "Ink and size"),
             ("O", "Finish"),
             ("V", "Select and move"),
             ("A · L", "Arrow and line"),
@@ -157,6 +162,7 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("C · T", "Number and text"),
             ("R · E", "Rectangle and ellipse"),
             ("S · D", "Spotlight and redact"),
+            ("Redact", "Solid, Blur, Mosaic"),
             ("K · I", "Crop and sample"),
             ("X", "Cut a strip"),
             ("Ctrl+X", "Insert a strip"),
@@ -179,12 +185,22 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("Space", "Move controls"),
             ("M", "Capture mode"),
             ("Click", "Window or display"),
+            ("Space + drag", "Slide region"),
+            ("Alt · Z", "Hold or toggle loupe"),
+            ("Wheel", "Loupe 4×–16×"),
+            ("Arrows", "Aim by 1 px"),
+            ("Shift + arrows", "Aim by 10 px"),
+            ("C", "Copy hex color"),
+            ("Recent", "Edit a capture"),
+            ("Shift+Print", "Edit last"),
+            ("Super+Shift+E", "Edit last"),
             ("E · A", "Edit first"),
             ("Tab", "Change ratio"),
             ("R", "Recall region"),
             ("W", "Choose window"),
             ("D", "Select display"),
             ("Ctrl+A", "Capture display"),
+            ("Enter twice", "Set corners"),
             ("Enter", "Capture selection"),
             ("Ctrl+Shift+A", "Ask Agent"),
             ("Esc", "Cancel"),
@@ -195,12 +211,22 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("Space", "Move controls to the other edge"),
             ("M", "Choose a capture mode"),
             ("Click", "Capture window or display"),
+            ("Space + drag", "Slide the whole region"),
+            ("Hold Alt · Z", "Show or toggle the loupe"),
+            ("Wheel", "Zoom 4×–16× or hide below 4×"),
+            ("Arrows", "Nudge 1 pixel and show loupe"),
+            ("Shift + arrows", "Nudge 10 pixels"),
+            ("C", "Copy hex color and close"),
+            ("Recent", "Edit any of the last five captures"),
+            ("Shift+Print", "Edit the last screenshot"),
+            ("Super+Shift+E", "Edit the last screenshot"),
             ("E · A", "Edit before saving"),
             ("Tab", "Cycle aspect ratio"),
             ("R", "Restore region or draw one"),
             ("W", "Choose window with arrows"),
             ("D", "Select the display"),
             ("Ctrl+A", "Capture the display"),
+            ("Enter twice", "Set both corners in Region"),
             ("Enter", "Capture the selection"),
             ("Ctrl+Shift+A", "Ask Agent"),
             ("Esc", "Cancel"),
