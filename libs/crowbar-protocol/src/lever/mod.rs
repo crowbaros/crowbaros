@@ -5,6 +5,7 @@
 //! formatting helpers.
 
 mod access;
+mod agent_home;
 mod capabilities;
 mod copies;
 mod delegate;
@@ -28,6 +29,7 @@ mod words;
 mod tests;
 
 pub use access::*;
+pub use agent_home::*;
 pub use capabilities::*;
 pub use copies::*;
 pub use delegate::*;
