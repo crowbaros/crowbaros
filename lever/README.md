@@ -1658,7 +1658,15 @@ ACP today:
     recheck might itself have caused a write, Lever can check again on
     the one later pass after 5 s. Further writes can share that pass
     without postponing it or letting two slow exports keep restarting
-    each other.
+    each other. If a write arrives between passes while that last
+    recheck is running, Lever can check those quiet sessions again
+    within the foreground budget. A timeout on this extra check cannot
+    start another background export.
+
+    For a session OpenCode lists without an update time, Lever uses
+    the discovery time when it creates the thread. A later listing can
+    change its title, but only an actual update time can move it up the
+    list.
 
     An unarchived session becomes a thread only when its export has messages
     and no parent. Only an export that names a parent marks it a subagent.

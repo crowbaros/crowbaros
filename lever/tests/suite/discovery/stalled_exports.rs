@@ -123,6 +123,37 @@ fn the_list_watch_shows_a_new_opencode_session_while_an_older_export_is_stalled(
 }
 
 #[test]
+fn finishing_an_older_export_does_not_report_an_unchanged_unstamped_session_again() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let (lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
+    let mut client = handshake(&lever.person);
+    let mut new = unstamped("new");
+    write_sessions_file(&db, &json!([session("old", 1), new]));
+    let id = expect_arrival(&mut watcher, "new", None);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    let updated = listed["threads"][0]["updated"].as_i64().unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    expect_arrival(&mut watcher, "old", None);
+    new["title"] = json!("Renamed");
+    write_sessions_file(&db, &json!([session("old", 1), new]));
+    assert_eq!(expect_arrival(&mut watcher, "Renamed", None), id);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    let rows = listed["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let row = rows.iter().find(|row| row["thread"] == id).unwrap();
+    assert_eq!(row["updated"], updated);
+    new["updated_at"] = json!("2090-01-01T00:00:00Z");
+    write_sessions_file(&db, &json!([session("old", 1), new]));
+    assert_eq!(expect_arrival(&mut watcher, "Renamed", None), id);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"][0]["thread"], id);
+    assert!(listed["threads"][0]["updated"].as_i64().unwrap() > updated);
+}
+
+#[test]
 fn a_session_that_keeps_updating_can_be_confirmed_while_it_is_active() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
@@ -427,28 +458,29 @@ fn two_slow_empty_exports_without_update_stamps_settle_until_another_write() {
     expect_arrival(&mut watcher, "first", None);
 }
 
-#[test]
-fn interrupted_unstamped_empty_exports_cannot_keep_rechecking_each_other() {
-    let dir = TempDir::new();
-    let db = dir.0.join("opencode.db");
-    let wal = dir.0.join("opencode.db-wal");
-    let first = hold_export(&dir.0, "first");
-    let second = hold_export(&dir.0, "second");
+fn hold_until_interrupted(full: &Path, other: &Path, wal: &Path, n: usize) -> File {
+    let response = wait_for_attempt(full, n);
+    std::thread::sleep(Duration::from_millis(700));
+    fs::write(wal, b"write").unwrap();
+    let mut short = wait_for_attempt(other, n + 1);
+    wait_until("the interrupted export to stop", || {
+        short
+            .write_all(b" ")
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::BrokenPipe)
+    });
+    response
+}
+
+fn watch_interrupted_rechecks(dir: &Path, db: &Path) -> (RunningLever, UnixStream, PathBuf, PathBuf) {
+    let wal = dir.join("opencode.db-wal");
+    let first = hold_export(dir, "first");
+    let second = hold_export(dir, "second");
     let sessions = json!([unstamped("first"), unstamped("second")]);
-    write_sessions_file(&db, &sessions);
-    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    write_sessions_file(db, &sessions);
+    let lever = opencode(dir, db).start(dir, my_uid());
     let mut watcher = watch_empty(&lever);
     for (n, full, other) in [(1, &first, &second), (3, &second, &first), (5, &first, &second)] {
-        let mut response = wait_for_attempt(full, n);
-        std::thread::sleep(Duration::from_millis(700));
-        fs::write(&wal, b"write").unwrap();
-        let mut short = wait_for_attempt(other, n + 1);
-        wait_until("the interrupted export to stop", || {
-            short
-                .write_all(b" ")
-                .is_err_and(|err| err.kind() == std::io::ErrorKind::BrokenPipe)
-        });
-        response.write_all(EMPTY).unwrap();
+        hold_until_interrupted(full, other, &wal, n).write_all(EMPTY).unwrap();
     }
     let mut response = wait_for_attempt(&second, 7);
     std::thread::sleep(Duration::from_millis(700));
@@ -457,14 +489,46 @@ fn interrupted_unstamped_empty_exports_cannot_keep_rechecking_each_other() {
     response.write_all(EMPTY).unwrap();
     drop(response);
     std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(count_lines(&dir.0.join("exports.log")), 7);
+    assert_eq!(count_lines(&dir.join("exports.log")), 7);
     assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
+    (lever, watcher, first, second)
+}
 
+#[test]
+fn interrupted_unstamped_empty_exports_cannot_keep_rechecking_each_other() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let (_lever, mut watcher, first, second) = watch_interrupted_rechecks(&dir.0, &db);
+    let sessions = json!([unstamped("first"), unstamped("second")]);
     fs::remove_file(&first).unwrap();
     fs::remove_file(&second).unwrap();
     fs::write(&first, NONEMPTY).unwrap();
     fs::write(&second, EMPTY).unwrap();
     write_sessions_file(&db, &sessions);
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "first", None);
+}
+
+#[test]
+fn an_idle_write_after_delayed_reconciliation_reveals_the_first_message_while_another_recheck_stalls() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let (_lever, mut watcher, first, second) = watch_interrupted_rechecks(&dir.0, &db);
+    let mut delayed = hold_until_interrupted(&first, &second, &wal, 8);
+    std::thread::sleep(Duration::from_millis(700));
+    let listings = dir.0.join("listings");
+    let before = count_lines(&listings);
+    fs::write(&wal, b"finishing").unwrap();
+    wait_until("the recheck's own write to be seen", || count_lines(&listings) > before);
+    delayed.write_all(EMPTY).unwrap();
+    drop(delayed);
+    let _slow = wait_for_attempt(&second, 10);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 10);
+    fs::remove_file(&first).unwrap();
+    fs::write(&first, NONEMPTY).unwrap();
+    fs::write(&wal, b"first message").unwrap();
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "first", None);
 }

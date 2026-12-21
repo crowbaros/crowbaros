@@ -906,6 +906,12 @@ impl Service {
         };
         let live_own: HashSet<String> = self.harnesses.own_session_ids_of_peers(&peers).collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
+        let relists_for_classification = self
+            .discovery
+            .by_instance
+            .get(instance_id)
+            .and_then(|d| d.runner.as_ref())
+            .is_some_and(DiscoveryRunner::needs_classification);
         let default_mode = if self.configured_access(instance_id) {
             crowbar_protocol::lever::CHOOSE_ACCESS.to_string()
         } else {
@@ -990,7 +996,11 @@ impl Service {
                         && session.updated.is_some_and(|updated| updated >= cur_updated)
                         && !self.thread_busy(&tid);
                     if needs_history || refresh {
-                        let updated = session.updated.unwrap_or(now);
+                        let updated = match session.updated {
+                            Some(at) => at,
+                            None if relists_for_classification && session.stamp.is_none() => cur_updated,
+                            None => now,
+                        };
                         match self.store.update_discovered_thread(
                             &tid,
                             &session.cwd,

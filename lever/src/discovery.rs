@@ -87,6 +87,8 @@ pub struct StoreWrites {
     pub foreground: Option<Instant>,
     /// The most recent write that can invalidate a background recheck.
     pub background: Option<Instant>,
+    /// A write between passes while the last background recheck still ran.
+    pub foreground_only: Option<Instant>,
 }
 
 impl StoreWrites {
@@ -386,6 +388,9 @@ impl DiscoverySchedule {
             return;
         }
         self.writes.revisit(now, !self.rechecking);
+        if self.rechecking && matches!(self.reconciliation, Reconciliation::Done) {
+            self.writes.foreground_only = Some(now);
+        }
         self.followup_next = self.classification_pending;
         let since = *self.dirty_since.get_or_insert(now);
         self.debounce_due = Some((now + self.debounce).min(since + self.max_wait));
@@ -884,9 +889,18 @@ mod tests {
         s.pass_finished(due, listed(1));
         s.reconcile_write(due, due);
         assert_eq!(s.wait(due), None);
-        s.rechecking = false;
+        assert_eq!(s.writes.foreground_only, None);
         s.store_changed(due, false);
-        assert_eq!(s.writes.background, Some(due));
+        assert_eq!(s.writes.foreground_only, Some(due));
+        assert_eq!(s.writes.background, Some(last));
+        let busy = due + Duration::from_millis(500);
+        assert!(s.take_due(busy));
+        s.store_changed(busy, true);
+        assert_eq!(s.writes.foreground_only, Some(due));
+        s.pass_finished(busy, listed(1));
+        s.rechecking = false;
+        s.store_changed(busy, false);
+        assert_eq!(s.writes.background, Some(busy));
     }
 
     #[test]

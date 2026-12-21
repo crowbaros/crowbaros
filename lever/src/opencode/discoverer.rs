@@ -2,7 +2,9 @@
 
 use super::environment::{configured_var, env_var};
 use super::jsonc::parse_jsonc;
-use crate::discovery::{Classified, KnownSessions, Listing, SessionDiscoverer, spec_has_data, watch_specs_from_paths};
+use crate::discovery::{
+    Classified, KnownSessions, Listing, SessionDiscoverer, StoreWrites, spec_has_data, watch_specs_from_paths,
+};
 use crate::harness::{ExternalSession, HarnessConfig};
 use crate::sys;
 use crate::watcher::StoreWatcher;
@@ -308,7 +310,7 @@ impl OpenCodeSessionDiscoverer {
             found.changed_after |= check.changed;
         }
         let current = unseen.iter().position(|s| s.harness_session_id == held.id);
-        let Some(export) = known.listing_started.and_then(|at| held.take_before(at)) else {
+        let Some((completed, export)) = known.listing_started.and_then(|at| held.take_before(at)) else {
             held.removed |= current.is_none();
             if let Some(index) = current {
                 unseen.remove(index);
@@ -351,7 +353,7 @@ impl OpenCodeSessionDiscoverer {
                 _ => {
                     self.failures().remove(&held.id);
                     work.inconclusive.remove(&held.id);
-                    work.record_quiet(held.id, held.started, true);
+                    work.record_quiet(held.id, held.started, Some(completed));
                     return None;
                 }
             },
@@ -385,7 +387,7 @@ impl OpenCodeSessionDiscoverer {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
             } else {
-                work.record_quiet(sid, started, false);
+                work.record_quiet(sid, started, None);
             }
         } else {
             session.created = summary.created_secs.or(session.created);
@@ -468,16 +470,25 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         work.retain_listed(&unseen);
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found);
+        let mut foreground_checks = Vec::new();
         unseen.retain(|session| {
             if let Some(retry) = self.backing_off(session) {
                 found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
                 return false;
             }
-            work.needs_export(session, known, &mut found)
+            match work.next_export(&session.harness_session_id, known.writes) {
+                ExportPlan::Regular => return true,
+                ExportPlan::ForegroundOnly => foreground_checks.push(session.clone()),
+                ExportPlan::Reconcile(at) => found.reconcile = Some(at),
+                ExportPlan::Quiet => {}
+            }
+            false
         });
         found.more = work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()));
-        for (index, session) in unseen.into_iter().enumerate() {
-            let full_timeout = index == 0 && work.pending.is_none();
+        let regular = unseen.len();
+        for (index, session) in unseen.into_iter().chain(foreground_checks).enumerate() {
+            let foreground_only = index >= regular;
+            let full_timeout = index == 0 && !foreground_only && work.pending.is_none();
             let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
             if !full_timeout && left < EXPORT_FLOOR {
                 found.more = true;
@@ -498,6 +509,13 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 Self::run_cli_export(&self.config, &session.harness_session_id, left.min(self.cli_timeout))
             };
             if !full_timeout && left < self.cli_timeout && matches!(export, Err(ExportError::TimedOut)) {
+                if foreground_only
+                    && let Some(QuietExport::BackgroundRecheck { tried, .. }) =
+                        work.unstamped_quiet.get_mut(&session.harness_session_id)
+                {
+                    *tried = export_started;
+                    continue;
+                }
                 work.interrupted
                     .insert(session.harness_session_id, (session.stamp, started));
                 found.more = true;
@@ -526,7 +544,14 @@ struct ExportWork {
 enum QuietExport {
     Checked(Instant),
     ForegroundRecheck(Instant),
-    BackgroundRecheck(Instant),
+    BackgroundRecheck { started: Instant, tried: Instant },
+}
+
+enum ExportPlan {
+    Regular,
+    ForegroundOnly,
+    Reconcile(Instant),
+    Quiet,
 }
 
 impl ExportWork {
@@ -540,12 +565,12 @@ impl ExportWork {
             .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
     }
 
-    fn record_quiet(&mut self, id: String, started: Instant, deferred: bool) {
+    fn record_quiet(&mut self, id: String, started: Instant, completed_in_background: Option<Instant>) {
         self.unstamped_quiet
             .entry(id)
             .and_modify(|state| {
-                *state = if deferred {
-                    QuietExport::BackgroundRecheck(started)
+                *state = if let Some(tried) = completed_in_background {
+                    QuietExport::BackgroundRecheck { started, tried }
                 } else {
                     QuietExport::ForegroundRecheck(started)
                 }
@@ -553,20 +578,23 @@ impl ExportWork {
             .or_insert(QuietExport::Checked(started));
     }
 
-    fn needs_export(&self, session: &ExternalSession, known: &KnownSessions, found: &mut Classified) -> bool {
-        match self.unstamped_quiet.get(&session.harness_session_id) {
-            None => true,
-            Some(QuietExport::Checked(started)) => known.writes.latest.is_some_and(|at| at >= *started),
-            Some(QuietExport::ForegroundRecheck(started)) => known.writes.foreground.is_some_and(|at| at >= *started),
-            Some(QuietExport::BackgroundRecheck(started)) => {
-                if known.writes.background.is_some_and(|at| at >= *started) {
-                    return true;
+    fn next_export(&self, id: &str, writes: StoreWrites) -> ExportPlan {
+        match self.unstamped_quiet.get(id) {
+            None => ExportPlan::Regular,
+            Some(QuietExport::Checked(at)) if writes.latest >= Some(*at) => ExportPlan::Regular,
+            Some(QuietExport::ForegroundRecheck(at)) if writes.foreground >= Some(*at) => ExportPlan::Regular,
+            Some(QuietExport::BackgroundRecheck { started, tried }) => {
+                if writes.background >= Some(*started) {
+                    ExportPlan::Regular
+                } else if writes.foreground_only >= Some(*tried) {
+                    ExportPlan::ForegroundOnly
+                } else if let Some(at) = writes.latest.filter(|at| at >= started) {
+                    ExportPlan::Reconcile(at)
+                } else {
+                    ExportPlan::Quiet
                 }
-                if let Some(at) = known.writes.latest.filter(|at| at >= started) {
-                    found.reconcile = Some(at);
-                }
-                false
             }
+            _ => ExportPlan::Quiet,
         }
     }
 
@@ -574,7 +602,7 @@ impl ExportWork {
         let revisit = |session: &ExternalSession| {
             matches!(
                 self.unstamped_quiet.get(&session.harness_session_id),
-                Some(QuietExport::ForegroundRecheck(_) | QuietExport::BackgroundRecheck(_))
+                Some(QuietExport::ForegroundRecheck(_) | QuietExport::BackgroundRecheck { .. })
             )
         };
         unseen.sort_by(|a, b| {
@@ -620,18 +648,18 @@ struct PendingExport {
 }
 
 impl PendingExport {
-    fn take_before(&mut self, listing: Instant) -> Option<Export> {
+    fn take_before(&mut self, listing: Instant) -> Option<(Instant, Export)> {
         if self.completed.is_none() {
             self.completed = match self.result.try_recv() {
                 Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => return Some(Err(ExportError::Failed)),
+                Err(mpsc::TryRecvError::Disconnected) => return Some((Instant::now(), Err(ExportError::Failed))),
                 Err(mpsc::TryRecvError::Empty) => return None,
             };
         }
         if self.completed.as_ref()?.0 >= listing {
             return None;
         }
-        self.completed.take().map(|(_, export)| export)
+        self.completed.take()
     }
 }
 
