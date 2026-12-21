@@ -108,6 +108,8 @@ fn theme_summaries_and_schemas_route_omarchy_themes_to_the_import() {
         ] {
             assert!(text.contains(part), "{id:?}: {text}");
         }
+        let help = descriptor_for(id).description;
+        assert!(help.contains("theme create --import omarchy"), "{id:?}: {help}");
     }
     let text = summary(ActionId::ThemeCreate);
     for part in [
@@ -115,6 +117,7 @@ fn theme_summaries_and_schemas_route_omarchy_themes_to_the_import() {
         "local folder",
         "themes.omarchy.org/themes/",
         "import.repository",
+        "before applying",
     ] {
         assert!(text.contains(part), "{text}");
     }
