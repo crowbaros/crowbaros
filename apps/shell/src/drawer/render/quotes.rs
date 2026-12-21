@@ -194,6 +194,10 @@ pub(super) fn tray_fill(p: Palette, strength: f32) -> u32 {
     style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
 }
 
+pub(super) fn open_quote_fill(p: Palette) -> u32 {
+    tray_fill(p, 0.07)
+}
+
 impl AgentSurface {
     /// Tab or Shift+Tab while a quote's card is open but the keyboard is
     /// elsewhere: back to its comment, unless a picture covers the card.
@@ -1060,6 +1064,8 @@ impl AgentSurface {
 
         let report = self.quote_card_report(cx);
         let paste_status = self.quote_comment_entity().read(cx).comment_paste_status();
+        let language = quote.code_language.as_ref().filter(|_| paste_status.is_none());
+        let fill = open_quote_fill(p);
         let parts = Parts {
             source: !self.quote_card().pasting(cx)
                 && place
@@ -1080,7 +1086,7 @@ impl AgentSurface {
             .mx(px(OPEN_MARGIN))
             .p(px(OPEN_INSET))
             .rounded(px(style::RADIUS_M))
-            .bg(rgb(tray_fill(p, 0.07)))
+            .bg(rgb(fill))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -1099,20 +1105,24 @@ impl AgentSurface {
                                 .role(Role::Status)
                                 .aria_label(status)
                                 .flex_none()
-                                .child(format!("{status} ·"))
+                                .text_color(rgb(self.quote_card().hint_ink(p, fill, cx)))
+                                .child(status)
                         }))
+                        .when(paste_status.is_some(), |row| row.child("·"))
                         .child(from)
-                        .when_some(quote.code_language.clone(), |row, language| {
+                        .when_some(language, |row, language| {
                             row.child(
                                 div()
-                                    .flex_none()
+                                    .max_w(relative(0.5))
+                                    .min_w_0()
+                                    .text_ellipsis()
                                     .px(px(5.))
                                     .rounded(px(4.))
                                     .bg(rgb(tray_fill(p, 0.14)))
                                     .font(literal_font(p.mono))
                                     .text_size(p.mono.px(style::META))
                                     .text_color(rgb(p.muted))
-                                    .child(language),
+                                    .child(language.clone()),
                             )
                         }),
                 ),

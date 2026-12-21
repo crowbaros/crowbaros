@@ -1772,6 +1772,15 @@ fn a_paste_that_cannot_replace_a_new_selection_leaves_the_comment_for_review(cx:
         assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
         assert!(!super::projects::has(win, Role::Status, "Pasting text…"));
         assert!(super::projects::has(win, Role::Label, "Source, This thread"));
+        view.read_with(win, |v, cx| {
+            for (name, p) in crate::theme::nullkeel_palettes() {
+                for fill in [p.elevated(), super::super::quotes::open_quote_fill(p)] {
+                    let ink = v.quote_card().hint_ink(p, fill, cx);
+                    assert_eq!(ink, crowbar_theme::ensure_contrast(p.warning(), fill, 4.5), "{name}");
+                    assert!(crowbar_theme::contrast_ratio(ink, fill) >= 4.5, "{name}");
+                }
+            }
+        });
         assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
         let tree = crowbar_ui::assert_window_tree(win);
         let send = tree.find(Role::Button, "Send message").unwrap();
@@ -1846,6 +1855,71 @@ fn adding_a_quote_keeps_typing_in_the_original_message(cx: &mut TestAppContext) 
         assert_eq!(snap.draft, "Keep this draft and continue");
         assert!(!snap.state.sending());
     });
+}
+
+#[gpui::test]
+fn a_long_code_language_keeps_close_and_paste_feedback_in_reach(cx: &mut TestAppContext) {
+    let language = "language".repeat(32);
+    for width in [320., 360.] {
+        let (view, win) = drawer(cx, &format!("```{language}\nReview the dates\n```"));
+        win.simulate_resize(size(px(width), px(640.)));
+        win.run_until_parked();
+        let line = view.read_with(win, |v, _| {
+            v.quotes
+                .last_frame
+                .borrow()
+                .segments
+                .iter()
+                .find(|s| s.display_text == "Review the dates")
+                .unwrap()
+                .bounds
+        });
+        let left = gpui::point(line.left() + px(1.), line.center().y);
+        let right = gpui::point(line.right() - px(1.), line.center().y);
+        win.simulate_mouse_down(left, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(right, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(right, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        click_drawer_control(&view, win, "selection-quote");
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let tree = crowbar_ui::assert_window_tree(win);
+        let close = tree.find(Role::Button, "Close quote").unwrap().bounds.unwrap();
+        assert!(
+            close.x1 <= f64::from(width) * scale && close.x1 - close.x0 >= 20. * scale,
+            "{close:?}"
+        );
+        win.simulate_input("Check this");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let id = view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            let quote = &snap.staged_quotes[0];
+            assert_eq!(quote.code_language.as_ref(), Some(&language));
+            assert!(quote.markdown.contains(&language));
+            quote.id
+        });
+        click_drawer_control(&view, win, &format!("staged-quote:{id}"));
+        let tree = crowbar_ui::assert_window_tree(win);
+        let source = tree.find(Role::Label, "Source, This thread").unwrap().bounds.unwrap();
+        assert!(source.x1 - source.x0 >= 40. * scale, "{source:?}");
+        let field = view.read_with(win, |v, _| v.quote_comment_entity());
+        field.update(win, |field, cx| {
+            field.receive_comment_paste(gpui::Task::ready(None), cx);
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        let warning = tree
+            .find(Role::Status, "Paste failed. Try again.")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let source = tree.find(Role::Label, "Source, This thread").unwrap().bounds.unwrap();
+        assert!(
+            warning.x0 >= 0. && warning.x1 <= source.x0 && source.x1 <= f64::from(width) * scale,
+            "{warning:?} {source:?}"
+        );
+        assert!(source.x1 - source.x0 >= 40. * scale, "{source:?}");
+    }
 }
 
 #[gpui::test]
