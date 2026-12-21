@@ -146,7 +146,21 @@ impl Aspect {
         *self = ratios[(*self as usize + if reverse { 3 } else { 1 }) % ratios.len()];
     }
 
-    pub fn end(self, start: Position, end: Position, (w, h): Position) -> Position {
+    pub fn end(self, start: Position, end: Position, size: Position) -> Position {
+        self.constrained_end(start, end, size, f64::max)
+    }
+
+    pub fn nudged_end(self, start: Position, end: Position, size: Position, horizontal: bool) -> Position {
+        self.constrained_end(start, end, size, |x, y| if horizontal { x } else { y })
+    }
+
+    fn constrained_end(
+        self,
+        start: Position,
+        end: Position,
+        (w, h): Position,
+        choose_width: impl FnOnce(f64, f64) -> f64,
+    ) -> Position {
         if !measured((w, h)) {
             return start;
         }
@@ -159,7 +173,9 @@ impl Aspect {
         };
         let space_x = if dx < 0. { start.0 } else { w - start.0 };
         let space_y = if dy < 0. { start.1 } else { h - start.1 };
-        let length = dx.abs().max(dy.abs() * ratio).min(space_x).min(space_y * ratio);
+        let length = choose_width(dx.abs(), dy.abs() * ratio)
+            .min(space_x)
+            .min(space_y * ratio);
         (start.0 + length.copysign(dx), start.1 + (length / ratio).copysign(dy))
     }
 }

@@ -122,6 +122,30 @@ fn crop_and_redaction_keep_source_coordinates_through_undo_and_redo() {
 
 proptest! {
     #[test]
+    fn a_constrained_nudge_follows_its_axis_until_the_other_edge_hits_the_display(
+        start in (0u16..=4096, 0u16..=3072),
+        target in (0u16..=4096, 0u16..=3072),
+        horizontal in any::<bool>(),
+    ) {
+        let start = (f64::from(start.0), f64::from(start.1));
+        let target = (f64::from(target.0), f64::from(target.1));
+        let display = (4096., 3072.);
+        for (aspect, ratio) in [(Aspect::Square, 1.), (Aspect::Portrait, 0.75), (Aspect::Wide, 16. / 9.)] {
+            let (x, y) = aspect.nudged_end(start, target, display, horizontal);
+            let dx = x - start.0;
+            let dy = y - start.1;
+            prop_assert!(x >= -1e-9 && x <= display.0 + 1e-9 && y >= -1e-9 && y <= display.1 + 1e-9);
+            prop_assert!(dx * (target.0 - start.0) >= 0. && dy * (target.1 - start.1) >= 0.);
+            prop_assert!((dx.abs() - dy.abs() * ratio).abs() < 1e-9);
+            if horizontal {
+                prop_assert!((x - target.0).abs() < 1e-9 || y.min(display.1 - y) < 1e-9);
+            } else {
+                prop_assert!((y - target.1).abs() < 1e-9 || x.min(display.0 - x) < 1e-9);
+            }
+        }
+    }
+
+    #[test]
     fn source_bounds_enclose_exactly_the_extremes_of_the_surviving_pixels(
         edits in prop::collection::vec((any::<bool>(), any::<bool>(), 0u32..36, 1u32..14), 0..14),
         rect in (0u32..50, 0u32..50, 1u32..48, 1u32..48),

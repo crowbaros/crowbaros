@@ -274,19 +274,27 @@ impl Picker {
         if !matches!(self.mode, Mode::Smart | Mode::Region) {
             return;
         }
-        if self.mode == Mode::Region
+        let nudge_corner = |start, end| {
+            let moved = frozen.nudge(end, delta, true);
+            self.aspect
+                .nudged_end(start, moved, self.target.logical_size(), delta.0 != 0)
+        };
+        let corner = if self.mode == Mode::Region
             && !self.dragging()
             && let Some(Selection::Region { start, end }) = self.region
         {
-            let end = self
-                .aspect
-                .end(start, frozen.nudge(end, delta, true), self.target.logical_size());
+            let end = nudge_corner(start, end);
             self.region = Some(Selection::Region { start, end });
-            self.aim(end);
+            end
+        } else if let Some(press) = self.pressed
+            && press.slide.is_none()
+        {
+            nudge_corner(press.start, self.crosshair())
         } else {
-            self.aim(frozen.nudge(self.crosshair(), delta, self.dragging()));
-            self.track_corner();
-        }
+            frozen.nudge(self.crosshair(), delta, self.dragging())
+        };
+        self.aim(corner);
+        self.track_corner();
         self.loupe.temporary = false;
         self.loupe.zoom.get_or_insert(8);
     }
@@ -321,17 +329,22 @@ impl Picker {
         }
     }
 
-    pub(super) fn press(&mut self, position: Position) {
-        self.move_to(position);
-        self.pressed = Some(Press::new(self.pointer, Anchor::Mouse));
+    fn begin_drag(&mut self, position: Position, anchor: Anchor) {
+        if self.pressed.take().is_some() || position != self.last_mouse {
+            self.last_mouse = position;
+            self.aim(position);
+        }
+        self.pressed = Some(Press::new(self.pointer, anchor));
         self.track_corner();
+    }
+
+    pub(super) fn press(&mut self, position: Position) {
+        self.begin_drag(position, Anchor::Mouse);
     }
 
     pub(super) fn press_guide(&mut self, position: Position) {
         if matches!(self.mode, Mode::Smart | Mode::Region) {
-            self.move_to(position);
-            self.pressed = Some(Press::new(self.pointer, Anchor::Guide));
-            self.track_corner();
+            self.begin_drag(position, Anchor::Guide);
         }
     }
 

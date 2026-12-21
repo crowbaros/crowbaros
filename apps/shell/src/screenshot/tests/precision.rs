@@ -108,6 +108,64 @@ fn region_enter_and_arrows_can_capture_a_single_native_pixel_at_fractional_scale
 }
 
 #[gpui::test]
+fn an_anchored_square_shrinks_one_native_pixel_on_either_axis(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_mouse_move(point(px(200.), px(160.)), None, Default::default());
+    win.simulate_keystrokes("e r tab enter shift-right");
+    for (key, edge) in [("left", 9), ("up", 8), ("right", 9), ("down", 10)] {
+        win.simulate_keystrokes(key);
+        let rect = selected(&mut win);
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (300, 240, edge, edge));
+        assert_eq!(center(&mut win).0, (300 + edge, 240 + edge));
+    }
+    win.simulate_keystrokes("up enter");
+    super::editing(&mut win).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.picture().source.dimensions(), (9, 9));
+    });
+}
+
+#[gpui::test]
+fn a_fresh_mouse_drag_starts_at_the_pointer_after_keyboard_aiming(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_mouse_move(point(px(100.), px(100.)), None, Default::default());
+    win.simulate_keystrokes("r enter shift-right shift-up");
+    win.simulate_mouse_move(point(px(200.), px(180.)), None, Default::default());
+    super::drag(&mut win, (200., 180.), (280., 240.));
+    let rect = selected(&mut win);
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (300, 270, 120, 90));
+}
+
+#[gpui::test]
+fn a_reversed_portrait_drag_can_shrink_before_and_after_release(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_keystrokes("r tab tab");
+    let end = point(px(240.), px(200.));
+    win.simulate_mouse_down(point(px(300.), px(280.)), MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    let original = selected(&mut win);
+    assert_eq!((original.width, original.height), (90, 120));
+    win.simulate_keystrokes("shift-right");
+    let smaller = selected(&mut win);
+    assert_eq!((smaller.width, smaller.height), (80, 107));
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert_eq!(selected(&mut win), smaller);
+    win.simulate_keystrokes("shift-left");
+    assert_eq!(selected(&mut win), original);
+    win.simulate_keystrokes("shift-down");
+    let adjusted = selected(&mut win);
+    assert_eq!((adjusted.width, adjusted.height), (83, 110));
+    assert_eq!((adjusted.x + adjusted.width, adjusted.y + adjusted.height), (450, 420));
+    assert!(win.debug_bounds("Capture").is_some());
+}
+
+#[gpui::test]
 fn smart_arrows_change_the_window_under_the_crosshair_without_anchoring(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = super::show(&model, cx);
