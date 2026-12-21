@@ -13,7 +13,7 @@ pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palett
     };
     div()
         .id(SharedString::from(format!("private-receipt:{}", req.id)))
-        .role(Role::Status)
+        .role(Role::Group)
         .aria_label(format!("{} · {status}", req.title))
         .w_full()
         .flex()
@@ -104,12 +104,15 @@ impl AgentSurface {
             .text_color(rgb(p.muted))
             .line_height(p.interface.line(18.))
             .child(scope.clone());
+        let space_for_header_and_controls = p.grow(290.);
+        let field_height =
+            (window.viewport_size().height - space_for_header_and_controls).clamp(p.grow(62.), p.grow(370.));
         let mut body = div()
             .id("private-input-scroll")
             .aria_description(format!("{} · {scope}", secret.reason))
             .w_full()
             .min_h_0()
-            .max_h((window.viewport_size().height - p.grow(290.)).clamp(p.grow(62.), p.grow(370.)))
+            .max_h(field_height)
             .overflow_y_scroll()
             .px(px(pad))
             .pb(px(4.))
@@ -137,9 +140,17 @@ impl AgentSurface {
             let id = format!("secret-open:{request}");
             let open = button(id.clone(), &label, false, true, p)
                 .max_w_full()
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
                 .child(self.control(id, false))
                 .child(icon("link", p.text, 14.).flex_none())
-                .child(div().min_w_0().child(label));
+                .child(div().flex_none().child("Open"))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis_start()
+                        .child(host.to_owned()),
+                );
             let open = reveal_on_focus(open, &[&scroll], window, cx);
             body = body.child(div().flex().flex_none().child(activate_once(
                 open,

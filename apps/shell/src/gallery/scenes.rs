@@ -1133,7 +1133,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     (120, 0),
                 );
                 t.requests = vec![Request {
-            secret: None,
+                    secret: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1290,7 +1290,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 );
                 t.mode = Some("plan".into());
                 t.requests = vec![Request {
-            secret: None,
+                    secret: None,
                     id: "r-plan".into(),
                     act: None,
                     subagent: None,

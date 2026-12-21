@@ -1164,6 +1164,13 @@ impl AgentSurface {
                 subagent_title,
                 sending,
             } => {
+                let badges = match (self.reachable, sending) {
+                    (false, _) => vec!["Paused".into()],
+                    (_, Some(_)) if request.private() => vec!["Sending…".into()],
+                    (_, Some(status)) => vec![format!("Sending: {status}…")],
+                    (_, None) if ask.pending_count > 1 => vec![format!("Ask 1/{}", ask.pending_count)],
+                    _ => Vec::new(),
+                };
                 if request.private() {
                     let label = request_card_heading(request, subagent_title.as_deref(), &request.title, false);
                     let header = self
@@ -1175,13 +1182,7 @@ impl AgentSurface {
                                 topic: None,
                                 collapsed: ask.collapsed,
                                 collapsed_summary: None,
-                                badges: if sending.is_some() {
-                                    vec!["Sending…".into()]
-                                } else if !self.reachable {
-                                    vec!["Paused".into()]
-                                } else {
-                                    Vec::new()
-                                },
+                                badges,
                                 dismiss: None,
                             },
                             p,
@@ -1223,15 +1224,6 @@ impl AgentSurface {
                             .find(|l| !l.is_empty())
                             .map(str::to_string)
                     });
-
-                let mut badges = Vec::new();
-                if !self.reachable {
-                    badges.push("Paused".to_string());
-                } else if let Some(status) = sending {
-                    badges.push(format!("Sending: {status}…"));
-                } else if ask.pending_count > 1 {
-                    badges.push(format!("Ask 1/{}", ask.pending_count));
-                }
 
                 let mut panel = decision(interactive).child(
                     self.docked_ask_header(

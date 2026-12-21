@@ -3340,6 +3340,7 @@ impl AgentSurface {
     /// Tears down the surface's tracked state and cached images before its
     /// GPUI window closes.
     pub(crate) fn prepare_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_private_inputs(cx);
         self.put_away_quote(window, cx);
         self.remember_place(Some(window), cx);
         self.remember_list(Some(window), cx);

@@ -273,7 +273,7 @@ fn private_answers_from_other_clients_and_timeouts_leave_only_the_label_and_outc
             .filter_map(|(_, n)| n.label().or_else(|| n.value()))
             .collect();
         let receipt = format!("Example sign-in · {status}");
-        assert!(text.contains(&receipt.as_str()), "{text:?}");
+        assert!(super::projects::has(win, Role::Group, &receipt), "{text:?}");
         assert!(
             !text.contains(&"Submit") && !text.contains(&"Connect to the service") && !text.contains(&"Passphrase")
         );
@@ -310,6 +310,59 @@ fn putting_the_drawer_away_wipes_fields_while_the_request_keeps_waiting(cx: &mut
     let reopened = inputs(&view, win);
     assert_cleared(win, &reopened);
     assert_sending(&view, win, None);
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    win.simulate_input("new-fixture");
+    win.update(|w, cx| {
+        assert!(!reopened[0].read(cx).is_empty());
+        view.update(cx, |v, cx| v.prepare_put_away(w, cx));
+        assert!(reopened[0].read(cx).is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_private_request_shows_the_number_of_queued_asks(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    super::projects::deliver(
+        &view,
+        win,
+        json!({
+            "event":"request","thread":"parent","turn":1,"request":"next","kind":"command",
+            "title":"Read the file","state":"waiting","answers":[{"answer":"once","name":"Allow once"}]
+        }),
+    );
+    assert_eq!(inputs(&view, win).len(), 1);
+    assert!(super::projects::has(win, Role::Status, "Ask 1/2"));
+}
+
+#[gpui::test]
+fn a_long_sign_in_host_fits_the_button_and_is_available_in_full(cx: &mut TestAppContext) {
+    use super::projects::{control_bounds, deliver, has, show_tip};
+
+    let (view, win) = single(cx);
+    const TIP: &str = "Tip: Open sign-in.reading-list.external-accounts.north-america.membership.test.example.org";
+    let host = TIP.strip_prefix("Tip: Open ").unwrap();
+    win.simulate_resize(size(px(320.), px(760.)));
+    deliver(
+        &view,
+        win,
+        json!({
+            "event":"request","thread":"parent","turn":1,"request":"ask","kind":"request_secret",
+            "title":"Example sign-in","state":"waiting","secret":{
+                "reason":"Connect","fields":[{"name":"secret","label":"Passphrase"}],
+                "url":format!("https://{host}/sign-in"),"expires_at":4102444800_i64,"ttl_seconds":86400
+            }
+        }),
+    );
+    frame(win);
+    let open = control_bounds(&view, win, "secret-open:ask").unwrap();
+    assert!(
+        open.left() >= px(0.) && open.right() <= px(320.) && open.size.height <= px(40.),
+        "{open:?}"
+    );
+    assert!(has(win, Role::Button, &format!("Open {host}")));
+    win.simulate_mouse_move(open.center(), None, Default::default());
+    show_tip(win);
+    assert!(win.debug_bounds(TIP).is_some());
 }
 
 fn assert_visible_field(
