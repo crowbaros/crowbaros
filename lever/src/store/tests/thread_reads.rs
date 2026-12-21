@@ -2,7 +2,7 @@ use super::*;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::cell::Cell;
 
-fn read_thread(store: &Store) -> (TurnRecord, i32) {
+fn with_full_scan_steps<T>(store: &Store, work: impl FnOnce() -> T) -> (T, i32) {
     thread_local! {
         static STEPS: Cell<i32> = const { Cell::new(0) };
     }
@@ -15,8 +15,13 @@ fn read_thread(store: &Store) -> (TurnRecord, i32) {
             }
         }),
     );
-    let thread = store.get_thread("target").unwrap().unwrap();
+    let result = work();
     store.conn.trace_v2(TraceEventCodes::empty(), None);
+    (result, STEPS.get())
+}
+
+fn read_thread(store: &Store) -> (TurnRecord, i32) {
+    let (thread, steps) = with_full_scan_steps(store, || store.get_thread("target").unwrap().unwrap());
     let [turn] = thread.turns.try_into().unwrap();
     assert_eq!(
         turn.requests.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
@@ -34,7 +39,32 @@ fn read_thread(store: &Store) -> (TurnRecord, i32) {
         turn.queued.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
         ["q2", "q1"]
     );
-    (turn, STEPS.get())
+    (turn, steps)
+}
+
+#[test]
+fn recovering_a_group_stop_skips_unrelated_queue_history() {
+    let measure = |count| {
+        let store = three_assignments_with_queued_questions();
+        let path = store.path().to_owned();
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n < ?1)
+                 INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
+                 SELECT 'past-' || n,'parent',1,'Earlier','dropped',10 FROM numbers",
+                [count],
+            )
+            .unwrap();
+        let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+        store.stop_group(&stop, 12).unwrap();
+        let ((), steps) = with_full_scan_steps(&store, || schema::recover_tasks(&store.conn, 13).unwrap());
+        assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "dropped");
+        store.close().unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        steps
+    };
+    assert_eq!(measure(1), measure(1_000));
 }
 
 #[test]
