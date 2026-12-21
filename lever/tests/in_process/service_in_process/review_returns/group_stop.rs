@@ -82,6 +82,43 @@ fn only_the_named_group_stops_and_the_other_report_still_returns_once() {
 }
 
 #[test]
+fn stopping_one_of_two_waiting_returns_releases_only_the_other_report() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    let other = sibling(&mut svc, &handle, &mut log, &db);
+    working_parent(&mut svc, &handle, &mut log);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    finish_turn(&mut svc, &handle, &mut log, &other, 1);
+    let pending = task_events(&mut svc, &mut log);
+    for group in ["group", "other"] {
+        assert!(
+            pending
+                .iter()
+                .any(|task| task["group"] == group && task["return_pending"] == true)
+        );
+    }
+    let stopped = svc.handle_request(1, true, false, &stop(), &mut log);
+    assert_eq!(stopped.reply.unwrap()["reply"], "ok");
+    assert_eq!(task_delivery(&db), "suppressed");
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    let events = svc.on_wake(&mut log).broadcasts;
+    let reports = events
+        .iter()
+        .filter(|b| b.message["origin"] == "task-result" && b.message["event"] == "message")
+        .collect::<Vec<_>>();
+    assert_eq!(reports.len(), 1);
+    let text = reports[0].message["text"].as_str().unwrap();
+    assert!(text.contains(&other) && !text.contains(&child));
+    assert!(events.iter().any(|b| b.message["event"] == "task"
+        && b.message["task"]["group"] == "other"
+        && b.message["task"].get("return_pending").is_none()
+        && b.message["task"].get("group_stopped").is_none()));
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(saved_returns(&db), 1);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn stopping_a_ready_group_keeps_the_answer_and_does_not_stop_a_later_turn() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
@@ -115,17 +152,19 @@ fn stopping_a_ready_group_keeps_the_answer_and_does_not_stop_a_later_turn() {
 }
 
 #[test]
-fn a_pending_start_and_an_unsettled_turn_stay_stopped_across_a_restart() {
+fn a_pending_start_and_both_unsettled_turns_stay_stopped_across_a_restart() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    let second = second_assignment(&mut svc, &handle, &mut log, &db, "group", 1);
+    handle.take_calls();
     db.execute_batch(
         "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at)
-         VALUES ('pending','group',1,'fake','example','/tmp','read-only','starting',4)",
+         VALUES ('pending','group',2,'fake','example','/tmp','read-only','starting',4)",
     )
     .unwrap();
     let reply = svc.handle_request(1, true, false, &stop(), &mut log);
     assert_eq!(reply.reply.unwrap()["reply"], "ok");
-    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(task_cancellations(&handle), ["s-review", "s-next"]);
     assert!(
         reply
             .broadcasts
@@ -136,13 +175,14 @@ fn a_pending_start_and_an_unsettled_turn_stay_stopped_across_a_restart() {
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     let tasks = json!({"op":"tasks","thread":"parent"});
     let saved = svc.handle_request(2, true, false, &tasks, &mut log).reply.unwrap();
-    assert_eq!(saved["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["tasks"].as_array().unwrap().len(), 3);
     for task in saved["tasks"].as_array().unwrap() {
         assert_eq!(task["state"], "stopped");
         assert_eq!(task["group_stopped"], true);
         assert!(task["ended"].is_number());
     }
     assert_eq!(saved["tasks"][0]["child"]["thread"], child);
+    assert_eq!(saved["tasks"][1]["child"]["thread"], second);
     assert_eq!(task_delivery(&db), "suppressed");
     assert!(returns(&mut svc, &mut log).is_empty());
     assert_eq!(saved_returns(&db), 0);
@@ -156,8 +196,8 @@ fn retrying_an_unsaved_group_stop_does_not_block_the_sibling_return() {
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     let other = sibling(&mut svc, &handle, &mut log, &db);
     db.execute_batch(
-        "CREATE TRIGGER refuse_group_stop BEFORE UPDATE OF stopped ON task_groups
-         WHEN NEW.id='group' BEGIN SELECT RAISE(ABORT,'full'); END;",
+        "CREATE TRIGGER refuse_group_stop BEFORE UPDATE OF stop_scope ON tasks
+         WHEN NEW.group_id='group' BEGIN SELECT RAISE(ABORT,'full'); END;",
     )
     .unwrap();
     handle.take_calls();
@@ -195,6 +235,7 @@ fn only_a_person_with_an_unambiguous_group_and_parent_can_use_the_client_operati
             json!({"op":"stop-group","thread":"parent","group":"group","turn":1}),
             json!({"op":"stop-group","thread":child,"group":"group"}),
             json!({"op":"stop","thread":"parent","group":"group"}),
+            json!({"op":"stop-all","group":"group"}),
         ] {
             let reply = svc.handle_request(2, person, false, &frame, &mut log).reply.unwrap();
             assert_eq!(reply["reply"], "error", "{frame}: {reply}");

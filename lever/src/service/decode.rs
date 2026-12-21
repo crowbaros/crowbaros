@@ -531,6 +531,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     Ok(match op {
         "status" => ClientRequest::Status,
         "watch" => ClientRequest::Watch,
+        "stop" | "stop-all" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
         "capability-status" => ClientRequest::CapabilityStatus,
@@ -729,7 +730,6 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 group: group.into(),
             }
         }
-        "stop" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
         "stop" => ClientRequest::Stop {
             thread: thread(value)?,
             turn: match value.get("turn") {

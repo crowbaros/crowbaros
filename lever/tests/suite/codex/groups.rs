@@ -682,6 +682,39 @@ fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_sto
 }
 
 #[test]
+fn a_late_delegation_approval_cannot_revive_a_stopped_group_with_the_same_key() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut person = handshake(&lever.person);
+    let settings = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+    assert_eq!(call(&mut person, settings)["reply"], "ok");
+    let pending = bridge_assignment("inspect", "Withheld brief");
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([pending]));
+    let ask = read_until(&mut peer, |event| event["event"] == "request");
+    assert_eq!(ask["state"], "waiting");
+    let mut assignment = review(&parent, "inspect", "Withheld brief");
+    assignment["turn"] = json!(turn);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let receipt = call(&mut person, assignment);
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    crate::common::wait_until("checking access", || dir.0.join("checking-review").exists());
+    let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
+    assert_eq!(call(&mut person, stop)["reply"], "ok");
+    std::fs::remove_file(hold).unwrap();
+    let yes = json!({"op":"answer","thread":parent,"request":ask["request"],"answer":"once"});
+    assert_eq!(call(&mut person, yes)["reply"], "ok");
+    let result = tool_results(&mut peer, &parent, turn);
+    assert_eq!(result["replies"][0], receipt);
+    let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks["tasks"][0]["state"], "stopped");
+    assert_eq!(tasks["tasks"][0]["group_stopped"], true);
+    expect_delivery(&store(&lever), "suppressed");
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
 fn group_stop_while_checking_access_survives_a_late_confirmation_retry_and_restart() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
@@ -707,6 +740,7 @@ fn group_stop_while_checking_access_survives_a_late_confirmation_retry_and_resta
     let report = report(&mut drawer, &parent, 1);
     assert_eq!(report.len(), 1);
     assert_eq!(report[0]["id"], sibling["task"]);
+    assert!(report[0].get("return_pending").is_none());
     assert_eq!(report[0]["answer"], "Independent answer");
     let tasks = json!({"op":"tasks","thread":parent});
     let saved = call(&mut peer, tasks.clone());

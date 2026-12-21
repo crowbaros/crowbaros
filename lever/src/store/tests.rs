@@ -2930,6 +2930,37 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
 }
 
 #[test]
+fn upgrading_suppressed_returns_does_not_invent_a_group_stop() {
+    let store = store_in_temp("suppressed-group");
+    let path = store.path().to_owned();
+    begin_thread(&store, "parent", "Review");
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE task_groups DROP COLUMN stopped;
+         DROP INDEX ready_task_groups;
+         UPDATE meta SET value='46' WHERE key='schema_version';
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+           VALUES ('group','parent',1,'key','hash','suppressed',10);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+           VALUES ('checked','group',0,'one','example','/tmp','read-only','done',10,11);",
+        )
+        .unwrap();
+    store.close().unwrap();
+    for now in [20, 30] {
+        let store = Store::open(&path, now).unwrap();
+        let tasks = store.task_history("parent", None).unwrap().tasks;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].state.as_str(), "done");
+        assert!(!tasks[0].group_stopped && !tasks[0].return_pending);
+        assert!(store.group_to_stop("parent", "group", true).unwrap().is_none());
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn task_recovery_keeps_saved_stops_without_changing_a_finished_sibling() {
     let store = store_in_temp("stop");
     let path = store.path().to_owned();

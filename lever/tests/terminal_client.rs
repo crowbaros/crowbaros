@@ -1114,6 +1114,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_status = find_reply("status");
     let reply_models = find_reply("models");
     let reply_tasks = find_reply("tasks");
+    let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
     let receipt = find_reply("review-accepted");
     let research_receipt = find_reply("research-accepted");
@@ -1161,7 +1162,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..33 {
+        for turn_case in 0..34 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1292,6 +1293,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_sent);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
+                }
+                (33, "stop-group") => {
+                    assert_eq!(req, stop_group);
+                    write_framed(&mut stream, &reply_ok);
                 }
                 (32, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":receipt["child"]}));
@@ -1589,6 +1594,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         independent.out.contains("t-abcdef012345 is independent"),
         "{independent:?}"
     );
+    let stopped = lab.run(&["stop-group", "t-01a2b3c4d5e6", "group-a"], "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert!(stopped.err.contains("stop group group-a"), "{stopped:?}");
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

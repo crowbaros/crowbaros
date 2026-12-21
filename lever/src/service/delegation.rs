@@ -965,7 +965,10 @@ impl Service {
         {
             return Ok(ReviewDelivery::Hold);
         }
-        let results = record.review_results(target)?;
+        let mut results = record.review_results(target)?;
+        for result in &mut results {
+            result.task.return_pending = false;
+        }
         let Some(first) = results.first() else {
             return Ok(ReviewDelivery::Hold);
         };
