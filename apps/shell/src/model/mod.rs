@@ -211,6 +211,7 @@ pub(crate) struct Model {
     pub(crate) lock: Option<AnyWindowHandle>,
     /// The Agent's surface, while it is up.
     pub(crate) agent_window: Option<AnyWindowHandle>,
+    pub(crate) hidden_drawer: Option<(String, AnyWindowHandle)>,
     pub(crate) drawer_quotes: Vec<(QuotePopoverState, AnyView)>,
     pub(crate) drawer_pointer_on_close: Option<(String, Point<Pixels>)>,
     /// Where the Agent's surface shows, and how wide.
@@ -307,6 +308,7 @@ impl Model {
             timer: quick_timer::QuickTimer::default(),
             lock: None,
             agent_window: None,
+            hidden_drawer: None,
             drawer_quotes: Vec::new(),
             drawer_pointer_on_close: None,
             drawer_place: drawer_place::DrawerPlace::default(),

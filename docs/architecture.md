@@ -174,6 +174,14 @@ routes pointer input to it only while its display shows a fullscreen
 window. The bar takes over as soon as the window leaves fullscreen,
 even if the shell still has the floating layer open.
 
+When the launcher opens a drawer, the shell keeps the launcher until
+the drawer has drawn and Fulcrum has handled its keyboard request.
+On the same display, Fulcrum holds back the incoming drawer, its pointer
+targets and its asks while the older launcher holds the keyboard.
+Opening the launcher over a drawer already in view leaves that drawer
+in place. The [layer names](../compositor/tests/fixtures/shell-layers/README.md)
+are shared by the two workspaces.
+
 The app keeps its own toolbar and answers the normal Wayland close request,
 including any prompt to save. Fulcrum handles the frame buttons, movement,
 floating resize and the split between snapped windows. A snapped window’s
@@ -215,8 +223,7 @@ to the previous visible window, even when a pending frame has to wait
 for the GPU. The region has room for 255 cards and one strip
 of controls within Fulcrum’s limit of 256 rectangles. Pins are part
 of an ordinary screenshot. The shell unmaps them on lock and maps them
-again on unlock. The [layer names](../compositor/tests/fixtures/shell-layers/README.md)
-are shared by the two workspaces.
+again on unlock.
 
 ### The sockets
 

@@ -364,6 +364,175 @@ fn holds_the_largest_text(height: f32) -> bool {
 }
 
 #[test]
+fn a_compact_search_names_the_selected_threads_project_even_when_titles_match() {
+    use crate::agent::{self, AgentEvent, wire::parse_agent_event};
+    use crowbar_protocol::lever::ProjectSummary;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (model, _, mut view) = opened(&mut cx);
+    model.update(&mut cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(AgentEvent::Projects(
+            ["north", "south"]
+                .map(|id| ProjectSummary {
+                    id: id.into(),
+                    name: "Book".into(),
+                    primary: format!("/{id}/Book"),
+                    folders: Vec::new(),
+                    folder_identities: Default::default(),
+                    pinned: false,
+                    icon: "folder".into(),
+                    start: Default::default(),
+                })
+                .into(),
+            None,
+        ));
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Copy notes","project":"north","harness_name":"Example","state":"done"},
+                {"thread":"b","title":"Copy notes","project":"south","harness_name":"Example","state":"done"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| refresh_entries(&model, cx));
+    query(&mut view, "@copy notes");
+    for pixels in text_sizes::WALK {
+        let p = text_sizes::set(&model, pixels, &mut view);
+        let (width, height) = if pixels == 20 { (320., 200.) } else { (213., 133.) };
+        for (key, parent, position) in [("pageup", "north", "1 of 2"), ("down", "south", "2 of 2")] {
+            view.simulate_keystrokes(key);
+            fits(&mut view, width, height);
+            let tree = crowbar_ui::assert_window_tree(&mut view);
+            let project = format!("Project · {parent}/Book");
+            let context = tree
+                .find(Role::Status, &project)
+                .unwrap_or_else(|| panic!("{project} at {pixels} px"));
+            let bounds = context.bounds.unwrap();
+            let needed = text_sizes::shaped(
+                &mut view,
+                &format!("{parent}…"),
+                p.interface.font(),
+                p.interface.px(12.),
+            );
+            let enter = tree.find(Role::Status, "Enter open").unwrap().bounds.unwrap();
+            let count = tree.find(Role::Status, position).unwrap().bounds.unwrap();
+            assert!(
+                count.x1 <= bounds.x0 && bounds.x1 <= enter.x0 && bounds.width() >= needed,
+                "{project} at {pixels} px, {bounds:?} needs {needed}"
+            );
+            view.simulate_keystrokes("tab");
+            fits(&mut view, width, height);
+            let tree = crowbar_ui::assert_window_tree(&mut view);
+            assert!(tree.find(Role::Status, &format!("{parent}/Book · Example")).is_some());
+            view.simulate_keystrokes("escape");
+        }
+    }
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    model.read_with(&cx, |m, _| assert_eq!(m.agent.state().thread(), Some("b")));
+}
+
+#[test]
+fn compact_threads_show_the_status_in_words_and_leave_room_for_the_number() {
+    use crate::agent::{self, AgentEvent, wire::parse_agent_event};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (model, _, mut view) = opened(&mut cx);
+    let scale = f64::from(view.update(|w, _| w.scale_factor()));
+    let device = |length: gpui::Pixels| f64::from(f32::from(length)) * scale;
+    for waiting in [true, false] {
+        model.update(&mut cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":"Look up the ferry schedule","started":102,"state":"interrupted"},
+                    {"thread":"b","title":"Look up the ferry schedule","started":101,"state":"done"}
+                ]}))
+                .unwrap(),
+            );
+            if waiting {
+                m.agent.handle_event(AgentEvent::Activity {
+                    working: vec!["a".into()],
+                    waiting: vec!["a".into()],
+                });
+            }
+        });
+        cx.update(|cx| refresh_entries(&model, cx));
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut view);
+            let mut emphasis = p.interface.font();
+            emphasis.weight = p.interface.emphasis();
+            let number = text_sizes::shaped(&mut view, "L… #2", emphasis, p.interface.px(13.5));
+            query(&mut view, "@#2");
+            for (width, height) in DISPLAYS {
+                if pixels == 20 && !holds_the_largest_text(height) {
+                    continue;
+                }
+                fits(&mut view, width, height);
+                let at = format!("{width} × {height} at {pixels} px");
+                let report = crowbar_ui::assert_window_tree(&mut view);
+                let title = "Look up the ferry schedule #2";
+                let row = report.find(Role::ListBoxOption, title).unwrap().bounds.unwrap();
+                let suffix = view
+                    .debug_bounds("Thread number #2")
+                    .unwrap_or_else(|| panic!("missing #2 at {at}"));
+                let suffix_width = text_sizes::shaped(&mut view, "#2", p.interface.font(), p.interface.px(12.));
+                let more = report
+                    .find(Role::Button, &format!("Actions for {title}"))
+                    .unwrap()
+                    .bounds
+                    .unwrap();
+                let name = view.debug_bounds("Application name").unwrap();
+                let (label, bounds) = if !waiting {
+                    ("Interrupted", view.debug_bounds("Launcher label: Interrupted"))
+                } else if let Some(full) = view.debug_bounds("Launcher label: Waiting for you") {
+                    ("Waiting for you", Some(full))
+                } else {
+                    ("Waiting", view.debug_bounds("Launcher label: Waiting"))
+                };
+                let bounds = bounds.unwrap_or_else(|| panic!("missing {label} at {at}"));
+                let needed = text_sizes::shaped(&mut view, label, p.interface.font(), p.interface.px(11.5));
+                assert!(
+                    device(name.size.width) >= number
+                        && device(suffix.size.width) >= suffix_width
+                        && suffix.left() >= name.left()
+                        && suffix.right() <= name.right()
+                        && name.right() <= bounds.left()
+                        && device(bounds.size.width) >= needed
+                        && device(bounds.right()) <= more.x0
+                        && device(bounds.top()) >= row.y0
+                        && device(bounds.bottom()) <= row.y1,
+                    "{at}, {name:?} needs {number}, {label} {bounds:?} needs {needed}, {more:?}"
+                );
+            }
+            query(&mut view, "@ferry");
+            let mut positions = None;
+            for key in ["pageup", "down"] {
+                view.simulate_keystrokes(key);
+                fits(&mut view, 320., 480.);
+                let report = crowbar_ui::assert_window_tree(&mut view);
+                assert!(report.find(Role::Status, "2 results").is_some());
+                let done = view.debug_bounds("Launcher label: Done").unwrap();
+                let other = if waiting {
+                    view.debug_bounds("Launcher label: Waiting")
+                } else {
+                    view.debug_bounds("Launcher label: Interrupted")
+                }
+                .unwrap();
+                assert!(done.bottom() <= other.top() || other.bottom() <= done.top());
+                let current = (done, other);
+                assert_eq!(*positions.get_or_insert(current), current, "{pixels} px, {key}");
+            }
+        }
+    }
+}
+
+#[test]
 fn search_results_actions_and_hints_follow_the_text_size_between_the_bar_and_dock() {
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());

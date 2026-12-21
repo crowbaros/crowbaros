@@ -5,6 +5,387 @@ use crate::agent::{self, AgentEvent, AgentIntent, wire::parse_agent_event};
 use gpui::{Role, TestAppContext};
 
 #[gpui::test]
+fn the_launcher_keeps_the_keyboard_and_the_first_letters_until_the_drawer_draws(cx: &mut TestAppContext) {
+    for (query, shortcut, expected) in [("@route", "enter", "map"), ("road", "ctrl-shift-enter", "roadmap")] {
+        let (model, launcher, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({
+                    "event":"threads", "threads":[{"thread":"route", "title":"Route draft"}]
+                }))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input(query);
+        win.simulate_keystrokes(shortcut);
+        assert!(win.update(|w, _| w.is_layer_mapped()), "{query}");
+        win.simulate_keystrokes("m a p ctrl-enter enter alt-1");
+        let drawer = model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.current_draft(), expected, "{query}");
+            assert!(!m.agent.state().sending());
+            m.agent_window.unwrap()
+        });
+        assert_eq!(launcher.read_with(cx, |v, _| v.query.clone()).unwrap(), query);
+        drawer
+            .update(cx, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                assert!(launcher.update(cx, |_, w, _| w.is_layer_mapped()).unwrap());
+            })
+            .unwrap();
+        assert!(!win.update(|w, _| w.is_layer_mapped()), "{query}");
+    }
+}
+
+#[gpui::test]
+fn an_immediate_correction_edits_the_draft_but_leaves_the_search_and_shortcuts_alone(cx: &mut TestAppContext) {
+    let (model, launcher, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-shift-enter m a z backspace p ctrl-a ctrl-x alt-1 enter");
+    assert_eq!(launcher.read_with(cx, |v, _| v.query.clone()).unwrap(), "road");
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.current_draft(), "roadmap");
+        assert!(!m.agent.state().sending());
+    });
+    model.update(cx, |m, _| m.snapshot.locked = true);
+    win.simulate_keystrokes("backspace x");
+    assert_eq!(
+        model.read_with(cx, |m, _| m.agent.current_draft().to_owned()),
+        "roadmap"
+    );
+}
+
+#[gpui::test]
+fn keys_during_a_handoff_cannot_change_a_sent_message_or_answer_a_new_request(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-enter backspace x enter");
+    model.read_with(cx, |m, _| {
+        assert!(m.agent.state().sending());
+        assert_eq!(m.agent.current_draft(), "road");
+    });
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({
+                "event":"threads","threads":[{"thread":"route","title":"Route draft","waiting":true}]
+            }))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("@route");
+    win.simulate_keystrokes("enter");
+    let event = parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"route","working":true,"turns":[{
+            "turn":1,"state":"working","message":"Find the route",
+            "requests":[{"request":"ask","kind":"command","state":"waiting","detail":"pwd",
+                "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]}]
+        }]
+    }))
+    .unwrap();
+    cx.update(|cx| crate::drawer::handle_agent_event(&model, event, cx));
+    win.simulate_keystrokes("alt-1 1 enter x");
+    model.read_with(cx, |m, _| {
+        assert!(m.agent.pending_ask().is_some());
+        assert!(m.agent.state().turns()[0].requests[0].sending.is_none());
+        assert!(m.agent.current_draft().is_empty());
+    });
+}
+
+#[gpui::test]
+fn late_input_and_frame_callbacks_cannot_follow_a_different_draft_or_a_new_search(cx: &mut TestAppContext) {
+    let (model, launcher, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-shift-enter m");
+    let drawer = model.read_with(cx, |m, _| crate::drawer::agent_window(m)).unwrap();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.current_draft().to_owned()), "roadm");
+    drawer
+        .update(cx, |view, window, cx| {
+            view.action(agent::ThreadAction::New, window, cx);
+        })
+        .unwrap();
+    win.simulate_keystrokes("a p");
+    assert!(model.read_with(cx, |m, _| m.agent.current_draft().is_empty()));
+    cx.update(|cx| super::toggle(model.clone(), cx));
+    win.simulate_input("other");
+    drawer.update(cx, |_, w, cx| w.simulate_next_frame(cx)).unwrap();
+    win.run_until_parked();
+    assert!(win.update(|w, _| w.is_layer_mapped()));
+    assert_eq!(launcher.read_with(cx, |v, _| v.query.clone()).unwrap(), "other");
+}
+
+#[gpui::test]
+fn closing_a_drawer_during_the_handoff_releases_the_launcher(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-shift-enter");
+    assert!(win.update(|w, _| w.is_layer_mapped()));
+    cx.update(|cx| crate::drawer::put_agent_surface_away(&model, cx));
+    win.run_until_parked();
+    assert!(!win.update(|w, _| w.is_layer_mapped()));
+    assert!(model.read_with(cx, |m, _| m.agent_window.is_none() && m.popover::<Launcher>().is_none()));
+}
+
+#[gpui::test]
+fn a_project_match_names_each_folder_and_never_opens_a_replacement(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
+    let (model, handle, mut win) = opened(cx);
+    let mut project = ProjectSummary {
+        id: "maps".into(),
+        name: "Atlas".into(),
+        primary: "/work/Atlas".into(),
+        folders: vec!["/north/Maps".into(), "/south/Maps".into(), "/notes/Été".into()],
+        folder_identities: [
+            ("/work/Atlas".into(), DirectoryIdentity("1:42".into())),
+            ("/north/Maps".into(), DirectoryIdentity("1:43".into())),
+            ("/south/Maps".into(), DirectoryIdentity("1:44".into())),
+        ]
+        .into(),
+        pinned: false,
+        icon: "folder".into(),
+        start: Default::default(),
+    };
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(AgentEvent::Projects(vec![project.clone()], None));
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("@ atlas  ÉTÉ");
+    win.simulate_resize(gpui::size(gpui::px(320.), gpui::px(200.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::ListBoxOption, "Atlas · Été").is_some());
+    win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItem, "Open Été in Files").unwrap().disabled);
+    win.simulate_keystrokes("escape");
+    for (query, location) in [
+        ("@north maps", "/north/Maps"),
+        ("@north south", "2 matching folders"),
+        ("@maps", "2 matching folders"),
+    ] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input(query);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+        let (_, row) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Atlas"))
+            .unwrap();
+        assert_eq!(
+            row.description(),
+            Some(format!("Project · {location}").as_str()),
+            "{query}"
+        );
+    }
+    win.simulate_keystrokes("tab down down");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for path in ["/north/Maps", "/south/Maps"] {
+        assert!(
+            !tree
+                .find(Role::MenuItem, &format!("Open {path} in Files"))
+                .unwrap()
+                .disabled
+        );
+    }
+    project
+        .folder_identities
+        .insert("/north/Maps".into(), DirectoryIdentity("1:48".into()));
+    project.folders.remove(1);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Projects(vec![project], None));
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_keystrokes("enter down enter");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for path in ["/north/Maps", "/south/Maps"] {
+        assert!(
+            tree.find(Role::MenuItem, &format!("Open {path} in Files"))
+                .unwrap()
+                .disabled
+        );
+    }
+    assert!(
+        !tree
+            .find(Role::MenuItem, "Open primary folder in Files")
+            .unwrap()
+            .disabled
+    );
+    assert!(handle.read_with(cx, |v, _| v.menu.is_some() && !v.busy).unwrap());
+}
+
+#[gpui::test]
+fn typing_a_scoped_folder_or_status_never_puts_send_ahead_of_the_match(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        for event in [
+            serde_json::json!({"event":"projects","projects":[
+                {"id":"maps","name":"Atlas","primary":"/work/Atlas","folders":["/work/Field Maps"]}
+            ]}),
+            serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Route","waiting":true}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for (words, expected) in [
+        ("field maps", "crowbaros:project/maps"),
+        ("waiting for you", "crowbaros:thread/a"),
+    ] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input("@");
+        for letter in words.chars() {
+            win.simulate_input(&letter.to_string());
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| {
+                    assert_eq!(
+                        v.selected_item().map(|item| item.id.as_str()),
+                        Some(expected),
+                        "{}",
+                        v.query
+                    );
+                })
+                .unwrap();
+        }
+    }
+}
+
+#[gpui::test]
+fn enter_leaves_a_missing_thread_number_in_search(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for query in ["@#", "@#2", "@Route #3"] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input(query);
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(!m.agent.state().sending(), "{query}");
+            assert!(m.popover::<Launcher>().is_some() && m.agent_window.is_none());
+        });
+        handle
+            .read_with(cx, |v, _| assert!(v.selected_item().is_none()))
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn entering_agent_search_keeps_requests_ahead_of_recent_projects(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        for event in [
+            serde_json::json!({"event":"projects","projects":[{"id":"maps","name":"Atlas","primary":"/work/Atlas"}]}),
+            serde_json::json!({"event":"threads","threads":[
+                {"thread":"done","title":"Book","state":"done"},
+                {"thread":"active","title":"Canal","state":"working"},
+                {"thread":"first","title":"Waterfront","state":"working"},
+                {"thread":"next","title":"Harbor","state":"working"}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+        m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["active".into(), "first".into(), "next".into()],
+            waiting: vec!["first".into(), "next".into()],
+        });
+        m.launcher_history
+            .usage
+            .record("crowbaros:project/maps", None, super::super::usage::now())
+            .unwrap();
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for (text, expected) in [
+        ("", &["thread/first", "thread/next"][..]),
+        (
+            "@",
+            &[
+                "thread/first",
+                "thread/next",
+                "thread/active",
+                "project/maps",
+                "thread/done",
+            ],
+        ),
+        ("atlas", &["project/maps"]),
+    ] {
+        if !text.is_empty() {
+            win.simulate_input(text);
+        }
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                let ids: Vec<_> = v
+                    .matches
+                    .iter()
+                    .take(expected.len())
+                    .map(|hit| v.items[hit.index].id.trim_start_matches("crowbaros:"))
+                    .collect();
+                assert_eq!(ids, expected, "{}", v.query);
+                assert_eq!(v.selected, 0);
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn tied_thread_results_follow_activity_then_lever_order_and_keep_the_highlight(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"z","title":"Route","state":"done","started":4,"updated":4},
+                {"thread":"y","title":"Route","state":"done","started":3,"updated":3},
+                {"thread":"x","title":"Route","state":"done","started":2,"updated":2},
+                {"thread":"a","title":"Route","state":"done","started":1,"updated":1}
+            ]}))
+            .unwrap(),
+        );
+    });
+    for (busy, expected) in [(true, ["y", "x", "z", "a"]), (false, ["z", "y", "x", "a"])] {
+        model.update(cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Activity {
+                working: if busy { vec!["x".into(), "y".into()] } else { Vec::new() },
+                waiting: if busy { vec!["y".into()] } else { Vec::new() },
+            });
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        if busy {
+            win.simulate_input("@route");
+        }
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                let order: Vec<_> = v.matches.iter().map(|hit| v.items[hit.index].id.as_str()).collect();
+                assert_eq!(order, expected.map(|id| format!("crowbaros:thread/{id}")));
+                assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/y");
+            })
+            .unwrap();
+    }
+    win.simulate_keystrokes("enter");
+    model.read_with(cx, |m, _| assert_eq!(m.agent.state().thread(), Some("y")));
+}
+
+#[gpui::test]
 fn only_an_unscoped_or_agent_query_with_no_strong_match_offers_to_send(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {
@@ -133,6 +514,65 @@ fn the_ask_row_explains_setup_and_keeps_the_question_unsent(cx: &mut TestAppCont
             assert!(m.agent_window.is_some());
             assert_eq!(m.agent.current_draft(), "why is my fan loud");
             assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn reconnecting_cannot_turn_open_draft_into_send(cx: &mut TestAppContext) {
+    for (start_online, menu_open, key, send) in [
+        (false, false, "enter", false),
+        (true, false, "enter", false),
+        (false, true, "enter", false),
+        (true, true, "enter", false),
+        (false, false, "tab enter", false),
+        (false, false, "ctrl-enter", true),
+        (false, false, "backspace enter", true),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        let update = |cx: &mut TestAppContext, online| {
+            model.update(cx, |m, _| {
+                m.agent = if online {
+                    agent::connected_controller()
+                } else {
+                    agent::AgentController::new(true)
+                };
+            });
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        };
+        update(cx, start_online);
+        win.simulate_input("why is my fan loud");
+        win.run_until_parked();
+        update(cx, false);
+        win.run_until_parked();
+        assert_ask_row(
+            &mut win,
+            "Lever is offline · Open a draft in the Agent’s surface",
+            "Enter open",
+        );
+        if menu_open {
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+        }
+        update(cx, true);
+        handle.update(cx, |v, _, cx| v.history_loaded(cx)).unwrap();
+        win.run_until_parked();
+        if menu_open {
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert!(!tree.find(Role::MenuItem, "Draft in Agent…").unwrap().disabled);
+        } else {
+            assert_ask_row(&mut win, "Open a draft · Ctrl+Enter to send", "Enter open");
+        }
+        if key.starts_with("backspace") {
+            win.simulate_input("?");
+            win.run_until_parked();
+        }
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.popover::<Launcher>().is_none(), "{key}");
+            assert_eq!(m.agent.current_draft(), "why is my fan loud", "{key}");
+            assert_eq!(m.agent.state().sending(), send, "{key}");
         });
     }
 }
@@ -357,13 +797,384 @@ fn about_an_item_only_prefills_an_unsent_draft(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_launcher_distinguishes_matching_threads_before_and_after_they_change_state(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Copy notes","started":102,"state":"failed","harness_name":"Test"},
+                {"thread":"b","title":"Copy notes","started":101,"state":"stopped","harness_name":"Test"},
+                {"thread":"c","title":"Copy notes","started":100,"archived":true}
+            ]}))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("@copy notes");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for number in [1, 2] {
+        assert!(
+            tree.find(Role::ListBoxOption, &format!("Copy notes #{number}"))
+                .is_some()
+        );
+    }
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("@copy notes #1");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| {
+            let item = v.selected_item().unwrap();
+            assert_eq!(item.id, "crowbaros:thread/b");
+            assert_eq!(item.folded, "copy notes");
+        })
+        .unwrap();
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("@failed");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| {
+            let row = v.selected_item().unwrap();
+            assert_eq!(row.id, "crowbaros:thread/a");
+            assert_eq!(row.title, "Copy notes #2");
+            assert_eq!(row.kind.label(), "Failed");
+        })
+        .unwrap();
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("@copy notes");
+    for (working, waiting, expected) in [
+        (vec!["a"], vec![], "Working"),
+        (vec!["a"], vec!["a"], "Waiting for you"),
+        (vec![], vec![], "Failed"),
+    ] {
+        model.update(cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Activity {
+                working: working.into_iter().map(str::to_string).collect(),
+                waiting: waiting.into_iter().map(str::to_string).collect(),
+            });
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                let find = |id: &str| v.items.iter().find(|i| i.id == id).unwrap();
+                let newer = find("crowbaros:thread/a");
+                let older = find("crowbaros:thread/b");
+                assert_eq!(newer.title, "Copy notes #2");
+                assert_eq!(older.title, "Copy notes #1");
+                assert_ne!(newer.subtitle, older.subtitle);
+                assert!(newer.subtitle.contains("Started "));
+                assert!(older.subtitle.contains("Started "));
+                assert_eq!(newer.kind.label(), expected);
+                assert_eq!(older.kind.label(), "Stopped");
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_launcher_keeps_the_list_number_and_withdraws_the_offer_to_answer_after_stop(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_intent(AgentIntent::Action(agent::ThreadAction::New));
+        m.agent.handle_intent(AgentIntent::DraftChanged("Harbor".into()));
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Harbor","started":101,"working":true,"waiting":true,"state":"working"},
+                {"thread":"b","title":"Harbor","started":102,"project":"other","state":"done"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    win.simulate_input("@harbor");
+    for (step, expected) in ["Waiting for you", "Stopping", "Stopping", "Updating"]
+        .into_iter()
+        .enumerate()
+    {
+        model.update(cx, |m, _| match step {
+            1 => {
+                m.agent.handle_intent(AgentIntent::StopListed("a".into()));
+                assert!(m.agent.stopping_threads().contains("a"));
+            }
+            2 | 3 => {
+                let ids = if step == 2 { vec!["a".to_owned()] } else { vec![] };
+                m.agent.handle_event(AgentEvent::Activity {
+                    working: ids.clone(),
+                    waiting: ids,
+                });
+            }
+            _ => {}
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                let find = |id: &str| v.items.iter().find(|i| i.id == id).unwrap();
+                let row = find("crowbaros:thread/a");
+                assert_eq!(row.title, "Harbor #2");
+                assert_eq!(find("crowbaros:thread/b").title, "Harbor");
+                assert_eq!(row.kind.label(), expected, "{step}");
+                assert_eq!(row.kind.waiting(), step == 0);
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_new_title_cannot_take_enter_from_a_matching_thread_or_project(cx: &mut TestAppContext) {
+    for (term, first, edit) in [
+        ("Harbor", "crowbaros:thread/a", false),
+        ("Harbor", "crowbaros:thread/a", true),
+        ("Atlas", "crowbaros:project/maps", false),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"projects","projects":[
+                    {"id":"maps","name":"Atlas notes","primary":"/work/Atlas"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        for (title, state) in [("Checking the route", "working"), (term, "done")] {
+            model.update(cx, |m, _| {
+                m.agent.handle_event(
+                    parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                        {"thread":"a","title":"Harbor maps","state":"done"},
+                        {"thread":"b","title":title,"state":state}
+                    ]}))
+                    .unwrap(),
+                );
+            });
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+            if state == "working" {
+                win.simulate_input(&format!("@{term}"));
+            }
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().id, first))
+                .unwrap();
+        }
+        if edit {
+            win.simulate_keystrokes("backspace r");
+            win.run_until_parked();
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            if term == "Atlas" {
+                assert!(
+                    matches!(&m.agent.project().panel, agent::controller::ProjectPanel::Inspect(id) if id == "maps")
+                );
+            } else {
+                assert_eq!(m.agent.state().thread(), Some(if edit { "b" } else { "a" }));
+            }
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_selected_thread_cannot_drop_back_to_sending_a_loose_match(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    for title in ["Harbor location Z", "Another title"] {
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":title,"state":"done"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.run_until_parked();
+        if title == "Harbor location Z" {
+            win.simulate_input("@hz");
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().id, "crowbaros:ask"))
+                .unwrap();
+            win.simulate_keystrokes("down");
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| {
+                    assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
+                })
+                .unwrap();
+        }
+    }
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(!m.agent.state().sending());
+        assert!(m.popover::<Launcher>().is_some());
+        assert!(m.agent_window.is_none());
+    });
+}
+
+#[gpui::test]
+fn finishing_the_last_matching_thread_cannot_turn_enter_into_send(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Harbor","state":"working","working":true}
+            ]}))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("@working");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| {
+            assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
+        })
+        .unwrap();
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Activity {
+            working: vec![],
+            waiting: vec![],
+        });
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Harbor","state":"done"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| assert!(!m.agent.state().sending()));
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "No results found").is_some());
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("@how do I start");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().id, "crowbaros:ask"))
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_threads_open_action_follows_that_thread_through_a_rename_and_finish(cx: &mut TestAppContext) {
+    for archived in [false, true] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":"First draft","state":"working","working":true}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input("@working");
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| assert_eq!(v.menu.as_ref().unwrap().name, "First draft"))
+            .unwrap();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"b","title":"First draft","state":"working","working":true},
+                    {"thread":"a","title":"Harbor schedule","state":"done","archived":archived}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert_eq!(
+            tree.find(Role::MenuItem, "Open thread in Agent").unwrap().disabled,
+            archived
+        );
+        handle
+            .read_with(cx, |v, _| {
+                let sheet = v.menu.as_ref().unwrap();
+                assert_eq!(
+                    sheet.name,
+                    if archived {
+                        "Thread unavailable"
+                    } else {
+                        "Harbor schedule"
+                    }
+                );
+            })
+            .unwrap();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.state().thread(), (!archived).then_some("a"));
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_launcher_result_only_says_done_when_the_thread_finished(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_resize(gpui::size(gpui::px(320.), gpui::px(200.)));
+    win.simulate_input("@harbor");
+    for (state, queued, label) in [
+        ("failed", false, "Failed"),
+        ("interrupted", false, "Interrupted"),
+        ("stopped", false, "Stopped"),
+        ("done", true, "Queued"),
+        ("done", false, "Done"),
+        ("idle", false, "Idle"),
+    ] {
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":"Harbor","state":state,"queued":queued}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.run_until_parked();
+        assert!(
+            crowbar_ui::assert_window_tree(&mut win)
+                .find(Role::Status, label)
+                .is_some(),
+            "{state} {label}"
+        );
+        handle
+            .read_with(cx, |v, _| {
+                let item = v.selected_item().unwrap();
+                assert_eq!(item.kind.label(), label);
+                assert!(item.aliases.contains(&label.to_lowercase()));
+                assert_eq!(item.aliases.contains("done"), label == "Done");
+                assert_eq!(item.title, "Harbor");
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
 fn active_and_recent_threads_follow_live_activity_and_offer_no_archived_rows(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {
         m.agent = agent::connected_controller();
         m.agent.handle_event(
             parse_agent_event(&serde_json::json!({"event":"threads","threads":[
-                {"thread":"a","title":"Design review","harness_name":"Example"},
+                {"thread":"a","title":"Design review","harness_name":"Example","state":"done"},
                 {"thread":"b","title":"Meeting notes","archived":true}
             ]}))
             .unwrap(),

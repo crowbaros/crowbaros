@@ -19,7 +19,7 @@ use crate::{
         cursor::Cursor,
         grabs::Grab,
         ids::{BufferId, ClientId, SurfaceId},
-        layer::{CAPTURE_NAMESPACE, LayerSurface},
+        layer::{CAPTURE_NAMESPACE, LAUNCHER_NAMESPACE, LayerSurface},
         lock::LOCK_NAMESPACE,
         modes::Mode,
         output::Output,
@@ -231,8 +231,23 @@ impl State {
     }
 
     pub(crate) fn layer_is_shown(&self, layer: &LayerSurface) -> bool {
-        if !layer.mapped || layer.namespace != MARK_NAMESPACE {
-            return layer.mapped;
+        if !layer.mapped {
+            return false;
+        }
+        if layer.namespace == AGENT_NAMESPACE {
+            return !self
+                .layers
+                .iter()
+                .take_while(|other| other.surface != layer.surface)
+                .any(|other| {
+                    other.mapped
+                        && other.output == layer.output
+                        && other.namespace == LAUNCHER_NAMESPACE
+                        && other.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
+                });
+        }
+        if layer.namespace != MARK_NAMESPACE {
+            return true;
         }
         let workspace = self.workspace_on_output(layer.output);
         self.windows.iter().any(|window| {

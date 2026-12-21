@@ -50,6 +50,7 @@ pub(crate) fn dock_layer_height(text: TextSize) -> f32 {
 /// The layers Fulcrum treats apart from every other layer, by the name each
 /// is opened with.
 pub(crate) const AGENT_LAYER: &str = "agent";
+pub(crate) const LAUNCHER_LAYER: &str = "launcher";
 pub(crate) const MARK_LAYER: &str = "mark";
 pub(crate) const LOCK_LAYER: &str = "lock";
 pub(crate) const CAPTURE_LAYER: &str = "capture";
@@ -335,8 +336,8 @@ mod key_tests {
 #[cfg(test)]
 mod layer_tests {
     use super::{
-        AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, CAPTURE_PINS_LAYER, CAPTURE_STATUS_LAYER, LOCK_LAYER,
-        MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, layer,
+        AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, CAPTURE_PINS_LAYER, CAPTURE_STATUS_LAYER, LAUNCHER_LAYER,
+        LOCK_LAYER, MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, layer,
     };
     use gpui::{
         WindowKind,
@@ -369,6 +370,7 @@ mod layer_tests {
         .unwrap();
         let opened: BTreeMap<String, String> = [
             ("agent", AGENT_LAYER),
+            ("launcher", LAUNCHER_LAYER),
             ("mark", MARK_LAYER),
             ("lock", LOCK_LAYER),
             ("capture", CAPTURE_LAYER),

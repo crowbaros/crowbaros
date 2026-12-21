@@ -728,6 +728,14 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
     cx.update(|cx| super::refresh_entries(&model, cx));
     let display = crate::tests::change_primary_display(&mut win);
     win.simulate_input("project notes");
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    let (_, row) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == gpui::Role::ListBoxOption && node.label() == Some("work/Books"))
+        .unwrap();
+    assert_eq!(row.description(), Some("Project · /docs/Notes"));
     win.simulate_keystrokes("shift-f10");
     handle
         .read_with(cx, |view, _| {

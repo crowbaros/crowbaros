@@ -143,7 +143,7 @@ impl Page {
 
 fn item_details(
     item: &super::LauncherItem,
-    title: &str,
+    text: (&str, &str),
     spans: &[std::ops::Range<usize>],
     launcher: &Launcher,
     cx: &App,
@@ -154,10 +154,7 @@ fn item_details(
     let size = if compact { 16. } else { 20. };
     let m = launcher.model.read(cx);
     let theme = launcher.themes.index(item).map(|i| &launcher.themes.browser.themes[i]);
-    let subtitle = launcher
-        .themes
-        .description(item)
-        .unwrap_or_else(|| item.subtitle.clone());
+    let (title, subtitle) = text;
     let app = match &item.kind {
         super::ItemKind::Window { app: Some(id), .. } | super::ItemKind::DesktopAction { app: id, .. } => {
             m.apps.iter().find(|app| app.id == *id)
@@ -187,6 +184,10 @@ fn item_details(
             None => p.icon(item.kind.icon(), ink, size).into_any_element(),
         }
     };
+    let (title, number) = match item.kind {
+        ItemKind::Thread { title_len, .. } => title.split_at(title_len),
+        _ => (title, ""),
+    };
     let title = StyledText::new(title.to_owned()).with_highlights(spans.iter().cloned().map(|span| {
         (
             span,
@@ -196,34 +197,61 @@ fn item_details(
             },
         )
     }));
+    let name = div()
+        .debug_selector(|| "Application name".into())
+        .text_size(p.interface.px(13.5))
+        .line_height(p.interface.line(18.))
+        .font_weight(p.interface.emphasis());
+    let name = if number.is_empty() {
+        name.text_ellipsis()
+            .when(
+                matches!(item.kind, ItemKind::Thread { .. })
+                    || compact && matches!(item.kind, ItemKind::Project { .. }),
+                gpui::Styled::text_ellipsis_middle,
+            )
+            .child(title)
+    } else {
+        let number = number.trim_start().to_owned();
+        let label = format!("Thread number {number}");
+        name.flex()
+            .items_center()
+            .gap(px(4.))
+            .child(div().min_w_0().text_ellipsis().child(title))
+            .child(
+                div()
+                    .debug_selector(move || label.clone())
+                    .flex_none()
+                    .text_size(p.interface.px(12.))
+                    .font_weight(p.interface.font().weight)
+                    .text_color(rgb(p.muted))
+                    .child(number),
+            )
+    };
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
         .gap(px(if compact { 6. } else { 10. }))
-        .child(
-            div()
-                .size(px(if compact { 20. } else { 28. }))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon),
+        .when(
+            launcher.layout.holds(262.) || !matches!(item.kind, ItemKind::Thread { .. }),
+            |row| {
+                row.child(
+                    div()
+                        .size(px(if compact { 20. } else { 28. }))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon),
+                )
+            },
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .debug_selector(|| "Application name".into())
-                        .text_size(p.interface.px(13.5))
-                        .line_height(p.interface.line(18.))
-                        .font_weight(p.interface.emphasis())
-                        .text_ellipsis()
-                        .child(title),
-                )
+                .child(name)
                 .when(!compact && !subtitle.is_empty(), |d| {
                     d.child(
                         div()
@@ -231,7 +259,11 @@ fn item_details(
                             .line_height(p.interface.line(16.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
-                            .child(subtitle),
+                            .when(
+                                matches!(item.kind, ItemKind::Project { .. }),
+                                gpui::Styled::text_ellipsis_middle,
+                            )
+                            .child(subtitle.to_owned()),
                     )
                 }),
         )
@@ -406,15 +438,52 @@ impl Launcher {
             ItemKind::Command(command) => self.satisfied(command),
             _ => None,
         };
+        let compact = self.layout.compact;
+        let query = super::Query::parse(&self.query);
+        let folders = item.matched_folders(m, query.text);
         let name = if confirming {
             format!("{} now?", item.title)
         } else if matches!(item.kind, ItemKind::Ask { .. }) {
-            format!("Ask Agent: “{}”", super::Query::parse(&self.query).text)
+            format!("Ask Agent: “{}”", query.text)
+        } else if compact && !folders.is_empty() {
+            match folders.as_slice() {
+                [folder] => format!("{} · {}", item.title, folder.name),
+                _ => format!("{} · {} folders", item.title, folders.len()),
+            }
         } else {
             satisfied.unwrap_or(&item.title).to_owned()
         };
+        let (detail, description) = if let [folder] = folders.as_slice() {
+            let detail = match folder.path.rsplit_once('/') {
+                Some((parent, leaf)) if leaf == folder.name && !parent.is_empty() => format!("{leaf} · {parent}"),
+                _ => folder.path.to_owned(),
+            };
+            (detail, Some(format!("Project · {}", folder.path)))
+        } else if !folders.is_empty() {
+            let detail = format!("{} matching folders", folders.len());
+            let description = format!("Project · {detail}");
+            (detail, Some(description))
+        } else if !self.ask_sends && matches!(item.kind, ItemKind::Ask { send: true }) {
+            let detail = "Open a draft · Ctrl+Enter to send".to_owned();
+            (detail.clone(), Some(detail))
+        } else if let Some(description) = self.themes.description(item) {
+            (description.clone(), Some(description))
+        } else {
+            (item.subtitle.clone(), None)
+        };
         let pinned = dock && m.dock.is_pinned(&item.id);
-        let compact = self.layout.compact;
+        let thread = match item.kind {
+            ItemKind::Thread { status, .. } => Some(status),
+            _ => None,
+        };
+        let gap = if compact { 5. } else { 10. };
+        let more_size = 28.;
+        let show_actions = selected && enabled && !confirming;
+        let reserve = if thread.is_some() && !show_actions {
+            more_size + gap
+        } else {
+            0.
+        };
         div()
             .id(SharedString::from(format!("launcher-result-{}", item.id)))
             .role(Role::ListBoxOption)
@@ -422,25 +491,21 @@ impl Launcher {
             .aria_selected(selected)
             .aria_description(match (pinned, item.subtitle.is_empty()) {
                 _ if confirming => "Press Enter to confirm or Escape to cancel".to_owned(),
-                _ if matches!(item.kind, super::ItemKind::Thread { .. }) => {
-                    format!("{} · {}", item.subtitle, item.kind.label())
-                }
+                _ if thread.is_some() => format!("{} · {}", item.subtitle, item.kind.label()),
                 (true, false) => format!("{} · In Dock", item.subtitle),
                 (true, true) => "In Dock".to_owned(),
                 (false, true) => item.kind.label().to_owned(),
                 (false, false) => item.subtitle.clone(),
             })
-            .when_some(self.themes.description(item), |d, description| {
-                d.aria_description(description)
-            })
+            .when_some(description, gpui::StatefulInteractiveElement::aria_description)
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
             .flex_none()
             .pl(px(self.layout.row_start()))
-            .pr(px(if compact { 2. } else { 8. }))
+            .pr(px(reserve + if compact { 2. } else { 8. }))
             .flex()
             .items_center()
-            .gap(px(if compact { 5. } else { 10. }))
+            .gap(px(gap))
             .rounded(px(8.))
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
@@ -464,44 +529,48 @@ impl Launcher {
             })
             .when(!confirming, |row| {
                 let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
-                row.child(item_details(item, &name, spans, self, cx, ink, p))
+                row.child(item_details(item, (&name, &detail), spans, self, cx, ink, p))
             })
-            .when_some(
-                match item.kind {
-                    super::ItemKind::Thread { status, .. } => Some(status),
-                    _ => None,
-                },
-                |d, status| {
-                    let tint = match status {
-                        super::items::Status::Ask | super::items::Status::Waiting => p.accent,
-                        super::items::Status::Working => p.focus,
-                        super::items::Status::Done => p.muted,
-                    };
-                    d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tint)))
-                },
-            )
+            .when_some(thread, |d, status| {
+                let tint = match status {
+                    super::items::Status::Ask | super::items::Status::Waiting => p.warning(),
+                    super::items::Status::Working | super::items::Status::Queued => p.focus,
+                    super::items::Status::Failed | super::items::Status::Interrupted => p.danger(),
+                    super::items::Status::Stopping | super::items::Status::Result(_) => p.muted,
+                };
+                d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tint)))
+            })
             .when(
-                (selected && pinned && self.layout.show_pin()) || self.layout.holds(420.),
+                thread.is_some() || (selected && pinned && self.layout.show_pin()) || self.layout.holds(420.),
                 |d| {
+                    let short = !self.layout.holds(320.);
+                    let label = match thread {
+                        Some(super::items::Status::Waiting) if short => "Waiting",
+                        _ if pinned => "In Dock",
+                        _ => item.kind.label(),
+                    };
                     d.child(
                         div()
+                            .id(("launcher-result-label", i))
+                            .debug_selector(move || format!("Launcher label: {label}"))
+                            .when_some(thread.filter(|_| selected), |d, status| {
+                                d.role(Role::Status).aria_label(status.label())
+                            })
                             .flex_none()
-                            .px(px(8.))
-                            .rounded(px(10.))
-                            .bg(rgb(p.surface))
+                            .when(!short, |d| d.px(px(8.)).rounded(px(10.)).bg(rgb(p.surface)))
                             .line_height(p.interface.line(20.))
                             .text_size(p.interface.px(11.5))
                             .text_color(rgb(p.muted))
-                            .child(if pinned { "In Dock" } else { item.kind.label() }),
+                            .child(label),
                     )
                 },
             )
-            .when(selected && enabled && !confirming, |d| {
+            .when(show_actions, |d| {
                 let more = div()
                     .id("launcher-actions")
                     .role(Role::Button)
                     .aria_label(format!("Actions for {name}"))
-                    .size(px(28.))
+                    .size(px(more_size))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -637,6 +706,10 @@ impl Launcher {
                         .flex_1()
                         .min_w_0()
                         .text_ellipsis()
+                        .when(
+                            matches!(action, Action::Folder { .. }),
+                            gpui::Styled::text_ellipsis_middle,
+                        )
                         .child(label),
                 )
                 .when(matches!(action, Action::New) && layout.holds(340.), |d| {
@@ -736,6 +809,11 @@ impl Launcher {
                 format!("Filter · {}", menu.filter)
             } else if menu.matches.len() > self.layout.rows {
                 format!("{} of {}", menu.selected + 1, menu.matches.len())
+            } else if let Some(item) = menu
+                .target(self)
+                .filter(|item| matches!(item.kind, ItemKind::Thread { .. }))
+            {
+                item.subtitle.clone()
             } else {
                 "Type to filter".into()
             };
@@ -813,11 +891,7 @@ impl Launcher {
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if !layout.holds(420.)
-            && let Some(super::ItemKind::Thread { status, .. }) = self.selected_item().map(|item| &item.kind)
-        {
-            status.label().to_owned()
-        } else if self.layout.rows == 1 && total > 1 {
+        let count = if self.layout.rows == 1 && total > 1 {
             format!("{} of {total}", offset + 1)
         } else if total > self.layout.rows {
             format!("{}–{} of {total}", offset + 1, offset + self.layout.rows)
@@ -835,6 +909,22 @@ impl Launcher {
                 .text_ellipsis()
                 .child(count),
         );
+        if layout.compact
+            && let Some(ItemKind::Thread {
+                project: Some(project), ..
+            }) = self.selected_item().map(|item| &item.kind)
+        {
+            bar = bar.child(
+                div()
+                    .id("launcher-thread-project")
+                    .role(Role::Status)
+                    .aria_label(format!("Project · {project}"))
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(project.clone()),
+            );
+        }
         let label = match self.selected_item().map(|item| &item.kind) {
             Some(ItemKind::Theme(_) | ItemKind::Tone(_)) => self
                 .selected_theme()
@@ -845,7 +935,7 @@ impl Launcher {
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
             Some(ItemKind::Command(Command::Scale | Command::TextSize)) => "choose",
             Some(ItemKind::Command(_)) => "run",
-            Some(ItemKind::Ask { send: true }) => "send",
+            Some(ItemKind::Ask { .. }) if self.ask_sends => "send",
             Some(super::ItemKind::ProjectAction(_)) => "review",
             _ => "open",
         };
@@ -1010,7 +1100,7 @@ impl Render for Launcher {
             .child(self.search(p, cx))
             .child(body)
             .when(!wrap_error, |d| d.child(self.footer(math, p, cx)));
-        div()
+        let backdrop = div()
             .id("launcher-backdrop")
             .size_full()
             .flex()
@@ -1020,7 +1110,19 @@ impl Render for Launcher {
             .bg(rgba(0x080d1270))
             .font(p.interface.font())
             .text_color(rgb(p.text))
-            .text_size(p.interface.px(13.))
+            .text_size(p.interface.px(13.));
+        if self.handoff.is_some() {
+            return backdrop
+                .track_focus(&self.menu_focus)
+                .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .capture_key_down(cx.listener(|this, event, _, cx| {
+                    if let Some(handoff) = &this.handoff {
+                        handoff.key(event, &this.model, cx);
+                    }
+                }))
+                .child(panel);
+        }
+        backdrop
             .key_context("Launcher")
             .capture_action(cx.listener(|this, _: &crowbar_ui::text_input::Backspace, w, cx| {
                 if this.themes.parent.is_some() && this.input.read(cx).text().is_empty() && this.can_choose(cx) {

@@ -26,7 +26,7 @@ pub(crate) use mark::{activity_mark, bar_mark_asset, render_mark_stop, render_ro
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_from_launcher, open_to_target, put_agent_surface_away, put_drawer_away,
+    handle_agent_event, open_from_launcher, open_to_target, preload_drawer, put_agent_surface_away, put_drawer_away,
     reconcile_drawer_window, spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
@@ -199,11 +199,14 @@ pub(super) enum ShimmerArea {
     Chrome,
 }
 
+type AfterDraw = Box<dyn FnOnce(&mut App)>;
+
 /// The controls the drawer lays out in one frame, gathered as it prepaints
 /// so the control socket can say where each is.
 #[derive(Default)]
 pub(crate) struct ControlFrame {
     behind_file_picker: bool,
+    after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
@@ -588,12 +591,12 @@ impl AgentSurface {
             this.update_project_field(AgentIntent::ProjectNameChanged(name), cx);
         });
         let release_sub = cx.on_release(|this, cx| {
-            if this.model.read(cx).agent_window.is_some() {
+            if agent_window(this.model.read(cx)).is_some_and(|window| window.entity(cx).is_err()) {
                 this.remember_place(None, cx);
                 this.remember_list(None, cx);
-            }
-            if reconcile_drawer_window(&this.model, cx) {
-                cx.refresh_windows();
+                if reconcile_drawer_window(&this.model, cx) {
+                    cx.refresh_windows();
+                }
             }
         });
         let tick = cx.spawn(async move |this, cx| {
@@ -879,6 +882,23 @@ impl AgentSurface {
             window.focus(&keys.more, cx);
         }
         self.dispatch_intent(AgentIntent::MenuOpened, window, cx);
+    }
+
+    pub(crate) fn focused_draft(&self, window: &Window, cx: &App) -> Option<(EntityId, String)> {
+        let agent = &self.model.read(cx).agent;
+        (self.input.focus_handle(cx).is_focused(window)
+            && agent.composer_visible()
+            && !agent.project_form_open()
+            && !agent.state().sending()
+            && agent.pending_ask().is_none())
+        .then(|| (self.input.entity_id(), agent.current_draft_key()))
+    }
+
+    pub(crate) fn type_in_draft(&self, draft: &(EntityId, String), key: &Keystroke, window: &mut Window, cx: &mut App) {
+        if self.focused_draft(window, cx).as_ref() == Some(draft) {
+            self.input
+                .update(cx, |input, cx| input.continue_typing(key, window, cx));
+        }
     }
 
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3234,8 +3254,14 @@ impl AgentSurface {
     /// Puts the surface away. The keyboard goes back to the window that had
     /// it, if the surface holds it. A working turn keeps going behind it.
     pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keep = !self.popped && self.model.read(cx).agent_window == Some(window.window_handle());
         self.prepare_put_away(window, cx);
-        window.remove_window();
+        if keep {
+            window.set_input_region(None);
+            window::keep_layer(&self.model, self.output.clone(), window, cx);
+        } else {
+            window.remove_window();
+        }
     }
 }
 

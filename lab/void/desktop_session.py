@@ -43,6 +43,7 @@ BAR_FOLLOWS = 2 * 1000 / 60
 QMP_PUNCTUATION = {
     '\\': ('backslash',),
     ']': ('bracket_right',),
+    '@': ('shift', '2'),
     '#': ('shift', '3'),
     '*': ('shift', '8'),
     '(': ('shift', '9'),

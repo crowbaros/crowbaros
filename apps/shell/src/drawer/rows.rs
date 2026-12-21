@@ -5,13 +5,13 @@
 //! reader are told what the row shows.
 
 mod groups;
-pub(crate) use groups::{Activity, ActivityTarget, Group, TitleHint, groups, thread_numbers};
+pub(crate) use groups::{Activity, ActivityTarget, Group, TitleHint, groups, thread_hints};
 
 pub(super) use crate::agent::types::attached_to;
 use crate::agent::{UnsentThreadDraft, types::ThreadSummary};
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState, ProjectSummary, ThreadState};
 
-pub(super) fn result_label(state: &ThreadState) -> &'static str {
+pub(crate) fn result_label(state: &ThreadState) -> &'static str {
     match state {
         ThreadState::Working => "Working",
         ThreadState::Failed => "Failed",

@@ -88,14 +88,18 @@ def close_drawer(stub):
         session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
 
 
-def launcher(stub, query, project, *, pointer=False, stage=None):
-    session = stub.session
-    shown = 'agent surface shown output=Virtual-1'
-    before = session.count(shown)
+def search_launcher(session, query):
     opens = session.shell_log().count('SHELL launcher open=true')
     session.key('meta_l')
     session.wait('Super opens the launcher', lambda: session.shell_log().count('SHELL launcher open=true') > opens)
     session.type(query)
+
+
+def launcher(stub, query, project, *, pointer=False, stage=None):
+    session = stub.session
+    shown = 'agent surface shown output=Virtual-1'
+    before = session.count(shown)
+    search_launcher(session, query)
     if stage:
         capture(session, stage)
     if pointer:
@@ -425,6 +429,31 @@ def exercise(stub, projects):
                   and len(session.agent_view()['state']['threads']) == 3)
     arrange(stub, tid, editor, terminal)
     restore_draft(stub, beacon)
+    open_matching_folder(stub)
+
+
+def open_matching_folder(stub):
+    session = stub.session
+    close_drawer(stub)
+    sent = len(turns(stub))
+    before = {window['address'] for window in session.snapshot()['clients']}
+    search_launcher(session, '@field maps')
+    session.key('tab')
+    session.key('down')
+    session.key('down')
+    capture(session, '17-folder-action')
+    session.key('ret')
+
+    def focused():
+        snapshot = session.snapshot()
+        address = snapshot['active']['address']
+        return address not in before and any(
+            c['address'] == address and c['class'] == 'com.crowbaros.Files'
+            and c['title'] == 'Files — ' + MAPS and not c.get('thread') for c in snapshot['clients'])
+
+    session.wait('Files opens the matched folder for the person and takes the keyboard', focused)
+    capture(session, '18-matched-folder')
+    session.check('Files opens without sending a message', len(turns(stub)) == sent)
 
 
 def restore_draft(stub, project):

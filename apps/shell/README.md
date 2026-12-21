@@ -308,9 +308,25 @@ historical behavior evidence, not a current Fedora workflow.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
 - Start with `>` for commands or `@` for Agent threads, projects and
-  their named actions. Search by thread title, project, harness or
-  activity. **Ask pending**, **Waiting for you**, **Working** and
-  **Done** follow the thread. Enter opens it in the Agent's surface.
+  their named actions. Typing `@` alone keeps the waiting requests
+  first, followed by work in progress. Search by thread title, project,
+  harness or activity. Threads with the same title in one project have the same
+  numbers as in the Agent's surface. Their start times help tell them
+  apart. For tied results with the same title, live requests come first, then
+  running threads, then the other matches in Lever’s order.
+  Use `@#2` to find the second one. If no thread matches a
+  number, Enter leaves the search open. In an `@` search the first
+  letter of each word can already match a folder or activity.
+  On small screens the footer names the selected thread's project.
+  Press Tab to see the project and harness together.
+  Each result shows the current activity or how the turn ended, such as
+  **Waiting for you**, **Stopping**, **Failed** or **Done**. Enter opens
+  the thread in the Agent's surface. You can start typing your reply
+  as the thread opens. A new title can reorder search results.
+  Your highlighted thread, project or project action stays
+  selected while it still matches. Editing the search selects the best
+  match again. If a thread finishes while its Tab menu is open,
+  **Open thread in Agent** still opens that thread.
   Use `:` for Settings pages. For example, `:resolution` finds Displays
   and `:windows` finds Windows in Studio Settings. Use `:harnesses` for
   Harnesses in Lever Settings.
@@ -322,9 +338,13 @@ historical behavior evidence, not a current Fedora workflow.
   text in a new thread with your usual starting choices. A leading
   scope character stays in the launcher. In **Themes**, Ctrl+Enter sends
   the filter text and closes the preview without saving it. Typing makes
-  no Model calls.
+  no Model calls. If a match disappears while you type, the launcher
+  waits for you to edit the search before offering **Ask Agent** in its
+  place. If Lever reconnects while **Enter** offers a draft, Enter still
+  opens that draft. Use Ctrl+Enter to send or edit the search again.
 - To edit before sending, press Shift+Ctrl+Enter. On **Ask Agent** you
   can also press Shift+Enter or choose **Draft in Agent…** from Tab.
+  Keep typing to add to the draft or press Backspace to correct it.
   If Lever is offline or a harness needs setup, the text stays unsent.
   Tab on an app, window or Settings page offers **Ask Agent about…**.
   Its draft includes the name alone. Choose what to share in the
@@ -355,11 +375,11 @@ historical behavior evidence, not a current Fedora workflow.
   the launcher, search for `>default opening` or `>default for focused app`.
 - For a Settings result, open the page or copy its
   URI to the clipboard. A project's actions open the project or a new
-  thread in it, show its primary folder in Files, or open the project's
-  page in Lever Settings. Search for a named project action like
-  **Build PDF**, review the project, folder and command, then choose
-  **Run action**. On a small display, page through the entire command
-  to reach **Run action**. Apps can offer extra actions such as
+  thread in it, show its primary folder or a matching folder in Files,
+  or open the project's page in Lever Settings. Search for a named
+  project action like **Build PDF**. Review the project, folder and
+  command, then choose **Run action**. On a small display, page through
+  the entire command to reach **Run action**. Apps can offer extra actions such as
   **New Incognito Window**. Search for these by name or choose them
   from the app's actions. Base reads the declared action from the app's
   desktop entry and runs it through GIO.
@@ -1597,7 +1617,10 @@ historical behavior evidence, not a current Fedora workflow.
   opened the project from the project list, Escape returns to that list.
   You can also search the launcher by project name or folder. Choosing a
   project there opens a closed drawer on the launcher's display and
-  leaves the current draft in its own folder.
+  leaves the current draft in its own folder. When a search finds an
+  additional folder, the result names it. Press Tab to open that folder
+  in Files or choose the primary folder. If several folders match,
+  the result gives the count and Tab shows their paths.
 - **Open folder** starts at home. Type part of a folder name to narrow the
   list, or a full path from `/` or `~` to reach a hidden or unlisted folder.
   Inside a repository, the picker also offers the repository root. Up and

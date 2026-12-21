@@ -483,6 +483,23 @@ fn a_channel_the_compositor_closed_is_closed_for_good() {
 }
 
 #[test]
+fn the_keyboard_handoff_waits_for_the_compositor_to_answer() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let peer = std::thread::spawn(move || {
+        exchange_versions(&mut theirs);
+        theirs
+    });
+    let client = CompositorClient::from_adapter(Arc::new(Compositor::new(ours, None).unwrap()));
+    let mut peer = peer.join().unwrap();
+    client.agent_keyboard(true);
+    let ready = client.after_agent_keyboard();
+    assert!(read_frame(&mut peer).contains("focus_agent"));
+    assert!(ready.try_recv().unwrap_err().is_empty());
+    peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    ready.recv_blocking().unwrap();
+}
+
+#[test]
 fn two_independent_compositor_clients_operate_without_global_state() {
     let (ours_a, mut theirs_a) = UnixStream::pair().unwrap();
     let (ours_b, mut theirs_b) = UnixStream::pair().unwrap();

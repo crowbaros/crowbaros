@@ -1440,8 +1440,8 @@ class DrawerReachedLeverAndTyping(unittest.TestCase):
 
     def test_qmp_keys_for_text_maps_spaces_punctuation_and_case(self):
         self.assertEqual(
-            desktop_session.qmp_keys_for_text('Hi app_id?'),
-            [('shift', 'h'), ('i',), ('spc',), ('a',), ('p',), ('p',),
+            desktop_session.qmp_keys_for_text('Hi @app_id?'),
+            [('shift', 'h'), ('i',), ('spc',), ('shift', '2'), ('a',), ('p',), ('p',),
              ('shift', 'minus'), ('i',), ('d',), ('shift', 'slash')],
         )
         with self.assertRaises(ValueError):

@@ -2,7 +2,7 @@
 
 use super::{attached_to, display_title, project_name, row_title_or_untitled};
 use crate::agent::{
-    AgentRenderSnapshot, UnsentThreadDraft, display_folder_path,
+    AgentController, AgentRenderSnapshot, UnsentThreadDraft, display_folder_path,
     types::{FinishedTurn, format_local_time},
 };
 use crate::drawer::style::thread_matches;
@@ -269,12 +269,21 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
     groups_for(controller, query, controller.focused_project.as_deref())
 }
 
-pub(crate) fn thread_numbers(controller: &AgentRenderSnapshot) -> HashMap<&str, usize> {
-    groups_for(controller, "", None)
-        .into_iter()
-        .flat_map(|group| group.matching_titles())
-        .flat_map(|rows| rows.into_iter().enumerate().map(|(index, (_, id))| (id, index + 1)))
-        .collect()
+pub(crate) fn thread_hints(controller: &AgentController) -> HashMap<&str, TitleHint> {
+    let mut groups = HashMap::<_, Group<'_>>::new();
+    for thread in controller.state().listed(false) {
+        groups
+            .entry(thread.project.as_deref())
+            .or_default()
+            .threads
+            .push(thread);
+    }
+    for draft in controller.unsent_drafts().iter().filter(|draft| draft.side.is_none()) {
+        let project = draft.project.as_ref().map(|p| p.id.as_str());
+        groups.entry(project).or_default().drafts.push(draft);
+    }
+    let now = crate::agent::unix_now();
+    groups.into_values().flat_map(|group| group.title_hints(now)).collect()
 }
 
 fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Option<&str>) -> Vec<Group<'a>> {

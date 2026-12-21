@@ -20,7 +20,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
-| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 21 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
+| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -314,12 +314,13 @@ them with `results.json`.
 | --- | --- | --- |
 | Leave a Beacon draft unsent. Press Super, type Atlas and press Enter. | 01–02 | Both Atlas folders have Files and terminal actions. The draft still belongs to Beacon. |
 | Use Down and Enter to open Files. Select both files with Home and Shift+Down. Press Ctrl+Shift+A, choose a new Atlas thread with Ctrl+P and review it with Ctrl+Enter. | 03–04c | Check **From**, **To** and both paths. Open the staged quote and check the two spaces in `A  B.txt`. Press Escape before clicking Send. Ctrl+Shift+J returns to Files. |
-| Search for Field Maps, click Atlas, open the additional folder and start a terminal in each folder. | 05–07 | Files shows the selected path. Compare the two `pwd` results. The map terminal has a unique line of unshared text. |
+| Search for Field Maps, click Atlas, open the additional folder and start a terminal in each folder. | 05–07 | Atlas names Field Maps in the result. Files shows the selected path. Compare the two `pwd` results. The map terminal has a unique line of unshared text. |
 | Quote a PDF in Viewer and selected words in Editor. Choose a new thread each time. | 08a–09b | The PDF belongs to Atlas and refers to page one. The words belong to Beacon. Check both spaces in the Editor filename `field  notes.txt`. Each quote has a destination screen and a separate review before Send. |
 | Select a second line in Beacon's Editor and choose River crossing review. | 10a–10b | Check the existing Atlas thread and its earlier message. The source and destination belong to different projects. |
 | Ask the Agent to open Atlas and move Editor. Click **Show window** on the terminal request. Return with Super+L and choose **Not now**. | 11–13 | The Agent has its own Files window. Check the scope of the request, the Field Maps terminal and the same unanswered request on return. The answer reports a refusal. |
 | Type a note. Click the thread's workspace button twice. Press Ctrl+Shift+W twice and keep typing. | 14–14b | Check the Agent's Files window and the number on the return button. Both trips end on the original workspace with the same unsent draft. |
 | Visit the thread's workspace again, return to the source, expand Beacon and reopen the saved draft. | 15–16 | Check the same Editor on workspace two and the original Beacon draft with no added quotes. |
+| Close the drawer and search for `@field maps`. Press Tab, Down twice and Enter. | 17–18 | **Open Field Maps in Files** has focus. The primary folder has a separate action. Check the path in Files. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the
@@ -1055,13 +1056,17 @@ first-pass CI and human corrections with each confirmed recurrence.
 only the local scripted Model. Check that typing a question makes no
 request. Enter on **Ask Agent** and Ctrl+Enter on **Editor** each send
 one prompt in a fresh thread. Shift+Ctrl+Enter should leave the question
-in a new draft. Typing ` today` should extend it without a click or a
-send. Check the **Done** badges under `@done` and the thread that Enter
-opens. Under `@build proof`, Tab should show the command and its folder.
+in a new draft. The check types a space and `tx` immediately after the
+shortcut, then presses Backspace to correct the typo. The draft should
+end in ` today` once typing finishes, with no click or send. Check the
+**Done** badges under `@done` and the thread that Enter opens. Enter on
+`@#9` should leave the empty search results open. Replacing the search
+with `@#2` should find the second thread and open it without sending.
+Under `@build proof`, Tab should show the command and its folder.
 Only **Run action** should write the proof in LauncherBook. Check for
 **Succeeded** on the action. A thread with a pending command should appear
 on Home and under `@waiting`. Enter returns to the request so the person
-can decline it. The thirteen captures are named `launcher-agent-*.png`.
+can decline it. The fifteen captures are named `launcher-agent-*.png`.
 
 `desktop_check.py --only launcher` checks the shell, Fulcrum and launcher
 service against the build. It installs a sample entry and icon while the

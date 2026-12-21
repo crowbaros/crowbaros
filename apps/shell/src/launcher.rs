@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod actions;
+mod handoff;
 mod home;
 mod items;
 mod scripts;
@@ -29,7 +30,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::{
     catalog::{self, AppEntry},
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    ui::layer,
+    ui::{LAUNCHER_LAYER, layer},
 };
 
 const PAGE_SIZE: usize = 8;
@@ -43,6 +44,7 @@ pub(crate) struct Launcher {
     themes: themes::Themes,
     items: Vec<LauncherItem>,
     matches: Vec<Hit>,
+    ask_sends: bool,
     layout: view::Layout,
     query: String,
     selected: usize,
@@ -54,6 +56,7 @@ pub(crate) struct Launcher {
     menu: Option<Sheet>,
     confirming: Option<PowerAct>,
     session: u64,
+    handoff: Option<handoff::Handoff>,
     devices_failed: bool,
     device_read: Option<Task<()>>,
     _activation: Subscription,
@@ -63,6 +66,14 @@ pub(crate) struct Launcher {
 
 impl Popover for Launcher {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_session(cx);
+        window.set_layer_mapped(false);
+    }
+}
+
+impl Launcher {
+    fn end_session(&mut self, cx: &mut Context<Self>) {
+        self.handoff = None;
         self.themes.cancel(cx);
         self.themes.browser.end_session();
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
@@ -72,11 +83,8 @@ impl Popover for Launcher {
         self.session += 1;
         self.busy = false;
         self.error = None;
-        window.set_layer_mapped(false);
     }
-}
 
-impl Launcher {
     fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.menu.take().is_none() {
             return false;
@@ -279,6 +287,7 @@ impl Launcher {
     }
 
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.handoff = None;
         self.session += 1;
         self.devices_failed = false;
         self.themes = themes::Themes::new(self.model.clone(), cx);
@@ -314,10 +323,15 @@ impl Launcher {
         } else {
             search::ranked(&self.items, &Query::parse(&self.query), &history.usage, usage::now())
         };
+        self.ask_sends = self.ask_fallback() == Some(true);
     }
 
     fn can_choose(&self, cx: &App) -> bool {
-        !self.busy && !self.themes.browser.busy && self.menu.is_none() && !self.input.read(cx).is_composing()
+        self.handoff.is_none()
+            && !self.busy
+            && !self.themes.browser.busy
+            && self.menu.is_none()
+            && !self.input.read(cx).is_composing()
     }
 
     fn selected_app(&self) -> Option<&AppEntry> {
@@ -356,22 +370,47 @@ impl Launcher {
         }
     }
 
+    fn ask_fallback(&self) -> Option<bool> {
+        match self.items[self.matches.first()?.index].kind {
+            ItemKind::Ask { send } => Some(send),
+            _ => None,
+        }
+    }
+
     fn refresh_ranking(&mut self, items: Option<Vec<LauncherItem>>, cx: &mut Context<Self>) {
+        let offered_ask = self.ask_fallback().is_some();
+        let sending_was_offered = self.ask_sends;
         let selected = self
             .selected_item()
-            .filter(|_| self.navigated || self.menu.is_some() || self.busy)
+            .filter(|item| {
+                self.navigated
+                    || self.menu.is_some()
+                    || self.busy
+                    || (!self.query.trim().is_empty()
+                        && matches!(
+                            item.kind,
+                            ItemKind::Thread { .. } | ItemKind::Project { .. } | ItemKind::ProjectAction(_)
+                        ))
+            })
             .map(|item| item.id.clone());
         if let Some(items) = items {
             self.items = items;
             if let Some(menu) = &mut self.menu {
-                menu.refresh_window(&self.items);
+                menu.refresh_target(&self.items);
             }
         }
         self.rank(cx);
-        if let Some(id) = selected
-            && let Some(index) = self.matches.iter().position(|hit| self.items[hit.index].id == id)
-        {
-            self.selected = index;
+        let new_index = selected
+            .as_ref()
+            .and_then(|id| self.matches.iter().position(|hit| &self.items[hit.index].id == id));
+        let lost_selection = selected.is_some() && new_index.is_none();
+        let hide_ask = (!offered_ask || lost_selection) && self.ask_fallback().is_some();
+        if hide_ask {
+            self.matches.remove(0);
+        }
+        self.ask_sends = sending_was_offered && self.ask_sends && !hide_ask;
+        if let Some(index) = new_index {
+            self.selected = index.saturating_sub(usize::from(hide_ask));
         }
         self.reveal();
         if let Some(act) = self.confirming
@@ -494,7 +533,14 @@ impl Launcher {
         if let Some(visit) = visit {
             self.model.update(cx, |m, _| m.launcher_history.record(visit));
         }
-        self.close(window, cx);
+        self.end_session(cx);
+        self.handoff = handoff::Handoff::begin(self, window, cx);
+        if self.handoff.is_some() {
+            window.focus(&self.menu_focus, cx);
+            cx.notify();
+        } else {
+            window.set_layer_mapped(false);
+        }
     }
 
     fn launch_new(&mut self, cx: &mut Context<Self>) {
@@ -557,7 +603,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
     let model_for_view = model.clone();
     let window = cx.open_window(
         layer(
-            "launcher",
+            LAUNCHER_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             0.,
@@ -597,11 +643,14 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 });
                 let mut launcher = Launcher {
                     matches: Vec::new(),
+                    ask_sends: false,
                     layout,
                     menu_focus: cx.focus_handle(),
                     themes: themes::Themes::new(model_for_view.clone(), cx),
                     _activation: cx.observe_window_activation(w, |this: &mut Launcher, w, cx| {
-                        if !w.is_window_active() && this.model.read(cx).popover::<Launcher>().is_some() {
+                        if !w.is_window_active()
+                            && (this.handoff.is_some() || this.model.read(cx).popover::<Launcher>().is_some())
+                        {
                             this.close(w, cx);
                         }
                     }),
@@ -617,6 +666,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     busy: false,
                     menu: None,
                     session: 0,
+                    handoff: None,
                     devices_failed: false,
                     device_read: None,
                     confirming: None,

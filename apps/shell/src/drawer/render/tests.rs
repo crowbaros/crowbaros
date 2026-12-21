@@ -2838,6 +2838,64 @@ fn a_mode_that_disappears_while_focused_leaves_the_picker_on_search(cx: &mut gpu
 }
 
 #[gpui::test]
+fn a_launcher_draft_names_the_pending_model_lookup_and_keeps_the_controls_in_place(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::LauncherPrompt {
+            text: "road".into(),
+            send: false,
+        }));
+        let state = m.agent.state();
+        assert!(state.modes_loading() && !state.offer_known() && state.shown_model().is_none());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    let controls = |win: &mut gpui::VisualTestContext| {
+        ["picker", "mode", "send"].map(|id| projects::control_bounds(&view, win, id).unwrap())
+    };
+    let before = controls(win);
+    win.simulate_mouse_move(before[0].center(), None, Default::default());
+    win.executor().advance_clock(std::time::Duration::from_millis(800));
+    let check = |win: &mut gpui::VisualTestContext, tip: &'static str| {
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let label = tip.strip_prefix("Tip: ").unwrap();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button && node.label() == Some(label) && !node.is_disabled()),
+            "{label}"
+        );
+        assert!(win.debug_bounds(tip).is_some(), "{tip}");
+        assert_eq!(controls(win), before);
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    };
+    check(win, "Tip: Loading Models for opencode");
+    let offer = parse_agent_event(&json!({"reply":"models","instance":"opencode","supported":true,
+        "models":[{"id":"stub/stub-1","name":"Stub / Stub One"}],"default":"stub/stub-1",
+        "modes":[{"id":"ask-first","name":"Ask first"}]}))
+    .unwrap();
+    win.update(|w, cx| {
+        let effects = model.update(cx, |m, _| m.agent.handle_event(offer));
+        view.update(cx, |v, cx| v.apply_effects(effects, Some(w), cx));
+    });
+    check(win, "Tip: opencode · Stub / Stub One");
+    win.simulate_keystrokes("m a p");
+    model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "roadmap"));
+}
+
+#[gpui::test]
 fn the_composer_names_its_model_under_a_stationary_pointer_as_discovery_finishes(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
     use gpui::{Role, Toggled, px, size};
@@ -4454,6 +4512,38 @@ fn drawer_test_model(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model
             person: "crowbar".into(),
         })
     })
+}
+
+#[gpui::test]
+fn a_docked_drawer_reuses_only_the_layer_on_the_same_output(cx: &mut gpui::TestAppContext) {
+    use crate::drawer::{agent_window, open_to_target, put_agent_surface_away};
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| m.agent = crate::agent::connected_controller());
+    let open = |cx: &mut gpui::TestAppContext, output: &str| {
+        cx.update(|cx| open_to_target(&model, None, output.into(), 1280., None, cx));
+        model.read_with(cx, |m, _| agent_window(m)).unwrap()
+    };
+    let first = open(cx, "Left");
+    let input = first.read_with(cx, |view, _| view.input.entity_id()).unwrap();
+    cx.update(|cx| put_agent_surface_away(&model, cx));
+    assert!(model.read_with(cx, |m, _| m.agent_window.is_none() && !m.agent.drawer_up()));
+    assert!(first.read_with(cx, |_, _| ()).is_err());
+    assert!(cx.update(|cx| (*first).update(cx, |_, window, _| !window.is_layer_mapped()).unwrap()));
+    let second = open(cx, "Left");
+    assert_eq!(second, first);
+    second
+        .update(cx, |view, window, _| {
+            assert!(window.is_layer_mapped());
+            assert_ne!(view.input.entity_id(), input);
+        })
+        .unwrap();
+    cx.update(|cx| put_agent_surface_away(&model, cx));
+    let third = open(cx, "Right");
+    assert_ne!(third, second);
+    assert!(cx.update(|cx| (*second).update(cx, |_, _, _| ()).is_err()));
+    cx.update(|cx| put_agent_surface_away(&model, cx));
+    cx.update(|cx| (*third).update(cx, |_, window, _| window.remove_window()).unwrap());
+    assert_ne!(open(cx, "Right"), third);
 }
 
 #[gpui::test]

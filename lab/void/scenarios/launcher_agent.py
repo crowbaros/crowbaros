@@ -29,6 +29,7 @@ def run(session):
 
         session.key(*AGENT_SUMMON)
         session.wait('the Agent reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
+        session.wait('the first drawer paints controls before a Model starts', lambda: session.agent_view().get('controls'))
         stub.write_opencode_cfg(include_spare=False, allow_spare=True)
         stub.refresh_lever_models()
         session.wait('only the local stub Model is available to send to',
@@ -59,12 +60,16 @@ def run(session):
 
         draft = 'summarize my downloads'
         ask(draft)
-        session.key('ctrl', 'shift', 'ret')
-        view = session.wait('the unsent text reaches the composer',
-                            lambda: (v := session.agent_view()) and v['drawer_up'] and v['draft'] == draft and v)
+        session.tap('ctrl', 'shift', 'ret')
+        session.tap('spc')
+        session.tap('t')
+        session.tap('x')
+        session.tap('backspace')
+        view = session.wait('the composer keeps the first letters and correction after the shortcut',
+                            lambda: (v := session.agent_view()) and v['drawer_up'] and v['draft'] == draft + ' t' and v)
         session.check('Shift+Ctrl+Enter starts a draft without sending',
                       len(sends()) == 2 and not view['state']['thread'] and not view['state']['turns'])
-        session.type(' today')
+        session.type('oday')
         session.wait('typing continues at the end of the draft', lambda: session.agent_view()['draft'] == draft + ' today')
         session.check('the composer takes the keyboard without a click or a send', len(sends()) == 2)
         session.capture('launcher-agent-05-draft')
@@ -82,6 +87,23 @@ def run(session):
         session.check('opening a thread sends no prompt',
                       len(sends()) == 2 and reopened['state']['turns'][0]['message'] in (question, 'editor'))
         session.capture('launcher-agent-07-reopened')
+        hide()
+
+        ask('@#9')
+        session.key('ret')
+        session.capture('launcher-agent-07a-missing')
+        session.check('a missing thread number leaves the drawer closed',
+                      not session.agent_view()['drawer_up'] and len(sends()) == 2)
+        session.key('ctrl', 'a')
+        session.type('@#2')
+        session.capture('launcher-agent-07b-number')
+        session.key('ret')
+        numbered = session.wait('the second matching thread opens',
+                                lambda: (v := session.agent_view()) and v['drawer_up']
+                                and v['state']['thread'] == second['state']['thread']
+                                and v['state']['turns'] and v)
+        session.check('the same search opens thread two without sending',
+                      len(sends()) == 2 and numbered['state']['turns'][0]['message'] == 'editor')
         hide()
 
         folder = stub.tmp + '/LauncherBook'

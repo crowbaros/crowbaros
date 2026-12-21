@@ -275,6 +275,10 @@ impl AgentController {
         &self.composer.current_draft
     }
 
+    pub(crate) fn current_draft_key(&self) -> String {
+        self.composer.active_key(&self.state)
+    }
+
     pub(crate) fn spelling_scope(&mut self) -> crowbar_spelling::IgnoredWords {
         if let Some((turn, request, _)) = self.asks.structured_question(&self.state)
             && let Some(pending) = &mut self.asks.pending_question
@@ -509,7 +513,7 @@ impl AgentController {
         }
     }
 
-    fn unsent_drafts(&self) -> &[UnsentThreadDraft] {
+    pub(crate) fn unsent_drafts(&self) -> &[UnsentThreadDraft] {
         &self.composer.unsent_threads
     }
 

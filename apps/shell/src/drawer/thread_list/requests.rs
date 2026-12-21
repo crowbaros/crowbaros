@@ -382,15 +382,14 @@ impl AgentSurface {
         };
         let shared = shared_sources(&choices, |_| None);
         let identifiers = shared_sources(&choices, harness);
-        let snapshot = agent.render_snapshot();
-        let numbers = rows::thread_numbers(&snapshot);
+        let hints = rows::thread_hints(agent);
         for choice in &mut choices {
-            if let Some(number) = numbers.get(choice.target.thread()) {
+            if let Some(hint) = hints.get(choice.target.thread()) {
                 let label = match choice.target {
                     ActivityTarget::Thread(..) | ActivityTarget::Finished(..) => &mut choice.title,
                     ActivityTarget::Request(_) => &mut choice.source,
                 };
-                let _ = write!(label, " #{number}");
+                let _ = write!(label, " #{}", hint.number);
             }
         }
         for i in shared {

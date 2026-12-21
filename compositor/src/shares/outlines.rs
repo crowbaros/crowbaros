@@ -16,10 +16,10 @@ impl State {
         let Some(agent) = self.agent_surface() else {
             return false;
         };
-        if self.window_stack().iter().any(|w| w.surface == agent) {
-            return self.window_is_shown(agent);
+        if let Some(layer) = self.layer_of(agent) {
+            return self.layer_is_shown(layer);
         }
-        true
+        self.window_is_shown(agent)
     }
 
     /// Whether a surface (or its root) is currently the Agent's surface.

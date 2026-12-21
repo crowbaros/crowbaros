@@ -193,6 +193,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
+                drawer::preload_drawer(model, cx);
             }
             Event::DisplayScale(change) => {
                 let (percent, detail) = model.update(cx, |m, _| {
@@ -927,6 +928,37 @@ mod tests {
             };
             job.clone()
         })
+    }
+
+    #[gpui::test]
+    fn a_single_display_prepares_the_drawer_without_showing_it_or_taking_focus(cx: &mut gpui::TestAppContext) {
+        let model = test_model(LauncherClient::default(), cx);
+        let display = |names: &[&str], cx: &mut gpui::TestAppContext| {
+            let names = names.iter().map(ToString::to_string).collect();
+            cx.update(|cx| super::handle_events(&model, vec![events::Event::Displays(names)], cx));
+        };
+        display(&["Left", "Right"], cx);
+        assert!(model.read_with(cx, |m, _| m.hidden_drawer.is_none()));
+        model.update(cx, |m, _| m.drawer_place.popped = true);
+        display(&["Left"], cx);
+        assert!(model.read_with(cx, |m, _| m.hidden_drawer.is_none()));
+        model.update(cx, |m, _| m.drawer_place.popped = false);
+        display(&["Right"], cx);
+        let kept = model.read_with(cx, |m, _| {
+            assert!(m.agent_window.is_none() && !m.agent.drawer_up());
+            m.hidden_drawer.clone().unwrap()
+        });
+        assert_eq!(kept.0, "Right");
+        kept.1
+            .update(cx, |_, w, cx| {
+                assert!(!w.is_layer_mapped());
+                assert!(w.focused(cx).is_none());
+            })
+            .unwrap();
+        cx.update(|cx| crate::drawer::open_to_target(&model, None, "Right".into(), 1280., None, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.agent_window), Some(kept.1));
+        display(&["Left"], cx);
+        assert!(model.read_with(cx, |m, _| m.hidden_drawer.is_none() && m.agent.drawer_up()));
     }
 
     #[gpui::test]
