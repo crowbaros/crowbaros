@@ -6,6 +6,15 @@ use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, Window, p
 use serde_json::{Value, json};
 
 fn form(cx: &mut TestAppContext, fields: Value, link: bool) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    request_form(cx, fields, link, false)
+}
+
+fn request_form(
+    cx: &mut TestAppContext,
+    fields: Value,
+    link: bool,
+    native: bool,
+) -> (Entity<AgentSurface>, &mut VisualTestContext) {
     cx.update(crowbar_ui::bind_text_input_keys);
     cx.update(crate::composer::bind);
     cx.update(crate::ui::bind_keys);
@@ -20,14 +29,22 @@ fn form(cx: &mut TestAppContext, fields: Value, link: bool) -> (Entity<AgentSurf
     if link {
         secret["url"] = json!("https://example.org/sign-in");
     }
+    let mut turn = json!({
+        "turn":1, "state":"working", "message":"Connect", "requests":[{
+            "request":"ask", "kind":"request_secret", "title":"Example sign-in", "state":"waiting", "secret":secret
+        }]
+    });
+    if native {
+        turn["subagents"] = json!([{"subagent":"helper","title":"Check account","state":"working"}]);
+        turn["requests"][0]["subagent"] = json!("helper");
+    }
     model.update(win, |m, _| {
-        m.agent.handle_event(parse_agent_event(&json!({
-            "reply":"resumed", "thread":"parent", "working":true, "turns":[{
-                "turn":1, "state":"working", "message":"Connect", "requests":[{
-                    "request":"ask", "kind":"request_secret", "title":"Example sign-in", "state":"waiting", "secret":secret
-                }]
-            }]
-        })).unwrap());
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed", "thread":"parent", "working":true, "turns":[turn]
+            }))
+            .unwrap(),
+        );
     });
     win.update(|w, _| w.refresh());
     frame(win);
@@ -249,24 +266,7 @@ fn private_input_is_cleared_on_collapse_and_escape_declines_only_the_visible_req
 
 #[gpui::test]
 fn a_private_request_from_a_native_helper_names_it_and_uses_the_same_submit_button(cx: &mut TestAppContext) {
-    let (view, win) = single(cx);
-    let model = view.read_with(win, |v, _| v.model.clone());
-    model.update(win, |m, _| {
-        m.agent.handle_event(
-            parse_agent_event(&json!({
-                "reply":"resumed","thread":"parent","working":true, "turns":[{
-                    "turn":1,"state":"working","message":"Connect",
-                    "subagents":[{"subagent":"helper","title":"Check account","state":"working"}],
-                    "requests":[{"request":"ask","kind":"request_secret","title":"Example sign-in","subagent":"helper",
-                        "state":"waiting","secret":{"reason":"Connect to the service","ttl_seconds":86400,
-                            "expires_at":4102444800_i64,"fields":[{"name":"secret","label":"Passphrase"}]}}]
-                }]
-            }))
-            .unwrap(),
-        );
-    });
-    win.update(|w, _| w.refresh());
-    frame(win);
+    let (view, win) = request_form(cx, json!([{"name":"secret","label":"Passphrase"}]), false, true);
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     assert!(
         tree.nodes
@@ -495,21 +495,28 @@ fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestApp
         .enumerate()
         .map(|(i, label)| json!({"name":format!("field{i}"),"label":label}))
         .collect();
-    for (width, height) in [(420., 560.), (213., 448.), (320., 400.), (240., 300.), (213., 133.)] {
-        let (view, win) = form(cx, json!(fields), true);
-        win.simulate_resize(size(px(width), px(height)));
-        frame(win);
-        let fields = inputs(&view, win);
-        win.update(|w, cx| w.focus(&fields[0].focus_handle(cx), cx));
-        for (index, label) in labels.iter().enumerate() {
-            assert_focus(win, label);
+    for native in [true, false] {
+        for (width, height) in [(420., 560.), (213., 448.), (320., 400.), (240., 300.), (213., 133.)] {
+            let (view, win) = request_form(cx, json!(fields), true, native);
+            if native {
+                click_drawer_control(&view, win, "subagent:helper");
+                frame(win);
+                assert!(super::projects::control_bounds(&view, win, "subagent-close").is_some());
+            }
+            win.simulate_resize(size(px(width), px(height)));
             frame(win);
-            assert_visible_field(&view, win, index);
-            win.simulate_input("example-value");
-            win.simulate_keystrokes("enter");
+            let fields = inputs(&view, win);
+            win.update(|w, cx| w.focus(&fields[0].focus_handle(cx), cx));
+            for (index, label) in labels.iter().enumerate() {
+                assert_focus(win, label);
+                frame(win);
+                assert_visible_field(&view, win, index);
+                win.simulate_input("example-value");
+                win.simulate_keystrokes("enter");
+            }
+            frame(win);
+            assert_sending(&view, win, Some("provided"));
+            assert_cleared(win, &fields);
         }
-        frame(win);
-        assert_sending(&view, win, Some("provided"));
-        assert_cleared(win, &fields);
     }
 }

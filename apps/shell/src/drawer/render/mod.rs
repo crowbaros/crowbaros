@@ -1094,7 +1094,8 @@ impl Render for AgentSurface {
                     .child(self.thread_list_footer("list-settings", p, cx))
             })
         });
-        let main = main.when(composing, |main| {
+        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
+        let main = main.when(composing && main_mounted, |main| {
             main.child(
                 self.composer_area(
                     &controller,
@@ -1760,7 +1761,6 @@ impl Render for AgentSurface {
         if !showing_project_form && split {
             self.focus_list_start(window, cx);
         }
-        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
         let mut keep_tails = std::collections::HashSet::new();
         if main_mounted
             && in_thread
