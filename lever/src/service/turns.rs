@@ -1703,6 +1703,14 @@ impl Service {
         broadcasts
     }
 
+    pub(super) fn hold_assignment_continuation(&mut self, thread_id: &str, assigned: u64) -> Option<u64> {
+        if !self.turns.had_subagent(thread_id) {
+            return None;
+        }
+        self.turns.hold_stop(thread_id.to_owned());
+        self.turns.harness_turn(thread_id).filter(|&turn| turn > assigned)
+    }
+
     /// The last part of a Stop of a thread, or of one of its turns, once
     /// its waits are held: its subagents and its turn are asked to stop, and
     /// a turn whose prompt is not out ends.

@@ -620,7 +620,13 @@ impl AgentSurface {
                         move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()
                     }),
             )
-            .children(status);
+            .children(status.map(|text| {
+                div()
+                    .debug_selector(|| "task-group-status".into())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(text)
+            }));
         if state.connected()
             && state.configured()
             && !tasks.iter().any(|t| t.group_stopped)

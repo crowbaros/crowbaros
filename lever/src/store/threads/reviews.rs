@@ -133,11 +133,13 @@ impl Store {
         let mut query = self
             .conn
             .prepare(
-                "SELECT CASE WHEN t.ended_at IS NULL AND NOT g.stopped THEN t.child_thread END,t.child_turn
-             FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads p ON p.id=g.parent_thread
-             WHERE g.parent_thread=?1 AND g.id=?2 AND (g.stopped OR g.delivery='ready' OR t.ended_at IS NULL)
-               AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
+                "SELECT t.child_thread,t.child_turn
+             FROM task_groups g JOIN threads p ON p.id=g.parent_thread
+             LEFT JOIN tasks t ON t.group_id=g.id AND t.ended_at IS NULL AND NOT g.stopped
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+             WHERE g.parent_thread=?1 AND g.id=?2
+               AND (g.stopped OR g.delivery IN ('collecting','ready') OR t.id IS NOT NULL)
+               AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
              ORDER BY t.position",
             )
             .map_err(failed)?;

@@ -14,6 +14,307 @@ fn sibling(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, db: &ru
     second_assignment(svc, handle, log, db, "other", 0)
 }
 
+fn cancel_from_parent(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) {
+    let (auth, _) = mcp_credentials(handle, "parent");
+    let request = json!({"op":"mcp-call","meta_session":"s-parent","auth":auth,
+                         "tool":"cancel_task","arguments":{"group":"group"}});
+    let reply = svc.handle_request(2, false, true, &request, log).reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+fn only_sibling_returns(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    db: &rusqlite::Connection,
+    other: &str,
+) {
+    finish_turn(svc, handle, log, other, 1);
+    assert!(returns(svc, log).is_empty());
+    finish_turn(svc, handle, log, "parent", 2);
+    let report = returns(svc, log);
+    assert_eq!(report.len(), 1);
+    assert!(report[0]["text"].as_str().unwrap().contains(other));
+    assert!(returns(svc, log).is_empty());
+    assert_eq!(saved_returns(db), 1);
+    assert_eq!(task_delivery(db), "suppressed");
+}
+
+#[test]
+fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    working_parent(&mut svc, &handle, &mut log);
+    buffer_continuation(&mut svc, &handle, &mut log, &child);
+    handle.take_calls();
+    cancel_from_parent(&mut svc, &handle, &mut log);
+    svc.on_wake(&mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(task_delivery(&db), "suppressed");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn the_parent_stops_a_harness_continuation_and_keeps_the_persons_queued_follow_up() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    let other = sibling(&mut svc, &handle, &mut log, &db);
+    working_parent(&mut svc, &handle, &mut log);
+    queued_behind_continuation(&mut svc, &handle, &mut log, &child);
+    handle.take_calls();
+    cancel_from_parent(&mut svc, &handle, &mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: child.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    svc.on_harness_readable(&mut log);
+    let tasks = task_events(&mut svc, &mut log);
+    assert!(
+        tasks.iter().any(|t| t["id"] == "check"
+            && t["state"] == "stopped"
+            && t["group_stopped"] == true
+            && t["child"]["turn"] == 1),
+        "{tasks:?}"
+    );
+    assert!(task_cancellations(&handle).is_empty());
+    assert_eq!(
+        db.query_row(
+            "SELECT state FROM turns WHERE thread_id=?1 AND turn_number=2",
+            [&child],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "stopped"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT text FROM queued WHERE thread_id=?1 AND state='queued'",
+            [&child],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "Follow up"
+    );
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: child.clone(),
+        text: "Late continuation".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    only_sibling_returns(&mut svc, &handle, &mut log, &db, &other);
+    svc.shutdown(&mut log).unwrap();
+}
+
+fn promote_check(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
+         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+         FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.id='check'",
+    ).unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum PromotedGroup {
+    DonePeer,
+    RefusedPeer,
+    Alone,
+    Ready,
+}
+
+fn stop_promoted_report(group: PromotedGroup) {
+    for by_person in [true, false] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        let other = sibling(&mut svc, &handle, &mut log, &db);
+        working_parent(&mut svc, &handle, &mut log);
+        promote_check(&db);
+        match group {
+            PromotedGroup::DonePeer => db.execute_batch(
+                "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('finished','Review','/tmp',1,2);
+                 INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+                   VALUES ('finished',1,'Review','Keep this finding','done',1,2);
+                 INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+                   VALUES ('peer','group',1,'fake','example','/tmp','read-only','done',1,2,'finished',1)",
+            ).unwrap(),
+            PromotedGroup::RefusedPeer => db.execute_batch(
+                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,error)
+                   VALUES ('peer','group',1,'fake','example','/tmp','read-only','refused',1,2,'Model unavailable.')",
+            ).unwrap(),
+            PromotedGroup::Alone => {}
+            PromotedGroup::Ready => {
+                finish_turn(&mut svc, &handle, &mut log, &child, 1);
+                assert!(returns(&mut svc, &mut log).is_empty());
+            }
+        }
+        let ready = matches!(group, PromotedGroup::Ready);
+        assert_eq!(task_delivery(&db), if ready { "ready" } else { "collecting" });
+        handle.take_calls();
+        if by_person {
+            let reply = svc.handle_request(1, true, false, &stop(), &mut log).reply.unwrap();
+            assert_eq!(reply["reply"], "ok", "{reply}");
+        } else {
+            cancel_from_parent(&mut svc, &handle, &mut log);
+        }
+        assert_eq!(task_delivery(&db), "suppressed");
+        assert!(task_cancellations(&handle).is_empty());
+        if !ready {
+            finish_turn(&mut svc, &handle, &mut log, &child, 1);
+            assert!(returns(&mut svc, &mut log).is_empty());
+        }
+        let history = svc
+            .handle_request(1, true, false, &json!({"op":"tasks","thread":"parent"}), &mut log)
+            .reply
+            .unwrap();
+        let tasks = history["tasks"].as_array().unwrap();
+        let promoted = tasks.iter().find(|t| t["id"] == "check").unwrap();
+        assert_eq!(promoted["state"], "done");
+        assert_eq!(promoted["independent"], true);
+        assert_eq!(promoted["group_stopped"], true);
+        assert_eq!(promoted["excerpt"], "ok-1");
+        assert!(promoted.get("return_pending").is_none());
+        match group {
+            PromotedGroup::DonePeer => assert!(
+                tasks
+                    .iter()
+                    .any(|t| t["id"] == "peer" && t["excerpt"] == "Keep this finding")
+            ),
+            PromotedGroup::RefusedPeer => assert!(tasks.iter().any(|t| t["id"] == "peer" && t["state"] == "refused")),
+            _ => {}
+        }
+        cancel_from_parent(&mut svc, &handle, &mut log);
+        only_sibling_returns(&mut svc, &handle, &mut log, &db, &other);
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn a_completed_peer_survives_stopping_the_promoted_reviewers_report() {
+    stop_promoted_report(PromotedGroup::DonePeer);
+}
+
+#[test]
+fn a_refused_peer_survives_stopping_the_promoted_reviewers_report() {
+    stop_promoted_report(PromotedGroup::RefusedPeer);
+}
+
+#[test]
+fn a_promoted_reviewers_report_can_be_stopped_while_collecting() {
+    stop_promoted_report(PromotedGroup::Alone);
+}
+
+#[test]
+fn a_promoted_reviewers_report_can_be_stopped_when_ready() {
+    stop_promoted_report(PromotedGroup::Ready);
+}
+
+#[test]
+fn a_parent_stop_withdraws_the_promoted_reviewers_pending_report_from_live_clients() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    promote_check(&db);
+    let before = task_in_parent(&mut svc, &mut log);
+    assert_eq!(before["independent"], true);
+    assert_eq!(before["return_pending"], true);
+    let result = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(result.reply.unwrap()["reply"], "ok");
+    assert!(task_cancellations(&handle).is_empty());
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert!(saved.get("return_pending").is_none());
+    assert_eq!(saved["state"], "working");
+    let events = task_events(&mut svc, &mut log);
+    assert!(events.contains(&saved) || result.broadcasts.iter().any(|b| b.message["task"] == saved));
+    assert_eq!(
+        svc.handle_request(1, true, false, &stop(), &mut log).reply.unwrap()["code"],
+        "refused"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "done");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn repeating_group_stop_after_the_last_member_was_promoted_is_safe() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    assert_eq!(
+        svc.handle_request(1, true, false, &stop(), &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    promote_check(&db);
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert_eq!(saved["independent"], true);
+    assert_eq!(saved["group_stopped"], true);
+    assert_eq!(
+        svc.handle_request(1, true, false, &stop(), &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    assert!(task_cancellations(&handle).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log), saved);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_promoted_child_can_finish_while_a_failed_stop_write_holds_only_its_report() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    let other = sibling(&mut svc, &handle, &mut log, &db);
+    promote_check(&db);
+    db.execute_batch(
+        "CREATE TRIGGER refuse_group_stop BEFORE UPDATE OF stopped ON task_groups
+         WHEN NEW.id='group' BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    handle.take_calls();
+    let reply = svc.handle_request(1, true, false, &stop(), &mut log).reply.unwrap();
+    assert_eq!(reply["code"], "storage-error");
+    assert!(task_cancellations(&handle).is_empty());
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_delivery(&db), "ready");
+    finish_turn(&mut svc, &handle, &mut log, &other, 1);
+    let reports = returns(&mut svc, &mut log);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0]["text"].as_str().unwrap().contains(&other));
+    db.execute_batch("DROP TRIGGER refuse_group_stop").unwrap();
+    let updates = task_events(&mut svc, &mut log);
+    assert!(updates.iter().any(|task| task["id"] == "check"
+        && task["state"] == "done"
+        && task["independent"] == true
+        && task["group_stopped"] == true));
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert_eq!(saved_returns(&db), 1);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_return_update_that_could_not_be_read_is_announced_once_after_the_read_recovers() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert_eq!(task_events(&mut svc, &mut log).last().unwrap()["return_pending"], true);
+    let result = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(result.reply.unwrap()["reply"], "ok");
+    assert_eq!(task_delivery(&db), "suppressed");
+    db.execute_batch("ALTER TABLE tasks RENAME COLUMN purpose TO unavailable")
+        .unwrap();
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert!((1..=250).contains(&svc.poll_timeout_ms()));
+    db.execute_batch("ALTER TABLE tasks RENAME COLUMN unavailable TO purpose")
+        .unwrap();
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert!(saved.get("return_pending").is_none());
+    assert_eq!(task_events(&mut svc, &mut log), [saved]);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
 #[test]
 fn only_the_named_group_stops_and_the_other_report_still_returns_once() {
     for person in [false, true] {

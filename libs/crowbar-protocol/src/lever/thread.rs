@@ -164,19 +164,24 @@ pub fn task_result_heading(message: &str) -> &str {
 }
 
 impl TaskSummary {
+    pub fn active_and_attached(&self) -> bool {
+        !self.independent && self.state.is_active()
+    }
+
     pub fn can_stop_group(&self) -> bool {
-        !self.group_stopped && !self.independent && (self.state.is_active() || self.return_pending)
+        !self.group_stopped && (self.active_and_attached() || self.return_pending)
     }
 
     pub fn group_status(tasks: &[Self]) -> Option<&'static str> {
+        let attached = tasks.iter().any(Self::active_and_attached);
         if tasks.iter().any(|task| task.group_stopped) {
-            if tasks.iter().any(|task| task.state.is_active() && !task.independent) {
+            if attached {
                 Some("Stopping group")
             } else {
                 Some("Group stopped")
             }
         } else {
-            tasks.iter().any(|task| task.return_pending).then_some("Return pending")
+            (!attached && tasks.iter().any(|task| task.return_pending)).then_some("Return pending")
         }
     }
 

@@ -1212,7 +1212,9 @@ historical behavior evidence, not a current Fedora workflow.
 - A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
   appears on the parent turn under the group's purpose and ID. **Stop group**
   (`stop-group:<id>`) stops unfinished attached assignments and cancels that
-  group's automatic return, including while **Return pending** is showing.
+  group's automatic return. **Return pending** appears when the report
+  waits for independent threads to finish or for the parent to take it.
+  In either case **Stop group** cancels just the report.
   It works beside a child too. The heading shows **Stopping group** until
   the attached work ends, then **Group stopped**. Completed results stay
   readable and independent threads and other groups continue.

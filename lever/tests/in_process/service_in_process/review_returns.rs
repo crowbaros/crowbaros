@@ -4,7 +4,14 @@ mod sequences;
 use super::*;
 
 fn collecting(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
-    let setup = assigned_turn(dir);
+    collecting_with(dir, HarnessKind::Acp)
+}
+
+fn collecting_with(
+    dir: &TempDir,
+    kind: HarnessKind,
+) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
+    let setup = assigned_turn_with(|caps| build_with_config(dir, caps, None, HarnessConfig { kind, ..fake_config() }));
     setup
         .3
         .execute_batch(
@@ -435,7 +442,8 @@ fn a_report_claimed_before_the_session_becomes_a_helper_is_withheld_and_never_re
 fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
     let dir = TempDir::new();
     let desktop = FakeShareFulcrum::start(&dir.0);
-    let (mut svc, handle, mut log, db, child) = assigned_turn_with_desktop(&dir, Some(desktop.sock.clone()));
+    let (mut svc, handle, mut log, db, child) =
+        assigned_turn_with(|caps| build_service_with_fulcrum(&dir, caps, desktop.sock.clone()));
     db.execute_batch(
         "UPDATE threads SET mode='full-access',harness_instance='fake',session_instance='fake' WHERE id='parent';
          UPDATE task_groups SET delivery='collecting',kind='research';",

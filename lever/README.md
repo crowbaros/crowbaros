@@ -2120,8 +2120,10 @@ position zero. Each names the parent turn, requested harness instance,
 Model and optional effort. A named review has a `purpose` and a named
 group has a `group_purpose` on each task. Both are optional. A refusal
 can have an `error` and no child.
-Use the `group` ID with [Stop group](#stop-group). When a result is ready
-and waiting for the parent, each task carries `"return_pending":true`.
+Use the `group` ID with [Stop group](#stop-group). An independent task
+still working on a report for the parent carries `"return_pending":true`.
+Once the report is ready and waiting for the parent, each task carries
+that field.
 After a group Stop, each carries `"group_stopped":true`. Both fields
 default to false. A completed answer keeps its own outcome and link.
 
@@ -2736,7 +2738,8 @@ and report cannot authorize a review.
    `{"group":"group-a"}` with the group ID from the receipt. This also
    cancels the group's pending automatic return. Give exactly one ID.
    Lever checks the live main session, parent and folder. It leaves
-   independent threads alone. A question the person queued for a child
+   independent threads alone, even when every child is independent and
+   only the report can be cancelled. A question the person queued for a child
    stays in the queue, even across a restart. A person's Stop on that
    child also clears its queue.
 
@@ -4719,11 +4722,14 @@ the same request.
 
 Lever replies `{"reply":"ok"}` when it accepts Stop. It records the Stop
 and suppresses the group's automatic return together. It withdraws
-pending starts and asks unfinished attached work to stop. The person's
+pending starts and asks unfinished attached work to stop, including native
+helpers and turns the harness started to finish the assignment. The person's
 Stop drops messages queued behind those assignments. **Stopping group**
 changes to **Group stopped** as the work ends. The parent, sibling groups,
 independent threads and later turns on completed assignments keep going.
-The person can still open every saved answer.
+The person can still open every saved answer. If only independent threads
+are working, **Return pending** means Stop can still cancel the report
+without interrupting them.
 
 Repeating Stop is safe. Repeating the original assignment request returns
 the same receipt. A late confirmation or restart cannot launch it again.

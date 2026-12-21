@@ -1707,8 +1707,11 @@ from what [Lever supports today](../lever/README.md#review).
   resume it.
 - **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
   the scope on each unfinished attached assignment and suppression of
-  the unsent report in one transaction. Withdraw only those starts and
-  that return. A parent's cancellation keeps the person's queued messages.
+  the unsent report in one transaction. Promotion ends the parent's control
+  of a child. The group can still cancel its report even when every child
+  is independent. Stop covers native helpers and any turn the harness
+  began while the assignment remained open. A parent's cancellation
+  keeps the person's queued messages.
   A person's Stop also clears the queues behind the stopped assignments.
   Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry

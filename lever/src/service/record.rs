@@ -1459,7 +1459,8 @@ impl<'a> Recorder<'a> {
         returns_from: Option<u64>,
         children: &[String],
     ) -> Result<(), String> {
-        self.store.stop_tasks(thread, turn, returns_from)?;
+        let promoted = self.store.stop_tasks(thread, turn, returns_from)?;
+        self.journal.suppressed_promoted_returns(promoted);
         self.forget_branch_returns(thread, returns_from, children);
         Ok(())
     }
@@ -1481,12 +1482,17 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn changed_returns(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        for (parent, group) in self.journal.changed_returns() {
-            match self.store.group_tasks(&group) {
-                Ok(tasks) => events.extend(tasks.into_iter().map(|task| task_event(parent.clone(), task))),
-                Err(err) => store_failed(log, &err),
-            }
-        }
+        self.journal
+            .announce_returns(|parent, group| match self.store.group_tasks(group) {
+                Ok(tasks) => {
+                    events.extend(tasks.into_iter().map(|task| task_event(parent.into(), task)));
+                    true
+                }
+                Err(err) => {
+                    store_failed(log, &err);
+                    false
+                }
+            });
         events
     }
 
@@ -1756,8 +1762,9 @@ impl<'a> Recorder<'a> {
 
     /// Archives a thread, or brings it back.
     pub(super) fn archive(&mut self, thread_id: &str, archived: bool, children: &[String]) -> Result<(), String> {
-        self.store.archive_thread(thread_id, archived)?;
+        let promoted = self.store.archive_thread(thread_id, archived)?;
         if archived {
+            self.journal.suppressed_promoted_returns(promoted);
             self.turns.retire_secret_files(thread_id);
             self.forget_branch_returns(Some(thread_id), None, children);
         }

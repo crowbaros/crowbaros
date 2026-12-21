@@ -156,7 +156,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
                     END,
-                    t.at,t.seq,g.stopped,g.delivery='ready'";
+                    t.at,t.seq,g.stopped,g.delivery";
 
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
@@ -207,6 +207,9 @@ fn single_line_preview(raw: Option<String>) -> Option<String> {
 }
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let independent = r.get(17)?;
+    let ended: Option<i64> = r.get(12)?;
+    let delivery: String = r.get(23)?;
     let child = match r.get::<_, Option<String>>(9)? {
         Some(thread) => Some(TaskChild {
             thread,
@@ -215,7 +218,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     Ok(TaskSummary {
-        independent: r.get(17)?,
+        independent,
         kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
@@ -227,7 +230,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         effort: r.get(8)?,
         child,
         started: r.get(11)?,
-        ended: r.get(12)?,
+        ended,
         error: r.get(13)?,
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
@@ -236,7 +239,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
         group_stopped: r.get(22)?,
-        return_pending: r.get(23)?,
+        return_pending: delivery == "ready" || (delivery == "collecting" && independent && ended.is_none()),
     })
 }
 
@@ -350,7 +353,7 @@ impl Store {
         thread: Option<&str>,
         turn: Option<u64>,
         returns_from: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(String, String)>, String> {
         self.all_or_none("save the task Stop", || {
             self.mark_tasks_stopped(thread, turn, returns_from)
         })
@@ -361,7 +364,7 @@ impl Store {
         thread: Option<&str>,
         turn: Option<u64>,
         returns_from: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(String, String)>, String> {
         let turn = turn.map(|n| n as i64);
         self.conn
             .execute(
@@ -374,19 +377,30 @@ impl Store {
                 params![thread, turn],
             )
             .map_err(|e| format!("could not record the task Stop: {e}"))?;
-        self.conn
-            .execute(
-                &format!(
-                    "{THREAD_ROOT} {ATTACHED_BRANCH}
+        let failed = |e| format!("could not suppress the return: {e}");
+        let mut statement = self
+            .conn
+            .prepare(&format!(
+                "{THREAD_ROOT} {ATTACHED_BRANCH}
                  UPDATE task_groups SET delivery='suppressed'
                  WHERE delivery IN ('collecting','ready','held') AND
                    (?1 IS NULL OR (parent_thread=?1 AND (?3 IS NULL OR parent_turn=?3))
-                    OR parent_thread IN (SELECT child FROM branch))"
-                ),
-                params![thread, turn, returns_from.map(|n| n as i64)],
-            )
-            .map_err(|e| format!("could not suppress the return: {e}"))?;
-        Ok(())
+                    OR parent_thread IN (SELECT child FROM branch))
+                 RETURNING parent_thread,id,EXISTS (
+                     SELECT 1 FROM tasks t JOIN promotions p ON p.child_thread=t.child_thread
+                     WHERE t.group_id=task_groups.id AND t.ended_at IS NULL)"
+            ))
+            .map_err(failed)?;
+        let mut rows = statement
+            .query(params![thread, turn, returns_from.map(|n| n as i64)])
+            .map_err(failed)?;
+        let mut promoted = Vec::new();
+        while let Some(row) = rows.next().map_err(failed)? {
+            if row.get(2).map_err(failed)? {
+                promoted.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?));
+            }
+        }
+        Ok(promoted)
     }
 
     pub(crate) fn is_assigned_turn(&self, thread: &str, turn: u64) -> Result<bool, String> {
@@ -2585,10 +2599,12 @@ impl Store {
         Ok(out)
     }
 
-    pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<(), String> {
+    /// Returns the parent and group IDs of reports cancelled while independent children still work.
+    pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<Vec<(String, String)>, String> {
         self.all_or_none("archive thread", || {
+            let mut promoted = Vec::new();
             if archived {
-                self.mark_tasks_stopped(Some(thread), None, None)?;
+                promoted = self.mark_tasks_stopped(Some(thread), None, None)?;
                 self.conn.execute(
                     &format!("{THREAD_ROOT} {ATTACHED_BRANCH} UPDATE threads SET waits_stopped=1 WHERE id IN (SELECT child FROM branch)"),
                     params![thread,None::<i64>],
@@ -2600,7 +2616,7 @@ impl Store {
                     params![thread, archived],
                 )
                 .map_err(|e| format!("could not archive thread: {e}"))?;
-            Ok(())
+            Ok(promoted)
         })
     }
 

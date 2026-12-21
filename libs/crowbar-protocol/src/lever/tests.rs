@@ -2117,16 +2117,16 @@ fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
                 TaskSummary::group_status(std::slice::from_ref(&stopped)),
                 Some(expected)
             );
+            let mut pending = member.clone();
+            pending.return_pending = true;
+            assert!(pending.can_stop_group());
+            assert!(pending.supersedes(&member));
+            assert!(member.supersedes(&pending));
+            assert!(stopped.supersedes(&pending));
+            assert!(!pending.supersedes(&stopped));
             if !member.state.is_active() {
-                let mut ready = member.clone();
-                ready.return_pending = true;
-                assert_eq!(ready.can_stop_group(), !independent);
-                assert!(ready.supersedes(&member));
-                assert!(member.supersedes(&ready));
-                assert!(stopped.supersedes(&ready));
-                assert!(!ready.supersedes(&stopped));
                 stopped.state = TaskState::Working;
-                assert!(!stopped.supersedes(&ready));
+                assert!(!stopped.supersedes(&pending));
             }
         }
     }

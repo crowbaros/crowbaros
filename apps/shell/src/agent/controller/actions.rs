@@ -1566,15 +1566,11 @@ impl AgentController {
             .iter()
             .chain(record.turns().iter().flat_map(|turn| &turn.tasks))
             .filter(|task| task.group == group);
-        if members.clone().any(|task| task.group_stopped) {
-            return;
-        }
-        let mut members = members.filter(|task| task.can_stop_group()).peekable();
-        if members.peek().is_none() {
+        if members.clone().any(|task| task.group_stopped) || !members.clone().any(|task| task.can_stop_group()) {
             return;
         }
         for child in members
-            .filter(|task| task.state.is_active())
+            .filter(|task| task.active_and_attached())
             .filter_map(|task| task.child.as_ref())
         {
             self.in_hand.stop(&self.state, &child.thread, Some(child.turn));

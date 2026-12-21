@@ -5354,22 +5354,25 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
     });
 }
 
-#[gpui::test]
-fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_controls(cx: &mut gpui::TestAppContext) {
+#[test]
+fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_controls() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Focusable, px, size};
     use serde_json::json;
+    let (mut cx, model) = large_text_drawer(review_drawer);
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
     let mut done = json!({"id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
-        "state":"done","instance":"work","model":"example","started":1,"ended":5,"return_pending":true,
+        "state":"done","instance":"work","model":"example","started":1,"ended":5,
         "child":{"thread":"child","turn":1},"excerpt":"Finding"});
+    let mut promoted = json!({"id":"promoted","group":"check","group_purpose":"Reviewing the change","turn":1,"position":1,
+        "state":"working","instance":"work","model":"example","started":1,"independent":true,"return_pending":true,
+        "child":{"thread":"promoted","turn":1}});
     let active = json!({"id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"working","instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}});
-    model.update(cx, |m, _| {
+    model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"parent",
-            "turns":[{"turn":1,"message":"Review","state":"done","tasks":[done,active]}]}))
+            "turns":[{"turn":1,"message":"Review","state":"done","tasks":[done,promoted,active]}]}))
             .unwrap(),
         );
     });
@@ -5389,21 +5392,30 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
         })
     };
     let stop = control(win, "stop-group:check").unwrap();
+    let status = win.debug_bounds("task-group-status").unwrap();
+    assert!(
+        status.size.height <= stop.size.height && status.right() <= stop.left(),
+        "{status:?} {stop:?}"
+    );
     assert!(stop.right() <= px(360.) && stop.bottom() <= control(win, "task:test").unwrap().top());
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     focus_button(win, "Stop group Reviewing the change · check");
     press_and_hold(win, "enter");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     done["group_stopped"] = json!(true);
-    done["return_pending"] = json!(false);
+    promoted["group_stopped"] = json!(true);
+    promoted["return_pending"] = json!(false);
     model.update(win, |m, _| {
-        m.agent
-            .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":done})).unwrap());
+        for task in [&done, &promoted] {
+            m.agent
+                .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
+        }
     });
     win.update(|w, _| w.refresh());
     win.run_until_parked();
     assert!(control(win, "stop-group:check").is_none());
     assert!(control(win, "stop-group:second").is_some());
+    assert!(control(win, "task:promoted").is_some());
     let result = control(win, "task:test").unwrap();
     win.simulate_click(result.center(), Default::default());
     win.run_until_parked();

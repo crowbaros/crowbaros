@@ -9227,6 +9227,17 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
     sibling["independent"] = json!(true);
     ctrl.handle_event(update(&sibling));
     assert!(stop(&mut ctrl, "parent", "another").is_empty());
+    ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["sibling".into()],
+        waiting: Vec::new(),
+    });
+    sibling["return_pending"] = json!(true);
+    ctrl.handle_event(update(&sibling));
+    assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
+    assert!(!ctrl.stopping_threads().contains("sibling"));
+    sibling["return_pending"] = json!(false);
+    ctrl.handle_event(update(&sibling));
+    assert!(stop(&mut ctrl, "parent", "another").is_empty());
     act(&mut ctrl, ThreadAction::Open("child".into()));
     ctrl.handle_event(waiting_review("child"));
     assert!(stop(&mut ctrl, "parent", "check").is_empty());

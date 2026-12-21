@@ -725,11 +725,16 @@ fn a_thread_goes_a_line_at_a_time_and_is_listed_and_resumed() {
 
 #[test]
 fn stop_from_the_terminal_reaches_an_idle_parents_child() {
-    check_terminal_stop(&["--stop", "parent"]);
-    check_terminal_stop(&["stop-group", "parent", "group"]);
+    check_terminal_stop(&["--stop", "parent"], false);
+    check_terminal_stop(&["stop-group", "parent", "group"], false);
 }
 
-fn check_terminal_stop(command: &[&str]) {
+#[test]
+fn the_terminal_can_suppress_a_promoted_childs_return_while_it_keeps_working() {
+    check_terminal_stop(&["stop-group", "parent", "group"], true);
+}
+
+fn check_terminal_stop(command: &[&str], independent: bool) {
     let lab = Lab::with_script(json!({
         "turns": [{"steps":[{"kind":"text","text":"Private answer"}],"stall":true}]
     }));
@@ -753,14 +758,23 @@ fn check_terminal_stop(command: &[&str]) {
     )
     .unwrap();
     tx.execute_batch(
-        "UPDATE task_groups SET purpose='Reviewing the change' WHERE id='group';
+        "UPDATE task_groups SET purpose='Reviewing the change',delivery='collecting' WHERE id='group';
          UPDATE tasks SET purpose='Checking recovery' WHERE id='check';",
     )
     .unwrap();
+    if independent {
+        tx.execute_batch(
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
+             SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id",
+        )
+        .unwrap();
+    }
     tx.commit().unwrap();
     let listed = lab.run(&["tasks", "parent"], "");
     assert!(listed.out.contains("Reviewing the change"), "{listed:?}");
     assert!(listed.out.contains("Checking recovery"), "{listed:?}");
+    assert_eq!(listed.out.contains("Return pending"), independent, "{listed:?}");
     assert!(!listed.out.contains("Private"));
     let group = command[0] == "stop-group";
     if group {
@@ -771,6 +785,16 @@ fn check_terminal_stop(command: &[&str]) {
     let stopped = lab.run(command, "");
     assert_eq!(stopped.status, 0, "{stopped:?}");
     assert_eq!(stopped.err.contains("stop group group"), group, "{stopped:?}");
+    if independent {
+        let tasks = lab.run(&["tasks", "parent"], "");
+        assert!(
+            tasks.out.contains("Group stopped") && tasks.out.contains("working"),
+            "{tasks:?}"
+        );
+        assert!(!tasks.out.contains("Return pending"));
+        assert!(review.child.try_wait().unwrap().is_none());
+        assert_eq!(lab.run(&["--stop", &child], "").status, 0);
+    }
     review.wait_for_err("Stopped.");
     assert_eq!(review.ended(), 130);
     wait_for("the saved Stop on the parent", || {

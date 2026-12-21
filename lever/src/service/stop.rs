@@ -67,9 +67,13 @@ impl Service {
     }
 
     fn stop_assignment(&mut self, child: &TaskChild, log: &mut Log) -> Vec<Broadcast> {
-        self.cancel_image_gen_for_thread(&child.thread, Some(child.turn), log);
-        let mut broadcasts = self.withdraw_stopped_work(&child.thread, Some(child.turn), false, log);
-        broadcasts.extend(self.stop_turn(&child.thread, Some(child.turn), false, log));
+        let mut broadcasts = Vec::new();
+        let continuation = self.hold_assignment_continuation(&child.thread, child.turn);
+        for turn in std::iter::once(child.turn).chain(continuation) {
+            self.cancel_image_gen_for_thread(&child.thread, Some(turn), log);
+            broadcasts.extend(self.withdraw_stopped_work(&child.thread, Some(turn), false, log));
+            broadcasts.extend(self.stop_turn(&child.thread, Some(turn), false, log));
+        }
         broadcasts
     }
 

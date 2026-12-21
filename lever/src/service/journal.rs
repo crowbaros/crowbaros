@@ -79,6 +79,7 @@ pub(super) struct WriteBehindJournal {
     retry_tasks: bool,
     returns: Vec<(ReviewReturn, Option<Instant>)>,
     announced_returns: HashSet<(String, String)>,
+    retry_return_updates: bool,
     stops: Vec<PendingStop>,
     withdrawals: HashMap<String, HashSet<String>>,
     recorded_recoveries: BTreeSet<String>,
@@ -100,6 +101,7 @@ impl WriteBehindJournal {
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
             || !self.recorded_recoveries.is_empty()
+            || self.retry_return_updates
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
             .into_iter()
@@ -112,8 +114,10 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
-        self.returns
-            .push((target, retry.then(|| Instant::now() + UNSAVED_RETRY)));
+        if !self.group_stop_pending(&target.group) {
+            self.returns
+                .push((target, retry.then(|| Instant::now() + UNSAVED_RETRY)));
+        }
     }
 
     pub(super) fn move_returns(&mut self, thread: &str, from: &str, to: &str) {
@@ -143,15 +147,27 @@ impl WriteBehindJournal {
         self.announced_returns.retain(|(_, id)| id != group);
     }
 
-    pub(super) fn changed_returns(&mut self) -> Vec<(String, String)> {
+    pub(super) fn suppressed_promoted_returns(&mut self, groups: Vec<(String, String)>) {
+        self.announced_returns.extend(groups);
+    }
+
+    pub(super) fn announce_returns(&mut self, mut announce: impl FnMut(&str, &str) -> bool) {
         let waiting = self
             .returns
             .iter()
             .map(|(target, _)| (target.parent.clone(), target.group.clone()))
             .collect();
-        let changes = self.announced_returns.symmetric_difference(&waiting).cloned().collect();
-        self.announced_returns = waiting;
-        changes
+        let changes: Vec<_> = self.announced_returns.symmetric_difference(&waiting).cloned().collect();
+        self.retry_return_updates = false;
+        for key in changes {
+            if !announce(&key.0, &key.1) {
+                self.retry_return_updates = true;
+            } else if waiting.contains(&key) {
+                self.announced_returns.insert(key);
+            } else {
+                self.announced_returns.remove(&key);
+            }
+        }
     }
 
     pub(super) fn group_stop_pending(&self, group: &str) -> bool {

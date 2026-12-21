@@ -364,6 +364,42 @@ fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work()
 }
 
 #[test]
+fn confirming_group_stop_rechecks_the_turn_that_asked_and_the_outstanding_return() {
+    for expire in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, thread, auth, token) = caller(&dir, HarnessKind::OpenCode);
+        saved_answer(&dir, &db, &thread, "Finding");
+        db.execute_batch("UPDATE task_groups SET delivery='ready'").unwrap();
+        handle.require_bridge_confirmation();
+        let cancel = json!({"op":"mcp-call","auth":auth,"session":token,"meta_session":"main",
+                            "tool":"cancel_task","arguments":{"group":"group"}});
+        let held = svc.handle_request(2, false, true, &cancel, &mut log);
+        assert!(held.reply.is_none(), "{:?}", held.reply);
+        let card = &held
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "request")
+            .unwrap()
+            .message;
+        assert_eq!(card["title"], "cancel_task");
+        assert_eq!(task_delivery(&db), "ready");
+        if expire {
+            finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+        }
+        let yes = json!({"op":"answer","thread":thread,"request":card["request"],"answer":"once"});
+        let answer = svc.handle_request(1, true, false, &yes, &mut log).reply.unwrap();
+        if expire {
+            assert_eq!(answer["code"], "no-request", "{answer}");
+        } else {
+            assert_eq!(answer["reply"], "ok", "{answer}");
+            assert_eq!(project_reply(&mut svc, &mut log, 2)["ok"], true);
+        }
+        assert_eq!(task_delivery(&db), if expire { "ready" } else { "suppressed" });
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn group_stop_requires_one_owned_group_and_the_live_main_session_in_its_folder() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
