@@ -134,7 +134,7 @@ pub(crate) fn execute(lever: &mut Connection, request: &Request, json: bool) -> 
                     DefinitionChange::Edited => "Edited",
                     DefinitionChange::Removed => "Removed",
                 };
-                let age = crate::commands::ago(now.saturating_sub(version.time.cast_unsigned()));
+                let age = version_age(now, version.time);
                 println!("{}  {change} {age}", plain(&version.revision));
             }
             if let Some(id) = before {
@@ -143,4 +143,21 @@ pub(crate) fn execute(lever: &mut Connection, request: &Request, json: bool) -> 
         }
     }
     Ok(Ended::Done)
+}
+
+fn version_age(now: u64, time: i64) -> String {
+    crate::commands::ago(now.saturating_sub_signed(time))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_age_handles_dates_before_the_epoch_and_in_the_future() {
+        assert_eq!(version_age(60, -60), "2 minutes ago");
+        assert_eq!(version_age(60, 0), "1 minute ago");
+        assert_eq!(version_age(60, 61), "just now");
+        assert_eq!(version_age(u64::MAX, i64::MIN), crate::commands::ago(u64::MAX));
+    }
 }

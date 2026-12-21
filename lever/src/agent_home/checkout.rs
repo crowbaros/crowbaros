@@ -51,7 +51,6 @@ pub(super) fn open(home: &Path, create: bool) -> Result<Option<Repository>> {
         let mut options = RepositoryInitOptions::new();
         options.initial_head("main").external_template(false).no_reinit(true);
         let repo = Repository::init_opts(&root, &options)?;
-        repo.index()?.write()?;
         return Ok(Some(repo));
     }
     check_git(&root)?;
@@ -112,8 +111,12 @@ impl Drop for LockedIndex {
 }
 
 impl LockedIndex {
-    fn acquire(repo: &Repository, path: &Path, current: Option<Oid>) -> Result<(Self, Index)> {
+    fn acquire(repo: &Repository, path: &Path, current: Option<Oid>, unborn: bool) -> Result<(Self, Index)> {
         let lock = repo.path().join("index.lock");
+        if !matches!(fs::symlink_metadata(&lock), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            return Err(refused(BUSY));
+        }
+        let mut index = Index::open(&lock).map_err(|_| refused(BUSY))?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -121,12 +124,16 @@ impl LockedIndex {
             .open(&lock)
             .map_err(|_| refused(BUSY))?;
         let guard = Self { lock, published: false };
-        let (source, meta) = open_regular_beneath_nofollow(repo.path(), Path::new("index"), Some(MAX_INDEX))
-            .map_err(|_| refused(INVALID_HOME))?;
-        if meta.nlink() != 1 || io::copy(&mut source.take(MAX_INDEX + 1), &mut file)? != meta.len() {
-            return Err(refused(INVALID_HOME));
+        match open_regular_beneath_nofollow(repo.path(), Path::new("index"), Some(MAX_INDEX)) {
+            Ok((source, meta)) => {
+                if meta.nlink() != 1 || io::copy(&mut source.take(MAX_INDEX + 1), &mut file)? != meta.len() {
+                    return Err(refused(INVALID_HOME));
+                }
+                index.read(true)?;
+            }
+            Err(ReadError::NotFound(_)) if unborn => index.clear()?,
+            _ => return Err(refused(INVALID_HOME)),
         }
-        let index = Index::open(&guard.lock)?;
         let staged = index.get_path(path, 0);
         if index.has_conflicts()
             || staged.as_ref().map(|item| item.id) != current
@@ -215,7 +222,7 @@ pub(super) fn save(
     {
         return Err(refused(CHANGED));
     }
-    let (lock, mut index) = LockedIndex::acquire(repo, &relative, current)?;
+    let (lock, mut index) = LockedIndex::acquire(repo, &relative, current, head.is_none())?;
     let (dest, original) = target(repo.workdir().ok_or_else(|| refused(INVALID_HOME))?, &relative, current)?;
     let baseline = match head {
         Some(parent) => parent.tree()?,

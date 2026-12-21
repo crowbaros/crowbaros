@@ -2,7 +2,7 @@ use super::*;
 use crowbar_protocol::lever::{DefinitionChange, DefinitionContext};
 use git2::{Index, StatusOptions};
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::PathBuf;
 
 const STYLE: &str = "global/instructions/style.md";
@@ -165,6 +165,27 @@ fn each_definition_has_readable_history_and_recovery_is_a_new_commit() {
 }
 
 #[test]
+fn only_an_unborn_branch_can_start_without_an_index() {
+    let home = Home::new();
+    fs::DirBuilder::new().mode(0o700).create(home.root()).unwrap();
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main").external_template(false);
+    Repository::init_opts(home.root(), &options).unwrap();
+    let index = home.root().join(".git/index");
+    assert!(!index.exists());
+    let first = home.save(STYLE, None, "Ready.");
+    assert!(home.repo().statuses(None).unwrap().is_empty());
+    fs::remove_file(&index).unwrap();
+    assert_eq!(
+        home.request(edit(SKILL, None, CHECK)).unwrap_err().code,
+        ErrorCode::Refused
+    );
+    assert!(!index.exists());
+    assert!(!home.root().join(SKILL).exists());
+    assert_eq!(home.repo().head().unwrap().target().unwrap().to_string(), first);
+}
+
+#[test]
 fn commits_keep_unrelated_staged_unstaged_and_untracked_work_out_of_every_revision() {
     let home = Home::new();
     let first = home.save(STYLE, None, "Start small.");
@@ -240,7 +261,10 @@ fn invalid_updates_and_dirty_targets_cannot_replace_a_persons_work() {
         &CHECK.replace("description:", "allowed-tools:"),
         &CHECK.replace("Check heading levels.", ""),
     ] {
-        assert!(home.request(edit(SKILL, None, text)).is_err());
+        assert_eq!(
+            home.request(edit(SKILL, None, text)).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
     }
     assert!(!home.root().exists());
     let first = home.save(STYLE, None, "First.");
@@ -414,32 +438,44 @@ fn a_manually_committed_invalid_skill_is_never_selected_or_recovered() {
     let good = home.save(path, None, CHECK);
     let repo = home.repo();
     let mut index = repo.index().unwrap();
-    let invalid = CHECK.replace("---\n\n", "allowed-tools: all\n---\n\n");
-    fs::write(home.root().join(path), &invalid).unwrap();
-    index.add_path(Path::new(path)).unwrap();
-    index.write().unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let author = parent.author();
-    let bad = repo
-        .commit(Some("HEAD"), &author, &author, "Manual edit", &tree, &[&parent])
-        .unwrap()
-        .to_string();
-    let resolve = |id: &str| {
-        home.request(Request::Resolve {
-            context: DefinitionContext {
-                project: Some(id.into()),
-                ..Default::default()
+    let malformed = CHECK.replace("---\n\n", "allowed-tools: all\n---\n\n");
+    for invalid in [malformed.as_bytes(), &[0xff]] {
+        fs::write(home.root().join(path), invalid).unwrap();
+        index.add_path(Path::new(path)).unwrap();
+        index.write().unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let author = parent.author();
+        let bad = repo
+            .commit(Some("HEAD"), &author, &author, "Manual edit", &tree, &[&parent])
+            .unwrap()
+            .to_string();
+        let resolve = |id: &str| {
+            home.request(Request::Resolve {
+                context: DefinitionContext {
+                    project: Some(id.into()),
+                    ..Default::default()
+                },
+            })
+        };
+        assert!(resolve("p-b").is_ok());
+        let error = resolve("p-a").unwrap_err();
+        assert!(error.message.contains(path));
+        assert_eq!(error.code, ErrorCode::Refused);
+        for request in [
+            Request::Read {
+                path: key(path),
+                at: None,
             },
-        })
-    };
-    assert!(resolve("p-b").is_ok());
-    assert!(resolve("p-a").unwrap_err().message.contains(path));
-    assert!(home.request(recover(path, Some(&bad), &bad)).is_err());
-    assert_eq!(fs::read_to_string(home.root().join(path)).unwrap(), invalid);
-    home.request(recover(path, Some(&bad), &good)).unwrap();
-    assert!(resolve("p-a").is_ok());
-    assert_eq!(home.read(path, None), CHECK);
+            recover(path, Some(&bad), &bad),
+        ] {
+            assert_eq!(home.request(request).unwrap_err().code, ErrorCode::Refused);
+        }
+        assert_eq!(fs::read(home.root().join(path)).unwrap(), invalid);
+        home.request(recover(path, Some(&bad), &good)).unwrap();
+        assert!(resolve("p-a").is_ok());
+        assert_eq!(home.read(path, None), CHECK);
+    }
 }
 
 #[test]

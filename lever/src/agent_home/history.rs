@@ -77,8 +77,8 @@ pub(super) fn read_blob(repo: &Repository, path: &DefinitionPath, id: Oid) -> Re
         return Err(refused("Choose a saved Markdown definition of up to 64 KiB."));
     }
     let blob = repo.find_blob(id)?;
-    let text = std::str::from_utf8(blob.content()).map_err(|_| invalid("Use UTF-8 for the definition."))?;
-    validate(path, text)?;
+    let text = std::str::from_utf8(blob.content()).map_err(|_| refused("Use UTF-8 for the definition."))?;
+    validate(path, text).map_err(|error| refused(error.message))?;
     Ok(text.to_owned())
 }
 
