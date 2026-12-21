@@ -696,8 +696,9 @@ ACP today:
   an older turn's subagent working, with any subagent it launches, and the
   harness running for them. A nested subagent first reported after its
   launcher stops belongs to the launcher's turn. Lever stops it too and
-  keeps its requests out of the waiting list. If the harness resumes the
-  launcher, its new children follow the resumed work.
+  keeps its requests out of the waiting list. The same Stop applies if the
+  child ran before. A new turn from the person can resume that child.
+  When a launcher resumes, its new children follow the resumed work.
 - **Models and their providers.** The Models are the values of the session
   configuration option of category `model`. A Model's provider is the group
   the harness lists it under. A harness that lists its Models with no groups,

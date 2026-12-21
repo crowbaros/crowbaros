@@ -169,7 +169,11 @@ impl Service {
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn),
         };
         let effective_state = match state {
-            Some(SubagentState::Interrupted) if stop_asked.is_some() => Some(SubagentState::Stopped),
+            Some(SubagentState::Interrupted)
+                if stop_asked.is_some() || matches!(&before, Some((_, SubagentState::Stopped, _))) =>
+            {
+                Some(SubagentState::Stopped)
+            }
             other => other,
         };
         let now = unix_now();

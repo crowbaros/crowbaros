@@ -673,7 +673,7 @@ impl<'a> Recorded<'a> {
         if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
             return launcher.stop_asked;
         }
-        if self.turns.has_subagent_run(thread_id, child) {
+        if self.turns.may_resume_subagent(thread_id, child) {
             return self.stop_over_new_subagent(thread_id, turn);
         }
         if self.turns.stop_held(thread_id) {

@@ -1703,6 +1703,11 @@ fn a_nested_child_after_its_stopped_launcher_is_stopped_without_a_request() {
 }
 
 #[test]
+fn an_earlier_run_does_not_let_a_child_escape_a_later_stop() {
+    check_late_nested_stop(LateLauncher::ReturningChild, false, false);
+}
+
+#[test]
 fn stopping_a_turn_catches_late_children_of_a_launcher_that_already_finished() {
     check_late_nested_stop(LateLauncher::Finished, false, false);
     check_late_nested_stop(LateLauncher::EndOnly, false, false);
@@ -1716,6 +1721,7 @@ fn a_whole_thread_stop_catches_late_children_of_stopped_and_finished_launchers()
 
 enum LateLauncher {
     Stopped,
+    ReturningChild,
     Finished,
     EndOnly,
 }
@@ -1729,8 +1735,9 @@ fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_ne
         steps.push(json!({ "kind": "subagent_start", "id": "ses_first", "title": "First", "prompt": "First" }));
         "First"
     };
+    let returning = matches!(launcher, LateLauncher::ReturningChild);
     let launcher = match launcher {
-        LateLauncher::Stopped => "ses_slow",
+        LateLauncher::Stopped | LateLauncher::ReturningChild => "ses_slow",
         LateLauncher::Finished | LateLauncher::EndOnly => "ses_first",
     };
     let mut after = vec![
@@ -1743,6 +1750,12 @@ fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_ne
     } else {
         steps.push(slow);
     }
+    if returning {
+        steps.extend([
+            json!({ "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested", "launched_by": launcher }),
+            json!({ "kind": "subagent_end", "subagent": "ses_nested", "status": "completed" }),
+        ]);
+    }
     after.extend([
         json!({ "kind": "subagent_stall", "subagent": "ses_slow" }),
         json!({ "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested", "launched_by": launcher }),
@@ -1750,6 +1763,12 @@ fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_ne
                 "title": "Read /tmp/example", "raw_input": { "path": "/tmp/example" }, "output": "example" }),
         json!({ "kind": "subagent_stall", "subagent": "ses_nested" }),
     ]);
+    if !whole_thread {
+        after.extend([
+            json!({ "kind": "subagent_end", "subagent": "ses_nested", "status": "interrupted" }),
+            json!({ "kind": "text", "text": "Still working." }),
+        ]);
+    }
     let script = write_script(&dir.0, &json!({"turns": [{"steps": steps, "after": after}]}));
     let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1000", "--wake-quiet-ms", "5000"]);
     let mut lever = stub.start(&dir.0, my_uid());
@@ -1786,6 +1805,13 @@ fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_ne
             );
             break;
         }
+    }
+    if !whole_thread {
+        read_until(&mut peer, |frame| {
+            assert!(!(frame["event"] == "subagent" && frame["title"] == "Nested"), "{frame}");
+            assert!(!(frame["event"] == "request" && frame["state"] == "waiting"), "{frame}");
+            frame["event"] == "text" && frame["text"] == "Still working." && frame["turn"] == newer_turn
+        });
     }
     let mut inspector = handshake(&lever.person);
     let record = resume(&mut inspector, &thread);
