@@ -207,7 +207,7 @@ fn notice_pins_expose_the_same_full_resolution_marks_to_copy_and_save_at_any_zoo
 }
 
 #[gpui::test]
-fn copying_an_older_pin_keeps_the_separately_edited_recent_version(cx: &mut TestAppContext) {
+fn using_an_older_pin_keeps_the_separately_edited_recent_version(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = draft(&model, cx);
     model.update(cx, |m, _| {
@@ -218,6 +218,16 @@ fn copying_an_older_pin_keeps_the_separately_edited_recent_version(cx: &mut Test
     });
     hover(&mut win, "Pinned screenshot 1");
     click(&mut win, "Copy");
+    edit(&model, &mut win, cx).simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent()[0].document.can_redo()));
+    let mut editor = edit(&model, &mut win, cx);
+    editor.simulate_keystrokes("r");
+    drag(&mut editor, (350., 260.), (420., 350.));
+    editor.simulate_keystrokes("ctrl-c");
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut view = VisualTestContext::from_window(notice, cx);
+    view.run_until_parked();
+    click(&mut view, "Copy");
     model.read_with(cx, |m, _| {
         assert_eq!(m.screenshots.recent().len(), 1);
         let saved = &m.screenshots.recent()[0];

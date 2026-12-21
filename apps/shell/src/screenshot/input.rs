@@ -78,7 +78,8 @@ impl Overlay {
             if self.pin.is_none()
                 && let Some(previous) = self.previous.take()
             {
-                self.model.update(cx, |m, _| m.screenshots.update(&previous));
+                self.model
+                    .update(cx, |m, _| m.screenshots.replace_version(&previous.image, &previous));
                 super::notice(&self.model, Some(*previous), cx);
             }
         }

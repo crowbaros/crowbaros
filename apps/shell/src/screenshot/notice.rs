@@ -80,7 +80,7 @@ impl Notice {
         self.expiry = None;
         self.remaining = IDLE;
         if let Some(saved) = &self.saved {
-            self.model.update(cx, |m, _| m.screenshots.update(saved));
+            self.model.update(cx, |m, _| m.screenshots.update_output(saved));
         }
         self.expire(w, cx);
         cx.notify();

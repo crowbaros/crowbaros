@@ -35,8 +35,9 @@ impl Reference {
                 .iter_mut()
                 .find(|card| card.id == self.id)
                 .context("Pin closed")?;
+            pins.model
+                .update(cx, |m, _| m.screenshots.replace_version(&card.saved.image, saved));
             card.saved = saved.clone();
-            pins.model.update(cx, |m, _| m.screenshots.update(saved));
             let _ = w.drop_image(std::mem::replace(&mut card.image, image));
             card.message = None;
             cx.notify();

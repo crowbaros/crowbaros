@@ -78,6 +78,12 @@ impl Session {
         }
     }
 
+    pub(crate) fn replace_version(&mut self, version: &Arc<Image>, saved: &Saved) {
+        if let Some(slot) = self.recent.iter_mut().find(|item| Arc::ptr_eq(&item.image, version)) {
+            *slot = saved.clone();
+        }
+    }
+
     pub(crate) fn remember(&mut self, saved: &Saved) {
         if !self.update(saved) {
             self.recent.insert(0, saved.clone());
