@@ -108,6 +108,7 @@ impl AgentSurface {
     pub(super) fn change_view_button(
         &self,
         controller: &AgentRenderSnapshot,
+        column: f32,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -117,6 +118,7 @@ impl AgentSurface {
             return None;
         }
         let open = controller.changes.is_some();
+        let icon_only = state.task_parent().is_some() || column < 340.;
         let (title, hint, glyph) = if open {
             ("Back to thread", "Back to thread (Esc)", "reply")
         } else {
@@ -135,13 +137,13 @@ impl AgentSurface {
                 .border_color(rgb(style::mix(p.canvas, p.line, 0.4)))
                 .focus(|s| s)
                 .focus_visible(move |s| s.border_color(rgb(p.focus)))
-                .when(state.task_parent().is_none(), |button| {
+                .when(!icon_only, |button| {
                     button
                         .w(p.grow(128.))
                         .child(icon(glyph, p.text, 15.).mr(px(6.)))
                         .child(title)
                 })
-                .when(state.task_parent().is_some(), |button| {
+                .when(icon_only, |button| {
                     button
                         .child(icon(glyph, p.text, 15.))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())

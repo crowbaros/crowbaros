@@ -388,6 +388,7 @@ impl AgentSurface {
             .line_height(p.interface.line(20.))
             .mx_auto()
             .px(px(8.))
+            .when(column < 280., |b| b.px(px(4.)))
             .flex_none()
             .flex()
             .items_center()
@@ -467,6 +468,7 @@ impl AgentSurface {
                     .min_w_0()
                     .px(px(6.))
                     .gap(px(6.))
+                    .when(column < 280., |b| b.px(px(3.)).gap(px(4.)))
                     .aria_label(label)
                     .aria_description("Project details")
                     .aria_expanded(matches!(&proj.panel, ProjectPanel::Inspect(id) if id == &project.id))
@@ -539,8 +541,8 @@ impl AgentSurface {
                     .on_click(cx.listener(move |this, _, w, cx| this.return_to_source(&address, w, cx))),
             );
         }
-        let changes = self.change_view_button(controller, p, cx);
-        let compact = changes.is_some() && column < 420.;
+        let changes = self.change_view_button(controller, column, p, cx);
+        let compact = column < 320. || (changes.is_some() && column < 420.);
         let mut tail = bar.child(div().flex_1());
         if let Some(thread) = state.movable_thread() {
             let label = "Move conversation or start fresh from an excerpt";

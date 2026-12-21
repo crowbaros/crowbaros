@@ -56,6 +56,107 @@ fn projects() -> Value {
     ]})
 }
 
+fn small_project_thread(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
+    let model = super::review_drawer(cx);
+    model.update(cx, |m, _| {
+        for message in [
+            json!({"event":"projects","projects":[
+                {"id":"one","name":"Books","primary":"/studio/Books"},
+                {"id":"two","name":"Books","primary":"/other/Books"}
+            ]}),
+            json!({"event":"threads","threads":[
+                {"thread":"parent","project":"one","title":"Check the work","cwd":"/studio/Books"}
+            ]}),
+            json!({"reply":"resumed","thread":"parent","cwd":"/studio/Books","turns":[
+                {"turn":1,"state":"stopped","message":"Read the note","changes":{"files":1,"incomplete":true},
+                    "requests":[{"request":"ask","state":"answered","kind":"command","detail":"printf JETTY","answer":"no"}]}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&message).unwrap());
+        }
+    });
+    model
+}
+
+#[test]
+fn a_small_screen_keeps_the_draft_and_the_last_reply_together_after_a_decision() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    bind(&mut cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Keep this note");
+    win.run_until_parked();
+    for (width, height) in [(213., 133.), (256., 160.), (320., 200.), (360., 240.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        let send = control_bounds(&view, win, "send").unwrap();
+        let thread = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+        let field = win.debug_bounds("composer-surround").unwrap();
+        assert!(
+            send.bottom() <= px(height)
+                && send.right() <= px(width)
+                && field.bottom() <= px(height)
+                && thread.size.height >= px(24.)
+                && thread.bottom() <= field.top(),
+            "{width} × {height}, Send {send:?}, draft {field:?}, conversation {thread:?}"
+        );
+    }
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "composer-tools");
+    let settings = win.debug_bounds("composer-model").unwrap();
+    let files = control_bounds(&view, win, "reference-files").unwrap();
+    let send = control_bounds(&view, win, "send").unwrap();
+    assert!(
+        settings.size.width >= px(32.)
+            && settings.top() >= px(0.)
+            && files.bottom() <= px(133.)
+            && send.bottom() <= px(133.)
+    );
+    assert!(!settings.intersects(&files) && !files.intersects(&send));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(win.debug_bounds("composer-model").is_none());
+    win.simulate_input(" here");
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Keep this note here");
+        assert_eq!(m.agent.state().turns().len(), 1);
+    });
+}
+
+#[test]
+fn the_smallest_project_header_keeps_its_name_between_the_icons() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(540.), px(320.)));
+    win.run_until_parked();
+    let full_name = win.debug_bounds("thread-project-name").unwrap().size.width;
+    assert!(full_name >= px(72.));
+    for width in [213., 256., 294., 320., 340., 360.] {
+        win.simulate_resize(size(px(width), px(320.)));
+        win.run_until_parked();
+        let name = win.debug_bounds("thread-project-name").unwrap();
+        let title = win.debug_bounds("current-thread-title").unwrap();
+        let project = control_bounds(&view, win, "project:one").unwrap();
+        let move_thread = control_bounds(&view, win, "move-thread").unwrap();
+        let change = control_bounds(&view, win, "change-view").unwrap();
+        assert!(
+            name.size.width == full_name
+                && title.size.width >= px(52.)
+                && name.left() >= project.left()
+                && name.right() <= project.right()
+                && project.right() <= move_thread.left()
+                && move_thread.right() <= change.left()
+                && change.right() <= px(width),
+            "{width} title {title:?}, name {name:?}, project {project:?}, move {move_thread:?}, changes {change:?}"
+        );
+    }
+}
+
 fn connected_before_first_model() -> AgentEvent {
     AgentEvent::Connected {
         status: StatusInfo {

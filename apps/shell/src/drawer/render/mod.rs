@@ -246,6 +246,7 @@ impl Render for AgentSurface {
         };
         if self.code_thread.as_deref() != state.thread() {
             self.code_thread = state.thread().map(str::to_string);
+            self.scroll.composer_tools = false;
             self.unwrapped_code.clear();
             self.copied_code = None;
             self.clear_live_tails();
@@ -402,6 +403,10 @@ impl Render for AgentSurface {
         let inline_question = state.task_parent().is_some()
             && ask.is_some_and(|ask| matches!(ask.kind, agent::PendingAskKind::Question(_)) && !ask.collapsed);
         let decision = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_)));
+        let compact_composer = composing && chrome::fold_toolbar(&controller, window, p);
+        if !compact_composer || self.picker_open || controller.menu.is_some() || controller.share_menu.is_some() {
+            self.scroll.composer_tools = false;
+        }
         let short = style::shorter_than(window, 560., p);
         let changed = match (&self.scroll.decision, ask) {
             (Some(focus), Some(ask)) => !focus.same_panel(ask),
@@ -904,6 +909,8 @@ impl Render for AgentSurface {
                     && state.task_parent().is_none()
                     && (!state.in_side() || !in_thread)
                     && !self.picker_open
+                    && !self.scroll.composer_tools
+                    && !(compact_composer && ask.is_some() && style::shorter_than(window, 188., p))
                     && !(chrome::short_display(window, p) && controller.menu.is_some()),
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
@@ -1589,6 +1596,11 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.model.read(cx).agent.share_menu_open() {
                     cx.stop_propagation();
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                } else if key == "escape" && this.scroll.composer_tools {
+                    cx.stop_propagation();
+                    this.scroll.composer_tools = false;
+                    this.focus_composer(w, cx);
+                    cx.notify();
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
