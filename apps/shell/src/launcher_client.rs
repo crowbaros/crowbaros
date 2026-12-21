@@ -445,9 +445,9 @@ impl LauncherClient {
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
     /// service via `crowbar-actions`.
-    pub(crate) fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
+    pub(crate) fn launch_desktop_sync(&self, desktop: &str, compositor: &CompositorClient) -> Result<()> {
         let socket = self.socket.as_deref().context("No launcher service")?;
-        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[], None)
+        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[], activation_token(compositor))
             .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
     }
 
@@ -794,6 +794,8 @@ mod tests {
             json!({"op":"launch_action","desktop":desktop,"action":"new"}),
             json!({"op":"open_folder","folder":folder}),
             json!({"op":"open_terminal"}),
+            json!({"op":"customize_theme","trial_id":"1"}),
+            json!({"op":"launch","desktop":crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP}),
         ];
         for (replies, token) in [(TOLD, Some("0123456789abcdef")), (REFUSED, None)] {
             if let Some(token) = token {
@@ -821,7 +823,7 @@ mod tests {
                     (&stream).write_all(b"{\"ok\":true}\n").unwrap();
                 }
             });
-            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 4]);
+            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 6]);
             let compositor = CompositorClient::from_adapter(Arc::new(compositor));
             let client = LauncherClient::with_socket(path);
             let (tx, rx) = crate::channel::channel();
@@ -832,8 +834,10 @@ mod tests {
             assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(Some(_))))));
             client.open_folder(7, folder.clone(), compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::FolderLaunch(7, Ok(())))));
-            client.open_terminal(compositor, tx);
+            client.open_terminal(compositor.clone(), tx);
             assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
+            client.customize(Some("1".into()), &compositor).unwrap();
+            client.customize(None, &compositor).unwrap();
             service.join().unwrap();
             fulcrum.join().unwrap();
         }

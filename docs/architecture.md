@@ -572,6 +572,10 @@ that takes no other program's word for who is asking.
   (`XDG_ACTIVATION_TOKEN`), and the app's process that answers presents it
   through xdg-activation. That window comes to the person's workspace and
   stays the thread's ([`compositor/src/activation.rs`](../compositor/src/activation.rs)).
+  Studio Settings and Lever Settings hand a second start to the running copy
+  over their control sockets, and GPUI cannot present a token there. The second
+  process finds the running window by its app ID and presents the token for it
+  with `activate_window` on `crowbar_windows_v1`.
   Fulcrum never matches a window by its app ID. The launcher service takes a
   token on the shell's socket alone, and one a client asks Fulcrum for
   activates nothing.

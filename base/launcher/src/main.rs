@@ -339,9 +339,16 @@ fn dispatch(
             person_state::theme_thumbnail(person, &id, design, &background)
         }
         Request::FavoriteTheme { id, design, favorite } => person_state::favorite_theme(person, id, design, favorite),
-        Request::CustomizeTheme { trial_id } => {
+        Request::CustomizeTheme {
+            trial_id,
+            activation_token,
+        } => {
             writes.trials.customize(&trial_id, |invitation| {
-                runner.launch(&mut app::customize_command(person, invitation))
+                runner.launch(&mut app::customize_command(
+                    person,
+                    invitation,
+                    activation_token.as_ref(),
+                ))
             })?;
             Ok(done())
         }

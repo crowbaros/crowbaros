@@ -19,6 +19,7 @@ use crate::common::{
     control::{Control, launch_token},
     json::Json,
     keys_heard,
+    windows::WindowsClient,
 };
 
 const BTN_LEFT: u32 = 0x110;
@@ -545,4 +546,44 @@ fn a_launch_answered_while_locked_waits_for_the_person_without_the_keyboard() {
     let now = windows(&mut desk.control);
     is_at(&now, "New", 1);
     assert_eq!(window(&now, "New").field("attention"), &Json::Bool(true));
+}
+
+#[test]
+fn an_app_that_cannot_present_a_token_has_the_persons_launch_answered_for_it_once() {
+    let mut desk = desk();
+    desk.compositor.with(|state| {
+        state.add_output("TEST-2", (1920, 1080), 60_000);
+    });
+    desk.compositor.pointer(OUTPUT_SIZE.0 + 600, 400);
+    let mut actions = WindowsClient::connect(&desk.compositor.person_actions_socket()).unwrap();
+    let token = launch(&mut desk.control);
+    let before = windows(&mut desk.control);
+    let page = window(&before, "Page").field("id").text().to_string();
+    for (window, token, expected) in [
+        (page.as_str(), "0123456789abcdef0123456789abcdef", "invalid_request"),
+        (page.as_str(), "", "invalid_request"),
+        ("0xffff", token.as_str(), "not_found"),
+    ] {
+        assert_eq!(actions.activate_window(window, token).unwrap().name(), expected);
+        assert_eq!(windows(&mut desk.control), before);
+    }
+
+    desk.compositor.with(|state| state.lock("test"));
+    assert_eq!(actions.activate_window(&page, &token).unwrap().name(), "locked");
+    desk.compositor.with(crowbar_compositor::State::unlock);
+    is_at(&windows(&mut desk.control), "Page", 0);
+
+    assert_eq!(actions.activate_window(&page, &token).unwrap().name(), "done");
+    let now = windows(&mut desk.control);
+    is_at(&now, "Page", 1);
+    is_at(&now, "Other", 0);
+    assert_eq!(&active(&now), window(&now, "Page").field("id"));
+    assert_eq!(window(&now, "Page").field("output").text(), "TEST-2");
+
+    act_on(&mut desk.control, "return_window", "Page");
+    assert_eq!(
+        actions.activate_window(&page, &token).unwrap().name(),
+        "invalid_request"
+    );
+    is_at(&windows(&mut desk.control), "Page", 0);
 }

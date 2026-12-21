@@ -1145,7 +1145,7 @@ A caller that is not the shell has the actions on windows and workspaces:
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`,
 `windows minimize`, `windows unminimize`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 7. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 8. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
 
@@ -1202,6 +1202,7 @@ or `invalid_request`. From version 3, a close that is not refused answers
 | `show_workspace(workspace)` | Shows a workspace, from 1 to 9 |
 | `move_window(window, workspace)` | Moves a window to a workspace, keeping its minimized state. The workspace that shows stays |
 | `focus_window(window)` | Shows the window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard, as the shell's `focus_window` does |
+| `activate_window(window, token)` (version 8) | Answers the person's launch with a window, as xdg-activation does, for an app whose running copy cannot present the token itself. The token is spent. One that names no launch, was spent or has expired is refused `invalid_request` and changes nothing |
 | `minimize_window(window)` (version 4) | Minimizes a window (and its parent/child family) in place on its workspace. Refused `typing` for a thread when the target window or its family holds the person's keyboard or is the focus-return target behind the Agent's surface, launcher, or an ask |
 | `unminimize_window(window)` (version 4) | Clears minimized on the window's workspace without switching workspaces or moving the person's keyboard (never refused for `typing`) |
 | `close_window(window)` | Sends the window `xdg_toplevel.close`, as Super+W does. The app may ask the person first, or refuse. Before version 3, answered `done` once asked. From version 3, Fulcrum watches the window for up to one and a half seconds (`CLOSE_WAIT`) and answers `closed` when it goes, `still_open` with a dialog's ID when the app maps a window whose parent is this one, or `still_open` with no dialog when the time runs out: the app may then be asking something inside the window, such as whether to save |
@@ -1228,7 +1229,8 @@ with the message "the person is typing, and this would move their keyboard".
 That is `focus_window` on a window without the keyboard, `show_workspace` of
 another workspace while a window has the keyboard, `move_window` of the
 window with the keyboard, and `close_window` of any window, since the app may
-answer a close with a window of its own that takes the keyboard. While the
+answer a close with a window of its own that takes the keyboard. It is never
+`activate_window`, whose token is the person's own launch. While the
 launcher, the Agent's surface, or an ask holds the keyboard, the window the
 keys go back to when it lets go counts as having it. A request that leaves
 the keyboard where it is goes ahead. The person's own call, on the person's

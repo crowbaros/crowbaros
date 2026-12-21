@@ -341,6 +341,13 @@ pub enum Request {
     /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
     CustomizeTheme {
         trial_id: String,
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
     },
     /// Request favorites, recent choices, accents and remembered backgrounds. Replies with [`ThemeGuide`].
     BrowseThemes {},
@@ -1374,8 +1381,9 @@ mod tests {
             (
                 Request::CustomizeTheme {
                     trial_id: REVISION.into(),
+                    activation_token: Some(token()),
                 },
-                json!({"op":"customize_theme","trial_id":REVISION}),
+                json!({"op":"customize_theme","trial_id":REVISION,"activation_token":TOKEN}),
             ),
             (Request::BrowseThemes {}, json!({"op": "browse_themes"})),
             (
@@ -1992,6 +2000,7 @@ mod tests {
             json!({"op": "launch_action", "desktop": FOOT, "action": "new"}),
             json!({"op": "open_terminal"}),
             json!({"op": "open_folder", "folder": selected_folder()}),
+            json!({"op": "customize_theme", "trial_id": REVISION}),
         ] {
             assert!(serde_json::from_value::<Request>(line.clone()).is_ok(), "{line}");
             line["activation_token"] = json!(TOKEN);

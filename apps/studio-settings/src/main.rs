@@ -22,7 +22,7 @@ use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::watch::{AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, WatchHandle};
-use crowbar_actions::windows::{SocketWindows, focus_app_window};
+use crowbar_actions::windows::{SocketWindows, show_running_app};
 use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, SettingsApp};
 use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
 use crowbar_ui::{
@@ -1270,7 +1270,11 @@ fn main() -> std::process::ExitCode {
         Ok(AcquireOutcome::Forwarded(reply)) => {
             return match reply {
                 ControlReply::Ok { .. } => {
-                    let _ = focus_app_window(&SocketWindows::from_env(), SettingsApp::StudioSettings.app_id());
+                    let _ = show_running_app(
+                        &SocketWindows::from_env(),
+                        SettingsApp::StudioSettings.app_id(),
+                        std::env::var_os("XDG_ACTIVATION_TOKEN"),
+                    );
                     std::process::ExitCode::SUCCESS
                 }
                 ControlReply::Error { message } => {
