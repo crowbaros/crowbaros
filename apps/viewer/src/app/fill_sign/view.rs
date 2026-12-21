@@ -5,8 +5,6 @@ use crowbar_ui::{ButtonVariant, action_button};
 use gpui::{Div, Role, Stateful, relative};
 use std::{cell::Cell, rc::Rc};
 
-const TOOLBAR_TEXT: f32 = 16.;
-
 pub(super) enum Drag {
     Threshold(Bounds<Pixels>),
     Item {
@@ -252,7 +250,7 @@ impl Viewer {
                 owner.update(cx, |s, cx| s.fill_command(cmd, w, cx));
             },
         )
-        .h(px(32.))
+        .h(self.palette.grow(32.))
         .px(px(8.))
         .whitespace_nowrap()
         .flex_shrink_0()
@@ -265,8 +263,7 @@ impl Viewer {
             .items_center()
             .gap(px(4.))
             .px(px(8.))
-            .text_size(p.interface.px(TOOLBAR_TEXT))
-            .h(px(TOOLBAR_HEIGHT))
+            .h(p.grow(TOOLBAR_HEIGHT))
             .flex_shrink_0()
             .bg(rgb(p.surface))
             .border_b_1()

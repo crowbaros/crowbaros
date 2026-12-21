@@ -1881,7 +1881,7 @@ impl Viewer {
             f32::from(self.viewport.height),
             bars + scrollbar
                 + if self.fill.active {
-                    fill_sign::TOOLBAR_HEIGHT
+                    self.palette.grow(fill_sign::TOOLBAR_HEIGHT).into()
                 } else {
                     0.
                 },
@@ -2475,7 +2475,7 @@ impl Viewer {
             crowbar_ui::ButtonVariant::Ghost,
             enabled,
         )
-        .h(px(32.))
+        .h(self.palette.grow(32.))
         .rounded(px(7.))
         .px(px(8.))
         .whitespace_nowrap()
