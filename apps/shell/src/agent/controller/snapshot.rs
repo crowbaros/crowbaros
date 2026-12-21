@@ -155,14 +155,6 @@ impl AgentRenderSnapshot {
 }
 
 impl AgentController {
-    pub(super) fn draft_recovery(&self) -> Option<Box<crowbar_protocol::lever::RecoverProjectFolder>> {
-        if self.can_change_destination() && self.can_open_project_panel() && !self.checking_start() {
-            self.project.draft_recovery(&self.state)
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn fork_folders_open(&self) -> bool {
         self.in_hand.forks.folders_for(&self.state).is_some()
     }
