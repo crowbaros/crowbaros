@@ -1176,6 +1176,9 @@ class Desktop(BuildFixture):
             self.assertIn(f'`{tool}`', delegation)
         for phrase in ('native helper', 'Side', 'attached', 'Super+Escape', 'verified project', 'No project'):
             self.assertIn(phrase, delegation)
+        self.assertIn('A native helper belongs to the harness', delegation)
+        self.assertIn('can keep working after the turn ends', ' '.join(delegation.split()))
+        self.assertIn('Stop on the source reaches its helpers', delegation)
         for phrase in (
             'One named delegation target on a message',
             'ask the person first',

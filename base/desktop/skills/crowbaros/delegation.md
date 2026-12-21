@@ -2,7 +2,8 @@
 
 Choose the relationship the person wants.
 
-- A native helper works within this turn and stops with it.
+- A native helper belongs to the harness and can keep working after
+  the turn ends.
 - In **Side** the person can ask a read-only question using the current
   conversation. Only what they choose comes back.
 - Give an attached research or review task with `delegate` for a separate
