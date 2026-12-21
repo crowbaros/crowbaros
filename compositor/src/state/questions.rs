@@ -56,6 +56,10 @@ impl State {
         self.lock.idle_client().is_some() && self.outputs.iter().any(|o| self.idle_view(o.number).is_some())
     }
 
+    pub(crate) fn starting_screensaver(&self) -> bool {
+        self.lock.manual_visit() && !self.showing_idle_art()
+    }
+
     pub(crate) fn idle_view(&self, output: u64) -> Option<SurfaceId> {
         let client = self.lock.idle_client()?;
         self.xdg

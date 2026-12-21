@@ -49,7 +49,7 @@ impl State {
                 Token::Control(id) => self.control_ready(id, readiness),
                 Token::Clipboard => self.clipboard_ready(),
                 Token::Quote => self.quote_ready(),
-                Token::IdlePermission(id) => self.idle_art_ended(id),
+                Token::IdlePermission(id) => self.idle_permission_ready(id),
                 Token::ThreadListener(sock_id) => self.accept_thread_socket(sock_id),
                 Token::RootHelperListener => self.accept_root_helper(),
                 Token::RootHelper(id) => self.root_helper_ready(id, readiness),
@@ -75,7 +75,7 @@ impl State {
                 TimerKey::Quote(generation) => self.quote_timeout(generation),
                 TimerKey::IdleLock => {
                     if let Some(path) = self.idle_timer()
-                        && let Some(visit) = self.invite_idle_player(&path)
+                        && let Some(visit) = self.invite_idle_player(&path, false)
                     {
                         self.begin_idle_art(visit);
                     }
@@ -131,6 +131,11 @@ impl State {
 
     fn reconcile_turn(&mut self) {
         self.reconcile_idle_art();
+        if let Some(path) = self.manual_screensaver()
+            && let Some(visit) = self.invite_idle_player(&path, true)
+        {
+            self.begin_idle_art(visit);
+        }
         self.agent_input_reconcile_owners();
         self.reconcile_capture_state();
         self.reconcile_trees();

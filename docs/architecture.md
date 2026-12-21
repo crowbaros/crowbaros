@@ -537,28 +537,37 @@ that takes no other program's word for who is asking.
 [Base](../base/README.md#murmuration-idle-art) bundles a pinned
 [Murmuration](https://github.com/crowbaros/murmuration) player and The Fjord
 for offline playback. The image builder sets Automatic once in the factory
-home. Login and upgrades leave the person's choices alone, including a
-missing preference after they turn the screensaver off. Fulcrum owns the
-idle clock, the waking input and the decision to show a picture.
+home. Login and upgrades leave the person's choices alone. Fulcrum owns
+the idle clock, waking input and the decision to show a picture.
 The [launcher](../base/launcher/README.md#idle-art) checks the person's
 preference and the installed pair and runs the player as the person.
 The launcher starts before the person's shell. Studio Settings and
 `crowbar idle-art` share its account file at `~/.config/murmuration/idle.json`
 regardless of a terminal's `XDG_CONFIG_HOME`.
 
-For one idle period Fulcrum can send the launcher a
+After two idle minutes Fulcrum can send the launcher a
 [private invitation](../compositor/tests/fixtures/idle-art/README.md).
+**Start Screensaver** in the command launcher asks Fulcrum for a single
+manual invitation through the [shell control channel](../compositor/tests/fixtures/shell-control/README.md).
+It can play with automatic starts off. The request changes no preference
+or power deadline. Fulcrum waits up to two seconds for the activating
+key or button to come up and checks eligibility again before dispatch.
+Both routes require the same trusted launcher and verified pair.
 The Wayland connection in that invitation identifies the player. A window's
 title, app ID and user ID cannot grant that role. The connection offers
 outputs and drawing, with no seat, clipboard, capture, idle inhibitor or
 lock interface. This limits that connection. The player still runs with
 the person's ordinary file permissions.
 
-Input, a protected ask, a screenshot or stream, a visible idle inhibitor,
-lock, switching away, the suspend deadline or unplugging the last display
-showing the art ends the visit. Fulcrum consumes waking input and hides
-the pointer while showing a picture. Each output drives its own picture's
-frame callbacks.
+The launcher reads the wake choice before starting the player and can
+request keyboard-only dismissal on the invitation stream. Fulcrum hides
+the pointer and consumes the waking input. With **Wake on mouse** off it
+also consumes pointer activity while the picture is visible, without
+moving the idle clock or sending that input to a window. A key ends the
+visit in either mode. A protected ask, a screenshot or stream, a visible
+idle inhibitor, lock, switching away, the suspend deadline or unplugging
+the last display showing the art always ends it. Each output drives its
+own picture's frame callbacks.
 Temporary blockers defer another offer by the art delay. A failed launch
 waits for new activity. Fulcrum removes the picture and closes the
 invitation without waiting for the player. The launcher closes the player's

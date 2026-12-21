@@ -13,6 +13,7 @@
 //! client pixels that overlap them.
 
 use crate::{State, geometry::Rect, model::cursor::Cursor, windows::intersects};
+use fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape;
 
 /// The pointer on one output, for a backend that shows it on a plane of its
 /// own.
@@ -71,7 +72,6 @@ impl State {
             frame::{self, Part},
             grabs::Grab,
         };
-        use fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape;
         match self.pointer_grab() {
             Some(Grab::Control { .. }) => shape::POINTER,
             Some(Grab::Resize { edges, .. }) => frame::cursor(edges),
@@ -81,6 +81,14 @@ impl State {
                 Some((_, Part::Move)) | None => crate::xcursor::DEFAULT_SHAPE,
                 Some(_) => shape::POINTER,
             },
+        }
+    }
+
+    pub(crate) fn output_cursor(&self) -> Option<Cursor> {
+        if self.starting_screensaver() {
+            Some(Cursor::Shape(shape::PROGRESS))
+        } else {
+            self.client_cursor()
         }
     }
 
@@ -95,7 +103,7 @@ impl State {
         if self.drag_icon().is_some() {
             return PointerImage::Composited;
         }
-        let shape = match self.client_cursor() {
+        let shape = match self.output_cursor() {
             None => self.own_cursor_shape(),
             Some(Cursor::Shape(shape)) => shape,
             Some(Cursor::Hidden) => return PointerImage::None,

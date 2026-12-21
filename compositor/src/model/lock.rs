@@ -13,12 +13,15 @@ use crate::{
 pub(crate) struct IdleVisit {
     pub(crate) client: ClientId,
     pub(crate) permission: UnixStream,
+    pub(crate) manual: bool,
+    pub(crate) keyboard_only: bool,
 }
 
 #[derive(Debug)]
 enum Offer {
     Waiting,
     Deferred(Instant),
+    Manual(Instant),
     Attempted,
 }
 
@@ -127,6 +130,42 @@ impl Lock {
         self.offer = Offer::Deferred(Instant::now());
     }
 
+    pub(crate) fn request_screensaver(&mut self) -> Result<(), &'static str> {
+        if self.art_offer.is_none() {
+            return Err("The screensaver is unavailable in this image.");
+        }
+        if self.art_visit.is_some() || self.manual_pending() {
+            return Err("The screensaver is already starting or playing.");
+        }
+        self.offer = Offer::Manual(Instant::now() + Duration::from_secs(2));
+        Ok(())
+    }
+
+    pub(crate) fn manual_pending(&self) -> bool {
+        matches!(self.offer, Offer::Manual(_))
+    }
+
+    pub(crate) fn take_manual_offer(&mut self, eligible: bool, held: bool) -> Option<PathBuf> {
+        let Offer::Manual(until) = self.offer else { return None };
+        if !eligible || Instant::now() >= until {
+            self.defer_idle_offer();
+            return None;
+        }
+        if held {
+            return None;
+        }
+        self.offer = Offer::Attempted;
+        self.art_offer.as_ref().map(|(path, _)| path.clone())
+    }
+
+    pub(crate) fn keyboard_only(&self) -> bool {
+        self.art_visit.as_ref().is_some_and(|visit| visit.keyboard_only)
+    }
+
+    pub(crate) fn manual_visit(&self) -> bool {
+        self.art_visit.as_ref().is_some_and(|visit| visit.manual)
+    }
+
     pub(crate) fn idle_art_deadline(&self) -> Option<Instant> {
         if self.locked {
             return None;
@@ -137,6 +176,7 @@ impl Lock {
         let since = match self.offer {
             Offer::Waiting => self.last_input,
             Offer::Deferred(since) => since,
+            Offer::Manual(until) => return Some(until),
             Offer::Attempted => return None,
         };
         let deadline = since.checked_add(self.art_offer.as_ref()?.1)?;
@@ -149,7 +189,7 @@ impl Lock {
         if self.art_visit.is_some() || Instant::now() < self.idle_art_deadline()? {
             return None;
         }
-        if !eligible {
+        if self.manual_pending() || !eligible {
             self.defer_idle_offer();
             return None;
         }

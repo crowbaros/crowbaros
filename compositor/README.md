@@ -345,15 +345,23 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   suspend hook, which waits for the answer, never sleeps on the desktop.
 - **Idle art** is optional. With `--idle-art-socket PATH`, Fulcrum can
   [invite the launcher](tests/fixtures/idle-art/README.md) after
-  `--idle-art-after SECONDS` (120 by default). The
+  `--idle-art-after SECONDS` (120 by default) or when the shell sends
+  [`start_screensaver`](tests/fixtures/shell-control/start_screensaver.request.json).
+  A manual request waits up to two seconds for held input to be released.
+  The pointer shows progress while a manual start loads the first picture.
+  Moving the mouse during startup leaves the request pending. A new key
+  press, click, scroll or blocker cancels it before the picture appears. The
   [launcher checks the person's settings and installed world](../base/launcher/README.md#idle-art).
   Only the invited connection can place a fullscreen picture on each
   requested output. The desktop remains visible until the first picture
   maps. Other outputs stay dark until their pictures arrive. The player
   gets frame callbacks on each output, no input and no windows in the
   shell's list. The pointer disappears, including on a hardware cursor plane.
-  Activity, a protected ask, capture, a visible idle inhibitor, switching
-  away, losing all outputs, lock and the suspend deadline take precedence.
+  A key dismisses the picture. The launcher can request keyboard-only
+  wake for one visit. Fulcrum then consumes mouse and touchpad activity
+  without dismissing the picture, forwarding input or postponing lock.
+  A protected ask, capture, a visible idle inhibitor, switching away,
+  losing all outputs, lock and the suspend deadline take precedence.
   Fulcrum stops showing the pictures immediately and disconnects a client
   still present two seconds later. The lock never waits for that timeout.
   A temporary blocker defers the next offer by the idle-art delay without

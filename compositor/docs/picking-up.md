@@ -26,8 +26,9 @@ history and cancels pending capture; the Agent channel has no history API.
 
 Fulcrum runs CrowbarOS's desktop on Base's image. The shell and the person's apps each have a socket that takes one user ID. Copy and paste, the primary selection, and drag and drop work between the shell and every app, and a new window takes the keyboard, as on any desktop. The desktop starts locked, the person's password unlocks it through Base's helper, and a compositor restart comes back locked. CrowbarOS's desktop check shows each of these on a copy of Base's image, booted under UEFI.
 
-Optional [idle art](../../base/launcher/README.md#idle-art) uses a separate
-connection for each invitation. Run `cargo test --locked --test suite idle_art`
+The [Fjord screensaver](../../base/launcher/README.md#idle-art) uses a
+separate connection for each timed or manual visit. Try **Start Screensaver**
+in the launcher and **Wake on mouse** in Studio Settings under Power. Run `cargo test --locked --test suite idle_art`
 in `compositor/` and `cargo test --locked -p crowbar-launcher idle::` at
 the repository root. Both sides read the [invitation fixture](../tests/fixtures/idle-art/README.md).
 The tests need no installed player. A physical display sleep and return

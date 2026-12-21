@@ -243,7 +243,9 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
     assert!(run_json("idle-art", "set", json!({}), &paths).is_err());
     let (_, out) = run_json("idle-art", "disable", json!({}), &paths).unwrap();
     assert_eq!(out["enabled"], false);
-    assert_eq!(idle_art::load_saved(&account).unwrap(), None);
+    let manual = idle_art::load_saved(&account).unwrap().unwrap();
+    assert!(!manual.enabled && manual.fixed && manual.wake_on_mouse);
+    assert_eq!(manual.profile, idle_art::Profile::Eco);
     assert!(format_human(ActionId::IdleArtGet, &out).contains("enabled: false"));
 
     let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();

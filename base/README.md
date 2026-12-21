@@ -86,11 +86,13 @@ directory to return to it later.
 ### Murmuration idle art
 
 Base includes the [Void player and The Fjord](https://github.com/crowbaros/murmuration/releases/tag/fjord-void-2026.12.21).
-A fresh home starts with **Fjord idle art** enabled on **Automatic**.
-After two minutes of inactivity on an unlocked desktop, the silent
-screensaver plays until the next input, screen lock or suspend. To turn
-it off or adjust [playback](launcher/README.md#choosing-playback), open
-**Power** in Studio Settings. Login and system updates leave the home alone.
+A fresh home starts with **Start Fjord when idle** and **Wake on mouse**
+on, with playback set to **Automatic**. The silent screensaver starts
+after two minutes on an idle, unlocked desktop. Choose **Start Screensaver**
+in the launcher to play it once, even with automatic starts off. A key
+dismisses the picture. For keyboard-only dismissal, turn off **Wake on mouse**
+in Studio Settings under **Power**. Lock and suspend take priority.
+Login and updates preserve the [playback choices](launcher/README.md#choosing-playback).
 
 Only the image builder downloads the 56.3 MiB archive. The installed files
 use 86.9 MiB and work offline. Both `build` and `check` accept
@@ -119,8 +121,8 @@ base/void_base.py build --murmuration-pair /private/releases/fjord \
 
 `base/void_base.py check` boots a fresh lab image. With the bundled release
 or a local candidate it checks the private socket, the initial settings,
-the offline pack, the greeting and cancellation. It disables Fjord in
-the disposable home and checks that it stays off across a reboot.
+the offline pack, the greeting and cancellation. It turns off automatic
+starts and mouse wake in the disposable home and checks both after reboot.
 
 For upgrades, review the [asset rights](https://github.com/crowbaros/murmuration/blob/main/ASSETS.md)
 and notices, then compare the candidate with a trusted build record from

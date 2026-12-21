@@ -8,7 +8,10 @@ pub(super) fn pages() -> &'static [SettingsPageEntry] {
 }
 
 pub(super) fn matches_intent(page: &SettingsPageEntry, phrase: &str) -> bool {
-    page.slug == "displays" && phrase == "display"
+    matches!(
+        (page.slug, phrase),
+        ("displays", "display") | ("power", "wake on mouse")
+    )
 }
 
 pub(super) fn icon(name: &str) -> Icon {
@@ -97,6 +100,9 @@ mod tests {
             ("wifi", "crowbar-studio-settings://network"),
             ("bluetooth", "crowbar-studio-settings://bluetooth"),
             ("wallpaper", "crowbar-studio-settings://appearance"),
+            (":screensaver", "crowbar-studio-settings://power"),
+            ("wake on mouse", "crowbar-studio-settings://power"),
+            ("mouse", "crowbar-studio-settings://input"),
             ("snapshots", "crowbar-studio-settings://storage"),
             ("harnesses", "crowbar-lever-settings://harnesses"),
             ("providers", "crowbar-lever-settings://providers"),

@@ -2432,6 +2432,7 @@ for name in ("LICENSE", "THIRD-PARTY.txt", "COPYRIGHT-library.html", "Fjord.json
         raise SystemExit("missing Fjord notice")
 status = json.loads(subprocess.check_output(["crowbar", "idle-art", "get", "--json"]))
 if (status["installed"] is not True or status["enabled"] is not True or status["profile"] != "automatic"
+        or status["wake_on_mouse"] is not True
         or any(status[key] is not False for key in ("fixed", "gentle", "dim", "natural"))):
     raise SystemExit("expected a verified, enabled Fjord with the default playback choices")
 manifest = subprocess.check_output(["./fjord", "inspect", "--pack", "Fjord.pack"], timeout=30)
@@ -2448,9 +2449,11 @@ with subprocess.Popen(["./fjord", "watch", "--desktop-v1", "--pack", "Fjord.pack
     finally:
         if child.poll() is None:
             child.kill()
+subprocess.run(["crowbar", "idle-art", "set", "--wake-on-mouse", "false"], check=True, stdout=subprocess.DEVNULL)
 subprocess.run(["crowbar", "idle-art", "disable"], check=True, stdout=subprocess.DEVNULL)
-if json.loads(subprocess.check_output(["crowbar", "idle-art", "get", "--json"]))["enabled"] is not False:
-    raise SystemExit("could not turn off Fjord")
+manual = json.loads(subprocess.check_output(["crowbar", "idle-art", "get", "--json"]))
+if manual["enabled"] is not False or manual["wake_on_mouse"] is not False:
+    raise SystemExit("could not keep keyboard-only wake with automatic playback off")
 print("Fjord verified and disabled")
 PYTHON""",
          lambda out: out.strip() == "Fjord verified and disabled", "person"),
@@ -2459,7 +2462,7 @@ PYTHON""",
 
 def murmuration_after_restart():
     return as_run([
-        ("Fjord stays off across a reboot",
-         "crowbar idle-art get --json | jq -e '.installed == true and .enabled == false'",
+        ("Fjord keeps manual start and keyboard-only wake across a reboot",
+         "crowbar idle-art get --json | jq -e '.installed == true and .enabled == false and .wake_on_mouse == false'",
          lambda out: out.strip() == "true", "person"),
     ])

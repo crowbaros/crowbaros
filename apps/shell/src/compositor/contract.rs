@@ -130,6 +130,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "set_theme",
         "frame_capabilities",
         "set_frame_style",
+        "start_screensaver",
         "lock",
         "unlock",
         "focus_agent",
@@ -180,6 +181,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.launching().unwrap();
     compositor.set_theme(&glass().colors).unwrap();
     compositor.set_frames(&glass()).unwrap();
+    compositor.start_screensaver().unwrap();
     compositor.lock(true).unwrap();
     compositor.lock(false).unwrap();
     compositor.agent_keyboard(true).unwrap();

@@ -14,6 +14,8 @@ use std::{
 };
 
 const INVITE: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle-art/invite");
+const MANUAL: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle-art/manual");
+const KEYBOARD_ONLY: &[u8] = include_bytes!("../../../../compositor/tests/fixtures/idle-art/keyboard-only");
 const START: &[u8] = b"murmuration/1 start eco fixed=1 gentle=0 dim=1 natural=1\n";
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -37,7 +39,7 @@ fn offer(tag: &[u8], count: usize) -> (UnixStream, UnixStream, UnixStream) {
 #[test]
 fn only_the_compositor_may_give_exactly_one_display_on_a_live_invitation() {
     for count in 0..=4 {
-        for tag in [INVITE, b"2", b"11", b"1\n"] {
+        for tag in [INVITE, MANUAL, b"2", b"11", b"1\n", b"MM", b"M1", KEYBOARD_ONLY] {
             for trusted in [false, true] {
                 for cancelled in [false, true] {
                     let (host, permission, _screen) = offer(tag, count);
@@ -50,8 +52,9 @@ fn only_the_compositor_may_give_exactly_one_display_on_a_live_invitation() {
                         sys::uid().wrapping_add(1)
                     };
                     assert_eq!(
-                        invitation(&permission, uid).is_some(),
-                        trusted && !cancelled && count == 1 && tag == b"1"
+                        invitation(&permission, uid).map(|offer| offer.manual),
+                        (trusted && !cancelled && count == 1 && (tag == INVITE || tag == MANUAL))
+                            .then_some(tag == MANUAL)
                     );
                 }
             }
@@ -85,7 +88,7 @@ fn every_profile_and_combination_of_comfort_settings_has_one_bounded_record() {
                 let config = serde_json::json!({"profile":profile, "fixed":bits&1!=0, "gentle":bits&2!=0,
                     "dim":bits&4!=0, "natural":bits&8!=0});
                 fs::write(&file, config.to_string()).unwrap();
-                let settings = preferences(&IdleArtPaths::in_home(root.path())).unwrap();
+                let settings = preferences(&IdleArtPaths::in_home(root.path()), false).unwrap();
                 assert_eq!(
                     super::start(&settings, root.path()),
                     format!(
@@ -107,7 +110,8 @@ fn missing_malformed_oversized_or_linked_preferences_leave_the_feature_off() {
     let folder = root.path().join(".config/murmuration");
     let file = folder.join("idle.json");
     let paths = IdleArtPaths::in_home(root.path());
-    assert!(preferences(&paths).is_none());
+    assert!(preferences(&paths, false).is_none());
+    assert_eq!(preferences(&paths, true), Some(IdleArtSettings::manual()));
     fs::create_dir_all(&folder).unwrap();
     let valid = r#"{"profile":"eco","fixed":true,"gentle":false,"dim":true,"natural":true}"#;
     for contents in [
@@ -118,21 +122,23 @@ fn missing_malformed_oversized_or_linked_preferences_leave_the_feature_off() {
         valid.replace("}", r#","audio":true}"#),
     ] {
         fs::write(&file, contents).unwrap();
-        assert!(preferences(&paths).is_none());
+        assert!(preferences(&paths, false).is_none());
+        assert!(preferences(&paths, true).is_none());
     }
     fs::write(&file, valid).unwrap();
     assert_eq!(
-        super::start(&preferences(&paths).unwrap(), root.path()).as_bytes(),
+        super::start(&preferences(&paths, false).unwrap(), root.path()).as_bytes(),
         START
     );
     fs::rename(&file, folder.join("target")).unwrap();
     symlink("target", &file).unwrap();
-    assert!(preferences(&paths).is_none());
+    assert!(preferences(&paths, false).is_none());
+    assert!(preferences(&paths, true).is_none());
     fs::remove_file(&file).unwrap();
     fs::rename(folder.join("target"), &file).unwrap();
     fs::rename(root.path().join(".config"), root.path().join("elsewhere")).unwrap();
     symlink("elsewhere", root.path().join(".config")).unwrap();
-    assert!(preferences(&paths).is_none());
+    assert!(preferences(&paths, false).is_none());
 }
 
 fn person(dir: &Path) -> sys::Account {
@@ -266,6 +272,50 @@ os.write(fd, sys.stdin.buffer.readline() + b'end')
 }
 
 #[test]
+fn manual_playback_uses_saved_choices_without_enabling_the_timer_or_giving_input_to_the_player() {
+    let home = tempfile::tempdir().unwrap();
+    let edition = tempfile::tempdir().unwrap();
+    pair(
+        edition.path(),
+        r#"
+os.write(1, b'murmuration/1 ready\n')
+os.write(fd, sys.stdin.buffer.readline())
+"#,
+    );
+    let paths = IdleArtPaths::in_home(home.path());
+    let settings = IdleArtSettings {
+        profile: idle_art::Profile::Eco,
+        fixed: true,
+        dim: true,
+        natural: true,
+        wake_on_mouse: false,
+        ..IdleArtSettings::manual()
+    };
+    idle_art::set(&paths, &settings).unwrap();
+    for tag in [INVITE, MANUAL] {
+        let (mut host, permission, mut screen) = offer(tag, 1);
+        let invitation = invitation(&permission, sys::uid()).unwrap();
+        play(&permission, invitation, &paths, edition.path(), sys::uid(), || {
+            assert_eq!(tag, MANUAL);
+            desktop_player(
+                Command::new(edition.path().join(PLAYER)),
+                &person(home.path()),
+                edition.path(),
+            )
+        })
+        .unwrap();
+        drop(permission);
+        let mut record = Vec::new();
+        screen.read_to_end(&mut record).unwrap();
+        assert_eq!(record, if tag == MANUAL { START } else { b"" });
+        let mut policy = Vec::new();
+        host.read_to_end(&mut policy).unwrap();
+        assert_eq!(policy, if tag == MANUAL { KEYBOARD_ONLY } else { b"" });
+        assert_eq!(idle_art::load_saved(&paths).unwrap(), Some(settings.clone()));
+    }
+}
+
+#[test]
 fn a_bad_pair_cannot_spawn_even_with_valid_settings() {
     let home = tempfile::tempdir().unwrap();
     let paths = IdleArtPaths::in_home(home.path());
@@ -282,7 +332,7 @@ fn a_bad_pair_cannot_spawn_even_with_valid_settings() {
 
 fn start(script: &str, timeout: Duration) -> (UnixStream, UnixStream, thread::JoinHandle<()>) {
     let (host, permission, screen) = offer(INVITE, 1);
-    let display = invitation(&permission, sys::uid()).unwrap();
+    let display = invitation(&permission, sys::uid()).unwrap().display;
     let mut command = Command::new("python3");
     command.args([
         "-I",
@@ -375,7 +425,7 @@ fn a_stalled_or_crashed_player_leaves_no_child_or_display_behind() {
 #[test]
 fn cancelled_before_launch_never_spawns() {
     let (host, permission, _screen) = offer(INVITE, 1);
-    let display = invitation(&permission, sys::uid()).unwrap();
+    let display = invitation(&permission, sys::uid()).unwrap().display;
     drop(host);
     visit(
         &permission,
@@ -399,7 +449,7 @@ fn nested_idle_visit() {
     let (permission, _) = listener.accept().unwrap();
     let display = invitation(&permission, sys::uid()).unwrap();
     let paths = IdleArtPaths::in_home(root);
-    assert!(preferences(&paths).is_some());
+    assert!(preferences(&paths, false).is_some());
     let mut command = desktop_player(Command::new(edition.join(PLAYER)), &person(root), &edition);
     command
         .arg("--stats")

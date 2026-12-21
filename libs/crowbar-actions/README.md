@@ -108,15 +108,18 @@ conventions:
        Fjord playback choices from `$HOME/.config/murmuration/idle.json`.
        The launcher starts before the person's shell, so `XDG_CONFIG_HOME`
        does not redirect these actions or Studio's watcher. The answer separates
-       the saved choice (`enabled`) from a verified player and pack
-       (`installed`). Both must be true before playback.
-     - `idle-art set` (`mutates: true`, `needs_root: false`) — enables idle art
-       and atomically saves one or more playback choices under `idle.lock`.
+       automatic starts (`enabled`) from a verified player and pack
+       (`installed`). A manual start only needs the verified pair and
+       an eligible desktop.
+     - `idle-art set` (`mutates: true`, `needs_root: false`) — saves choices
+       atomically under `idle.lock`. A playback choice enables automatic
+       starts. Changing only `wake_on_mouse` leaves automatic starts alone.
+       `fixed` holds the camera still. `natural` omits spectacles.
        The lock covers reading and merging the saved choices. Studio Settings
        checks its displayed choices under the same lock before saving.
-       `fixed` holds the camera still. `natural` omits spectacles.
-     - `idle-art disable` (`mutates: true`, `needs_root: false`) — removes the
-       saved preference while leaving an installed pair available for later.
+     - `idle-art disable` (`mutates: true`, `needs_root: false`) — stops
+       automatic starts and keeps custom settings for **Start Screensaver**
+       in the launcher. With default choices, the file is removed.
    - Snapshot actions:
      - `snapshots list` (`mutates: false`, `needs_root: true`) — lists read-only
        Btrfs system snapshots and any pending rollback through Base's root

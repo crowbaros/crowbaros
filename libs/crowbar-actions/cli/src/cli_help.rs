@@ -258,6 +258,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar idle-art set [--profile <automatic|eco|balanced>] \\
              \x20                         [--fixed <true|false>] [--gentle <true|false>] \\
              \x20                         [--dim <true|false>] [--natural <true|false>] \\
+             \x20                         [--wake-on-mouse <true|false>] \\
              \x20                         [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),

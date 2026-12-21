@@ -104,6 +104,7 @@ more. The last column says what such a reply is written for.
 | `set_frame_style` | [`set_frame_style.request.json`](set_frame_style.request.json) | [`set_frame_style.reply.json`](set_frame_style.reply.json) | Sets colors, border, radius, shadow, opacity, icon treatment and cursor together | |
 | `set_theme` | [`set_theme.request.json`](set_theme.request.json) | [`set_theme.reply.json`](set_theme.reply.json) | Sets the colours of the frames and the background |  |
 | `lock` | [`lock.request.json`](lock.request.json) | [`lock.reply.json`](lock.reply.json) | Locks the desktop. `locked` comes before the reply |  |
+| `start_screensaver` | [`start_screensaver.request.json`](start_screensaver.request.json) | [`start_screensaver.reply.json`](start_screensaver.reply.json) | Requests one [manual visit](../idle-art/README.md) on an eligible desktop. Acceptance leaves the lock and suspend deadlines alone. |  |
 | `unlock` | [`unlock.request.json`](unlock.request.json) | [`unlock.reply.json`](unlock.reply.json) | Unlocks the desktop, where no unlock authority listens. `unlocked` comes before the reply |  |
 | `focus_agent` | [`focus_agent.request.json`](focus_agent.request.json) | [`focus_agent.reply.json`](focus_agent.reply.json) | Gives the Agent's surface the keyboard |  |
 | `unfocus_agent` | [`unfocus_agent.request.json`](unfocus_agent.request.json) | [`unfocus_agent.reply.json`](unfocus_agent.reply.json) | Gives the keyboard back to the window that had it |  |

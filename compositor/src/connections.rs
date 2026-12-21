@@ -61,9 +61,9 @@ pub struct TrustedParts {
 }
 
 impl State {
-    pub(crate) fn invite_idle_player(&mut self, path: &Path) -> Option<crate::model::lock::IdleVisit> {
+    pub(crate) fn invite_idle_player(&mut self, path: &Path, manual: bool) -> Option<crate::model::lock::IdleVisit> {
         let (server, display) = UnixStream::pair().ok()?;
-        let permission = crate::idle_art::invite(path, &display)
+        let permission = crate::idle_art::invite(path, &display, manual)
             .inspect_err(|error| log::warning!("could not invite the idle player: {error}"))
             .ok()?;
         self.add_client(server, Identity::IdleArt, None);
@@ -76,7 +76,12 @@ impl State {
             self.disconnect(client);
             return None;
         }
-        Some(crate::model::lock::IdleVisit { client, permission })
+        Some(crate::model::lock::IdleVisit {
+            client,
+            permission,
+            manual,
+            keyboard_only: false,
+        })
     }
 
     /// Starts listening for the shell and for the person's apps.

@@ -42,10 +42,11 @@ pub(crate) struct PowerState {
     pending_external_snapshot: Option<PowerSnapshot>,
 }
 
+#[derive(Clone, Copy)]
 enum IdleChange {
     Toggle,
     Profile(Profile),
-    Comfort(fn(&mut IdleArtSettings)),
+    Switch(fn(&mut IdleArtSettings)),
 }
 
 #[derive(Default)]
@@ -84,22 +85,21 @@ impl IdleArtState {
         std::mem::take(&mut self.refresh_pending)
     }
 
-    fn begin_apply(&mut self, change: IdleChange) -> Option<(IdleArtData, Option<IdleArtSettings>)> {
+    fn begin_apply(&mut self, change: IdleChange) -> Option<(IdleArtData, IdleArtSettings)> {
         let current = self.async_state.value()?.clone();
-        let disable = current.enabled && matches!(change, IdleChange::Toggle);
+        let disable = current.settings.enabled && matches!(change, IdleChange::Toggle);
         if !current.installed && !disable {
             return None;
         }
         let mut next = current.settings.clone();
         match change {
-            IdleChange::Toggle => {}
-            _ if !current.enabled => return None,
+            IdleChange::Toggle => next.enabled = !next.enabled,
             IdleChange::Profile(profile) => next.profile = profile,
-            IdleChange::Comfort(apply) => apply(&mut next),
+            IdleChange::Switch(apply) => apply(&mut next),
         }
         self.async_state
             .begin_mutation("Saving idle art settings…")
-            .then_some((current, (!disable).then_some(next)))
+            .then_some((current, next))
     }
 
     fn finish_apply(&mut self, result: Result<IdleArtData, ActionError>) -> bool {
@@ -118,15 +118,15 @@ impl IdleArtState {
     }
 }
 
-fn idle_status(enabled: bool, timers: &PowerSettings) -> &'static str {
-    if matches!(timers.lock_after_secs, 1..=120) {
-        "Screen lock takes priority. Choose a lock time longer than two minutes to see Fjord."
+fn idle_status(settings: &IdleArtSettings, timers: &PowerSettings) -> &'static str {
+    if !settings.enabled {
+        "Choose Start Screensaver in the launcher to play Fjord once."
+    } else if matches!(timers.lock_after_secs, 1..=120) {
+        "Screen lock takes priority. Choose a lock time longer than two minutes for automatic playback."
     } else if matches!(timers.suspend_after_secs, 1..=120) {
-        "The suspend timer takes priority. Choose a delay longer than two minutes to see Fjord."
-    } else if enabled {
-        "Fjord starts after two minutes of idle time. Input dismisses it immediately."
+        "The suspend timer takes priority. Choose a delay longer than two minutes for automatic playback."
     } else {
-        "Turn on Fjord to show the screensaver after two minutes of idle time."
+        "Fjord starts after two idle minutes. To play it now, choose Start Screensaver in the launcher."
     }
 }
 
@@ -269,6 +269,7 @@ pub(crate) struct PowerPage {
     idle_gentle_focus: FocusHandle,
     idle_dim_focus: FocusHandle,
     idle_natural_focus: FocusHandle,
+    idle_wake_focus: FocusHandle,
 }
 
 impl PowerPage {
@@ -294,6 +295,7 @@ impl PowerPage {
             idle_gentle_focus: tab_focus(cx),
             idle_dim_focus: tab_focus(cx),
             idle_natural_focus: tab_focus(cx),
+            idle_wake_focus: tab_focus(cx),
         }
     }
 
@@ -338,7 +340,7 @@ impl PowerPage {
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { idle_art::save_if_unchanged(&paths?, &expected, next.as_ref()) });
+            .spawn(async move { idle_art::save_if_unchanged(&paths?, &expected, &next) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -394,7 +396,7 @@ impl PowerPage {
                 },
             );
         };
-        if !data.installed && !data.enabled {
+        if !data.installed && !data.settings.enabled {
             return message_card(p, "Fjord is unavailable in this image.");
         }
         let enabled = !self.idle_art.async_state.is_in_flight();
@@ -419,32 +421,29 @@ impl PowerPage {
                 page.apply_idle_change(IdleChange::Profile(profile), cx);
             },
         );
-        let switch = |focus: &FocusHandle,
-                      label: &'static str,
-                      description: &'static str,
-                      value: bool,
-                      apply: fn(&mut IdleArtSettings)| {
-            let control = choices::control(focus, p, window, enabled)
-                .role(Role::Switch)
-                .aria_label(label)
-                .aria_description(description)
-                .aria_toggled(toggled(value))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_weight(p.interface.emphasis())
-                        .child(label),
-                )
-                .when(!choices::stacked(window), |d| {
-                    d.child(div().text_color(rgb(p.muted)).child(if value { "On" } else { "Off" }))
+        let switch =
+            |focus: &FocusHandle, label: &'static str, description: &'static str, value: bool, change: IdleChange| {
+                let control = choices::control(focus, p, window, enabled)
+                    .role(Role::Switch)
+                    .aria_label(label)
+                    .aria_description(description)
+                    .aria_toggled(toggled(value))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(p.interface.emphasis())
+                            .child(label),
+                    )
+                    .when(!choices::stacked(window), |d| {
+                        d.child(div().text_color(rgb(p.muted)).child(if value { "On" } else { "Off" }))
+                    })
+                    .child(toggle_pill(value, p));
+                choices::activate(control, enabled, cx, move |this, _, cx| {
+                    let page = &mut this.pages.power;
+                    page.apply_idle_change(change, cx);
                 })
-                .child(toggle_pill(value, p));
-            choices::activate(control, enabled, cx, move |this, _, cx| {
-                let page = &mut this.pages.power;
-                page.apply_idle_change(IdleChange::Comfort(apply), cx);
-            })
-        };
+            };
         let switches = div()
             .flex()
             .flex_col()
@@ -454,73 +453,70 @@ impl PowerPage {
                 "Fixed camera",
                 "Hold the camera still while the flock moves.",
                 data.settings.fixed,
-                |settings| settings.fixed = !settings.fixed,
+                IdleChange::Switch(|settings| settings.fixed = !settings.fixed),
             ))
             .child(switch(
                 &self.idle_gentle_focus,
                 "Gentle motion",
                 "Prefer slower, less energetic flock motion.",
                 data.settings.gentle,
-                |settings| settings.gentle = !settings.gentle,
+                IdleChange::Switch(|settings| settings.gentle = !settings.gentle),
             ))
             .child(switch(
                 &self.idle_dim_focus,
                 "Dim scene",
                 "Use the dimmer Fjord presentation.",
                 data.settings.dim,
-                |settings| settings.dim = !settings.dim,
+                IdleChange::Switch(|settings| settings.dim = !settings.dim),
             ))
             .child(switch(
                 &self.idle_natural_focus,
                 "Natural flight",
                 "Show ordinary flight without spectacles.",
                 data.settings.natural,
-                |settings| settings.natural = !settings.natural,
+                IdleChange::Switch(|settings| settings.natural = !settings.natural),
+            ))
+            .child(switch(
+                &self.idle_wake_focus,
+                "Wake on mouse",
+                "Allow mouse or touchpad input to dismiss Fjord. Turn off to use the keyboard only.",
+                data.settings.wake_on_mouse,
+                IdleChange::Switch(|settings| settings.wake_on_mouse = !settings.wake_on_mouse),
             ));
         let (label, status) = if data.installed {
-            ("Fjord idle art", idle_status(data.enabled, &self.state.current()))
+            (
+                "Start Fjord when idle",
+                idle_status(&data.settings, &self.state.current()),
+            )
         } else {
             (
                 "Use Fjord when available",
                 "Fjord is unavailable in this image. Turn this off to clear your saved choice.",
             )
         };
-        let toggle = choices::control(&self.idle_enabled_focus, p, window, enabled)
-            .role(Role::Switch)
-            .aria_label(label)
-            .aria_description(status)
-            .aria_toggled(toggled(data.enabled))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_weight(p.interface.emphasis())
-                    .child(label),
-            )
-            .when(!choices::stacked(window), |d| {
-                d.child(
-                    div()
-                        .text_color(rgb(p.muted))
-                        .child(if data.enabled { "On" } else { "Off" }),
-                )
-            })
-            .child(toggle_pill(data.enabled, p));
-        let toggle = choices::activate(toggle, enabled, cx, move |this, _, cx| {
-            this.pages.power.apply_idle_change(IdleChange::Toggle, cx);
-        });
+        let toggle = switch(
+            &self.idle_enabled_focus,
+            label,
+            status,
+            data.settings.enabled,
+            IdleChange::Toggle,
+        );
+        let hint = if data.installed && !data.settings.wake_on_mouse {
+            format!("{status} Press any key to return.")
+        } else {
+            status.to_owned()
+        };
         card(p)
             .p_2()
             .gap(px(2.))
             .child(toggle)
-            .when(data.installed && data.enabled, |card| {
-                card.child(profile).child(switches)
-            })
+            .when(data.installed, |card| card.child(profile).child(switches))
             .child(
                 div()
                     .px(px(9.))
                     .text_size(p.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(p.muted))
-                    .child(status),
+                    .child(hint),
             )
     }
 }
@@ -609,7 +605,7 @@ impl SettingsPage for PowerPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Power & Lock",
-            "Screen lock and suspend preferences.",
+            "Screen lock, suspend and screensaver preferences.",
             self.state.live(),
             p,
             window,
@@ -690,43 +686,52 @@ mod tests {
 
     fn idle(enabled: bool, installed: bool) -> IdleArtData {
         IdleArtData {
-            enabled,
             installed,
-            settings: IdleArtSettings::default(),
+            settings: IdleArtSettings {
+                enabled,
+                ..Default::default()
+            },
         }
     }
 
     #[test]
-    fn idle_art_requires_a_verified_pair_and_explicit_opt_in() {
+    fn manual_and_timed_playback_share_choices_without_changing_the_timer() {
         let mut page = IdleArtState::default();
         assert!(!page.external_change());
         assert!(page.begin_apply(IdleChange::Toggle).is_none());
-        for installed in [false, true] {
-            assert!(page.async_state.begin_refresh());
-            assert!(!page.finish_refresh(Ok(idle(false, installed))));
-            assert!(page.begin_apply(IdleChange::Profile(Profile::Eco)).is_none());
-            assert!(page.begin_apply(IdleChange::Comfort(|s| s.dim = true)).is_none());
-            assert_eq!(page.begin_apply(IdleChange::Toggle).is_some(), installed);
-        }
+        assert!(page.async_state.begin_refresh());
+        assert!(!page.finish_refresh(Ok(idle(false, true))));
+        let (before, next) = page
+            .begin_apply(IdleChange::Switch(|s| s.wake_on_mouse = false))
+            .unwrap();
+        assert!(!next.wake_on_mouse && !next.enabled);
         assert!(page.begin_apply(IdleChange::Toggle).is_none());
-        assert!(!page.finish_apply(Ok(idle(true, true))));
+        assert!(!page.finish_apply(Ok(IdleArtData {
+            settings: next,
+            ..before
+        })));
         let (before, next) = page.begin_apply(IdleChange::Profile(Profile::Balanced)).unwrap();
         assert_eq!(before.settings.profile, Profile::Automatic);
         let mut current = before;
-        current.settings = next.unwrap();
+        current.settings = next;
+        assert!(!current.settings.enabled && !current.settings.wake_on_mouse);
         assert_eq!(current.settings.profile, Profile::Balanced);
         assert!(!page.finish_apply(Ok(current)));
-        let (_, next) = page.begin_apply(IdleChange::Comfort(|s| s.natural = true)).unwrap();
-        let next = next.unwrap();
+        let (_, next) = page.begin_apply(IdleChange::Switch(|s| s.natural = true)).unwrap();
         assert!(next.natural);
         assert_eq!(next.profile, Profile::Balanced);
         assert!(!page.finish_apply(Ok(IdleArtData {
             settings: next,
             ..idle(true, true)
         })));
-        assert!(page.begin_apply(IdleChange::Toggle).unwrap().1.is_none());
-        assert!(!page.finish_apply(Ok(idle(false, true))));
-        assert!(!page.async_state.value().unwrap().enabled);
+        let (before, enabled) = page.begin_apply(IdleChange::Toggle).unwrap();
+        assert!(enabled.enabled && enabled.natural && !enabled.wake_on_mouse);
+        assert!(!page.finish_apply(Ok(IdleArtData {
+            settings: enabled,
+            ..before
+        })));
+        let (_, manual) = page.begin_apply(IdleChange::Toggle).unwrap();
+        assert!(!manual.enabled && manual.natural && !manual.wake_on_mouse);
     }
 
     #[test]
@@ -735,8 +740,11 @@ mod tests {
         assert!(page.async_state.begin_refresh());
         assert!(!page.finish_refresh(Ok(idle(true, false))));
         assert!(page.begin_apply(IdleChange::Profile(Profile::Balanced)).is_none());
-        assert!(page.begin_apply(IdleChange::Comfort(|s| s.dim = true)).is_none());
-        assert_eq!(page.begin_apply(IdleChange::Toggle), Some((idle(true, false), None)));
+        assert!(page.begin_apply(IdleChange::Switch(|s| s.dim = true)).is_none());
+        assert_eq!(
+            page.begin_apply(IdleChange::Toggle),
+            Some((idle(true, false), IdleArtSettings::manual()))
+        );
         assert!(!page.finish_apply(Ok(idle(false, false))));
         assert!(page.begin_apply(IdleChange::Toggle).is_none());
     }
@@ -765,7 +773,7 @@ mod tests {
         assert!(page.async_state.begin_refresh());
         assert!(!page.finish_refresh(Ok(idle(false, true))));
         assert_eq!(page.async_state.error(), Some("changed elsewhere"));
-        assert!(!page.async_state.value().unwrap().enabled);
+        assert!(!page.async_state.value().unwrap().settings.enabled);
     }
 
     #[test]
@@ -801,9 +809,10 @@ mod tests {
                     lock_after_secs: delay,
                     ..PowerSettings::default()
                 };
-                let blocked = (1..=120).contains(&delay);
+                let blocked = enabled && (1..=120).contains(&delay);
+                let settings = idle(enabled, true).settings;
                 assert_eq!(
-                    idle_status(enabled, &timers).contains("Screen lock takes priority"),
+                    idle_status(&settings, &timers).contains("Screen lock takes priority"),
                     blocked
                 );
                 let timers = PowerSettings {
@@ -811,7 +820,7 @@ mod tests {
                     ..PowerSettings::default()
                 };
                 assert_eq!(
-                    idle_status(enabled, &timers).contains("suspend timer takes priority"),
+                    idle_status(&settings, &timers).contains("suspend timer takes priority"),
                     blocked
                 );
             }

@@ -231,6 +231,9 @@ impl State {
                 Ok(ok_reply())
             }),
             "outputs" => only(&[], &request).map(|()| self.outputs_reply()),
+            "start_screensaver" => only(&[], &request)
+                .and_then(|()| self.start_screensaver().map_err(str::to_owned))
+                .map(|()| ok_reply()),
             "lock" => only(&[], &request).map(|()| {
                 self.lock("shell");
                 self.hold_until_lock_shown(id);
