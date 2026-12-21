@@ -584,7 +584,14 @@ mod tests {
                     bars,
                     px(size.grow(crowbar_ui::TITLEBAR_HEIGHT) + size.grow(app::FOOTER_HEIGHT))
                 );
-                win.update(|_, cx| assert_eq!(view.read(cx).palette, palette, "{at}"));
+                win.update(|_, cx| {
+                    assert_eq!(view.read(cx).palette, palette, "{at}");
+                    assert_eq!(
+                        gpui_component::Theme::global(cx).font_size,
+                        palette.interface.px(16.),
+                        "{at}"
+                    );
+                });
                 win.update(|_, cx| {
                     let viewer = view.read(cx);
                     let pane = viewer.image_scroll.bounds();

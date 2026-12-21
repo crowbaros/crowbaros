@@ -2169,6 +2169,7 @@ impl Viewer {
     pub(crate) fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
         self.chosen = palette;
         self.fit_palette(cx);
+        crowbar_ui::sync_component_theme(self.palette, cx);
         cx.notify();
     }
     fn fit_palette(&mut self, cx: &mut Context<Self>) {
