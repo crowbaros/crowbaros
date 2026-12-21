@@ -155,7 +155,7 @@ fn hover_pauses_draft_expiry_and_edit_last_reopens_it_afterward(cx: &mut TestApp
         &[r#"{"reply":"screenshot","output":"Virtual-1","width":800,"height":600,"scale_120":180,"windows":[]}"#],
     )]);
     model.update(cx, |m, _| {
-        m.compositor = CompositorClient::from_adapter(Arc::new(compositor))
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
     });
     cx.update(|cx| edit_last(&model, cx));
     cx.run_until_parked();
