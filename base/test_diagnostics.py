@@ -344,8 +344,9 @@ class LogMounts(unittest.TestCase):
         order = sorted(['04-crowbar-snapshots.sh', '04-crowbar-store-logs.sh', '05-misc.sh',
                         '97-dmesg.sh', '98-crowbar-diagnostics.sh'])
         self.assertEqual(order[:2], ['04-crowbar-snapshots.sh', '04-crowbar-store-logs.sh'])
-        image_sh = (HERE / 'host/image.sh').read_text()
-        self.assertIn('install -D -m 755 "$REPO_ROOT/base/system/log-mounts" '
+        image_sh = ((HERE / 'host/image.sh').read_text() + '\n'
+                    + (HERE / 'host/install-desktop.sh').read_text())
+        self.assertIn('install_bin 755 "$REPO_ROOT/base/system/log-mounts" '
                       '"$R/usr/local/sbin/crowbar-log-mounts"', image_sh)
         self.assertIn('install -m 644 "$REPO_ROOT/base/system/04-crowbar-store-logs.sh" '
                       '"$R/etc/runit/core-services/04-crowbar-store-logs.sh"', image_sh)
@@ -444,7 +445,8 @@ class LogRun(unittest.TestCase):
                              f'{boot_checks.LOG_FILES_ON_A_FULL_DISK}\n')
 
     def test_every_desktop_service_has_it_and_sends_its_errors_there(self):
-        image_sh = (HERE / 'host/image.sh').read_text()
+        image_sh = ((HERE / 'host/image.sh').read_text() + '\n'
+                    + (HERE / 'host/install-desktop.sh').read_text())
         self.assertIn('install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"', image_sh)
         services = image_sh.split('for service in ', 1)[1].split('; do', 1)[0].split()
         self.assertEqual(sorted(services), sorted(boot_checks.LOGGED_SERVICES))
@@ -461,10 +463,11 @@ class LogRun(unittest.TestCase):
 
 class Installed(unittest.TestCase):
     def test_the_image_installs_the_handler_the_hook_and_the_settings(self):
-        image_sh = (HERE / 'host/image.sh').read_text()
+        image_sh = ((HERE / 'host/image.sh').read_text() + '\n'
+                    + (HERE / 'host/install-desktop.sh').read_text())
         for line in (
-                'install -D -m 755 "$REPO_ROOT/base/system/keep-core" "$R/usr/local/sbin/crowbar-keep-core"',
-                'install -D -m 755 "$REPO_ROOT/base/system/keep-panic-records" '
+                'install_bin 755 "$REPO_ROOT/base/system/keep-core" "$R/usr/local/sbin/crowbar-keep-core"',
+                'install_bin 755 "$REPO_ROOT/base/system/keep-panic-records" '
                 '"$R/usr/local/sbin/crowbar-keep-panic-records"',
                 'install -m 644 "$REPO_ROOT/base/system/98-crowbar-diagnostics.sh" '
                 '"$R/etc/runit/core-services/98-crowbar-diagnostics.sh"',
