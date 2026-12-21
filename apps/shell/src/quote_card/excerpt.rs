@@ -370,6 +370,14 @@ mod tests {
         shown.before.chars().count() + shown.words.chars().count() + shown.after.chars().count()
     }
 
+    fn least_form(words: &str) -> String {
+        let words: Vec<char> = folded(words).chars().collect();
+        match words.as_slice() {
+            [first, _, _, _, ..] => format!("{first}…{}", words[words.len() - 1]),
+            _ => words.iter().collect(),
+        }
+    }
+
     fn start_and_end(words: &str, shown: &str) -> bool {
         let words = folded(words);
         if shown == words {
@@ -388,7 +396,7 @@ mod tests {
     proptest! {
         #[test]
         fn an_excerpt_shows_the_words_or_their_start_and_end_and_never_just_an_ellipsis(
-            words in "[a-zé😀][a-zé😀 ]{0,78}[a-zé😀]|[a-zé😀]",
+            words in prop_oneof!["[a-zé😀][a-zé😀 ]{0,78}[a-zé😀]|[a-zé😀]", "[a-zé😀][a-zé😀 ]{0,3}[a-zé😀]"],
             before in "…?[a-z ]{0,32}",
             after in "[a-z ]{0,32}…?",
             room in 0usize..140,
@@ -398,13 +406,14 @@ mod tests {
             prop_assert!(start_and_end(&words, &shown.words), "{:?} from {words:?}", shown.words);
             prop_assert_ne!(shown.words.as_str(), "…");
             let whole = Shown { before: before.clone(), words: folded(&words), after: after.clone() };
+            let surrounded = Shown { before: before.clone(), words: least_form(&words), after: after.clone() };
             if fits(&whole) {
                 prop_assert_eq!(&shown, &whole);
-            } else if shown.before == before && shown.after == after {
-                prop_assert!(fits(&shown), "{shown:?}");
+            } else if fits(&surrounded) {
+                prop_assert!(fits(&shown) && shown.before == before && shown.after == after, "{shown:?}");
             } else {
                 let least = Shown { before: String::new(), words: shown.words.clone(), after: String::new() };
-                prop_assert!(shown.words.chars().count() <= 3 || shown.words.chars().count() == 3, "{shown:?}");
+                prop_assert_eq!(&shown.words, &least_form(&words), "{:?}", shown);
                 prop_assert!(fits(&shown) || shown == least, "{shown:?}");
                 prop_assert!(before.ends_with(shown.before.trim_start_matches('…')), "{shown:?}");
                 prop_assert!(after.starts_with(shown.after.trim_end_matches('…')), "{shown:?}");

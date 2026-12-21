@@ -1755,11 +1755,18 @@ fn drawn_excerpts(win: &mut VisualTestContext) -> Vec<(String, crate::quote_card
         .collect()
 }
 
-#[gpui::test]
-fn a_mixed_font_code_quote_draws_the_text_after_its_words_on_every_card(cx: &mut TestAppContext) {
-    let line = format!("{} {} {}", "l".repeat(30), "x".repeat(50), "l".repeat(30));
+#[test]
+fn a_mixed_font_code_quote_draws_the_text_after_its_words_on_every_card() {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let words = ["mmmmmm"; 60].join(" ");
+    let line = format!("{} {words} {}", "l".repeat(30), "l".repeat(30));
     let answer = format!("Run this:\n\n```sh\n{line}\n```");
-    let (view, win) = drawer_with(cx, json!([{"turn":1,"message":"How?","state":"done","answer":answer}]));
+    let (view, win) = drawer_with(
+        &mut cx,
+        json!([{"turn":1,"message":"How?","state":"done","answer":answer}]),
+    );
     win.simulate_resize(size(px(360.), px(800.)));
     win.run_until_parked();
     let check = |win: &mut VisualTestContext, surface: &str| {
@@ -1770,13 +1777,13 @@ fn a_mixed_font_code_quote_draws_the_text_after_its_words_on_every_card(cx: &mut
             assert_eq!(text, fitted, "{surface}: the drawn excerpt was cut again");
             assert!(shown.after.contains("lll"), "{surface}: {shown:?}");
             assert!(
-                shown.words.starts_with('x') && shown.words.ends_with('x'),
+                shown.words.starts_with('m') && shown.words.ends_with('m'),
                 "{surface}: {shown:?}"
             );
             assert!(used <= lines, "{surface}: {used} of {lines} lines");
         }
     };
-    select_in(&view, win, "md-1", &"x".repeat(50));
+    select_in(&view, win, "md-1", &words);
     win.update(|w, cx| view.update(cx, |v, cx| assert!(v.open_quote_popover_from_selection(w, cx))));
     win.run_until_parked();
     check(win, "comment card");
