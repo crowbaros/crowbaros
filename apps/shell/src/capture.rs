@@ -64,7 +64,7 @@ impl OutputStatus {
 
 struct PendingSave {
     version: Arc<Image>,
-    replies: Vec<async_channel::Sender<bool>>,
+    replies: Vec<async_channel::Sender<Option<String>>>,
 }
 
 #[derive(Default)]
@@ -100,7 +100,7 @@ impl Session {
         })
     }
 
-    pub(crate) fn begin_save(&mut self, version: &Arc<Image>, reply: async_channel::Sender<bool>) -> bool {
+    pub(crate) fn begin_save(&mut self, version: &Arc<Image>, reply: async_channel::Sender<Option<String>>) -> bool {
         if let Some(save) = self
             .pending_saves
             .iter_mut()
@@ -122,7 +122,7 @@ impl Session {
             .iter()
             .position(|save| Arc::ptr_eq(&save.version, &version))?;
         for reply in self.pending_saves.swap_remove(index).replies {
-            let _ = reply.try_send(name.is_some());
+            let _ = reply.try_send(name.clone());
         }
         Some(self.apply_output(OutputStatus {
             version,

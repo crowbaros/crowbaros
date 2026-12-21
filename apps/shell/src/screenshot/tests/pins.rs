@@ -568,6 +568,53 @@ fn exporting_an_unchanged_pin_keeps_a_save_made_while_editing(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn locking_after_the_editor_writes_an_unchanged_pin_keeps_it_saved(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-editor-lock");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    let saved = model.read_with(cx, |m, _| m.screenshots.recent()[0].clone());
+    let mut editor = edit(&model, &mut win, cx);
+    let (received, written) = std::sync::mpsc::channel();
+    let peer = super::save_png_with(server, move || received.send(()).unwrap());
+    editor.update(|w, cx| w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-s").unwrap(), cx));
+    while written.try_recv().is_err() {
+        assert!(cx.dispatcher.tick(false));
+    }
+    assert_eq!(peer.join().unwrap(), saved.image.bytes);
+    for locked in [true, false] {
+        model.update(cx, |m, _| m.snapshot.locked = locked);
+        cx.update(|cx| crate::lock::set_lock_screen(&model, locked, cx));
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.screenshots.recent().is_empty());
+            assert!(m.screenshot_editor.is_none());
+            assert!(m.screenshot_notice.is_none());
+        });
+    }
+    hover(&mut win, "Pinned screenshot 1");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Button, "Save").unwrap().disabled);
+}
+
+#[gpui::test]
+fn a_save_delivered_while_the_picker_loads_a_thumbnail_reaches_the_editor(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let _pin = draft(&model, cx);
+    let mut saved = model.read_with(cx, |m, _| m.screenshots.recent()[0].clone());
+    let mut picker = super::show(&model, cx);
+    picker.simulate_keystrokes("h");
+    picker.update(|w, cx| w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+    assert!(super::editing(&mut picker).read_with(cx, |view, _| view.busy));
+    saved.name = Some("screenshot-20261204-120000.png".into());
+    cx.update(|cx| saved.report_output(&model, cx));
+    picker.run_until_parked();
+    picker.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(cx), saved.image.bytes);
+    model.read_with(cx, |m, _| assert_eq!(m.screenshots.recent()[0].name, saved.name));
+}
+
+#[gpui::test]
 fn recalling_during_a_pin_save_keeps_the_filename_when_the_editor_finishes_opening(cx: &mut TestAppContext) {
     let (_dir, path) = TempSocketDir::new("recall-saving-pin");
     let server = UnixListener::bind(&path).unwrap();
@@ -647,8 +694,8 @@ fn matching_saves_share_one_file_and_never_restore_recents_after_lock(cx: &mut T
     let saved = model.read_with(cx, |m, _| m.screenshots.recent()[0].clone());
     let peer = saves_one_png(server.try_clone().unwrap());
     cx.update(|cx| {
-        drop(saved.save(&model, (), cx));
-        drop(saved.save(&model, (), cx));
+        drop(saved.save(&model, |_| (), cx));
+        drop(saved.save(&model, |_| (), cx));
         model.update(cx, |m, _| m.snapshot.locked = true);
         crate::lock::set_lock_screen(&model, true, cx);
     });

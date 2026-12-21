@@ -332,7 +332,12 @@ impl Saved {
         model.update(cx, |m, cx| cx.emit(m.screenshots.update_output(self)));
     }
 
-    fn save<T: 'static>(&self, model: &Entity<Model>, success: T, cx: &mut App) -> Task<Result<T>> {
+    fn save<T: 'static>(
+        &self,
+        model: &Entity<Model>,
+        success: impl FnOnce(String) -> T + 'static,
+        cx: &mut App,
+    ) -> Task<Result<T>> {
         let (reply, completion) = async_channel::bounded(1);
         if model.update(cx, |m, _| m.screenshots.begin_save(&self.image, reply)) {
             let launcher = model.read(cx).launcher_client.clone();
@@ -356,8 +361,11 @@ impl Saved {
             .detach();
         }
         cx.spawn(async move |_| {
-            anyhow::ensure!(completion.recv().await?, "Could not save screenshot");
-            Ok(success)
+            completion
+                .recv()
+                .await?
+                .map(success)
+                .context("Could not save screenshot")
         })
     }
 
@@ -382,10 +390,12 @@ impl Saved {
         })
     }
 
+    fn matching_output<'a>(&self, previous: Option<&'a Self>) -> Option<&'a Self> {
+        previous.filter(|saved| self.document.picture == saved.document.picture)
+    }
+
     fn reuse_output(&mut self, previous: Option<&Self>) {
-        if let Some(previous) = previous
-            && self.document.picture == previous.document.picture
-        {
+        if let Some(previous) = self.matching_output(previous) {
             self.image.clone_from(&previous.image);
             self.thumbnail.clone_from(&previous.thumbnail);
             if self.name.is_none() {
@@ -622,18 +632,18 @@ impl Overlay {
             if matches!(output, Output::Save | Output::Both)
                 && let Ok((mut saved, image)) = result
             {
-                let Ok(Some(launcher)) = view.update_in(cx, |view, w, cx| {
-                    view.active(w, cx).then(|| view.model.read(cx).launcher_client.clone())
+                let Ok(Some(save)) = view.update_in(cx, |view, w, cx| {
+                    view.active(w, cx).then(|| {
+                        let version = saved.matching_output(view.previous.as_deref()).unwrap_or(&saved);
+                        version.save(&view.model, std::convert::identity, cx)
+                    })
                 }) else {
                     return;
                 };
-                result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        saved.name = Some(launcher.save_screenshot(&saved.image.bytes)?);
-                        anyhow::Ok((saved, image))
-                    })
-                    .await;
+                result = save.await.map(|name| {
+                    saved.name = Some(name);
+                    (saved, image)
+                });
             }
             let recovery = if result.is_err()
                 && let Some((pixels, scale)) = selection

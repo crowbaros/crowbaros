@@ -124,7 +124,7 @@ impl Notice {
                 if saved.name.is_some() {
                     return;
                 }
-                saved.save(&self.model, Outcome::Saved, cx)
+                saved.save(&self.model, |_| Outcome::Saved, cx)
             }
         };
         self.message = Some(match action {

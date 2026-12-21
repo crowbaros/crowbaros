@@ -337,7 +337,7 @@ impl Pins {
                     cx.notify();
                     return;
                 }
-                card.saved.save(&self.model, Outcome::Saved, cx)
+                card.saved.save(&self.model, |_| Outcome::Saved, cx)
             }
             Action::Edit => {
                 if !available(model) {
