@@ -498,6 +498,12 @@ def exercise_project_starts(stub, terminal):
         session.key('ret')
         draft(path, anchor, models)
 
+    def review_missing_folder():
+        click('recover-draft-folder')
+        session.wait('the draft offers the three folder recovery actions',
+                     lambda: (v := session.agent_view()) and v['draft'] == anchor and v['state']['cwd'] == other
+                     and all(stub.control(v, c) for c in ('confirm-recovery', 'locate-folder', 'change-folder')))
+
     def send(message):
         session.key('ret')
         return session.wait('the first turn contains just its own message',
@@ -547,25 +553,25 @@ def exercise_project_starts(stub, terminal):
                  lambda: 'spare/spare-1' in (session.agent_view()['state'].get('error') or ''))
     draft(book, anchor)
     incompatible = frame(session, '12-model', previous=ready)
+    select(other, 'other/manuscript', ('stub/stub-1',))
     session.run(f'mv {other} {other}.away')
     try:
-        select(other, 'other/manuscript')
+        session.wait('the missing project leaves the list but the draft keeps its folder',
+                     lambda: (v := session.agent_view()) and v['state']['cwd'] == other and v['draft'] == anchor
+                     and all(p['id'] != catalog[other][0] for p in v['projects']) and stub.control(v, 'recover-draft-folder'))
         session.key('ret')
         session.wait('the missing project folder prevents sending',
                      lambda: 'folder' in (session.agent_view()['state'].get('error') or '').lower())
         draft(other, anchor)
         unavailable = frame(session, '13-unavailable', previous=incompatible)
-        click('recover-draft-folder')
-        session.wait('the draft offers the three folder recovery actions',
-                     lambda: (v := session.agent_view()) and v['draft'] == anchor and v['state']['cwd'] == other
-                     and all(stub.control(v, c) for c in ('confirm-recovery', 'locate-folder', 'change-folder')))
+        review_missing_folder()
         review = frame(session, '13a-recover', previous=unavailable, min_canvas=0.2)
         session.key('esc')
         session.check('Escape returns to the missing folder and the same draft',
                       bool(stub.control(draft(other, anchor), 'recover-draft-folder')))
+        review_missing_folder()
     finally:
         session.run(f'mv {other}.away {other}')
-    click('recover-draft-folder')
     click('confirm-recovery')
     restored = draft(other, anchor)
     session.check('checking the restored folder clears the warning and leaves the message unsent',

@@ -546,6 +546,7 @@ class FocusedDrawer(unittest.TestCase):
         fresh = view('draft-destination', cwd=checkout, models=[], threads=[dict(thread='home')])
         warning = view('draft-destination', 'recover-draft-folder', error='Missing folder', draft=anchor, cwd=other)
         recover = view('confirm-recovery', 'locate-folder', 'change-folder', draft=anchor, cwd=other)
+        hidden = dict(warning, projects=[p for p in projects if p['id'] != 'other'])
         views = [home, listed, listed, fresh,
                  listed, listed, view('draft-destination', cwd=repo, models=models),
                  dict(view(), list=dict(items=['choice:spare/spare-1'])),
@@ -553,7 +554,7 @@ class FocusedDrawer(unittest.TestCase):
                  dict(view(), list=dict(items=['choice:high'])), view(pending_model='spare/spare-1', pending_effort='high'),
                  view('draft-destination', draft=anchor, cwd=repo, models=models), *pick('book', book),
                  view(error='Model spare/spare-1 unavailable'), view('draft-destination', draft=anchor, cwd=book),
-                 *pick('other', other), warning, warning, warning, recover, warning, warning, recover,
+                 *pick('other', other), hidden, hidden, hidden, hidden, recover, hidden, hidden, recover, recover,
                  view('draft-destination', draft=anchor, cwd=other),
                  view(error='Model spare/spare-1 unavailable'),
                  view('draft-destination', draft=anchor, cwd=other, models=models[:1]),
@@ -586,6 +587,10 @@ class FocusedDrawer(unittest.TestCase):
                          ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable',
                           '13a-recover', '13b-returned', '13c-rechecked', '14-working',
                           '15-concurrent', '15a-expanded', '16-complete', '17-no-project', '18-closed'])
+        moved = s.mock_calls.index(call.run(f'mv {other} {other}.away'))
+        restored = s.mock_calls.index(call.run(f'mv {other}.away {other}'))
+        self.assertLess(s.mock_calls.index(call.type('other/manuscript')), moved)
+        self.assertEqual(sum(c[0] == 'click' for c in s.mock_calls[moved:restored]), 2)
         self.assertEqual(s.key.call_args_list.count(call('down')), 7)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)
         self.assertEqual(s.as_app.call_count, 2)
