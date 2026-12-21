@@ -73,15 +73,19 @@ fn input_to_visible_passage() {
             );
             assert_eq!(control_bounds(&view, win, OTHER).is_some(), scope == 0);
             assert_eq!(focused(win), "Find work or a command");
-            assert!(
-                crowbar_ui::capture_window_tree(win)
-                    .unwrap()
-                    .nodes
-                    .iter()
-                    .any(|(_, n)| n.role() == Role::MenuItem
-                        && n.label().is_some_and(|text| text.contains(EXCERPT)
-                            && text.contains("Route notes 0000")
-                            && text.contains("Workshop-01")))
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let has_result = |excerpt: &str, title: &str, project: &str| {
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::MenuItem
+                        && node.label().is_some_and(|text| {
+                            text.starts_with(excerpt) && text.contains(title) && text.contains(project)
+                        })
+                })
+            };
+            assert!(has_result(EXCERPT, "Route notes 0000", "Workshop-01"));
+            assert_eq!(
+                has_result("Another blue heron.", "Route notes 0001", "Workshop-02"),
+                scope == 0
             );
             if trial > 0 {
                 samples.push(elapsed);
