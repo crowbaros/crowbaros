@@ -2546,7 +2546,8 @@ Network installs and tests that write into the original will fail.
 The CLI can still save its session in its account. The command sandbox
 blocks access to that account and the provider environment. Files in
 the project itself can be read, including hidden files. See the
-[launch checks](../docs/architecture.md#delegation-between-threads).
+[launch checks](../docs/architecture.md#delegation-between-threads)
+and [Claude Code review evidence](../docs/development/lever-claude-commands-2026-12-21.md).
 
 Pressing Stop while Claude Code opens or resumes the session ends the
 process. Once the session is ready, Lever compares its working directory

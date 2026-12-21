@@ -299,6 +299,8 @@ Writing work waits for [project copies](#os-prerequisites).
 
 [#1585](https://github.com/crowbaros/crowbaros/issues/1585) · **Needs** [L01](#l01-qualify-claude-code-for-read-only-reviews)
 
+[Signed-in review, isolation checks and timing](lever-claude-commands-2026-12-21.md)
+
 - Ask the installed CLI to review staged, unstaged and committed changes,
   search the folder and test in private temporary storage. Require no
   additional approvals. Check that every original file, hidden path and
@@ -310,6 +312,8 @@ Writing work waits for [project copies](#os-prerequisites).
 ### L53. Choose a target by verified access
 
 [#1586](https://github.com/crowbaros/crowbaros/issues/1586)
+
+[Reviewer choice and keyboard checks](lever-claude-commands-2026-12-21.md#failure-reports-and-reviewer-choice)
 
 - Discover Models, efforts, tools and effective limits for each harness.
   Separate file access, private storage, project edits, networking and
@@ -388,6 +392,8 @@ answer without opening the child’s conversation.
 ### L51. Explain a failed assignment
 
 [#1584](https://github.com/crowbaros/crowbaros/issues/1584)
+
+[Failure reports and drawer checks](lever-claude-commands-2026-12-21.md#failure-reports-and-reviewer-choice)
 
 - Force a failed start, rejected access check, failed command or turn,
   interruption and unknown failure. Keep refusal and Stop distinct.
