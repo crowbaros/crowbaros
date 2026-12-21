@@ -675,6 +675,7 @@ impl AgentSurface {
         let button = match target {
             WorkspaceTarget::Agent => button.child(icon("display", p.muted, 16.)),
             WorkspaceTarget::Personal(id) => button
+                .w(p.grow(style::CONTROL))
                 .bg(rgb(p.surface))
                 .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.text))
@@ -734,7 +735,12 @@ impl AgentSurface {
             .thread()
             .filter(|_| view == View::Thread && (state.thread_options_available() || opening));
         let root = options.filter(|_| state.thread_has_root_allowance());
-        let available = width - if workspace.is_some() { 32. } else { 0. } - if root.is_some() { 56. } else { 0. };
+        let workspace_width = if workspace.is_some() {
+            f32::from(p.grow(style::CONTROL)) + 4.
+        } else {
+            0.
+        };
+        let available = width - workspace_width - if root.is_some() { 56. } else { 0. };
         let mut bar = div()
             .flex_none()
             .h(header_height(window, p))
