@@ -41,6 +41,43 @@ fn only_sibling_returns(
 }
 
 #[test]
+fn the_parent_stops_a_continuation_when_the_first_helper_arrives_after_group_stop() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    working_parent(&mut svc, &handle, &mut log);
+    handle.take_calls();
+    cancel_from_parent(&mut svc, &handle, &mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    handle.push_event(task_helper(&child, "working"));
+    svc.on_harness_readable(&mut log);
+    assert_eq!(task_cancellations(&handle), ["helper"]);
+    handle.push_events([
+        HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+        task_helper(&child, "done"),
+        HarnessEvent::TextChunk {
+            thread_id: child.clone(),
+            text: "Late continuation".into(),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: child,
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "stopped");
+    assert_eq!(task_delivery(&db), "suppressed");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
@@ -50,6 +87,47 @@ fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment(
     cancel_from_parent(&mut svc, &handle, &mut log);
     svc.on_wake(&mut log);
     assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(task_delivery(&db), "suppressed");
+    svc.shutdown(&mut log).unwrap();
+}
+
+fn check_personal_follow_up(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, child: &str, turn: u64) {
+    wait_for_project_prompt(svc, handle, log, child, turn);
+    let calls = handle.take_calls();
+    assert!(
+        calls.iter().any(|call| matches!(call,
+            RecordedCall::SendPrompt { thread_id, turn: sent, text, .. }
+                if thread_id == child && *sent == turn && text == "Follow up"
+        )),
+        "{calls:?}"
+    );
+    let request = ask_from_task_helper(svc, handle, log, child);
+    assert!(task_cancellations(handle).is_empty());
+    let approve = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
+    let reply = svc.handle_request(1, true, false, &approve, log).reply.unwrap();
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert!(handle.take_calls().iter().any(|call| matches!(call,
+        RecordedCall::AnswerPermission { handle: 77, answer: Some(answer) } if answer == "once"
+    )));
+    handle.push_event(task_helper(child, "done"));
+    svc.on_harness_readable(log);
+    finish_turn(svc, handle, log, child, turn);
+}
+
+#[test]
+fn a_queued_follow_up_can_start_its_own_helper_after_the_stopped_assignment_reports_done() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    working_parent(&mut svc, &handle, &mut log);
+    let follow = json!({"op":"send","thread":child,"text":"Follow up"});
+    let reply = svc.handle_request(1, true, false, &follow, &mut log).reply.unwrap();
+    assert_eq!(reply["reply"], "queued", "{reply}");
+    handle.take_calls();
+    cancel_from_parent(&mut svc, &handle, &mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    check_personal_follow_up(&mut svc, &handle, &mut log, &child, 2);
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "stopped");
     assert_eq!(task_delivery(&db), "suppressed");
     svc.shutdown(&mut log).unwrap();
 }
@@ -103,6 +181,16 @@ fn the_parent_stops_a_harness_continuation_and_keeps_the_persons_queued_follow_u
     });
     svc.on_harness_readable(&mut log);
     assert_eq!(task_cancellations(&handle), ["s-review"]);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: child.clone(),
+        turn: 3,
+        outcome: TurnOutcome::Stopped,
+    });
+    svc.on_harness_readable(&mut log);
+    let next = json!({"op":"send","thread":child,"text":"Another message"});
+    let reply = svc.handle_request(1, true, false, &next, &mut log).reply.unwrap();
+    assert_eq!(reply["reply"], "queued", "{reply}");
+    check_personal_follow_up(&mut svc, &handle, &mut log, &child, 4);
     only_sibling_returns(&mut svc, &handle, &mut log, &db, &other);
     svc.shutdown(&mut log).unwrap();
 }

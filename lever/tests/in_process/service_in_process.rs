@@ -15124,7 +15124,7 @@ fn task_completion_waits_for_a_native_helper_and_its_saved_ending() {
 fn buffer_continuation(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) {
     let worker = |state: &str| HarnessEvent::SubagentUpdated {
         thread_id: thread.into(),
-        harness_subagent_id: "helper".into(),
+        harness_subagent_id: "review-helper".into(),
         title: Some("Check".into()),
         state: Some(state.into()),
         error: None,

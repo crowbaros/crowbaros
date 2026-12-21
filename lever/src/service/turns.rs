@@ -633,12 +633,13 @@ impl TurnTracker {
 
     /// Tracks the turn a thread begins.
     pub(super) fn begin_working_turn(&mut self, thread_id: String, turn: WorkingTurn) -> Option<WorkingTurn> {
-        if turn.from_person
-            && let Some(children) = self.harness_children.get_mut(&thread_id)
-        {
-            for run in children.values_mut().flatten() {
-                if run.stop == SubagentStop::Asked {
-                    run.stop = SubagentStop::Released;
+        if turn.from_person {
+            self.lift_held_stop(&thread_id);
+            if let Some(children) = self.harness_children.get_mut(&thread_id) {
+                for run in children.values_mut().flatten() {
+                    if run.stop == SubagentStop::Asked {
+                        run.stop = SubagentStop::Released;
+                    }
                 }
             }
         }
@@ -1796,9 +1797,6 @@ impl Service {
     }
 
     pub(super) fn hold_assignment_continuation(&mut self, thread_id: &str, assigned: u64) -> Option<u64> {
-        if !self.turns.had_subagent(thread_id) {
-            return None;
-        }
         self.turns.hold_stop(thread_id.to_owned());
         self.turns.harness_turn(thread_id).filter(|&turn| turn > assigned)
     }
