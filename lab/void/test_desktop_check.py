@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import string
 import subprocess
 import tempfile
 import unittest
@@ -1408,18 +1409,18 @@ class DrawerReachedLeverAndTyping(unittest.TestCase):
         self.assertIn('/usr/local/lib/crowbar-lab/stub-model.py', sources)
 
     @patch('desktop_session.time.sleep', return_value=None)
-    def test_a_project_search_releases_each_letter_in_the_same_command(self, _sleep):
-        session = Mock()
-        session.tap.side_effect = lambda key: desktop_session.DesktopSession.tap(session, key)
-        desktop_session.DesktopSession.type(session, 'other/Manuscript')
-        session.key.assert_called_once_with('shift', 'm')
-        keys = ['o', 't', 'h', 'e', 'r', 'slash', *'anuscript']
-        self.assertEqual(len(session.qmp.command.call_args_list), len(keys))
-        for call, key in zip(session.qmp.command.call_args_list, keys, strict=True):
+    def test_typing_presses_and_releases_each_character_in_one_command(self, _sleep):
+        session = desktop_session.DesktopSession(Mock(), qmp=Mock(), evidence=Mock())
+        text = string.ascii_letters + string.digits + ''.join(desktop_session.QMP_PUNCTUATION)
+        session.type(text)
+        session.qmp.key.assert_not_called()
+        self.assertEqual(len(session.qmp.command.call_args_list), len(text))
+        for call, keys in zip(session.qmp.command.call_args_list, desktop_session.qmp_keys_for_text(text), strict=True):
             self.assertEqual(call.args, ('input-send-event',))
-            self.assertEqual(call.kwargs['events'], [
-                {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': key}}}
-                for down in (True, False)])
+            events = call.kwargs['events']
+            self.assertTrue(all(e['type'] == 'key' and e['data']['key']['type'] == 'qcode' for e in events))
+            self.assertEqual([e['data']['down'] for e in events], [True] * len(keys) + [False] * len(keys))
+            self.assertEqual([e['data']['key']['data'] for e in events], [*keys, *reversed(keys)])
 
     def test_qmp_types_calculator_operators(self):
         self.assertEqual(desktop_session.qmp_keys_for_text('(*)^%<>'),

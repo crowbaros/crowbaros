@@ -335,10 +335,10 @@ class DesktopSession:
         """Click coordinates on Virtual-1 when Virtual-2 (1024x768) is plugged to its right."""
         self.click(x, y, size=(1280 + 1024, 960))
 
-    def tap(self, key):
+    def tap(self, *keys):
         self.qmp.command('input-send-event', events=[
             {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': key}}}
-            for down in (True, False)])
+            for down, chord in [(True, keys), (False, reversed(keys))] for key in chord])
 
     def key(self, *keys):
         for key in keys:
@@ -348,11 +348,8 @@ class DesktopSession:
 
     def type(self, text):
         for seq in qmp_keys_for_text(text):
-            if len(seq) == 1:
-                self.tap(seq[0])
-                time.sleep(0.15)
-            else:
-                self.key(*seq)
+            self.tap(*seq)
+            time.sleep(0.15)
 
     def button(self, down):
         self.qmp.command('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': 'left'}}])
