@@ -15,6 +15,7 @@ use crowbar_protocol::lever::{ForkPoint, MAX_THUMBNAIL_BASE64_BYTES, MAX_THUMBNA
 use gpui::{prelude::*, *};
 
 use super::{AgentSurface, ControlFrame};
+pub(crate) use crate::model::{SelectionGranularity, SelectionPoint, ThreadSelection};
 use crate::{
     agent::{
         AgentState,
@@ -52,6 +53,7 @@ pub(crate) struct SelectionPillSnapshot {
     pub(crate) quotable: bool,
     pub(crate) extracted: ExtractedSelection,
     pub(crate) anchor: Bounds<Pixels>,
+    pub(crate) source: Option<Bounds<Pixels>>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     pub(super) copied: Option<Copied>,
 }
@@ -276,34 +278,6 @@ impl QuoteSelection {
     }
 }
 
-/// A byte offset within one rendered segment of a selectable message scope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SelectionPoint {
-    pub(crate) segment: usize,
-    pub(crate) offset: usize,
-}
-
-/// How drag-selection extends from the initial pointer press.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum SelectionGranularity {
-    #[default]
-    Char,
-    Word,
-    Segment,
-}
-
-/// Active text selection inside one message/turn scope of the thread view.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ThreadSelection {
-    pub(crate) scope: String,
-    pub(crate) anchor: SelectionPoint,
-    pub(crate) head: SelectionPoint,
-    pub(crate) granularity: SelectionGranularity,
-    pub(crate) anchor_word: Range<usize>,
-    pub(crate) anchor_snippet: Option<String>,
-    pub(crate) tail_snippet: Option<String>,
-}
-
 impl ThreadSelection {
     pub(crate) fn is_empty(&self) -> bool {
         self.anchor == self.head
@@ -346,6 +320,18 @@ pub(crate) struct DisplaySpan {
     pub(crate) range: Range<usize>,
     pub(crate) look: markdown::Look,
     pub(crate) label_end: Option<usize>,
+    pub(crate) location_start: Option<usize>,
+}
+
+impl DisplaySpan {
+    fn copied_label<'a>(&self, display: &'a str, range: Range<usize>) -> Cow<'a, str> {
+        let label = &display[range.clone()];
+        let Some(start) = self.location_start.filter(|&at| at < range.end) else {
+            return Cow::Borrowed(label);
+        };
+        let (title, location) = label.split_at(start.saturating_sub(range.start));
+        Cow::Owned(format!("{title}{}", location.replace('\u{a0}', " ")))
+    }
 }
 
 /// Structural role of a rendered text segment for Markdown reconstruction.
@@ -593,6 +579,20 @@ impl SelectionFrame {
         })
     }
 
+    pub(crate) fn quote_source_bounds(&self, selection: &ThreadSelection) -> Option<Bounds<Pixels>> {
+        let previous = selection.ordered().0.segment.checked_sub(1)?;
+        self.segments
+            .iter()
+            .find(|s| {
+                s.segment_ix == previous
+                    && s.scope == selection.scope
+                    && s.labels
+                        .iter()
+                        .any(|label| label.start == 0 && label.end == s.display_text.len())
+            })
+            .map(|s| s.bounds)
+    }
+
     /// Bounding box covering the selected text glyphs, used to anchor the floating pill.
     pub(crate) fn selection_bounds(&self, selection: &ThreadSelection) -> Option<Bounds<Pixels>> {
         if selection.is_empty() {
@@ -612,23 +612,6 @@ impl SelectionFrame {
             }
         }
         combined
-    }
-
-    /// Bounding box of the first (top-most) visual highlight rectangle of `selection`.
-    pub(crate) fn top_selection_rect(&self, selection: &ThreadSelection) -> Option<Bounds<Pixels>> {
-        if selection.is_empty() {
-            return None;
-        }
-        let segs = self.scope_segments(&selection.scope);
-        for seg in segs {
-            let Some(range) = selection.range_for_segment(&seg.scope, seg.segment_ix, &seg.display_text) else {
-                continue;
-            };
-            if let Some(first) = selection_rects(&seg.layout, range).into_iter().next() {
-                return Some(first);
-            }
-        }
-        None
     }
 
     /// Hit-tests `position` within `scope`, handling points above, below, or between segments,
@@ -747,6 +730,21 @@ impl<'a> SelectionRenderCtx<'a> {
             active: quotes.selection.as_ref(),
             highlight_bg,
             counts: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(super) fn quoted_message(&self, place: &QuotePlace) -> Option<&str> {
+        use crowbar_protocol::lever::ForkMessage;
+
+        let point = place.point?;
+        if self.state.thread()? != place.thread {
+            return None;
+        }
+        let turn = self.state.turns().iter().rev().find(|t| t.turn == point.turn)?;
+        match point.message {
+            ForkMessage::Message => Some(&turn.message),
+            ForkMessage::Steer(index) => Some(&turn.steered.get(usize::try_from(index).ok()?)?.text),
+            ForkMessage::Reply => Some(&turn.answer),
         }
     }
 
@@ -1315,7 +1313,8 @@ pub(crate) fn reconstruct_inline_markdown(
             let label_end = span.label_end.unwrap_or(span.range.end);
             let label_start = overlap_start.min(label_end);
             let label_slice_end = overlap_end.min(label_end);
-            let label = &display_text[label_start..label_slice_end];
+            let label = span.copied_label(display_text, label_start..label_slice_end);
+            let label = label.as_ref();
             let is_thread_chip =
                 crowbar_protocol::lever::LinkTarget::parse(url) != crowbar_protocol::lever::LinkTarget::Other;
             let full_label = label_start == span.range.start && label_slice_end == label_end;
@@ -1577,6 +1576,7 @@ impl OwnSegment {
                     range,
                     look: span.look.clone(),
                     label_end,
+                    location_start: None,
                 })
             })
             .collect();
@@ -1787,9 +1787,9 @@ pub(crate) fn extract_from_segments(
             if is_thread_chip
                 && let Some(end) = span.label_end
                 && range.start < end
-                && range.end > end
+                && range.end > span.range.start
             {
-                plain.push_str(&seg.display_text[from..end]);
+                plain.push_str(&span.copied_label(seg.display_text, from..end.min(range.end)));
                 from = span.range.end.min(range.end);
             }
         }
@@ -1821,7 +1821,7 @@ pub(crate) fn extract_from_segments(
     let multi_segment = selected.len() > 1;
     let mut md = String::new();
     let mut has_markdown = false;
-    let mut open_code: Option<(String, Option<String>, Vec<String>)> = None;
+    let mut open_code: Option<(String, Option<String>, String)> = None;
     struct PendingTable {
         table_ix: usize,
         headed: bool,
@@ -1832,13 +1832,13 @@ pub(crate) fn extract_from_segments(
     let mut open_table: Option<PendingTable> = None;
 
     let flush_code =
-        |open_code: &mut Option<(String, Option<String>, Vec<String>)>, md: &mut String, has_markdown: &mut bool| {
-            if let Some((_, language, lines)) = open_code.take() {
+        |open_code: &mut Option<(String, Option<String>, String)>, md: &mut String, has_markdown: &mut bool| {
+            if let Some((_, language, code)) = open_code.take() {
                 *has_markdown = true;
                 if !md.is_empty() {
                     md.push_str("\n\n");
                 }
-                md.push_str(&format_fenced_code(language.as_deref(), &lines.join("\n")));
+                md.push_str(&format_fenced_code(language.as_deref(), &code));
             }
         };
 
@@ -1915,10 +1915,13 @@ pub(crate) fn extract_from_segments(
             flush_table(&mut open_table, &mut md, &mut has_markdown);
             let line = seg.display_text[range.clone()].to_string();
             match &mut open_code {
-                Some((cur_id, _, lines)) if cur_id == block_id => lines.push(line),
+                Some((cur_id, _, code)) if cur_id == block_id => {
+                    code.push_str(seg.join_markdown);
+                    code.push_str(&line);
+                }
                 _ => {
                     flush_code(&mut open_code, &mut md, &mut has_markdown);
-                    open_code = Some((block_id.clone(), language.clone(), vec![line]));
+                    open_code = Some((block_id.clone(), language.clone(), line));
                 }
             }
             continue;
@@ -2042,6 +2045,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: Some(8),
+                location_start: None,
             },
             DisplaySpan {
                 range: 35..42,
@@ -2050,6 +2054,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: None,
+                location_start: None,
             },
         ];
         let (md, formatted) = reconstruct_inline_markdown(display, &spans, 0..display.len());
@@ -2072,6 +2077,7 @@ mod tests {
                     range: s.range.clone(),
                     look: s.look.clone(),
                     label_end: None,
+                    location_start: None,
                 })
                 .collect();
             let (md, formatted) = reconstruct_inline_markdown(&line.text, &spans, 0..line.text.len());
@@ -2097,6 +2103,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: None,
+                location_start: None,
             },
             DisplaySpan {
                 range: 11..overlap_text.len(),
@@ -2105,6 +2112,7 @@ mod tests {
                     ..Default::default()
                 },
                 label_end: None,
+                location_start: None,
             },
         ];
         let (overlap_md, overlap_fmt) =
@@ -2120,6 +2128,7 @@ mod tests {
                 range: s.range.clone(),
                 look: s.look.clone(),
                 label_end: None,
+                location_start: None,
             })
             .collect();
         let (partial_left, _) = reconstruct_inline_markdown(&line.text, &spans, 0..4);
@@ -2233,6 +2242,7 @@ mod tests {
                 ..Default::default()
             },
             label_end: None,
+            location_start: None,
         }];
         let segs = vec![
             SegmentContent {
@@ -2277,6 +2287,45 @@ mod tests {
             extracted.markdown,
             "## Setup\n\nRun **this** first.\n\n```sh\ncargo test\n```"
         );
+    }
+
+    #[test]
+    fn a_diff_in_a_longer_selection_keeps_its_signs_on_their_lines() {
+        let code = BlockKind::CodeLine {
+            block_id: "patch".into(),
+            language: Some("diff".into()),
+        };
+        let segments = [
+            ("Edit", &BlockKind::Plain, ""),
+            ("-", &code, "\n\n"),
+            ("old", &code, ""),
+            ("+", &code, "\n"),
+            ("new", &code, ""),
+        ];
+        let segments: Vec<_> = segments
+            .into_iter()
+            .enumerate()
+            .map(|(segment_ix, (display_text, block_kind, join))| SegmentContent {
+                segment_ix,
+                display_text,
+                spans: &[],
+                block_kind,
+                join_plain: join,
+                join_markdown: join,
+            })
+            .collect();
+        let selected = ThreadSelection {
+            scope: "s".into(),
+            anchor: SelectionPoint { segment: 0, offset: 0 },
+            head: SelectionPoint { segment: 4, offset: 3 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let quote = extract_from_segments(&segments, &selected).unwrap();
+        assert_eq!(quote.plain, "Edit\n\n-old\n+new");
+        assert_eq!(quote.markdown, "Edit\n\n```diff\n-old\n+new\n```");
     }
 
     #[test]

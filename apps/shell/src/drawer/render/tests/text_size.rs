@@ -728,9 +728,13 @@ fn check_popover(view: &Entity<AgentSurface>, win: &mut VisualTestContext, fit: 
         );
     }
     if fit.window.size.height >= px(TALL) {
-        let quoted = view
-            .read_with(win, |v, _| v.quote_popover_snapshot().unwrap().anchor)
-            .unwrap();
+        let quoted = view.read_with(win, |v, _| {
+            v.quotes
+                .last_frame
+                .borrow()
+                .selection_bounds(v.quotes.selection.as_ref().unwrap())
+                .unwrap()
+        });
         assert!(
             dialog.bottom() <= quoted.top() + px(0.5) || dialog.top() + px(0.5) >= quoted.bottom(),
             "{at}: {dialog:?} over {quoted:?}"

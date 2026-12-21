@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
-use crate::agent::quote_place::{QuotePlace, message_name};
+use crate::agent::quote_place::{QuotePlace, message_label, message_name};
 use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
@@ -464,7 +464,8 @@ fn styled_segment(
             let row = target.thread_id().and_then(|id| sel.linked_thread(id));
             let point = target.point();
             let base_title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
-            let title = message_name(base_title, row.and(point));
+            let location = row.and(point);
+            let title = message_label(base_title, location, '\u{a0}');
             let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
             let active = row.filter(|row| sel.can_follow(row, point.is_some()));
             let ink = if active.is_some() {
@@ -495,7 +496,7 @@ fn styled_segment(
                     Link::Thread {
                         id: row.thread.clone(),
                         point,
-                        name: format!("Open thread {title}, {status}"),
+                        name: format!("Open thread {}, {status}", message_name(base_title, location)),
                     },
                 ));
             }
@@ -503,6 +504,7 @@ fn styled_segment(
                 range,
                 look: span.look.clone(),
                 label_end: Some(label_end),
+                location_start: location.map(|_| start_in_display + base_title.len()),
             });
             at = span.range.end;
             continue;
@@ -528,12 +530,14 @@ fn styled_segment(
                 range: start_in_display..display.len(),
                 look: span.look.clone(),
                 label_end: Some(label_end),
+                location_start: None,
             });
         } else {
             display_spans.push(DisplaySpan {
                 range: start_in_display..label_end,
                 look: span.look.clone(),
                 label_end: None,
+                location_start: None,
             });
         }
         at = span.range.end;
@@ -558,72 +562,6 @@ fn styled_segment(
         },
         runs,
     ))
-}
-
-fn push_plain_with_thread_links(
-    text: &mut String,
-    spans: &mut Vec<markdown::Span>,
-    source: &str,
-    start_boundary: bool,
-) {
-    let mut at = 0;
-    let mut plain_from = 0;
-    while at < source.len() {
-        if let Some(address) = markdown::bare_thread_link_at(source, at, start_boundary) {
-            text.push_str(&source[plain_from..at]);
-            let start = text.len();
-            text.push_str(address);
-            spans.push(markdown::Span {
-                range: start..text.len(),
-                look: markdown::Look {
-                    link: Some(address.to_string()),
-                    ..Default::default()
-                },
-            });
-            at += address.len();
-            plain_from = at;
-            continue;
-        }
-        at += source[at..].chars().next().map_or(1, char::len_utf8);
-    }
-    text.push_str(&source[plain_from..]);
-}
-
-/// A line of what the person typed, with what they put between backticks
-/// as code and bare local thread links preserved as links. Nothing else
-/// they typed is taken for markup.
-pub(crate) fn code_spans(source: &str) -> markdown::Line {
-    let mut text = String::new();
-    let mut spans = Vec::new();
-    let mut rest = source;
-    let mut start_boundary = true;
-    while let Some(open) = rest.find('`') {
-        let after = &rest[open + 1..];
-        match after.find('`') {
-            None => break,
-            Some(0) => {
-                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open + 2], start_boundary);
-                rest = &after[1..];
-                start_boundary = false;
-            }
-            Some(close) => {
-                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open], start_boundary);
-                let start = text.len();
-                text.push_str(&after[..close]);
-                spans.push(markdown::Span {
-                    range: start..text.len(),
-                    look: markdown::Look {
-                        code: true,
-                        ..Default::default()
-                    },
-                });
-                rest = &after[close + 1..];
-                start_boundary = false;
-            }
-        }
-    }
-    push_plain_with_thread_links(&mut text, &mut spans, rest, start_boundary);
-    markdown::Line { text, spans }
 }
 
 fn colored_code_styled_text(language: Option<&str>, text: &str, p: Palette) -> (StyledText, String) {
@@ -822,6 +760,117 @@ fn thread_source(
         .into_any_element()
 }
 
+fn quoted_message_words(place: &QuotePlace, sel: &SelectionRenderCtx<'_>) -> Option<String> {
+    use crowbar_protocol::lever::ForkMessage;
+
+    if !place.quotes_person() {
+        return Some(markdown::line(sel.quoted_message(place)?).text);
+    }
+    let mut pending = vec![place.clone()];
+    let mut sources = std::collections::BTreeMap::new();
+    while let Some(source) = pending.pop() {
+        let Some(point) = source.point else {
+            continue;
+        };
+        let order = (
+            point.turn,
+            match point.message {
+                ForkMessage::Message => None,
+                ForkMessage::Steer(index) => Some(index),
+                ForkMessage::Reply => continue,
+            },
+        );
+        if sources.contains_key(&order) {
+            continue;
+        }
+        let Some(text) = sel.quoted_message(&source).filter(|text| text.contains("> ")) else {
+            continue;
+        };
+        let blocks = parse_bubble_blocks(text);
+        for block in &blocks {
+            if let BubbleBlock::Thread(earlier) = block
+                && earlier.thread == place.thread
+                && earlier.quotes_person()
+            {
+                pending.push(*earlier.clone());
+            }
+        }
+        sources.insert(order, (source.link()?, blocks));
+    }
+    let mut prior = std::collections::HashMap::new();
+    for (link, blocks) in sources.into_values() {
+        let words = source_words(blocks, &prior);
+        prior.insert(link, words);
+    }
+    prior.remove(&place.link()?)
+}
+
+fn source_words(blocks: Vec<BubbleBlock>, prior: &std::collections::HashMap<String, String>) -> String {
+    let mut previous = None;
+    let mut words = Vec::new();
+    for block in blocks {
+        match block {
+            BubbleBlock::Text(text) => words.push(
+                text.split('\n')
+                    .map(|row| markdown::code_spans(row).text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            BubbleBlock::Code { text, .. } => words.push(text),
+            BubbleBlock::Quote(text) => words.push(match previous.take() {
+                Some(BubbleBlock::Thread(source)) => {
+                    excerpt_line(&source, &text, || {
+                        prior.get(&source.link()?).map(|s| Cow::Borrowed(s.as_str()))
+                    })
+                    .text
+                }
+                Some(BubbleBlock::Source { .. }) => text,
+                _ => markdown::line(&text).text,
+            }),
+            source => {
+                previous = Some(source);
+                continue;
+            }
+        }
+        previous = None;
+    }
+    words.join("\n\n")
+}
+
+fn excerpt_line<'a>(
+    place: &QuotePlace,
+    quoted: &str,
+    original: impl FnOnce() -> Option<Cow<'a, str>>,
+) -> markdown::Line {
+    let personal = place.quotes_person();
+    let shown = markdown::quoted_line(quoted, &place.before, personal);
+    let starts_line = place.before.is_empty() || place.before.ends_with('\n');
+    if !personal && (starts_line || !quoted.starts_with("| ")) {
+        return shown;
+    }
+    let other = if starts_line && quoted.starts_with("> ") {
+        let Some(rows) = quoted
+            .split('\n')
+            .map(|row| row.strip_prefix("> "))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return shown;
+        };
+        markdown::code_spans(&rows.join("\n"))
+    } else {
+        markdown::line(quoted)
+    };
+    if other.text != shown.text
+        && !other.text.is_empty()
+        && let Some(original) = original()
+        && place.marks_words(&original, &other.text)
+        && !place.marks_words(&original, &shown.text)
+    {
+        return other;
+    }
+    shown
+}
+
 fn thread_excerpt(
     scope: &str,
     place: &QuotePlace,
@@ -830,7 +879,7 @@ fn thread_excerpt(
     p: Palette,
     sel: &SelectionRenderCtx<'_>,
 ) -> AnyElement {
-    let words = markdown::line(quoted);
+    let words = excerpt_line(place, quoted, || quoted_message_words(place, sel).map(Cow::Owned));
     let before = place.shown_before();
     let after = place.shown_after();
     let line = markdown::Line {
@@ -859,8 +908,11 @@ fn thread_excerpt(
     .map(|(mut segment, runs)| {
         let words = before.len()..segment.display_text.len() - after.len();
         segment.labels = vec![0..words.start, words.end..segment.display_text.len()];
-        segment.text = StyledText::new(segment.display_text.clone())
-            .with_runs(crate::quote_card::around_runs(runs, words, p.canvas, p));
+        let mut text = segment.display_text.replace('\t', " ");
+        for span in segment.spans.iter().filter(|span| span.look.code) {
+            text.replace_range(span.range.clone(), &segment.display_text[span.range.clone()]);
+        }
+        segment.text = StyledText::new(text).with_runs(crate::quote_card::around_runs(runs, words, p.canvas, p));
         sel.selectable(segment)
     });
     div()
@@ -1093,7 +1145,7 @@ pub(super) fn message_bubble_with(
                         col = col.child(styled_selectable_with_padding(
                             StyledLineSpec {
                                 scope,
-                                line: &code_spans(line),
+                                line: &markdown::code_spans(line),
                                 palette: within,
                                 weight: FontWeight::NORMAL,
                                 block_kind: BlockKind::Plain,
@@ -1171,47 +1223,6 @@ pub(super) fn message_bubble_with(
         said = said.child(whole(quoted, comment));
     }
     div().w_full().flex().justify_end().child(said)
-}
-
-/// A table's rows as cells, and whether the first is its head. The row of
-/// dashes under a head is left out.
-pub(crate) fn table_cells(rows: &[String]) -> (bool, Vec<Vec<String>>) {
-    let is_rule = |row: &str| {
-        let row = row.trim();
-        row.contains('-') && row.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
-    };
-    let headed = rows.get(1).is_some_and(|row| is_rule(row));
-    let cells = rows
-        .iter()
-        .enumerate()
-        .filter(|(at, _)| !(headed && *at == 1))
-        .map(|(_, row)| {
-            let row = row.trim();
-            let row = row.strip_prefix('|').unwrap_or(row);
-            let row = match row.strip_suffix('|') {
-                Some(rest) if !rest.ends_with('\\') => rest,
-                _ => row,
-            };
-            split_cells(row)
-        })
-        .collect();
-    (headed, cells)
-}
-
-/// A table row's cells. A pipe after a backslash is part of its cell, and
-/// stays escaped for the line's own reading to undo.
-fn split_cells(row: &str) -> Vec<String> {
-    let mut cells = vec![String::new()];
-    let mut escaped = false;
-    for c in row.chars() {
-        if c == '|' && !escaped {
-            cells.push(String::new());
-        } else if let Some(cell) = cells.last_mut() {
-            cell.push(c);
-        }
-        escaped = c == '\\' && !escaped;
-    }
-    cells.into_iter().map(|cell| cell.trim().to_string()).collect()
 }
 
 /// What a block of code needs of the drawer to draw its controls: who to
@@ -1525,7 +1536,7 @@ pub(super) fn answer_blocks_at(
                     sel,
                 )),
             markdown::Block::Table(rows) => {
-                let (headed, rows) = table_cells(&rows);
+                let (headed, rows) = markdown::table_cells(&rows);
                 let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
                 let rule = style::hairline(p);
                 let mut table = div()

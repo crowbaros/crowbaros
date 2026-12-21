@@ -72,10 +72,7 @@ use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, 
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
-use markdown_view::{
-    BubbleBlock, bubble_quotes, code_spans, link_place, parse_bubble_blocks, quote_pictures, quote_source_line,
-    table_cells,
-};
+use markdown_view::{BubbleBlock, bubble_quotes, link_place, parse_bubble_blocks, quote_pictures, quote_source_line};
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]
 use picker::{
@@ -1758,6 +1755,12 @@ impl Render for AgentSurface {
             let frame = self.frame.clone();
             let parent_scroll = parent.map(|_| self.scroll.beside.clone());
             let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
+            let restoring = !state.loading()
+                && self
+                    .quote_selection()
+                    .popover
+                    .as_ref()
+                    .is_some_and(|p| p.resume_at.is_some());
             let surface = this;
             let left = self.left;
             let output = (!self.popped).then(|| self.output.clone());
@@ -1784,7 +1787,7 @@ impl Render for AgentSurface {
                         let prev_anchor = active_sel
                             .as_ref()
                             .filter(|s| !s.is_empty())
-                            .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
+                            .and_then(|sel| last.selection_bounds(sel));
                         let prev_area = last.area_for(prev_anchor);
                         std::mem::swap(&mut *next, &mut *last);
                         next.clear();
@@ -1792,13 +1795,18 @@ impl Render for AgentSurface {
                         let next_anchor = active_sel
                             .as_ref()
                             .filter(|s| !s.is_empty())
-                            .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
+                            .and_then(|sel| last.selection_bounds(sel));
                         let anchor_changed = valid
                             && active_sel.as_ref().is_some_and(|s| !s.is_empty())
                             && (prev_anchor != next_anchor || prev_area != last.area_for(next_anchor));
                         (valid, anchor_changed)
                     };
-                    if !valid {
+                    if restoring {
+                        let surface = surface.clone();
+                        cx.defer(move |cx| {
+                            let _ = surface.update(cx, super::AgentSurface::restore_quote_selection);
+                        });
+                    } else if !valid {
                         let surface = surface.clone();
                         cx.defer(move |cx| {
                             let _ = surface.update(cx, super::AgentSurface::clear_text_selection);

@@ -123,6 +123,8 @@ proptest! {
         }
         let place = QuotePlace::record(&text, words.clone(), "t-51c79fa368ab", reply(3), &title).unwrap();
         prop_assert_eq!(found(&text, sent, &place), Some(words.start));
+        prop_assert!(place.marks_words(&text, sent));
+        prop_assert!(!place.marks_words(&text, ""));
         prop_assert_eq!(
             u32::try_from(places(&text, &place.before, sent, &place.after).count()).ok(),
             Some(place.of)

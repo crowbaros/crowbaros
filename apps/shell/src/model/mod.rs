@@ -123,8 +123,46 @@ pub(crate) fn agent_surface_moved(model: &Entity<Model>, cx: &mut App) {
     moved(model, cx);
 }
 
+/// A byte offset within one rendered segment of a selectable message scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SelectionPoint {
+    pub(crate) segment: usize,
+    pub(crate) offset: usize,
+}
+
+/// How drag-selection extends from the initial pointer press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SelectionGranularity {
+    #[default]
+    Char,
+    Word,
+    Segment,
+}
+
+/// Active text selection inside one message/turn scope of the thread view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadSelection {
+    pub(crate) scope: String,
+    pub(crate) anchor: SelectionPoint,
+    pub(crate) head: SelectionPoint,
+    pub(crate) granularity: SelectionGranularity,
+    pub(crate) anchor_word: std::ops::Range<usize>,
+    pub(crate) anchor_snippet: Option<String>,
+    pub(crate) tail_snippet: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QuoteAnchor {
+    pub(crate) selection: ThreadSelection,
+    pub(crate) viewport: Size<Pixels>,
+    pub(crate) area: Bounds<Pixels>,
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) source: Option<Bounds<Pixels>>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct QuotePopoverState {
+    pub(crate) resume_at: Option<Box<QuoteAnchor>>,
     pub(crate) target: Arc<str>,
     pub(crate) editing_id: Option<u64>,
     pub(crate) place: Option<crate::agent::quote_place::QuotePlace>,
@@ -132,7 +170,6 @@ pub(crate) struct QuotePopoverState {
     pub(crate) markdown: String,
     pub(crate) is_code: bool,
     pub(crate) code_language: Option<String>,
-    pub(crate) anchor: Option<Bounds<Pixels>>,
 }
 
 pub(crate) struct Model {

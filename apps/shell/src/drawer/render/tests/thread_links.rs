@@ -631,7 +631,10 @@ fn bare_deep_message_links_open_other_and_current_threads_at_the_target_message(
 
     let (view, win) = drawer(cx, "See crowbar-thread://t-abc#turn-2 for context.");
     let text = shown(&view, win);
-    assert!(text.contains("Check the tables · turn 2\u{a0}●\u{a0}Working"), "{text}");
+    assert!(
+        text.contains("Check the tables · turn\u{a0}2\u{a0}●\u{a0}Working"),
+        "{text}"
+    );
     check_links(win, &["Open thread Check the tables · turn 2, Working"]);
 
     let control = view
@@ -689,7 +692,7 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
 
     let url = "crowbar-thread://t-abc#turn-2";
     let (view, win) = drawer(cx, url);
-    let title = "Report](https://example.org) [Other";
+    let title = "Report](https://example.org) [Other\u{a0}name";
     win.update(|w, cx| {
         view.read(cx).model.clone().update(cx, |m, _| {
             m.agent.handle_event(
@@ -706,7 +709,8 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
         view.update(cx, |v, cx| {
             let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
             let expected_label = format!("{title} · turn 2");
-            assert!(segment.display_text.starts_with(&expected_label));
+            let drawn = format!("{title} · turn\u{a0}2");
+            assert!(segment.display_text.starts_with(&drawn));
             let anchor = SelectionPoint {
                 segment: segment.segment_ix,
                 offset: 0,
@@ -730,6 +734,17 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
             );
             assert!(v.copy_text_selection(true, cx));
             assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(url));
+            let selection = v.quotes.selection.as_mut().unwrap();
+            selection.anchor.offset = drawn.find("turn").unwrap();
+            selection.head.offset = drawn.len();
+            assert!(v.copy_text_selection(false, cx));
+            assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("turn 2"));
+            assert!(v.copy_text_selection(true, cx));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                format!("[turn 2]({url})")
+            );
+            v.quotes.selection.as_mut().unwrap().anchor.offset = 0;
             v.quotes.selection.as_mut().unwrap().head.offset = "Report](https://example.org)".len();
             assert!(v.copy_text_selection(true, cx));
             let partial = cx.read_from_clipboard().unwrap().text().unwrap();
@@ -740,11 +755,11 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
         });
     });
 
-    let glued = crate::drawer::render::markdown_view::code_spans("`code`crowbar-thread://t-abc#turn-1");
+    let glued = crate::markdown::code_spans("`code`crowbar-thread://t-abc#turn-1");
     assert!(glued.spans.iter().all(|span| span.look.link.is_none()));
-    let empty_ticks = crate::drawer::render::markdown_view::code_spans("``crowbar-thread://t-abc#turn-1");
+    let empty_ticks = crate::markdown::code_spans("``crowbar-thread://t-abc#turn-1");
     assert!(empty_ticks.spans.iter().all(|span| span.look.link.is_none()));
-    let spaced = crate::drawer::render::markdown_view::code_spans("`code` crowbar-thread://t-abc#turn-1");
+    let spaced = crate::markdown::code_spans("`code` crowbar-thread://t-abc#turn-1");
     assert!(
         spaced
             .spans
@@ -1549,6 +1564,119 @@ fn pop_out_quote(cx: &mut TestAppContext, editing: bool) {
         assert_eq!(snap.draft, "Keep this draft");
         assert!(!snap.state.sending());
     });
+}
+
+fn ferry_reply(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    super::thread_quotes::drawer_with(
+        cx,
+        json!([{"turn":1,"message":"How is the work going?","state":"done","answer":"Take the ferry at noon."}]),
+    )
+}
+
+#[gpui::test]
+fn reopening_a_comment_keeps_it_beside_the_same_words(cx: &mut TestAppContext) {
+    for popped in [false, true] {
+        let (view, win) = ferry_reply(cx);
+        win.simulate_resize(size(px(380.), px(800.)));
+        win.run_until_parked();
+        quote_first_reply(&view, win);
+        win.simulate_input("Keep the map.");
+        win.simulate_keystrokes("left left left left");
+        win.run_until_parked();
+        let before = win.debug_bounds("quote-card-comment").unwrap();
+        assert!(view.read_with(win, |v, _| v.quote_popover_snapshot().unwrap().place.is_some()));
+        let model = put_away(view, win);
+        let (view, win) = reopen(cx, model, popped);
+        let current = win.debug_bounds("quote-card-comment").unwrap();
+        if !popped {
+            assert_eq!(current, before);
+        }
+        view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let selection = v.quotes.selection.as_ref().unwrap();
+            let bounds = frame.selection_bounds(selection).unwrap();
+            assert!(bounds.bottom() <= current.top() || bounds.top() >= current.bottom());
+            assert_eq!(frame.extract(selection).unwrap().plain, "Take the ferry at noon.");
+        });
+        win.simulate_input("paper ");
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.quote_comment_entity().read(cx).text(), "Keep the paper map.");
+        });
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(win.debug_bounds("selection-pill").is_some());
+        view.read_with(win, |v, cx| {
+            assert!(v.has_non_empty_selection());
+            assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn opening_a_thread_waits_for_its_reply_before_restoring_the_highlight(cx: &mut TestAppContext) {
+    let (view, win) = ferry_reply(cx);
+    quote_first_reply(&view, win);
+    win.simulate_input("Keep the map.");
+    win.simulate_keystrokes("left left left left");
+    win.run_until_parked();
+    let before = win.debug_bounds("quote-card-comment").unwrap();
+    let open = |thread: &str, win: &mut VisualTestContext| {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx)));
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().loading()));
+    };
+    let loaded = |thread: &str, win: &mut VisualTestContext| {
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":thread,"turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":"Take the ferry at noon."}
+            ]}),
+        );
+    };
+    open("t-other", win);
+    loaded("t-other", win);
+    assert!(!view.read_with(win, |v, _| v.has_selection() || v.has_quote_popover()));
+    open(super::thread_quotes::THREAD, win);
+    assert_eq!(win.debug_bounds("quote-card-comment"), Some(before));
+    assert!(!view.read_with(win, |v, _| v.has_selection()));
+    loaded(super::thread_quotes::THREAD, win);
+    assert_eq!(win.debug_bounds("quote-card-comment"), Some(before));
+    assert!(view.read_with(win, |v, _| v.has_non_empty_selection()));
+    win.simulate_input("paper ");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.quote_comment_entity().read(cx).text(), "Keep the paper map.");
+        assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_changed_reply_cannot_inherit_a_suspended_quotes_highlight(cx: &mut TestAppContext) {
+    let (view, win) = ferry_reply(cx);
+    quote_first_reply(&view, win);
+    win.simulate_input("Keep the map.");
+    let model = put_away(view, win);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(
+                &json!({"reply":"resumed","thread":super::thread_quotes::THREAD,"turns":[
+                    {"turn":1,"message":"How is the work going?","state":"done","answer":"Take the train at noon."}
+                ]}),
+            )
+            .unwrap(),
+        );
+    });
+    let (view, win) = reopen(cx, model, false);
+    assert!(shown(&view, win).contains("Take the train at noon."));
+    win.simulate_input(" Again.");
+    view.read_with(win, |v, cx| {
+        assert!(!v.has_selection());
+        assert_eq!(v.quote_popover_snapshot().unwrap().preview, "Take the ferry at noon.");
+        assert_eq!(v.quote_comment_entity().read(cx).text(), "Keep the map. Again.");
+    });
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(win.debug_bounds("selection-pill").is_none());
 }
 
 #[gpui::test]

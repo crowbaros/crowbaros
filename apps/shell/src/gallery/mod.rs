@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 78] = [
+pub(crate) const SCENES: [&str; 80] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -81,6 +81,8 @@ pub(crate) const SCENES: [&str; 78] = [
     "quote-edit",
     "quote-edit-words",
     "quote-edit-pictures",
+    "quote-comment",
+    "quote-structure",
     "quotes-sent",
     "quotes-sent-details",
     "request",
@@ -166,6 +168,7 @@ pub(super) enum Then {
     ProjectName(&'static str),
     /// Open one of the staged quotes, by its place in the tray, to edit it.
     EditQuote(usize),
+    CommentQuote(&'static str),
     /// Show every staged quote, not the newest few.
     UnfoldQuotes,
     /// Remove one of the staged quotes, by its place in the tray.
@@ -247,6 +250,36 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
         }
     }
     Ok(out)
+}
+
+fn comment_quote(words: &str, view: &mut AgentSurface, window: &mut Window, cx: &mut Context<AgentSurface>) {
+    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+
+    let scope = "md-1";
+    let selection = view
+        .quotes
+        .last_frame
+        .borrow()
+        .scope_segments(scope)
+        .into_iter()
+        .find_map(|segment| {
+            let start = segment.display_text.find(words)?;
+            let at = |offset| SelectionPoint {
+                segment: segment.segment_ix,
+                offset,
+            };
+            Some(ThreadSelection {
+                scope: scope.into(),
+                anchor: at(start),
+                head: at(start + words.len()),
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            })
+        });
+    view.quotes.selection = selection;
+    view.open_quote_popover_from_selection(window, cx);
 }
 
 pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
@@ -454,6 +487,19 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                         });
                     }
                 }
+                Then::CommentQuote(words) => {
+                    let _ = window.update(cx, |_, window, cx| {
+                        cx.on_next_frame(window, move |view, window, cx| {
+                            if view.quotes.last_frame.borrow().segments.is_empty() {
+                                cx.on_next_frame(window, move |view, window, cx| {
+                                    comment_quote(words, view, window, cx);
+                                });
+                            } else {
+                                comment_quote(words, view, window, cx);
+                            }
+                        });
+                    });
+                }
                 Then::UnfoldQuotes => {
                     let _ = window.update(cx, |view, _, cx| view.toggle_quote_tray(cx));
                 }
@@ -603,6 +649,10 @@ mod tests {
                             controller.render_snapshot().staged_quotes.len() > place,
                             "{name}: quote {place} is staged"
                         );
+                        continue;
+                    }
+                    Then::CommentQuote(words) => {
+                        assert!(controller.state().turns()[0].answer.contains(words), "{name}: {words}");
                         continue;
                     }
                 };

@@ -43,7 +43,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1042,6 +1042,9 @@ historical behavior evidence, not a current Fedora workflow.
   the selection. The quote shows that text dimmed around the marked
   words while you write its comment, in its row and card while it is
   staged, and after you send it, so you see everything the Agent gets.
+  A sent quote shows the words you selected, including when you copy
+  or quote them again. The Agent also gets the Markdown for headings,
+  lists, tables, quotes and code.
   When the words are too long for the room, the comment card, the row
   and the open card leave out the middle of the words, so their start,
   their end and the text on both sides stay in view; the Agent still
@@ -1069,7 +1072,9 @@ historical behavior evidence, not a current Fedora workflow.
   you click outside or the linked thread changes name. Hide the drawer
   or visit another thread from the launcher. When you return, each thread
   keeps its own unfinished comment and caret until you add it, cancel it
-  or end the thread. Unfinished comments last only while Shell is running.
+  or end the thread. If the passage is still in view and matches your
+  selection, the drawer highlights it again beside the comment.
+  Unfinished comments last only while Shell is running.
   Escape cancels the comment. Escape on a selection clears it and puts
   the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies

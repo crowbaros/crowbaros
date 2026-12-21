@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+mod interaction;
+mod structured;
+
 use super::{click_drawer_control, review_drawer};
 use crate::{
     agent::{
@@ -14,7 +17,7 @@ use crowbar_protocol::lever::{ForkMessage, ForkPoint};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-const THREAD: &str = "t-51c79fa368ab";
+pub(super) const THREAD: &str = "t-51c79fa368ab";
 const ANSWER: &str =
     "Take the second option first. We could ship the first option or the second option and wait for the review.";
 const HEADER: &str = "From thread \"Release plan\" (message: crowbar-thread://t-51c79fa368ab#turn-1-reply, \
@@ -27,7 +30,10 @@ fn drawer(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestCont
     )
 }
 
-fn drawer_with(cx: &mut TestAppContext, turns: serde_json::Value) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+pub(super) fn drawer_with(
+    cx: &mut TestAppContext,
+    turns: serde_json::Value,
+) -> (Entity<AgentSurface>, &mut VisualTestContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = review_drawer(cx);
@@ -875,6 +881,9 @@ mod words_sent {
     #[derive(Clone, Debug)]
     enum Part {
         Prose(Vec<Piece>),
+        Heading(u8, String),
+        List(Vec<String>),
+        Table(Vec<[String; 2]>),
         Carried(String),
         Code(String),
         Diff(Vec<&'static str>),
@@ -951,6 +960,9 @@ mod words_sent {
         let code_line = prop::sample::select(vec!["", "  ", "    let x = 1;", "  y  ", "\tz"]);
         prop_oneof![
             4 => prop::collection::vec(piece(), 1..5).prop_map(Part::Prose),
+            1 => (1u8..=6, label()).prop_map(|(level, title)| Part::Heading(level, title)),
+            1 => prop::collection::vec(label(), 1..4).prop_map(Part::List),
+            1 => prop::collection::vec([label(), label()], 1..4).prop_map(Part::Table),
             1 => label().prop_map(Part::Carried),
             2 => prop::collection::vec(code_line, 1..5).prop_map(|lines| Part::Code(lines.join("\n"))),
             2 => prop::collection::vec(
@@ -988,6 +1000,7 @@ mod words_sent {
                                     range: start..seg.display.len(),
                                     look: look(LINK, None),
                                     label_end: Some(label_end),
+                                    location_start: None,
                                 });
                             }
                             Piece::Thread(label) => {
@@ -997,6 +1010,7 @@ mod words_sent {
                                     range: chip.clone(),
                                     look: look(THREAD_LINK, Some(label)),
                                     label_end: Some(title.end),
+                                    location_start: None,
                                 });
                                 seg.atoms.push(Atom {
                                     shown: chip,
@@ -1008,6 +1022,43 @@ mod words_sent {
                     }
                     built.push(seg);
                 }
+                Part::Heading(level, title) => {
+                    let mut heading = Built::new(BlockKind::Heading(*level), join);
+                    heading.words(title);
+                    built.push(heading);
+                }
+                Part::List(items) => {
+                    for (ix, words) in items.iter().enumerate() {
+                        let kind = BlockKind::ListItem {
+                            marker: if ix == 0 { "•" } else { "2." }.into(),
+                            depth: ix % 2,
+                        };
+                        let mut item = Built::new(kind, if ix == 0 { join } else { "\n" });
+                        item.words(words);
+                        built.push(item);
+                    }
+                }
+                Part::Table(rows) => {
+                    for (row_ix, row) in rows.iter().enumerate() {
+                        for (col_ix, words) in row.iter().enumerate() {
+                            let kind = BlockKind::TableCell {
+                                table_ix: at,
+                                row_ix,
+                                col_ix,
+                                col_count: row.len(),
+                                headed: true,
+                            };
+                            let then = match (row_ix, col_ix) {
+                                (0, 0) => join,
+                                (_, 0) => "\n",
+                                _ => "\t",
+                            };
+                            let mut cell = Built::new(kind, then);
+                            cell.words(words);
+                            built.push(cell);
+                        }
+                    }
+                }
                 Part::Carried(words) => {
                     let mut source = Built::new(BlockKind::Plain, join);
                     let all = source.added("XYZ ● ZZ");
@@ -1015,6 +1066,7 @@ mod words_sent {
                         range: all.clone(),
                         look: look(THREAD_LINK, None),
                         label_end: Some("XYZ".len()),
+                        location_start: None,
                     });
                     source.labels.push(all);
                     built.push(source);
@@ -1059,7 +1111,6 @@ mod words_sent {
     struct Expected {
         words: String,
         code: bool,
-        read: Option<String>,
     }
 
     fn expected(built: &[Built], start: SelectionPoint, end: SelectionPoint) -> Option<Expected> {
@@ -1141,33 +1192,9 @@ mod words_sent {
             }
             None => core,
         };
-        let code_at = code_block.as_ref().map(|_| ());
-        let touched: Vec<usize> = owns
-            .iter()
-            .enumerate()
-            .filter(|(_, own)| !own.is_empty() && own.start < words.end && words.start < own.end)
-            .map(|(ix, _)| ix)
-            .collect();
-        let read = (code_at.is_none()
-            && !touched
-                .iter()
-                .any(|ix| matches!(built[*ix].kind, BlockKind::CodeLine { .. })))
-        .then(|| {
-            let mut read = text[words.clone()].to_string();
-            for ix in touched.iter().rev() {
-                let own = &owns[*ix];
-                let starts = words.start <= own.start;
-                let whole = starts && own.end <= words.end;
-                if built[*ix].kind == BlockKind::Quote && starts && (touched.len() > 1 || whole) {
-                    read.insert_str(own.start - words.start, "> ");
-                }
-            }
-            read
-        });
         Some(Expected {
             words: text[words].to_string(),
-            code: code_at.is_some(),
-            read,
+            code: code_block.is_some(),
         })
     }
 
@@ -1259,19 +1286,18 @@ mod words_sent {
             let sent = compose_message_with_quotes(&[quote], "");
             let blocks = parse_bubble_blocks(&sent);
             prop_assert_eq!(blocks.len(), 2, "{}", sent);
-            let header = BubbleBlock::Thread(Box::new(place));
+            let header = BubbleBlock::Thread(Box::new(place.clone()));
             prop_assert_eq!(&blocks[0], &header);
-            match (&blocks[1], want.code, want.read.as_deref()) {
-                (BubbleBlock::Code { language, text }, true, _) => {
+            match (&blocks[1], want.code) {
+                (BubbleBlock::Code { language, text }, true) => {
                     prop_assert_eq!(language.as_deref(), Some("sh"));
                     prop_assert_eq!(text.as_str(), words);
                 }
-                (BubbleBlock::Quote(text), false, Some(read)) => {
-                    let shown = markdown::line(text).text;
-                    prop_assert_eq!(shown.as_str(), read, "{}", sent);
+                (BubbleBlock::Quote(text), false) => {
+                    let shown = markdown::quoted_line(text, &place.before, false);
+                    prop_assert_eq!(shown.text.as_str(), words, "{}", sent);
                 }
-                (BubbleBlock::Quote(_), false, None) => {}
-                (other, code, _) => prop_assert!(false, "code {code}: {other:?} from {sent}"),
+                (other, code) => prop_assert!(false, "code {code}: {other:?} from {sent}"),
             }
         }
     }
@@ -1567,6 +1593,7 @@ fn an_empty_selection_in_a_thread_link_quotes_nothing() {
             ..crate::markdown::Look::default()
         },
         label_end: Some(4 + "Release plan".len()),
+        location_start: None,
     }];
     let segments = vec![MessageSegment {
         segment_ix: 0,

@@ -154,6 +154,22 @@ impl QuotePlace {
         })
     }
 
+    pub(crate) fn quotes_person(&self) -> bool {
+        self.point
+            .is_some_and(|point| matches!(point.message, ForkMessage::Message | ForkMessage::Steer(_)))
+    }
+
+    pub(crate) fn marks_words(&self, text: &str, words: &str) -> bool {
+        let Some(nth) = usize::try_from(self.nth).ok().and_then(|n| n.checked_sub(1)) else {
+            return false;
+        };
+        places(text, &self.before, words, &self.after)
+            .nth(nth)
+            .and_then(|start| Self::record(text, start..start + words.len(), &self.thread, self.point, &self.title))
+            .as_ref()
+            == Some(self)
+    }
+
     /// The address of the message, or of the thread when the words were not
     /// in a message. `None` for a thread that is not a local one.
     pub(crate) fn link(&self) -> Option<String> {
@@ -263,11 +279,15 @@ impl QuotePlace {
 
 /// What a link to a message calls it: the thread's title, and which message.
 pub(crate) fn message_name(title: &str, point: Option<ForkPoint>) -> String {
+    message_label(title, point, ' ')
+}
+
+pub(crate) fn message_label(title: &str, point: Option<ForkPoint>, space: char) -> String {
     match point {
         Some(ForkPoint { turn, message }) => match message {
-            ForkMessage::Message => format!("{title} · turn {turn}"),
-            ForkMessage::Steer(index) => format!("{title} · turn {turn}, follow-up {}", index + 1),
-            ForkMessage::Reply => format!("{title} · reply {turn}"),
+            ForkMessage::Message => format!("{title} · turn{space}{turn}"),
+            ForkMessage::Steer(index) => format!("{title} · turn{space}{turn}, follow-up{space}{}", index + 1),
+            ForkMessage::Reply => format!("{title} · reply{space}{turn}"),
         },
         None => title.to_string(),
     }

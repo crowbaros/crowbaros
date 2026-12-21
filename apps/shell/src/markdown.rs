@@ -115,6 +115,71 @@ pub(crate) fn bare_thread_link_at(source: &str, at: usize, start_boundary: bool)
     .then_some(address)
 }
 
+fn push_plain_with_thread_links(text: &mut String, spans: &mut Vec<Span>, source: &str, start_boundary: bool) {
+    let mut at = 0;
+    let mut plain_from = 0;
+    while at < source.len() {
+        if let Some(address) = bare_thread_link_at(source, at, start_boundary) {
+            text.push_str(&source[plain_from..at]);
+            let start = text.len();
+            text.push_str(address);
+            spans.push(Span {
+                range: start..text.len(),
+                look: Look {
+                    link: Some(address.to_string()),
+                    ..Default::default()
+                },
+            });
+            at += address.len();
+            plain_from = at;
+            continue;
+        }
+        at += source[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    text.push_str(&source[plain_from..]);
+}
+
+/// A line of what the person typed, with what they put between backticks
+/// as code and bare local thread links preserved as links. Nothing else
+/// they typed is taken for markup.
+pub(crate) fn code_spans(source: &str) -> Line {
+    let mut out = Line::default();
+    message_inline(source, &mut out);
+    out
+}
+
+fn message_inline(source: &str, out: &mut Line) {
+    let Line { text, spans } = out;
+    let mut rest = source;
+    let mut start_boundary = true;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        match after.find('`') {
+            None => break,
+            Some(0) => {
+                push_plain_with_thread_links(text, spans, &rest[..open + 2], start_boundary);
+                rest = &after[1..];
+                start_boundary = false;
+            }
+            Some(close) => {
+                push_plain_with_thread_links(text, spans, &rest[..open], start_boundary);
+                let start = text.len();
+                text.push_str(&after[..close]);
+                spans.push(Span {
+                    range: start..text.len(),
+                    look: Look {
+                        code: true,
+                        ..Default::default()
+                    },
+                });
+                rest = &after[close + 1..];
+                start_boundary = false;
+            }
+        }
+    }
+    push_plain_with_thread_links(text, spans, rest, start_boundary);
+}
+
 /// Reads one line's worth of words: `**strong**`, `*emphasis*`, `~~struck~~`,
 /// `` `code` ``, `[a link](where)`, and a bare `https://` address.
 pub(crate) fn line(source: &str) -> Line {
@@ -362,6 +427,125 @@ fn heading(line: &str) -> Option<(u8, &str)> {
     let rest = &line[level..];
     ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' ')))
         .then(|| (level as u8, rest.trim().trim_end_matches('#').trim_end()))
+}
+
+/// A table's rows as cells, and whether the first is its head. The row of
+/// dashes under a head is left out.
+pub(crate) fn table_cells(rows: &[impl AsRef<str>]) -> (bool, Vec<Vec<String>>) {
+    let is_rule = |row: &str| {
+        let row = row.trim();
+        row.contains('-') && row.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    };
+    let headed = rows.get(1).is_some_and(|row| is_rule(row.as_ref()));
+    let cells = rows
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !(headed && *at == 1))
+        .map(|(_, row)| {
+            let row = row.as_ref().trim();
+            let row = row.strip_prefix('|').unwrap_or(row);
+            let row = match row.strip_suffix('|') {
+                Some(rest) if !rest.ends_with('\\') => rest,
+                _ => row,
+            };
+            split_cells(row)
+        })
+        .collect();
+    (headed, cells)
+}
+
+/// A table row's cells. A pipe after a backslash is part of its cell, and
+/// stays escaped for the line's own reading to undo.
+fn split_cells(row: &str) -> Vec<String> {
+    let mut cells = vec![String::new()];
+    let mut escaped = false;
+    for c in row.chars() {
+        if c == '|' && !escaped {
+            cells.push(String::new());
+        } else if let Some(cell) = cells.last_mut() {
+            cell.push(c);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    cells.into_iter().map(|cell| cell.trim().to_string()).collect()
+}
+
+fn selected_table(rows: &[&str], out: &mut String) {
+    let (_, rows) = table_cells(rows);
+    for (index, cells) in rows.into_iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        for (column, cell) in cells.into_iter().filter(|cell| !cell.is_empty()).enumerate() {
+            if column > 0 {
+                out.push('\t');
+            }
+            out.push_str(&cell);
+        }
+    }
+}
+
+pub(crate) fn quoted_line(source: &str, before: &str, from_message: bool) -> Line {
+    let mut out = Line::default();
+    let mut prose = String::with_capacity(source.len());
+    let mut continuation = None;
+    let rows: Vec<_> = source.split('\n').collect();
+    let table_row = |row: &str| row.starts_with("| ") && row.ends_with(" |");
+    let mut at = 0;
+    while let Some(&row) = rows.get(at) {
+        let mid_line = at == 0 && !before.is_empty() && !before.ends_with('\n');
+        if at > 0 {
+            prose.push('\n');
+        }
+        let indent = continuation.take();
+        at += 1;
+        if !mid_line && let Some(body) = row.strip_prefix("> ") {
+            prose.push_str(body);
+        } else if let Some((mark, info)) = fence(row)
+            && mark.starts_with('`')
+            && !info.contains('`')
+            && let Some(end) = rows[at..].iter().position(|line| *line == mark)
+        {
+            inline(&prose, &Look::default(), &mut out);
+            prose.clear();
+            out.push(
+                &rows[at..at + end].join("\n"),
+                &Look {
+                    code: true,
+                    ..Look::default()
+                },
+            );
+            at += end + 1;
+        } else if !from_message && table_row(row) {
+            let first = at - 1;
+            while rows.get(at).is_some_and(|next| table_row(next)) {
+                at += 1;
+            }
+            selected_table(&rows[first..at], &mut prose);
+        } else if from_message {
+            inline(&prose, &Look::default(), &mut out);
+            prose.clear();
+            message_inline(row, &mut out);
+        } else if mid_line {
+            prose.push_str(row);
+        } else if let Some((level, _)) = heading(row)
+            && let Some(body) = row.get(usize::from(level) + 1..)
+        {
+            prose.push_str(body);
+        } else if let Some((_, _, body)) = list_item(row) {
+            continuation = Some(row.len() - body.len());
+            prose.push_str(body);
+        } else if let Some(width) = indent
+            && row.len() - row.trim_start_matches(' ').len() >= width
+        {
+            prose.push_str(&row[width..]);
+            continuation = Some(width);
+        } else {
+            prose.push_str(row);
+        }
+    }
+    inline(&prose, &Look::default(), &mut out);
+    out
 }
 
 /// Reads an answer into its blocks.

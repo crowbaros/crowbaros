@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, bar_offers_new_thread, code_spans, failure_summary, instance_trouble, model_matches,
-    offers_send_again, table_cells, title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon,
-    wait_line, wait_title,
+    View, WaitTone, bar_offers_new_thread, failure_summary, instance_trouble, model_matches, offers_send_again,
+    title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
+use crate::markdown::code_spans;
+use crate::markdown::table_cells;
 
 mod asks;
 mod attachments;
@@ -1011,13 +1012,22 @@ fn quote_overlay_placement_and_preview_clamp_cleanly() {
     for y in 47..192 {
         for height in [34., 62., 90.] {
             let link = Bounds::new(point(px(45.), px(y as f32)), size(px(160.), px(22.)));
-            let (left, top) = super::quotes::place_selection_actions(link, (326., height), short, px(320.));
-            assert_eq!(left, 8.);
-            assert!(top >= 8. && top + height <= 312.);
-            assert!(
-                px(top + height) <= link.top() || px(top) >= link.bottom(),
-                "{y} {height} {top}"
-            );
+            let title = Bounds::new(link.origin - point(px(0.), px(40.)), size(px(200.), px(36.)));
+            for source in [None, Some(title)] {
+                let (left, top) = super::quotes::place_selection_actions(link, source, (326., height), short, px(320.));
+                assert_eq!(left, 8.);
+                assert!(top >= 8. && top + height <= 312.);
+                assert!(
+                    px(top + height) <= link.top() || px(top) >= link.bottom(),
+                    "{y} {height} {top}"
+                );
+                if source.is_some()
+                    && (title.top() >= short.top() + px(height + 16.)
+                        || link.bottom() + px(height + 16.) <= short.bottom())
+                {
+                    assert!(px(top + height) <= title.top() || px(top) >= link.bottom());
+                }
+            }
         }
     }
 }
