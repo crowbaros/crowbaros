@@ -77,6 +77,61 @@ fn the_parent_stops_a_continuation_when_the_first_helper_arrives_after_group_sto
     svc.shutdown(&mut log).unwrap();
 }
 
+fn queue_follow_up(svc: &mut Service, log: &mut Log, child: &str) {
+    let follow = json!({"op":"send","thread":child,"text":"Follow up"});
+    let reply = svc.handle_request(1, true, false, &follow, log).reply.unwrap();
+    assert_eq!(reply["reply"], "queued", "{reply}");
+}
+
+fn finish_stopped_continuation(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    db: &rusqlite::Connection,
+    child: &str,
+) {
+    assert_eq!(task_cancellations(handle), ["s-review"]);
+    assert_eq!(
+        db.query_row(
+            "SELECT state FROM queued WHERE thread_id=?1 AND text='Follow up'",
+            [child],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "queued"
+    );
+    finish_turn(svc, handle, log, child, 2);
+    check_personal_follow_up(svc, handle, log, child, 3);
+    assert!(returns(svc, log).is_empty());
+    assert_eq!(task_in_parent(svc, log)["state"], "stopped");
+    assert_eq!(task_delivery(db), "suppressed");
+}
+
+#[test]
+fn a_queued_follow_up_does_not_release_the_first_helper_reported_after_group_stop() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    working_parent(&mut svc, &handle, &mut log);
+    handle.take_calls();
+    cancel_from_parent(&mut svc, &handle, &mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    queue_follow_up(&mut svc, &mut log, &child);
+    handle.push_event(task_helper(&child, "working"));
+    svc.on_harness_readable(&mut log);
+    assert_eq!(task_cancellations(&handle), ["helper"]);
+    handle.push_events([
+        task_helper(&child, "done"),
+        HarnessEvent::TextChunk {
+            thread_id: child.clone(),
+            text: "Late continuation".into(),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    finish_stopped_continuation(&mut svc, &handle, &mut log, &db, &child);
+    svc.shutdown(&mut log).unwrap();
+}
+
 #[test]
 fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment() {
     let dir = TempDir::new();
@@ -85,9 +140,9 @@ fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment(
     buffer_continuation(&mut svc, &handle, &mut log, &child);
     handle.take_calls();
     cancel_from_parent(&mut svc, &handle, &mut log);
+    queue_follow_up(&mut svc, &mut log, &child);
     svc.on_wake(&mut log);
-    assert_eq!(task_cancellations(&handle), ["s-review"]);
-    assert_eq!(task_delivery(&db), "suppressed");
+    finish_stopped_continuation(&mut svc, &handle, &mut log, &db, &child);
     svc.shutdown(&mut log).unwrap();
 }
 
@@ -119,9 +174,7 @@ fn a_queued_follow_up_can_start_its_own_helper_after_the_stopped_assignment_repo
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
     working_parent(&mut svc, &handle, &mut log);
-    let follow = json!({"op":"send","thread":child,"text":"Follow up"});
-    let reply = svc.handle_request(1, true, false, &follow, &mut log).reply.unwrap();
-    assert_eq!(reply["reply"], "queued", "{reply}");
+    queue_follow_up(&mut svc, &mut log, &child);
     handle.take_calls();
     cancel_from_parent(&mut svc, &handle, &mut log);
     assert_eq!(task_cancellations(&handle), ["s-review"]);

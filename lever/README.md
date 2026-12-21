@@ -2528,6 +2528,9 @@ in an idle child of this parent, give its thread ID in `reuse_child`.
 Match its folder, harness instance, Model, effort and read-only access.
 The child keeps its own history, including the person’s follow-ups.
 A busy, archived, stopped, independent or incompatible child cannot take the work.
+After a parent cancels an assignment, the child can stay unavailable until
+its harness exits or the person starts a new turn in it. A queued follow-up
+counts only when its turn starts.
 Lever never falls back to a fresh child on a request to continue.
 
 ```json
