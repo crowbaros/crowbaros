@@ -5,6 +5,7 @@ mod caller;
 mod discovery;
 mod events;
 pub(crate) mod format;
+mod history;
 pub(crate) mod probe;
 mod protocol;
 mod review;
@@ -233,6 +234,7 @@ pub(crate) struct ClaudeHarness {
     plans_dir: PathBuf,
     is_probe_slot: bool,
     transport: Option<ClaudeTransport>,
+    history: Option<history::Load>,
     /// Earlier processes of this harness that were stopped and have yet to end.
     departing: Vec<Departing>,
     in_cgroup: bool,
@@ -312,6 +314,7 @@ impl ClaudeHarness {
             plans_dir,
             is_probe_slot,
             transport: None,
+            history: None,
             departing: Vec::new(),
             in_cgroup,
             initialized: !is_probe_slot,
@@ -409,7 +412,10 @@ impl Harness for ClaudeHarness {
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {
-        self.transport.as_ref().map(|t| t.process.stdout_fd())
+        self.transport
+            .as_ref()
+            .map(|t| t.process.stdout_fd())
+            .or_else(|| self.history.as_ref().map(history::Load::fd))
     }
 
     fn stdin_fd(&self) -> Option<RawFd> {
@@ -426,6 +432,10 @@ impl Harness for ClaudeHarness {
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
         let mut events: Vec<HarnessEvent> = self.pending_events.drain(..).collect();
+        if let Some(event) = self.history.as_ref().and_then(history::Load::poll) {
+            self.history = None;
+            events.push(event);
+        }
         if events.iter().any(|ev| {
             matches!(
                 ev,
@@ -551,7 +561,7 @@ impl Harness for ClaudeHarness {
             supports_modes: true,
             supports_steering: true,
             supports_list_sessions: false,
-            supports_load_session: false,
+            supports_load_session: true,
             supports_delete_session: false,
             supports_prompt_images: true,
             supports_prompt_documents: true,
@@ -662,6 +672,21 @@ impl Harness for ClaudeHarness {
         };
         let (session_id, resume, afresh) = match existing_session_id {
             Some(sid) if is_valid_uuid(sid) => {
+                if self.options.review.is_none()
+                    && self
+                        .options
+                        .session_continuation_key
+                        .as_ref()
+                        .is_some_and(|key| *key != store_key(&configured_dir(&self.config)))
+                {
+                    self.pending_events.push_back(HarnessEvent::SessionFailed {
+                        thread_id: thread_id.into(),
+                        turn,
+                        message: "Restore the original Claude Code account folder to continue this thread.".into(),
+                        no_models: false,
+                    });
+                    return;
+                }
                 self.resuming_existing = true;
                 self.retried_fresh = false;
                 (sid.to_string(), true, false)
@@ -692,12 +717,31 @@ impl Harness for ClaudeHarness {
 
     fn load_session_history(
         &mut self,
-        _thread_id: &str,
-        _session_id: &str,
-        _cwd: &str,
+        thread_id: &str,
+        session_id: &str,
+        cwd: &str,
         _mcp_servers: &[McpServerSpec],
     ) -> bool {
-        false
+        if self.options.thread_id.as_deref() != Some(thread_id)
+            || self.options.unsaved
+            || self.options.review.is_some()
+            || self.options.image_generation.is_some()
+            || self.transport.is_some()
+            || self.history.is_some()
+        {
+            return false;
+        }
+        self.history = history::Load::start(
+            &self.config,
+            self.options.session_continuation_key.clone(),
+            thread_id,
+            session_id,
+            cwd,
+        );
+        if self.history.is_none() {
+            self.pending_events.push_back(history::failed(thread_id));
+        }
+        true
     }
 
     fn delete_session(&mut self, _thread_id: &str, _session_id: &str) -> bool {
@@ -705,6 +749,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn detach_session(&mut self, thread_id: &str, _retired_turn: Option<u64>) {
+        self.history = None;
         if let Some(old_sid) = self.thread_to_session.remove(thread_id) {
             self.session_to_thread.remove(&old_sid);
             self.session_models.remove(&old_sid);

@@ -16,6 +16,19 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
+fn transcripts(config: &Path) -> Vec<std::path::PathBuf> {
+    let projects = config.join("projects");
+    if !projects.exists() {
+        return Vec::new();
+    }
+    std::fs::read_dir(projects)
+        .unwrap()
+        .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect()
+}
+
 fn write_claude_settings(dir: &Path, instances: Value) -> std::path::PathBuf {
     let settings_path = dir.join("lever-settings.json");
     let body = json!({
@@ -1073,7 +1086,7 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
         assert_eq!(spawns[1]["resumed"], true);
     }
 
-    std::fs::remove_dir_all(cfg_dir.join("stub-sessions")).unwrap();
+    std::fs::remove_dir_all(cfg_dir.join("projects")).unwrap();
     {
         let lever = RunningLever::start_raw(
             &dir.0,
@@ -1620,6 +1633,7 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(row["title"], "Fixing the drawer flicker");
+    assert_eq!(transcripts(&cfg).len(), 1);
 
     let runs = live_log_entries(&dir.0.join("stub.log.titles"));
     let spawn = runs
@@ -2249,7 +2263,11 @@ fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
     let entries = live_log_entries(&log);
     let brief = entries.iter().find(|v| v["text"] == "Review fixture").unwrap();
     let sid = brief["session_id"].as_str().unwrap();
-    std::fs::remove_file(dir.0.join("account/stub-sessions").join(format!("{sid}.json"))).unwrap();
+    let file = transcripts(&dir.0.join("account"))
+        .into_iter()
+        .find(|p| p.file_stem().is_some_and(|s| s == sid))
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
     let child = receipt["child"].as_str().unwrap();
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
     assert_eq!(sent["reply"], "sent", "{sent}");

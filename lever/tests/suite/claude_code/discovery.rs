@@ -196,3 +196,209 @@ fn discovery_rejects_links_special_files_and_oversize_transcripts_without_readin
     assert_eq!(list(&mut peer, 1)[0]["title"], "Right session");
     assert!(lever.log_text().contains("unreadable external session files: 5"));
 }
+
+#[test]
+fn opening_rechecks_the_original_instance_folder_and_transcript_before_saving_any_turns() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    let other = dir.0.join("other");
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(&other).unwrap();
+    let source = session(&dir.0.join("account"), &cwd, FIRST);
+    let valid = dialogue(&cwd, FIRST, "Read this", "A private answer");
+    fs::write(&source, &valid).unwrap();
+    let (lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let thread = rows[0]["thread"].as_str().unwrap();
+    for replacement in [
+        format!("{valid}{{"),
+        dialogue(&other, FIRST, "Another project", "Wrong history"),
+        dialogue(&cwd, SECOND, "Another session", "Wrong history"),
+        valid.replace("\"isSidechain\":false", "\"isSidechain\":true"),
+    ] {
+        fs::write(&source, replacement).unwrap();
+        let refusal = resume(&mut peer, thread);
+        assert_eq!(refusal["reply"], "error", "{refusal}");
+        assert_no_claude_internals(&refusal, &[FIRST, SECOND, "A private answer", "Wrong history"]);
+        assert_eq!(list(&mut peer, 1)[0]["turns"], 0);
+    }
+    fs::write(&source, &valid).unwrap();
+    let loaded = resume(&mut peer, thread);
+    assert_eq!(loaded["turns"][0]["answer"], "A private answer", "{loaded}");
+    assert_eq!(loaded["model"], "sonnet");
+    assert_eq!(loaded["turns"].as_array().unwrap().len(), 1);
+    fs::remove_file(source).unwrap();
+    drop(lever);
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    assert_eq!(resume(&mut peer, thread)["turns"], loaded["turns"]);
+    assert!(
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .all(|ev| ev["event"] != "spawn" || ev["no_session_persistence"] == true)
+    );
+}
+
+fn terminal(dir: &Path, cwd: &Path, id: &str, script: Value, prompts: &[&str]) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let mut stub = Command::new(stub_claude_bin())
+        .current_dir(cwd)
+        .env("HOME", dir)
+        .env("CLAUDE_CONFIG_DIR", dir.join("account"))
+        .env("CLAUDE_CODE_ENTRYPOINT", "cli")
+        .arg("--session-id")
+        .arg(id)
+        .arg("--script")
+        .arg(common::write_script(dir, &script))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = stub.stdin.take().unwrap();
+    let mut output = BufReader::new(stub.stdout.take().unwrap()).lines();
+    for prompt in prompts {
+        let message = json!({"type":"user","message":{"role":"user","content":prompt}});
+        writeln!(input, "{message}").unwrap();
+        let result = output
+            .by_ref()
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+            .find(|frame| frame["type"] == "result")
+            .unwrap();
+        assert_eq!(result["is_error"], false);
+    }
+    drop(input);
+    assert!(stub.wait().unwrap().success());
+}
+
+#[test]
+fn a_terminal_stub_session_imports_acts_and_nested_work_then_continues_under_its_own_uuid() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("book");
+    let config = dir.0.join("account");
+    fs::create_dir(&cwd).unwrap();
+    terminal(
+        &dir.0,
+        &cwd,
+        FIRST,
+        json!({"rules":[{"contains":"Inspect","steps":[
+            {"step":"text","text":"Café"},
+            {"step":"tool_call","tool":"Bash","id":"toolu_parent","input":{"command":"ls"},"ask":false,"output":"book.md"},
+            {"step":"text","text":"One file.","stream":false},
+            {"step":"subagent","task_id":"a112233","tool_use_id":"toolu_agent","description":"Read the draft",
+                "prompt":"Check the ending","steps":[
+                    {"step":"text","text":"Checking."},
+                    {"step":"tool_call","tool":"Read","id":"toolu_child","input":{"file_path":"book.md"},"ask":false,"output":"The end."},
+                    {"step":"text","text":"All done."}
+                ]},
+            {"step":"tool_call","tool":"Read","id":"toolu_failed","input":{"file_path":"notes"},"ask":false,"output":"No notes","is_error":true},
+            {"step":"text","text":"Finished."}
+        ]}]}),
+        &["Inspect the book", "Any concerns?"],
+    );
+    let path = session(&config, &cwd, FIRST);
+    let lines = live_log_entries(&path);
+    assert_eq!(lines[0]["entrypoint"], "cli");
+    assert_eq!(lines[0]["sessionId"], FIRST);
+    assert_eq!(lines[1]["parentUuid"], lines[0]["uuid"]);
+    assert!(
+        path.parent()
+            .unwrap()
+            .join(FIRST)
+            .join("subagents/agent-a112233.jsonl")
+            .is_file()
+    );
+
+    let (lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let thread = rows[0]["thread"].as_str().unwrap();
+    assert_eq!(rows[0]["turns"], 0);
+    let record = resume(&mut peer, thread);
+    let turns = record["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2, "{record}");
+    let first = &turns[0];
+    assert_eq!(first["message"], "Inspect the book");
+    assert_eq!(first["answer"], "Café\nOne file.\nFinished.");
+    let acts = first["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), 2, "{record}");
+    assert_eq!(acts[0]["title"], "ls");
+    assert_eq!(acts[0]["state"], "done");
+    assert_eq!(acts[0]["at"], "Café".len());
+    assert_eq!(acts[0]["detail"], "book.md");
+    assert_eq!(acts[1]["state"], "failed");
+    assert_eq!(acts[1]["detail"], "No notes");
+    let child = &first["subagents"][0];
+    assert_eq!(child["title"], "Read the draft");
+    assert_eq!(child["state"], "done");
+    assert_eq!(child["at"], "Café\nOne file.".len());
+    assert_eq!(
+        child["messages"],
+        json!([
+            {"role":"prompt","text":"Check the ending"},
+            {"role":"answer","text":"Checking.\nAll done."}
+        ])
+    );
+    assert_eq!(child["acts"][0]["title"], "book.md");
+    assert_eq!(child["acts"][0]["detail"], "The end.");
+    assert_eq!(child["acts"][0]["at"], "Checking.".len());
+    assert_eq!(turns[1]["answer"], "Stub reply (prior=1): Any concerns?");
+    assert_no_claude_internals(&record, &[FIRST, "toolu_", "a112233", "Subagent completed."]);
+    let (sent, n) = send_to(&mut peer, Some(thread), None, "Carry on", &cwd);
+    assert_eq!(sent, thread);
+    assert_eq!(n, 3);
+    let events = turn_events(&mut peer, thread, n);
+    assert_eq!(text_of(&events), "Stub reply (prior=2): Carry on", "{events:?}");
+    let spawns: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+        .collect();
+    assert_eq!(spawns.len(), 1, "{spawns:?}");
+    assert_eq!(spawns[0]["resumed"], true);
+    assert_eq!(spawns[0]["session_id"], FIRST);
+    assert_eq!(spawns[0]["cwd"], json!(cwd));
+    assert_eq!(spawns[0]["claude_config_dir"], json!(config));
+    assert_eq!(transcripts(&config), [path]);
+    drop(lever);
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let saved = resume(&mut peer, thread);
+    assert_eq!(saved["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(saved["turns"][0], *first);
+    assert_eq!(list(&mut peer, 1)[0]["thread"], thread);
+}
+
+#[test]
+fn sending_to_an_unopened_session_imports_before_continuing_and_lever_sessions_stay_single() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let config = dir.0.join("account");
+    let (lever, mut peer) =
+        configured_parent_with_args(&dir.0, json!({}), &["--discovery-debounce-ms".into(), "30".into()]);
+    let (own, n) = send_to(&mut peer, None, Some("claude-code"), "Lever started this", &cwd);
+    turn_events(&mut peer, &own, n);
+    let own_files = transcripts(&config);
+    assert_eq!(own_files.len(), 1);
+    let own_file = &own_files[0];
+    assert_eq!(live_log_entries(own_file)[0]["entrypoint"], "crowbar-lever");
+    let own_contents = fs::read_to_string(own_file).unwrap();
+    let marker = own_contents.replace(own_file.file_stem().unwrap().to_str().unwrap(), SECOND);
+    fs::write(session(&config, &cwd, SECOND), marker).unwrap();
+    fs::write(own_file, own_contents.replace("crowbar-lever", "cli")).unwrap();
+    terminal(&dir.0, &cwd, FIRST, json!({}), &["Outside Lever"]);
+    let rows = list(&mut peer, 2);
+    let thread = rows.iter().find(|r| r["title"] == "Outside Lever").unwrap()["thread"]
+        .as_str()
+        .unwrap();
+    assert_ne!(thread, own);
+    let (_, n) = send_to(&mut peer, Some(thread), None, "Continue", &cwd);
+    assert_eq!(n, 2);
+    assert_eq!(
+        text_of(&turn_events(&mut peer, thread, n)),
+        "Stub reply (prior=1): Continue"
+    );
+    assert_eq!(resume(&mut peer, thread)["turns"][0]["message"], "Outside Lever");
+    drop(lever);
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 2);
+    assert!(rows.iter().any(|r| r["thread"] == own && r["turns"] == 1));
+    assert!(rows.iter().any(|r| r["thread"] == thread && r["turns"] == 2));
+}
