@@ -227,6 +227,14 @@ _Avoid_: Agent settings, preferences
 **Person socket**:
 Where the Agent's clients reach Lever. It serves the person's account and no other.
 
+**Recording**:
+A silent video of a display, a window or a region, which the person starts with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, the countdown and the recording mark, and it ends and is saved when the desktop locks.
+_Avoid_: Screencast, capture (which is one picture)
+
+**Recording mark**:
+The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time and Stop. It is apart from the Agent's mark.
+_Avoid_: Recording indicator
+
 **Mark**:
 The small sign of what the Agent is doing, across every thread: working, using a window, done, waiting for the person, or looking. It is in the bar, and over a fullscreen window while the Agent works, uses a window, finishes, looks, or waits. The Agent's surface never comes up on its own; the mark is how the person knows.
 _Avoid_: Notification, indicator, badge

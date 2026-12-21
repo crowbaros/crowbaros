@@ -114,6 +114,19 @@ Asking about an app, window or Settings page prepares a draft with
 its name. Sharing the screen, clipboard or controls takes a separate
 choice in the Agent's surface.
 
+## Screen recording
+
+Super+Print records a display, a window or a region, from the picker that
+Print opens for a screenshot. **Record Screen** in the launcher and
+`crowbar record` do the same. A countdown gives the person time to get
+ready, and a red mark shows the elapsed time and Stop until the recording
+ends. The video goes to `Videos/Recordings`.
+
+Fulcrum decides what a recording can show. Asks, the lock screen,
+notification cards and the recording's own controls are never in it.
+Locking the desktop ends a recording and saves it. A recording is the
+person's to start: a thread cannot make one.
+
 ## The Agent
 
 1. **Always reachable.** One gesture, Super+L, brings the Agent up over
