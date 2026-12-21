@@ -177,8 +177,8 @@ branches and that selecting a separate copy still works once 5a lands.
 
 Share the copy facility with [L31–38](lever-issues.md#7-room-to-experiment).
 The project work supplies independent threads and the common operations.
-L32 attaches a copy to an assignment. L33–38 exercise the assignment,
-integration, undo and retention paths. System copies remain with L39.
+L32 includes placement and launch (L33). L34–38 exercise alternatives,
+integration, selective undo at every scope and retention. System copies remain with L39.
 
 ## 6. Desktop integration
 

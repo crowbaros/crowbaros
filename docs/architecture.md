@@ -1675,6 +1675,20 @@ from what [Lever supports today](../lever/README.md#review).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
+- **Check effects separately.** The parent can narrow its standing authority
+  for each assignment. Check file visibility, changes to the original or a
+  copy, temporary writes, command execution and network access independently.
+  A harness connection to a Model gives commands no network access. Enforce
+  the boundaries on the process and its descendants through OS isolation and
+  the adapter's verified settings. Keep ordinary thread launches separate.
+  Discovery describes what can be verified. Reject a missing requirement
+  before sending text, including after a restart or change of settings.
+  A file-only reviewer can still take work that requires only reading.
+- **Coordination carries no authority.** A collaborator can ask the parent
+  for context and engineering decisions. Keep independent reviews fresh.
+  Sharing context never transfers a protected decision, a credential, a share
+  or private reasoning. A parent can replace an automatic choice within the
+  same limits. Preserve a person's explicit instance, Model and effort.
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
@@ -1693,12 +1707,15 @@ from what [Lever supports today](../lever/README.md#review).
   own origin. The person's queued messages go first. A stopped parent
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
-  resume it.
+  resume it. Retry only a known safe operation with bounded backoff.
+  Record the attempt and let Stop cancel it. Distinguish a lost process
+  from work still running or waiting on a decision.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live
   activity preview while working or a bounded single-line excerpt of a finished
-  answer (never the child's brief, raw failure, or full transcript, and never on
-  list watches). Opening a child reads its
+  answer. A failed task gives the parent a short reason and a next step from
+  Lever’s own vocabulary. Keep raw failures, briefs and partial answers in
+  the child. Exclude all these details from list watches. Opening a child reads its
   thread. A client never has to infer relationships from tool text or
   subscribe to every child's output to know what needs attention.
 - **A copy preserves the person's choice.** Keep the starting state and

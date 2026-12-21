@@ -304,6 +304,13 @@ The parent can work on while the child works, or wait. The results come
 back to the parent, which brings the answers together and says where they
 disagree or what is missing.
 
+The parent chooses how to divide the work and checks the result against
+the person's request. A child can ask the parent for missing context or
+a decision within its authority. The person only needs to step in for
+a choice the Agent cannot make. If work stalls or fails, the parent
+gets the reason when known, keeps what finished and continues where
+it can do so safely.
+
 The person sees the work where they asked for it. They can follow a child
 beside the parent when there is room, talk to it, visit its workspace, or
 make it an independent thread. Stop on the parent reaches all the work
@@ -320,6 +327,12 @@ when the Agent may delegate. The default is whenever useful. They can
 require a question first or limit delegation to work they ask for. A child
 gets no more access than its parent. A thread's shares and root allowance
 stay with that thread.
+
+Read-only work can include running commands and tests. A reviewer can
+inspect a change in Git and write temporary files in private without
+changing the original. Lever shows what each harness can do before the
+parent chooses one. Routine work within the granted limits needs no
+extra approval to set up or use that protection.
 
 Reviewers can work independently. Threads working together can exchange
 messages and build on one another's results. The person can keep a team
