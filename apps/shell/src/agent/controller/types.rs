@@ -8,7 +8,9 @@ pub(crate) use navigation::{DrawerHistory, Selection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-use super::super::types::{AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
+use super::super::types::{
+    AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name, is_terminal_app,
+};
 use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 pub(crate) use crate::compositor::{ShareKind, ShareScope, YoloDuration};
@@ -117,7 +119,7 @@ pub(crate) struct ShareableWindow {
 
 impl ShareableWindow {
     pub(crate) fn is_terminal(&self) -> bool {
-        matches!(self.app_id.trim(), "foot" | "footclient")
+        is_terminal_app(&self.app_id)
     }
 
     pub(crate) fn short_label(&self) -> String {

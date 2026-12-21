@@ -2045,7 +2045,7 @@ impl AgentSurface {
                 }
             }
             for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
-                col = col.child(self.share_request_card(controller, &turn.state, req, p));
+                col = col.child(Self::share_request_card(turn, req, p));
             }
             if !working && has_trailing_answer && (assignment.is_some() || controller.state.task_parent().is_some()) {
                 let heading = match assignment {

@@ -2916,13 +2916,17 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         card.prompt_copy(),
         "The Agent wants to use Terminal — ~/Code/crowbaros."
     );
-    assert_eq!(card.answer_label_for("once"), "Use for this turn");
+    assert_eq!(card.answer_label_for("once"), "Allowed for one turn");
     assert_eq!(card.answer_label_for("allowance"), "Allowed for this thread");
 
     let ans_effects = ctrl.handle_intent(AgentIntent::AnswerShare {
         request: "sh-use-card".into(),
         answer: "once".into(),
     });
+    assert!(matches!(
+        ctrl.pending_ask().unwrap().kind,
+        super::controller::PendingAskKind::Share { sending: Some(ref status), .. } if status == "Allowing this turn…"
+    ));
     assert!(ans_effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {

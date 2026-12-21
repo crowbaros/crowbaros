@@ -2389,48 +2389,52 @@ fn a_harness_warning_leaves_the_requested_command_and_all_answers_reachable() {
     }
 }
 
+fn window_request(m: &mut crate::model::Model, kind: &str, personal: bool, state: &str, answer: Option<&str>) {
+    use crate::compositor::{Client, Snapshot, Workspace};
+    let terminal = |address: &str| Client {
+        class: "foot".into(),
+        title: "foot".into(),
+        address: address.into(),
+        workspace: Workspace { id: 2 },
+        ..Default::default()
+    };
+    let requested = Client {
+        thread: (!personal).then(|| "other".into()),
+        ..terminal("0xab")
+    };
+    let snapshot = Snapshot {
+        connected: true,
+        workspace: 2,
+        active: terminal("0x1"),
+        clients: vec![terminal("0x1"), requested],
+        ..Default::default()
+    };
+    m.snapshot = snapshot.clone();
+    m.agent.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot,
+        displays: vec![],
+    });
+    m.agent.handle_event(
+        parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","working":true,"turns":[{
+                "turn":1,"state":"working","message":"Read the map terminal",
+                "acts":[{"act":"text","kind":"other","title":"crowbar_read_terminal","state":"working","at":0}],
+                "share_requests":[{"request":"read","kind":kind,"target":"0X00AB",
+                    "label":"foot — Field Maps","state":state,"answer":answer}]
+            }]
+        }))
+        .unwrap(),
+    );
+}
+
 #[test]
 fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_lasts() {
-    use crate::compositor::{Client, Snapshot, Workspace};
     for (kind, personal) in [("window", true), ("use_window", true), ("use_window", false)] {
         let (mut cx, model) = super::large_text_drawer(review_drawer);
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
         model.update(&mut cx, |m, _| {
-            let terminal = |address: &str| Client {
-                class: "foot".into(),
-                title: "foot".into(),
-                address: address.into(),
-                workspace: Workspace { id: 2 },
-                ..Default::default()
-            };
-            let requested = Client {
-                thread: (!personal).then(|| "other".into()),
-                ..terminal("0xab")
-            };
-            let snapshot = Snapshot {
-                connected: true,
-                workspace: 2,
-                active: terminal("0x1"),
-                clients: vec![terminal("0x1"), requested],
-                ..Default::default()
-            };
-            m.snapshot = snapshot.clone();
-            m.agent.handle_intent(AgentIntent::DesktopSnapshot {
-                snapshot,
-                displays: vec![],
-            });
-            m.agent.handle_event(
-                parse_agent_event(&json!({
-                    "reply":"resumed","thread":"parent","working":true,"turns":[{
-                        "turn":1,"state":"working","message":"Read the map terminal",
-                        "acts":[{"act":"text","kind":"other","title":"crowbar_read_terminal","state":"working","at":0}],
-                        "share_requests":[{"request":"read","kind":kind,"target":"0X00AB",
-                            "label":"Another window","state":"waiting"}]
-                    }]
-                }))
-                .unwrap(),
-            );
+            window_request(m, kind, personal, "waiting", None);
         });
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
@@ -2530,6 +2534,120 @@ fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_last
                 assert!(m.agent.active_live_turn_uses().is_empty());
             });
         }
+    }
+}
+
+#[test]
+fn sending_a_share_decision_names_the_choice_without_claiming_it_succeeded() {
+    use crate::agent::types::{RequestState, RequestView, ShareRequest, TurnState, share_request_view};
+    for kind in [
+        "clipboard",
+        "selection",
+        "window",
+        "display",
+        "use_window",
+        "use_display",
+    ] {
+        let mut req = ShareRequest {
+            id: "read".into(),
+            kind: kind.into(),
+            target: None,
+            label: None,
+            state: RequestState::Waiting,
+            answer: None,
+            sending: None,
+            error: None,
+        };
+        let once = if req.is_use() {
+            "Allowing this turn…"
+        } else {
+            "Sharing once…"
+        };
+        for (key, label) in [
+            ("no", "Declining…"),
+            ("once", once),
+            ("allowance", "Allowing in thread…"),
+        ] {
+            req.sending = Some(key.into());
+            assert_eq!(
+                share_request_view(&TurnState::Working, &req),
+                RequestView::Sending(label.into()),
+                "{kind} {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn declining_a_window_request_keeps_the_target_and_choices_in_place() {
+    for (width, height) in [(340., 320.), (360., 480.), (427., 936.)] {
+        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        cx.update(crate::ui::bind_keys);
+        model.update(&mut cx, |m, _| window_request(m, "use_window", true, "waiting", None));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        let buttons = |win: &mut gpui::VisualTestContext| {
+            view.read_with(win, |v, _| {
+                let frame = v.frame.borrow();
+                ["once", "allowance", "no"].map(|choice| {
+                    frame
+                        .controls
+                        .iter()
+                        .find(|(key, _, _)| *key == format!("share-answer:read:{choice}"))
+                        .unwrap()
+                        .1
+                })
+            })
+        };
+        let before = buttons(win);
+        let workspace = win.debug_bounds("window-share-detail").unwrap();
+        super::click_drawer_control(&view, win, "share-answer:read:no");
+        model.read_with(win, |m, _| {
+            let turn = &m.agent.state().turns()[0];
+            assert_eq!(turn.share_requests[0].sending.as_deref(), Some("no"));
+        });
+        assert_eq!(buttons(win), before, "buttons moved in {width}×{height}");
+        assert_eq!(win.debug_bounds("window-share-detail"), Some(workspace));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let names: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(names.contains(&"Declining…"), "{names:?}");
+        for label in ["Show window", "Use this turn", "Allow in thread", "Not now"] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(label) && n.is_disabled()),
+                "{label}: {names:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_settled_share_names_its_original_target_even_if_a_different_window_is_there(cx: &mut TestAppContext) {
+    for (state, answer, outcome) in [
+        ("answered", Some("no"), "Not shared"),
+        ("answered", Some("once"), "Allowed for one turn"),
+        ("answered", Some("allowance"), "Allowed for this thread"),
+        ("withdrawn", None, "Withdrawn"),
+    ] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| window_request(m, "use_window", true, state, answer));
+        let (_, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(936.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let names: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        let expected = format!("Window access · Terminal — Field Maps · {outcome}");
+        assert!(names.contains(&expected.as_str()), "{names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|label| label.contains("wants to use") || label.contains("Workspace 2")),
+            "{names:?}"
+        );
     }
 }
 

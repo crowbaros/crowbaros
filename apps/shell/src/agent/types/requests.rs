@@ -199,11 +199,48 @@ impl ShareRequest {
 
     pub(crate) fn answer_label_for(&self, answer: &str) -> &'static str {
         if self.is_use() && answer == "once" {
-            "Use for this turn"
+            "Allowed for one turn"
         } else {
             Self::answer_label(answer)
         }
     }
+
+    pub(crate) fn sending_label(&self, answer: &str) -> &'static str {
+        match answer {
+            "no" => "Declining…",
+            "once" if self.is_use() => "Allowing this turn…",
+            "once" => "Sharing once…",
+            "allowance" => "Allowing in thread…",
+            _ => "Sending decision…",
+        }
+    }
+
+    pub(crate) fn recorded_target(&self) -> Option<String> {
+        let label = self
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()))?;
+        match self.kind.as_str() {
+            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
+                let (app, title) = label.split_once(" — ").unwrap_or((label, ""));
+                if is_terminal_app(app) {
+                    if title.is_empty() || title == app {
+                        return Some("Terminal".into());
+                    }
+                    return Some(format!("Terminal — {title}"));
+                }
+                Some(label.into())
+            }
+            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => Some(label.into()),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn is_terminal_app(app_id: &str) -> bool {
+    matches!(app_id.trim(), "foot" | "footclient")
 }
 
 /// Short human-friendly name from a Wayland `app_id` (e.g.

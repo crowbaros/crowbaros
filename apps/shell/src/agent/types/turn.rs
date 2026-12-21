@@ -2209,7 +2209,7 @@ pub(crate) fn share_request_view(turn_state: &TurnState, request: &ShareRequest)
         RequestState::Withdrawn => RequestView::Withdrawn,
         RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
         RequestState::Waiting => match &request.sending {
-            Some(answer) => RequestView::Sending(request.answer_label_for(answer).to_string()),
+            Some(answer) => RequestView::Sending(request.sending_label(answer).to_string()),
             None => RequestView::Waiting,
         },
     }
