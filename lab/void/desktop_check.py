@@ -22,8 +22,9 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
+from scenarios import project_search
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots, text_size
-from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, project_search, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
+from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
