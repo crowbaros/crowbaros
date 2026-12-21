@@ -27,6 +27,7 @@ pub(crate) enum GlobalKind {
     CursorShapeManager,
     Exporter,
     Importer,
+    Activation,
     AgentManager,
     AgentContext,
     AgentOps,

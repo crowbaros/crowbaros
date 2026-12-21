@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result};
 use crowbar_ipc::shell_control;
+use crowbar_protocol::launcher::ActivationToken;
 use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -106,7 +107,7 @@ impl CompositorClient {
         self.adapter()?.snapshot()
     }
 
-    pub(crate) fn launching(&self) -> Result<()> {
+    pub(crate) fn launching(&self) -> Result<ActivationToken> {
         self.adapter()?.launching()
     }
 
