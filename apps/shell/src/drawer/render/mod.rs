@@ -1712,7 +1712,9 @@ impl Render for AgentSurface {
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             let _ = moved.update(cx, |this, cx| {
-                                if this.resize_grab.is_some() {
+                                if this.pointer_still_at_close(event, cx) {
+                                    cx.stop_propagation();
+                                } else if this.resize_grab.is_some() {
                                     this.drag_width(event.position.x, event.pressed_button, window, cx);
                                 } else if this.is_selecting() {
                                     this.drag_text_selection(event.position, event.pressed_button, window, cx);

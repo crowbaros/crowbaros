@@ -2446,6 +2446,17 @@ impl AgentSurface {
         }
     }
 
+    fn pointer_still_at_close(&self, event: &MouseMoveEvent, cx: &mut App) -> bool {
+        let Some((output, point)) = &self.model.read(cx).drawer_pointer_on_close else {
+            return false;
+        };
+        if !self.popped && output == &self.output && *point == event.position && event.pressed_button.is_none() {
+            return true;
+        }
+        self.model.update(cx, |model, _| model.drawer_pointer_on_close = None);
+        false
+    }
+
     fn attachment_tips_ready(&self) -> bool {
         self.quotes.picker_pointer.is_none()
     }
@@ -2940,6 +2951,7 @@ impl AgentSurface {
         }
         let effects = self.model.update(cx, |m, _| {
             if m.agent_window == Some(window.window_handle()) {
+                m.drawer_pointer_on_close = (!self.popped).then(|| (self.output.clone(), window.mouse_position()));
                 m.agent_window = None;
             }
             m.agent.handle_intent(AgentIntent::DrawerClosed)

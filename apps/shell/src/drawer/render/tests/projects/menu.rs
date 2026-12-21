@@ -205,6 +205,60 @@ fn opening_a_project_under_a_parked_pointer_only_highlights_the_keyboard_target(
 }
 
 #[gpui::test]
+fn resuming_a_draft_waits_for_a_real_move_before_showing_another_tooltip(cx: &mut TestAppContext) {
+    bind(cx);
+    for (control, tip) in [
+        ("close", "Tip: Put away the drawer (Super+L)"),
+        ("add-project", "Tip: Add project (Ctrl+P)"),
+    ] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(936.)));
+        win.update(|w, cx| {
+            model.update(cx, |m, _| m.agent_window = Some(w.window_handle()));
+            w.focus(&view.read(cx).input.focus_handle(cx), cx);
+        });
+        win.simulate_input("Hold this");
+        let point = control_bounds(&view, win, control).unwrap().center();
+        win.simulate_mouse_move(point, None, Default::default());
+        show_tip(win);
+        assert!(win.debug_bounds(tip).is_some(), "{control}");
+        win.update(|w, cx| view.update(cx, |v, cx| v.put_away(w, cx)));
+        let (returned, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(936.)));
+        win.update(|w, cx| {
+            model.update(cx, |m, _| m.agent_window = Some(w.window_handle()));
+            returned.update(cx, |v, cx| v.dispatch_intent(AgentIntent::DrawerOpened, w, cx));
+        });
+        win.run_until_parked();
+        assert_eq!(control_bounds(&returned, win, control).unwrap().center(), point);
+        win.simulate_mouse_move(point, None, Default::default());
+        win.simulate_input(" here");
+        win.simulate_mouse_move(point, None, Default::default());
+        show_tip(win);
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Hold this here"
+        );
+        assert!(win.debug_bounds(tip).is_none(), "stationary pointer opened {tip}");
+        if control == "add-project" {
+            win.simulate_click(point, Default::default());
+            win.run_until_parked();
+            assert!(model.read_with(win, |m, _| m.agent.project_form_open()));
+        } else {
+            win.simulate_mouse_move(point + gpui::point(px(4.), px(0.)), None, Default::default());
+            show_tip(win);
+            assert!(win.debug_bounds(tip).is_some());
+            win.simulate_mouse_move(point, None, Default::default());
+            show_tip(win);
+            assert!(win.debug_bounds(tip).is_some());
+        }
+    }
+}
+
+#[gpui::test]
 fn receiving_a_folder_list_during_a_click_does_not_open_the_replacement(cx: &mut TestAppContext) {
     let (view, win) = project_menu(cx);
     win.simulate_keystrokes("ctrl-p enter");
