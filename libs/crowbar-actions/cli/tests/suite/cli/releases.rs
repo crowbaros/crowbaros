@@ -201,6 +201,46 @@ fn invalid_files_and_malformed_pins_cannot_change_an_installed_or_active_design(
 }
 
 #[test]
+fn an_omarchy_folder_is_refused_with_the_import_that_accepts_it() {
+    let home = TempHome::new("install-omarchy");
+    let root = home.root.join("bay");
+    fs::create_dir_all(root.join("backgrounds")).unwrap();
+    fs::write(
+        root.join("colors.toml"),
+        include_str!("../../../../src/appearance/drafts/tests/omarchy/colors.toml"),
+    )
+    .unwrap();
+    fs::write(root.join("hyprland.conf"), "general {}").unwrap();
+    let path = root.to_str().unwrap();
+    let before = success(&home, &["theme", "list", "--json"]);
+    let install = ["theme", "install", path, "--json"];
+    let message = refuse(&home, &install, "invalid-input");
+    for part in ["theme create NAME --import omarchy", "theme_create", "import.path"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(!message.contains(path));
+    assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+
+    let draft = success(
+        &home,
+        &["theme", "create", "Bay", "--import", "omarchy", path, "--json"],
+    );
+    assert_eq!(draft["id"], "bay");
+    assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+
+    fs::write(root.join("theme.json"), serde_json::to_vec(&harbor()).unwrap()).unwrap();
+    let message = refuse(&home, &install, "invalid-input");
+    assert!(message.contains("only theme data") && !message.contains("omarchy"));
+
+    fs::remove_file(root.join("theme.json")).unwrap();
+    let palette = home.root.join("palette.toml");
+    fs::rename(root.join("colors.toml"), &palette).unwrap();
+    std::os::unix::fs::symlink(&palette, root.join("colors.toml")).unwrap();
+    let message = refuse(&home, &install, "invalid-input");
+    assert!(message.contains("only theme data") && !message.contains("omarchy"));
+}
+
+#[test]
 fn a_directory_suffix_requires_a_folder_on_both_install_surfaces() {
     let home = TempHome::new("theme-directory-suffix");
     let dir = bundle(&home, "harbor", &harbor());

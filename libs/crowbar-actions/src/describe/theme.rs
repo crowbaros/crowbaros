@@ -18,8 +18,8 @@ pub(super) fn download(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
-        summary: "Download a pinned theme without installing it.".into(),
-        description: "Use a public https://github.com/OWNER/REPO, the full commit and the tar.gz SHA-256. Pass download to theme install as source.".into(),
+        summary: "Download a pinned CrowbarOS theme package without installing it. For an Omarchy theme, use theme_create with import.format set to omarchy.".into(),
+        description: "Use a public https://github.com/OWNER/REPO, the full commit and the tar.gz SHA-256. Pass download to theme install as source. For an Omarchy theme, use theme create --import omarchy.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
@@ -41,8 +41,8 @@ pub(super) fn install(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
-        summary: "Install a theme without applying it.".into(),
-        description: "Install offline from a download ID or an absolute folder, theme.json, tar or tar.gz path. Check with review=true, then pass its sha256. Use alias on collision. Apply separately.".into(),
+        summary: "Install a CrowbarOS theme package without applying it. For an Omarchy theme, use theme_create with import.format set to omarchy.".into(),
+        description: "Install offline from a download ID or an absolute folder, theme.json, tar or tar.gz path. Check with review=true, then pass its sha256. Use alias on collision. Apply separately. For an Omarchy theme, use theme create --import omarchy.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({

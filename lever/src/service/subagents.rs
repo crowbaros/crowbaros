@@ -54,20 +54,19 @@ impl Service {
         is_new || title_changed
     }
 
-    /// When a subagent Lever first hears of belongs to work the person asked
-    /// to stop: the thread's turn it is recorded in was asked to stop, or
-    /// has ended stopped and is the thread's newest.
+    /// Whether a newly reported subagent belongs to work the person stopped.
     pub(super) fn stop_for_new_subagent(
         &self,
         thread_id: &str,
         harness_subagent_id: &str,
         recorded_turn: u64,
     ) -> Option<Instant> {
-        if let Some(launcher) = self.launcher(thread_id, harness_subagent_id) {
-            return launcher.stop_asked;
+        match self.launcher_session(thread_id, harness_subagent_id) {
+            Some(session) => self
+                .recorded()
+                .stop_over_launcher(thread_id, session, harness_subagent_id, recorded_turn),
+            None => self.recorded().stop_over_new_subagent(thread_id, recorded_turn),
         }
-        // Apply held Stops even to subagents started silently after Stop.
-        self.recorded().stop_over_new_subagent(thread_id, recorded_turn)
     }
 
     /// Ensures a subagent row exists in the store for `(thread_id, harness_subagent_id)`.
@@ -170,7 +169,11 @@ impl Service {
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn),
         };
         let effective_state = match state {
-            Some(SubagentState::Interrupted) if stop_asked.is_some() => Some(SubagentState::Stopped),
+            Some(SubagentState::Interrupted)
+                if stop_asked.is_some() || matches!(&before, Some((_, SubagentState::Stopped, _))) =>
+            {
+                Some(SubagentState::Stopped)
+            }
             other => other,
         };
         let now = unix_now();
@@ -266,7 +269,14 @@ impl Service {
         let tracked_changed = if record.state == SubagentState::Working {
             self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, stop_asked)
         } else {
-            let was_working = self.record().subagent_stopped_working(thread_id, &record.id);
+            let launcher = self.launcher_session(thread_id, harness_subagent_id).map(str::to_owned);
+            let was_working = self.record().subagent_stopped_working(
+                &patch,
+                recorded_turn,
+                &record,
+                stop_asked.is_some(),
+                launcher.as_deref(),
+            );
             broadcasts.extend(
                 self.record()
                     .flush_subagent_text(thread_id, recorded_turn, &record.id, None, log),
@@ -317,13 +327,13 @@ impl Service {
         }
     }
 
-    /// Flushes and removes buffered streaming PNG redactors for `subagent_id`
-    /// (optionally keeping `exclude_role` open during a role switch), storing
-    /// any non-empty tail and returning `subagent-text` broadcasts for live
-    /// subscribers.
+    fn launcher_session(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&str> {
+        self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)
+    }
+
     /// The working subagent of a thread that launched a nested one.
     pub(super) fn launcher(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&WorkingSubagent> {
-        let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
+        let launcher_sid = self.launcher_session(thread_id, harness_subagent_id)?;
         self.recorded().working_subagent_of_session(thread_id, launcher_sid)
     }
 
@@ -336,7 +346,7 @@ impl Service {
         self.launcher(thread_id, harness_subagent_id)
             .map(|s| s.turn)
             .or_else(|| {
-                let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
+                let launcher_sid = self.launcher_session(thread_id, harness_subagent_id)?;
                 self.recorded().subagent_turn(thread_id, launcher_sid).ok().flatten()
             })
             .or_else(|| {

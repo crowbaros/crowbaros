@@ -1669,7 +1669,8 @@ Choose one source. The JSON form takes absolute paths for local files.
   copies of compatible pictures. An absent `backgrounds/` folder is fine.
 
 To import an Omarchy theme directly, use the public GitHub repository
-linked from the chosen [community theme](https://omarchy.org/themes/).
+linked from the chosen [community theme](https://omarchy.org/themes/)
+or its `themes.omarchy.org/themes/` page.
 
 ```sh
 crowbar theme create "Bebop" --import omarchy https://github.com/dalejandrot/omarchy-bebop-theme --json
