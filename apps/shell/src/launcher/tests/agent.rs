@@ -5,6 +5,72 @@ use crate::agent::{self, AgentEvent, AgentIntent, wire::parse_agent_event};
 use gpui::{Role, TestAppContext};
 
 #[gpui::test]
+fn the_launcher_keeps_the_keyboard_and_the_first_letters_until_the_drawer_draws(cx: &mut TestAppContext) {
+    for (query, shortcut, expected) in [("@route", "enter", "map"), ("road", "ctrl-shift-enter", "roadmap")] {
+        let (model, launcher, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({
+                    "event":"threads", "threads":[{"thread":"route", "title":"Route draft"}]
+                }))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input(query);
+        win.simulate_keystrokes(shortcut);
+        assert!(win.update(|w, _| w.is_layer_mapped()), "{query}");
+        win.simulate_keystrokes("m a p ctrl-enter enter alt-1");
+        let drawer = model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.current_draft(), expected, "{query}");
+            assert!(!m.agent.state().sending());
+            m.agent_window.unwrap()
+        });
+        assert_eq!(launcher.read_with(cx, |v, _| v.query.clone()).unwrap(), query);
+        drawer.update(cx, |_, w, cx| w.simulate_next_frame(cx)).unwrap();
+        win.run_until_parked();
+        assert!(!win.update(|w, _| w.is_layer_mapped()), "{query}");
+    }
+}
+
+#[gpui::test]
+fn late_input_and_frame_callbacks_cannot_follow_a_different_draft_or_a_new_search(cx: &mut TestAppContext) {
+    let (model, launcher, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-shift-enter m");
+    let drawer = model.read_with(cx, |m, _| crate::drawer::agent_window(m)).unwrap();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.current_draft().to_owned()), "roadm");
+    drawer
+        .update(cx, |view, window, cx| {
+            view.action(agent::ThreadAction::New, window, cx);
+        })
+        .unwrap();
+    win.simulate_keystrokes("a p");
+    assert!(model.read_with(cx, |m, _| m.agent.current_draft().is_empty()));
+    cx.update(|cx| super::toggle(model.clone(), cx));
+    win.simulate_input("other");
+    drawer.update(cx, |_, w, cx| w.simulate_next_frame(cx)).unwrap();
+    win.run_until_parked();
+    assert!(win.update(|w, _| w.is_layer_mapped()));
+    assert_eq!(launcher.read_with(cx, |v, _| v.query.clone()).unwrap(), "other");
+}
+
+#[gpui::test]
+fn closing_a_drawer_during_the_handoff_releases_the_launcher(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    win.simulate_input("road");
+    win.simulate_keystrokes("ctrl-shift-enter");
+    assert!(win.update(|w, _| w.is_layer_mapped()));
+    cx.update(|cx| crate::drawer::put_agent_surface_away(&model, cx));
+    win.run_until_parked();
+    assert!(!win.update(|w, _| w.is_layer_mapped()));
+    assert!(model.read_with(cx, |m, _| m.agent_window.is_none() && m.popover::<Launcher>().is_none()));
+}
+
+#[gpui::test]
 fn a_project_match_names_each_folder_and_never_opens_a_replacement(cx: &mut TestAppContext) {
     use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
     let (model, handle, mut win) = opened(cx);

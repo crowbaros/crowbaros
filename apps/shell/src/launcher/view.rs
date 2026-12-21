@@ -1112,6 +1112,11 @@ impl Render for Launcher {
             .text_color(rgb(p.text))
             .text_size(p.interface.px(13.))
             .key_context("Launcher")
+            .capture_key_down(cx.listener(|this, event, _, cx| {
+                if let Some(handoff) = &this.handoff {
+                    handoff.key(event, &this.model, cx);
+                }
+            }))
             .capture_action(cx.listener(|this, _: &crowbar_ui::text_input::Backspace, w, cx| {
                 if this.themes.parent.is_some() && this.input.read(cx).text().is_empty() && this.can_choose(cx) {
                     cx.stop_propagation();

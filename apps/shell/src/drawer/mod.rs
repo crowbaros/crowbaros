@@ -881,6 +881,23 @@ impl AgentSurface {
         self.dispatch_intent(AgentIntent::MenuOpened, window, cx);
     }
 
+    pub(crate) fn focused_draft(&self, window: &Window, cx: &App) -> Option<(EntityId, String)> {
+        let agent = &self.model.read(cx).agent;
+        (self.input.focus_handle(cx).is_focused(window)
+            && agent.composer_visible()
+            && !agent.project_form_open()
+            && !agent.state().sending()
+            && agent.pending_ask().is_none())
+        .then(|| (self.input.entity_id(), agent.current_draft_key()))
+    }
+
+    pub(crate) fn type_in_draft(&self, draft: &(EntityId, String), text: &str, window: &mut Window, cx: &mut App) {
+        if self.focused_draft(window, cx).as_ref() == Some(draft) {
+            self.input
+                .update(cx, |input, cx| input.replace_text_in_range(None, text, window, cx));
+        }
+    }
+
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).agent.project_form_open() {
             match self.project_step {

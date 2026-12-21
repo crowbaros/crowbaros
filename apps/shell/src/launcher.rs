@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod actions;
+mod handoff;
 mod home;
 mod items;
 mod scripts;
@@ -55,6 +56,7 @@ pub(crate) struct Launcher {
     menu: Option<Sheet>,
     confirming: Option<PowerAct>,
     session: u64,
+    handoff: Option<handoff::Handoff>,
     devices_failed: bool,
     device_read: Option<Task<()>>,
     _activation: Subscription,
@@ -64,6 +66,14 @@ pub(crate) struct Launcher {
 
 impl Popover for Launcher {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_session(cx);
+        window.set_layer_mapped(false);
+    }
+}
+
+impl Launcher {
+    fn end_session(&mut self, cx: &mut Context<Self>) {
+        self.handoff = None;
         self.themes.cancel(cx);
         self.themes.browser.end_session();
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
@@ -73,11 +83,8 @@ impl Popover for Launcher {
         self.session += 1;
         self.busy = false;
         self.error = None;
-        window.set_layer_mapped(false);
     }
-}
 
-impl Launcher {
     fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.menu.take().is_none() {
             return false;
@@ -280,6 +287,7 @@ impl Launcher {
     }
 
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.handoff = None;
         self.session += 1;
         self.devices_failed = false;
         self.themes = themes::Themes::new(self.model.clone(), cx);
@@ -319,7 +327,11 @@ impl Launcher {
     }
 
     fn can_choose(&self, cx: &App) -> bool {
-        !self.busy && !self.themes.browser.busy && self.menu.is_none() && !self.input.read(cx).is_composing()
+        self.handoff.is_none()
+            && !self.busy
+            && !self.themes.browser.busy
+            && self.menu.is_none()
+            && !self.input.read(cx).is_composing()
     }
 
     fn selected_app(&self) -> Option<&AppEntry> {
@@ -521,7 +533,11 @@ impl Launcher {
         if let Some(visit) = visit {
             self.model.update(cx, |m, _| m.launcher_history.record(visit));
         }
-        self.close(window, cx);
+        self.end_session(cx);
+        self.handoff = handoff::Handoff::begin(self, window, cx);
+        if self.handoff.is_none() {
+            window.set_layer_mapped(false);
+        }
     }
 
     fn launch_new(&mut self, cx: &mut Context<Self>) {
@@ -629,7 +645,9 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     menu_focus: cx.focus_handle(),
                     themes: themes::Themes::new(model_for_view.clone(), cx),
                     _activation: cx.observe_window_activation(w, |this: &mut Launcher, w, cx| {
-                        if !w.is_window_active() && this.model.read(cx).popover::<Launcher>().is_some() {
+                        if !w.is_window_active()
+                            && (this.handoff.is_some() || this.model.read(cx).popover::<Launcher>().is_some())
+                        {
                             this.close(w, cx);
                         }
                     }),
@@ -645,6 +663,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     busy: false,
                     menu: None,
                     session: 0,
+                    handoff: None,
                     devices_failed: false,
                     device_read: None,
                     confirming: None,

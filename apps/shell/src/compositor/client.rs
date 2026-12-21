@@ -13,7 +13,12 @@ use super::{
         YoloDuration,
     },
 };
-use crate::channel::Sender;
+use crate::channel::{Receiver, Sender, channel};
+
+enum Keyboard {
+    FocusAgent(bool),
+    Ready(Sender<()>),
+}
 
 /// Picks the adapter for the compositor the shell runs under.
 ///
@@ -33,7 +38,7 @@ pub(super) fn adapter_for(
 #[derive(Clone)]
 pub(crate) struct CompositorClient {
     adapter: Option<Arc<dyn Adapter>>,
-    keyboard_tx: Option<mpsc::Sender<bool>>,
+    keyboard_tx: Option<mpsc::Sender<Keyboard>>,
 }
 
 impl CompositorClient {
@@ -56,12 +61,19 @@ impl CompositorClient {
 
     /// Wraps an injected compositor adapter (used by both production and tests).
     pub(crate) fn from_adapter(adapter: Arc<dyn Adapter>) -> Self {
-        let (tx, rx) = mpsc::channel::<bool>();
+        let (tx, rx) = mpsc::channel();
         let worker_adapter = adapter.clone();
         std::thread::spawn(move || {
-            for to_surface in rx {
-                if let Err(e) = worker_adapter.agent_keyboard(to_surface) {
-                    log::warn!("Agent's surface keyboard: {e}");
+            for request in rx {
+                match request {
+                    Keyboard::FocusAgent(to_surface) => {
+                        if let Err(e) = worker_adapter.agent_keyboard(to_surface) {
+                            log::warn!("Agent's surface keyboard: {e}");
+                        }
+                    }
+                    Keyboard::Ready(ready) => {
+                        let _ = ready.send(());
+                    }
                 }
             }
         });
@@ -220,8 +232,16 @@ impl CompositorClient {
     /// it to the window that had it, strictly in call order.
     pub(crate) fn agent_keyboard(&self, to_surface: bool) {
         if let Some(tx) = &self.keyboard_tx {
-            let _ = tx.send(to_surface);
+            let _ = tx.send(Keyboard::FocusAgent(to_surface));
         }
+    }
+
+    pub(crate) fn after_agent_keyboard(&self) -> Receiver<()> {
+        let (ready, delivered) = channel();
+        if let Some(tx) = &self.keyboard_tx {
+            let _ = tx.send(Keyboard::Ready(ready));
+        }
+        delivered
     }
 
     /// Waits until the compositor has a display to show the shell's layers on.

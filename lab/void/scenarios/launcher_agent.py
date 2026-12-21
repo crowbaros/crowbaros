@@ -59,12 +59,14 @@ def run(session):
 
         draft = 'summarize my downloads'
         ask(draft)
-        session.key('ctrl', 'shift', 'ret')
-        view = session.wait('the unsent text reaches the composer',
-                            lambda: (v := session.agent_view()) and v['drawer_up'] and v['draft'] == draft and v)
+        session.tap('ctrl', 'shift', 'ret')
+        session.tap('spc')
+        session.tap('t')
+        view = session.wait('the composer keeps the first keys typed after the shortcut',
+                            lambda: (v := session.agent_view()) and v['drawer_up'] and v['draft'] == draft + ' t' and v)
         session.check('Shift+Ctrl+Enter starts a draft without sending',
                       len(sends()) == 2 and not view['state']['thread'] and not view['state']['turns'])
-        session.type(' today')
+        session.type('oday')
         session.wait('typing continues at the end of the draft', lambda: session.agent_view()['draft'] == draft + ' today')
         session.check('the composer takes the keyboard without a click or a send', len(sends()) == 2)
         session.capture('launcher-agent-05-draft')
