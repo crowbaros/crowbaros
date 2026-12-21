@@ -2832,7 +2832,28 @@ fn revisiting_a_multi_select_question_shows_which_answers_will_be_sent(cx: &mut 
         assert_eq!(q.selected_options, ["Extra large"]);
         assert!(!q.sending);
     });
-    assert!(has(win, Role::Status, "Selected · Extra large"));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let summary = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Status && n.label() == Some("Selected · Extra large"))
+        .expect("the selection is summarized on return")
+        .1
+        .bounds()
+        .expect("the summary is on screen");
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let input = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::MultilineTextInput)
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        summary.height() >= 14. * scale && summary.y1 <= input.y0,
+        "{summary:?} above {input:?}"
+    );
     win.simulate_keystrokes("alt-1");
     win.run_until_parked();
     assert!(has(win, Role::Status, "2 selected · Extra large, Small"));

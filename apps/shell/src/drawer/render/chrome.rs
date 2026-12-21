@@ -2386,7 +2386,7 @@ impl AgentSurface {
         let folded = layout == ComposerLayout::ToolsButton;
         let single_line = folded || layout.decision();
         let review_draft = layout == ComposerLayout::DecisionWithDraftButton;
-        let tools = folded && self.scroll.composer_tools;
+        let tools = folded && self.composer_tools_open();
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
         let stop_control = (state.can_stop() && !review).then(|| {
             let tip = if state.attached_work() {
@@ -2878,7 +2878,9 @@ impl AgentSurface {
                                         .items_center()
                                         .gap(px(4.))
                                         .when(folded, |row| {
-                                            row.px(px(2.)).gap(px(2.)).child(self.composer_tools_button(p, cx))
+                                            row.px(px(2.))
+                                                .gap(px(2.))
+                                                .child(self.composer_tools_button(tools, p, cx))
                                         })
                                         .child(
                                             div()
@@ -2935,23 +2937,12 @@ impl AgentSurface {
         )
     }
 
-    fn composer_tools_button(&self, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
-        let expanded = self.scroll.composer_tools;
+    fn composer_tools_button(&self, expanded: bool, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
         let icon = if expanded { "chevron-up" } else { "more" };
         let button = style::icon_button("composer-tools", icon, "Message tools and model settings", true, p)
             .aria_expanded(expanded)
             .child(tracked(&self.frame, "composer-tools".into(), false));
-        activate_once(
-            button,
-            move |this, w, cx| {
-                this.scroll.composer_tools = !expanded;
-                if expanded {
-                    this.focus_composer(w, cx);
-                }
-                cx.notify();
-            },
-            cx,
-        )
+        activate_once(button, Self::toggle_composer_tools, cx)
     }
 
     pub(super) fn review_draft(&mut self, shown: &agent::PendingAskSnapshot, w: &mut Window, cx: &mut Context<Self>) {

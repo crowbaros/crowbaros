@@ -108,6 +108,18 @@ fn top_fade(p: Palette) -> Div {
 }
 
 impl AgentSurface {
+    fn composer_tools_open(&self) -> bool {
+        self.scroll.composer_tools
+    }
+
+    fn toggle_composer_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.composer_tools = !self.scroll.composer_tools;
+        if !self.scroll.composer_tools {
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn after_next_draw(&self, window: &Window, ready: impl FnOnce(&mut App) + 'static) {
         let frame = Rc::downgrade(&self.frame);
         window.on_next_frame(move |window, _| {
@@ -988,11 +1000,12 @@ impl Render for AgentSurface {
                         area.child(
                             top_fade(p)
                                 .when(compact_thread, |fade| {
-                                    let reply_with_actions = style::BODY_LINE + style::CONTROL + 8.;
-                                    fade.h_auto()
-                                        .bottom(px(reply_with_actions))
-                                        .min_h(px(4.))
-                                        .max_h(px(14.))
+                                    let reply = if chrome::tiny_display(window, p) {
+                                        style::BODY_LINE + bottom_padding
+                                    } else {
+                                        style::BODY_LINE + style::CONTROL + 8.
+                                    };
+                                    fade.h_auto().bottom(px(reply)).min_h(px(4.)).max_h(px(14.))
                                 })
                                 .when(view == View::List && !split, |fade| fade.h(px(style::LIST_EDGE - 1.))),
                         )
@@ -1161,10 +1174,8 @@ impl Render for AgentSurface {
                 } else if this.has_selection() {
                     this.clear_text_selection(cx);
                     this.focus_composer(w, cx);
-                } else if this.scroll.composer_tools {
-                    this.scroll.composer_tools = false;
-                    this.focus_composer(w, cx);
-                    cx.notify();
+                } else if this.composer_tools_open() {
+                    this.toggle_composer_tools(w, cx);
                 } else {
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
@@ -1620,11 +1631,9 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.model.read(cx).agent.share_menu_open() {
                     cx.stop_propagation();
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
-                } else if key == "escape" && this.scroll.composer_tools {
+                } else if key == "escape" && this.composer_tools_open() {
                     cx.stop_propagation();
-                    this.scroll.composer_tools = false;
-                    this.focus_composer(w, cx);
-                    cx.notify();
+                    this.toggle_composer_tools(w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {

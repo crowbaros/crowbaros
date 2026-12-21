@@ -142,13 +142,20 @@ fn a_small_screen_keeps_the_draft_and_the_last_reply_together_after_a_decision()
 
 #[test]
 fn a_short_thread_lands_on_the_reply_and_reveals_its_actions_by_keyboard() {
+    for text_size in [14, 20] {
+        check_reply_and_actions(text_size);
+    }
+}
+
+fn check_reply_and_actions(text_size: u8) {
     let (mut cx, model) = super::large_text_drawer(small_project_thread);
     bind(&mut cx);
     model.update(&mut cx, |m, _| {
+        m.themes.as_mut().unwrap().active.text_size = super::text_size(text_size);
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "reply":"resumed","thread":"parent","cwd":"/studio/Books","turns":[
-                    {"turn":1,"state":"done","ended":2,"message":"Prepare the exhibit","answer":"Night watch is ready."}
+                    {"turn":1,"state":"done","ended":2,"message":"Prepare the exhibit","answer":"The map and signs are ready. Night watch is ready."}
                 ]
             }))
             .unwrap(),
@@ -169,9 +176,14 @@ fn a_short_thread_lands_on_the_reply_and_reveals_its_actions_by_keyboard() {
             let area = v.scroll.active.bounds();
             let frame = v.quotes.last_frame.borrow();
             let line = frame.scope_segments("md-1")[0];
-            assert_eq!(line.display_text, "Night watch is ready.");
+            assert_eq!(line.display_text, "The map and signs are ready. Night watch is ready.");
             let rows = crate::drawer::selection::selection_rects(&line.layout, 0..line.display_text.len());
             let last = rows.last().unwrap();
+            if height < 180. {
+                assert!(v.scroll.active.fade_top);
+                let space = (last.top() - area.top()).min(px(14.));
+                assert_eq!(fade.unwrap().size.height, space, "{last:?} in {area:?}");
+            }
             assert!(
                 last.top() >= area.top()
                     && last.bottom() <= area.bottom()

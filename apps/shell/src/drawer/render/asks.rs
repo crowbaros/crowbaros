@@ -1644,9 +1644,11 @@ impl AgentSurface {
                     .id("question-selection")
                     .role(Role::Status)
                     .aria_label(summary.clone())
+                    .flex_none()
                     .w_full()
                     .truncate()
                     .text_size(p.interface.px(style::META))
+                    .line_height(p.interface.line(16.))
                     .text_color(rgb(p.muted))
                     .child(summary),
             );
