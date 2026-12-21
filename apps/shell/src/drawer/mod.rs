@@ -1711,7 +1711,7 @@ impl AgentSurface {
         let title = Some(row.title.trim()).filter(|t| !t.is_empty()).unwrap_or(place.name());
         Some((
             agent::quote_place::message_name(title, place.point),
-            can_follow_thread(state, &row.thread, place.point.is_some()),
+            self.quote_send_blocker(cx).is_none() && can_follow_thread(state, &row.thread, place.point.is_some()),
         ))
     }
 
@@ -1719,7 +1719,7 @@ impl AgentSurface {
     /// A comment being changed is kept first, while its quote's thread is
     /// still the one open.
     pub(crate) fn open_quote_source(&mut self, place: &QuotePlace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pasting_comment(cx) {
+        if self.quote_source_target(place, cx).is_none_or(|(_, opens)| !opens) {
             return;
         }
         if self.quote_editing_id().is_some() {

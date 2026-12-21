@@ -1067,10 +1067,9 @@ impl AgentSurface {
         let language = quote.code_language.as_ref().filter(|_| paste_status.is_none());
         let fill = open_quote_fill(p);
         let parts = Parts {
-            source: !self.quote_card().pasting(cx)
-                && place
-                    .and_then(|place| self.quote_source_target(place, cx))
-                    .is_some_and(|(_, opens)| opens),
+            source: place
+                .and_then(|place| self.quote_source_target(place, cx))
+                .is_some_and(|(_, opens)| opens),
             remove: true,
             disabled: self.quote_card().pasting(cx),
             ..Parts::default()
@@ -1255,8 +1254,14 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .into_any_element();
         };
-        if !opens || self.quote_card().pasting(cx) {
-            return named(name, None).text_color(rgb(p.muted)).into_any_element();
+        if !opens {
+            let label = format!("Source, {name}");
+            return named(name, None)
+                .id("staged-quote-source")
+                .role(Role::Label)
+                .aria_label(label)
+                .text_color(rgb(p.muted))
+                .into_any_element();
         }
         let id = format!("staged-quote-source-{q_id}");
         let label = format!("Open {name}");

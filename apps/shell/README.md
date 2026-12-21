@@ -832,14 +832,15 @@ historical behavior evidence, not a current Fedora workflow.
   the comment, its actions and the link to the original message for a
   quote from a thread. Enter on the link saves the comment and opens
   the message. The link and Save wait for any paste to finish.
-  Leaving the card saves the edit, including
-  when you hide the drawer, go to **Threads** or select another passage.
+  Leaving the card saves the edit, including when you hide the drawer,
+  go to **Threads** or select another passage.
   If a paste is still in progress, finish it or cancel before switching threads.
   You can keep writing your message while you wait. A successful paste
   saves the comment without moving the keyboard. If the paste fails,
   Send waits for you to review the quote. Tab or Enter from the
   message returns to the comment so you can try again, save the words
-  you have or cancel. If you put the drawer away during a paste or
+  you have or cancel. The source stays visible as text until you
+  edit or save the comment. If you put the drawer away during a paste or
   after a failure, the comment reopens with the same thread.
   Ctrl+O moves the open quote between the drawer and a separate window.
   Keep typing at the same spot without saving first.
