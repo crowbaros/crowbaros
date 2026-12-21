@@ -131,7 +131,8 @@ historical behavior evidence, not a current Fedora workflow.
 
 - The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces. Beside a
   text size above 13 px the bar's strip grows in proportion, to 37 pixels at 20 px,
-  and popovers open below the taller strip.
+  and popovers open below the taller strip. On a display narrower than 600 px the
+  bar keeps 13 px text and its 24 pixel strip.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the workspace menu (`crowbaros-workspaces`), the
   Quick Settings popover (`crowbaros-quick-settings`), the

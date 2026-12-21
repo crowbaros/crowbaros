@@ -675,7 +675,7 @@ impl AgentSurface {
         let button = match target {
             WorkspaceTarget::Agent => button.child(icon("display", p.muted, 16.)),
             WorkspaceTarget::Personal(id) => button
-                .w(p.grow(style::CONTROL))
+                .size(p.grow(style::CONTROL))
                 .bg(rgb(p.surface))
                 .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.text))

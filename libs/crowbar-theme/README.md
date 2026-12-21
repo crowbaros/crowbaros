@@ -300,6 +300,8 @@ it. The portal serves it and the launcher sets it in GSettings.
 The generated foot settings add a `font` line at any size but the
 default, scaling Base's own 10.5 point to the half point, so a new
 terminal follows it while Base's setting applies unchanged at 13 px.
+That line names Base's font and replaces a `font` a personal `foot.ini`
+sets before its include line. A `font` set after the include wins.
 
 A linked Ghostty gets a `font-size` line in `crowbaros/ghostty.conf` at
 any size but the default. Ghostty reads an included file after the file
