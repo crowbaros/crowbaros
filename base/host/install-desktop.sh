@@ -94,13 +94,17 @@ install_services() {
   install -m 755 "$DESKTOP/apps-finish" "$R/etc/sv/crowbar-apps/finish"
 }
 
-install_assets() {
-  install -D -m 644 "$DESKTOP/starship.LICENSE" "$R/usr/share/licenses/crowbaros/starship.LICENSE"
-
+install_helpers() {
   install -d "$R/usr/local/bin"
   for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do
     ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"
   done
+}
+
+install_assets() {
+  install -D -m 644 "$DESKTOP/starship.LICENSE" "$R/usr/share/licenses/crowbaros/starship.LICENSE"
+
+  install_helpers
 
   install -d "$R/usr/share/crowbaros/recipes"
   install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
@@ -206,6 +210,7 @@ for mode in "$@"; do
       ;;
     system) install_system ;;
     services) install_services ;;
+    helpers) install_helpers ;;
     assets) install_assets ;;
     skills) install_skills ;;
     spelling) install_spelling ;;

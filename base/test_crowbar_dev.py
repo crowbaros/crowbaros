@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for CrowbarOS's self-hosting developer bootstrap and live-apply tool."""
 import io
-import json
 import os
 from pathlib import Path
 import socket
@@ -21,8 +20,13 @@ class SharedInstallDesktop(unittest.TestCase):
 
     def test_image_sh_calls_install_desktop_for_every_shared_mode(self):
         image_sh = (rootfs.HERE / "host/image.sh").read_text(encoding="utf-8")
-        for mode in ("system", "services", "opencode", "spelling", "skills", "assets"):
+        for mode in ("system", "services", "spelling", "skills", "assets"):
             self.assertIn(f'sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" {mode}', image_sh)
+        self.assertIn('sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" helpers opencode', image_sh)
+        self.assertLess(
+            image_sh.index('install-desktop.sh" "$R" helpers opencode'),
+            image_sh.index("crowbar-unlock hash"),
+        )
         self.assertLess(
             image_sh.index('install-desktop.sh" "$R" skills'),
             image_sh.index(".crowbar-factory-home.tar"),
@@ -174,6 +178,19 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
         outside = crowbar_dev.partition_restarts(progs, [], caller_thread_id=None)
         self.assertFalse(outside["lever_watchdog"])
         self.assertIn("crowbar-lever", outside["immediate"])
+
+    def test_services_layer_includes_every_installed_service(self):
+        plan = crowbar_dev.partition_restarts({}, ["services"], restart_now=False)
+        all_planned = set(plan["immediate"]) | set(plan["detached"]) | set(plan["staged"])
+        self.assertIn("crowbar-pipewire", plan["staged"])
+        self.assertIn("crowbar-apps", plan["staged"])
+        self.assertIn("crowbar-compositor", plan["staged"])
+        self.assertIn("crowbar-launcher", plan["staged"])
+        self.assertEqual(len(all_planned), 12)
+
+        forced = crowbar_dev.partition_restarts({}, ["services"], restart_now=True)
+        self.assertIn("crowbar-pipewire", forced["immediate"])
+        self.assertIn("crowbar-apps", forced["immediate"])
 
     def test_needs_snapshot_only_for_disruptive_or_system_changes(self):
         self.assertFalse(crowbar_dev.needs_snapshot({"crowbaros-shell": "apps/shell"}, ["assets", "skills"]))
@@ -429,6 +446,56 @@ class AtomicInstallAndAutoRollback(unittest.TestCase):
             self.assertEqual(len(restart_calls), 2)
             self.assertIn("auto-rollback crowbar-shell", (store / "log").read_text(encoding="utf-8"))
 
+    def test_crash_loop_rollback_restores_only_binaries_installed_by_this_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            svc_dir = root / "service"
+            store = root / "store"
+            bin_dir.mkdir()
+            (svc_dir / "crowbar-shell").mkdir(parents=True)
+
+            (bin_dir / "crowbar-launcher").write_bytes(b"launcher-orig")
+            new_launcher = root / "launcher-v2"
+            new_launcher.write_bytes(b"launcher-v2")
+            crowbar_dev.atomic_install_binary(
+                new_launcher, "crowbar-launcher", bin_dir=bin_dir, store=store, check_ldd=False
+            )
+
+            (bin_dir / "crowbaros-shell").write_bytes(b"shell-v1")
+            bad_shell = root / "shell-crash"
+            bad_shell.write_bytes(b"shell-crash")
+            crowbar_dev.atomic_install_binary(
+                bad_shell, "crowbaros-shell", bin_dir=bin_dir, store=store, check_ldd=False
+            )
+
+            statuses = iter(
+                [
+                    "run: /var/service/crowbar-shell: (pid 100) 50s\n",
+                    "down: /var/service/crowbar-shell: 1s, normally up\n",
+                ]
+            )
+
+            def fake_sv(args):
+                if args[0] == "status":
+                    return subprocess.CompletedProcess(args, 0, stdout=next(statuses), stderr="")
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+            ok = crowbar_dev.restart_and_verify_service(
+                "crowbar-shell",
+                service_dir=svc_dir,
+                bin_dir=bin_dir,
+                store=store,
+                installed_binaries=("crowbaros-shell",),
+                stability_seconds=1.0,
+                poll_interval=0.5,
+                sv_runner=fake_sv,
+                sleep_fn=lambda _: None,
+            )
+            self.assertFalse(ok)
+            self.assertEqual((bin_dir / "crowbaros-shell").read_bytes(), b"shell-v1")
+            self.assertEqual((bin_dir / "crowbar-launcher").read_bytes(), b"launcher-v2")
+
     def test_healthy_service_restart_keeps_new_binary(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -545,6 +612,31 @@ class SetupHelpers(unittest.TestCase):
             vars_f.write_bytes(b"vars")
             found = crowbar_dev.find_ovmf_firmware([str(code)], [str(vars_f)])
             self.assertEqual(found, (code, vars_f))
+
+    def test_nested_command_args_populates_required_sockets_and_uids(self):
+        argv = crowbar_dev.nested_command_args("/bin/fulcrum", "/run/nested", 1003)
+        self.assertEqual(
+            argv,
+            [
+                "/bin/fulcrum",
+                "--backend",
+                "nested",
+                "--shell-socket",
+                "/run/nested/shell.sock",
+                "--shell-uid",
+                "1003",
+                "--apps-socket",
+                "/run/nested/apps.sock",
+                "--apps-uid",
+                "1003",
+            ],
+        )
+        custom = crowbar_dev.nested_command_args(
+            "/bin/fulcrum", "/run/nested", 1003, ["--", "--shell-uid", "2000"]
+        )
+        self.assertIn("--apps-uid", custom)
+        self.assertEqual(custom.count("--shell-uid"), 1)
+        self.assertEqual(custom[custom.index("--shell-uid") + 1], "2000")
 
 
 if __name__ == "__main__":

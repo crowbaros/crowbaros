@@ -84,7 +84,7 @@ fi
 install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/ghostty.conf" "$config/crowbaros/ghostty.conf"
 sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" services
 for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done
-sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" opencode
+sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" helpers opencode
 if [ -n "${MURMURATION_PAIR:-}" ]; then
   python3 "$REPO_ROOT/base/murmuration.py" "$R/usr/local/lib/murmuration"
   (

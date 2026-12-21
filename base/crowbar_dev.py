@@ -80,7 +80,9 @@ SERVICE_RESTARTS = {
     "crowbar-portal": ("pkill:crowbar-portal",),
 }
 
-DISRUPTIVE_SERVICES = frozenset({"crowbar-compositor", "crowbar-launcher"})
+DISRUPTIVE_SERVICES = frozenset(
+    {"crowbar-compositor", "crowbar-launcher", "crowbar-pipewire", "crowbar-apps"}
+)
 DETACHED_SERVICES = frozenset({"crowbar-root-helper"})
 SNAPSHOT_PROGRAMS = frozenset({"crowbar-compositor", "crowbar-launcher", "crowbar-helpers"})
 SNAPSHOT_LAYERS = frozenset({"services", "system", "packages"})
@@ -438,6 +440,8 @@ def collect_service_targets(programs, layers):
             "crowbar-ctrl-alt-del",
             "crowbar-root-helper",
             "crowbar-monitor-status",
+            "crowbar-pipewire",
+            "crowbar-apps",
             "crowbar-compositor",
             "crowbar-launcher",
         ):
@@ -716,12 +720,21 @@ def atomic_install_binary(src, name, bin_dir=DEFAULT_BIN_DIR, store=DEFAULT_STOR
         staged.unlink(missing_ok=True)
 
 
-def rollback_service_binaries(service_name, bin_dir=DEFAULT_BIN_DIR, store=DEFAULT_STORE):
-    """Restore previous backups for every binary owned by `service_name`."""
+def rollback_service_binaries(
+    service_name,
+    bin_dir=DEFAULT_BIN_DIR,
+    store=DEFAULT_STORE,
+    installed_binaries=None,
+):
+    """Restore previous backups for binaries installed in this apply owned by `service_name`."""
     restored = []
     prev_dir = Path(store) / "prev"
     bin_dir = Path(bin_dir)
-    for prog in programs_for_service(service_name):
+    candidates = programs_for_service(service_name)
+    if installed_binaries is not None:
+        allowed = set(installed_binaries)
+        candidates = [prog for prog in candidates if prog in allowed]
+    for prog in candidates:
         backup = prev_dir / prog
         if not backup.is_file():
             continue
@@ -753,6 +766,7 @@ def restart_and_verify_service(
     bin_dir=DEFAULT_BIN_DIR,
     store=DEFAULT_STORE,
     log_dir=DEFAULT_LOG_DIR,
+    installed_binaries=None,
     stability_seconds=4.0,
     poll_interval=0.5,
     sv_runner=None,
@@ -824,7 +838,12 @@ def restart_and_verify_service(
     if log_tail:
         print(f"--- /var/log/{service_name}/current ---\n{log_tail}", file=sys.stderr)
 
-    restored = rollback_service_binaries(service_name, bin_dir=bin_dir, store=store)
+    restored = rollback_service_binaries(
+        service_name,
+        bin_dir=bin_dir,
+        store=store,
+        installed_binaries=installed_binaries,
+    )
     if restored:
         print(
             f"crowbar-dev: automatically rolled back {', '.join(restored)} and restarting {service_name}",
@@ -1073,6 +1092,7 @@ def run_lever_watchdog(
         bin_dir=bin_dir,
         store=store,
         log_dir=log_dir,
+        installed_binaries=("crowbar-lever",),
         sv_runner=sv_runner,
         sleep_fn=sleep_fn,
     )
@@ -1081,6 +1101,7 @@ def run_lever_watchdog(
 
 def run_detached_restart(
     services,
+    installed_binaries=None,
     delay=1.5,
     store=DEFAULT_STORE,
     service_dir=DEFAULT_SERVICE_DIR,
@@ -1097,6 +1118,7 @@ def run_detached_restart(
             bin_dir=bin_dir,
             store=store,
             log_dir=log_dir,
+            installed_binaries=installed_binaries,
         )
         if not ok:
             failed = True
@@ -1175,6 +1197,7 @@ def run_apply_root(plan_path):
         subprocess.run(["pkill", "-x", proc], check=False)
         print(f"{proc}: stopped (D-Bus activates on next use)", flush=True)
 
+    installed_binaries = sorted(plan.get("binaries", {}))
     failed_services = []
     for svc in restarts.get("immediate", []):
         if svc == "crowbar-compositor":
@@ -1185,6 +1208,7 @@ def run_apply_root(plan_path):
             bin_dir=bin_dir,
             store=store,
             log_dir=log_dir,
+            installed_binaries=installed_binaries,
         )
         if not ok:
             failed_services.append(svc)
@@ -1192,6 +1216,9 @@ def run_apply_root(plan_path):
     script = str(Path(__file__).resolve())
     detached = restarts.get("detached", [])
     if detached:
+        installed_flags = [
+            arg for name in installed_binaries for arg in ("--installed", name)
+        ]
         spawn_detached(
             [
                 sys.executable,
@@ -1205,6 +1232,7 @@ def run_apply_root(plan_path):
                 str(service_dir),
                 "--log-dir",
                 str(log_dir),
+                *installed_flags,
                 *detached,
             ],
             store / "watchdog.log",
@@ -1375,11 +1403,7 @@ def cmd_apply(args):
         since = args.since
         if not since:
             state = load_state(store)
-            since = (
-                state.get("last_sync", {}).get("git", {}).get("commit")
-                or state.get("last_apply", {}).get("git", {}).get("commit")
-                or "HEAD"
-            )
+            since = state.get("last_sync", {}).get("git", {}).get("commit") or "HEAD"
         changed = changed_git_paths(ROOT, since_ref=since)
         if not changed:
             print("Nothing changed since the last apply.")
@@ -1475,6 +1499,27 @@ def cmd_apply(args):
         plan_path.unlink(missing_ok=True)
 
 
+def nested_command_args(binary, runtime_dir, uid, extra=()):
+    """Build argv for launching Fulcrum's nested backend with required sockets and UIDs."""
+    extra_list = list(extra)
+    if extra_list and extra_list[0] == "--":
+        extra_list = extra_list[1:]
+    flags = {arg.split("=", 1)[0] for arg in extra_list if arg.startswith("--")}
+    runtime_dir = Path(runtime_dir)
+    argv = [str(binary), "--backend", "nested"]
+    defaults = (
+        ("--shell-socket", str(runtime_dir / "shell.sock")),
+        ("--shell-uid", str(uid)),
+        ("--apps-socket", str(runtime_dir / "apps.sock")),
+        ("--apps-uid", str(uid)),
+    )
+    for flag, value in defaults:
+        if flag not in flags:
+            argv.extend([flag, value])
+    argv.extend(extra_list)
+    return argv
+
+
 def cmd_nested(args):
     """Build and launch Fulcrum with `--features nested` in a window on the current desktop."""
     toolchain = image.rust_toolchain()
@@ -1499,11 +1544,12 @@ def cmd_nested(args):
     )
     comp_target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "compositor/target"))
     binary = comp_target / profile_dir / "crowbar-compositor"
-    extra = list(args.extra)
-    if extra and extra[0] == "--":
-        extra = extra[1:]
-    print(f"Launching nested Fulcrum ({binary})...", flush=True)
-    os.execvpe(str(binary), [str(binary), "--backend", "nested", *extra], env)
+    runtime_base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    nested_dir = Path(tempfile.mkdtemp(prefix="crowbar-nested-", dir=runtime_base))
+    nested_dir.chmod(0o700)
+    argv = nested_command_args(binary, nested_dir, os.getuid(), args.extra)
+    print(f"Launching nested Fulcrum ({binary}) with sockets in {nested_dir}...", flush=True)
+    os.execvpe(str(binary), argv, env)
 
 
 def cmd_status(args):
@@ -1671,6 +1717,7 @@ def build_parser():
     dr_p.add_argument("--bin-dir", default=str(DEFAULT_BIN_DIR))
     dr_p.add_argument("--service-dir", default=str(DEFAULT_SERVICE_DIR))
     dr_p.add_argument("--log-dir", default=str(DEFAULT_LOG_DIR))
+    dr_p.add_argument("--installed", action="append", default=[])
     dr_p.add_argument("services", nargs="+")
 
     return parser
@@ -1711,6 +1758,7 @@ def main(argv=None):
         raise SystemExit(
             run_detached_restart(
                 args.services,
+                installed_binaries=args.installed,
                 store=args.dr_store,
                 service_dir=args.service_dir,
                 bin_dir=args.bin_dir,

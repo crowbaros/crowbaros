@@ -1719,7 +1719,12 @@ it. Where no check does, a reviewer holds it.
    result, and carry it out in
    [`base/helpers/src/root_helper/`](../base/helpers/src/root_helper/). Never
    run `sudo`, open a terminal for a password, or add a second program that
-   acts as root.
+   acts as root. The repository's developer-only live-apply script
+   ([`base/crowbar_dev.py`](../base/crowbar_dev.py)), which Base does not
+   ship, is a deliberate exception: it invokes the root helper's explicit
+   command act (with an off-desktop `sudo` fallback) so developer iteration
+   never widens the shipped root helper's pinned closure or adds a shipped
+   root service.
    - Example: `services start`, `services stop`, and `services restart`.
    - Held by: the parity rules, which forbid `sudo` in the apps that call
      the acts as root, and
