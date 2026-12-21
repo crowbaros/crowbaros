@@ -3254,6 +3254,9 @@ impl AgentSurface {
         let keep = !self.popped && self.model.read(cx).agent_window == Some(window.window_handle());
         self.prepare_put_away(window, cx);
         if keep {
+            if self.frame.borrow().behind_file_picker {
+                window.set_input_region(None);
+            }
             window::keep_layer(&self.model, self.output.clone(), window, cx);
         } else {
             window.remove_window();

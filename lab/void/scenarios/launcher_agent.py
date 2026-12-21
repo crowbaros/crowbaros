@@ -29,6 +29,7 @@ def run(session):
 
         session.key(*AGENT_SUMMON)
         session.wait('the Agent reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
+        session.wait('the first drawer paints controls before a Model starts', lambda: session.agent_view()['controls'])
         stub.write_opencode_cfg(include_spare=False, allow_spare=True)
         stub.refresh_lever_models()
         session.wait('only the local stub Model is available to send to',

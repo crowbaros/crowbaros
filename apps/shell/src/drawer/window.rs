@@ -183,7 +183,6 @@ fn open_drawer(
 }
 
 pub(super) fn keep_layer(model: &Entity<Model>, output: String, window: &mut Window, cx: &mut App) {
-    window.set_input_region(None);
     window.set_layer_mapped(false);
     window.blur(cx);
     window.replace_root(cx, |_, _| EmptyView);
