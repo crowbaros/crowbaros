@@ -430,6 +430,28 @@ fn a_compact_search_names_the_selected_threads_project_even_when_titles_match() 
             view.simulate_keystrokes("escape");
         }
     }
+    for waiting in [false, true] {
+        model.update(&mut cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Activity {
+                working: vec!["b".into()],
+                waiting: if waiting { vec!["b".into()] } else { vec![] },
+            });
+        });
+        cx.update(|cx| refresh_entries(&model, cx));
+        if !waiting {
+            query(&mut view, "@working");
+        }
+    }
+    for pixels in text_sizes::WALK {
+        let p = text_sizes::set(&model, pixels, &mut view);
+        let (width, height) = if pixels == 20 { (320., 200.) } else { (213., 133.) };
+        fits(&mut view, width, height);
+        let tree = crowbar_ui::assert_window_tree(&mut view);
+        let bounds = tree.find(Role::Status, "Project · south/Book").unwrap().bounds.unwrap();
+        let needed = text_sizes::shaped(&mut view, "south…", p.interface.font(), p.interface.px(12.));
+        assert!(tree.find(Role::Status, "Waiting for you").is_some());
+        assert!(bounds.width() >= needed, "{pixels} px, {bounds:?} needs {needed}");
+    }
     view.simulate_keystrokes("enter");
     view.run_until_parked();
     model.read_with(&cx, |m, _| assert_eq!(m.agent.state().thread(), Some("b")));

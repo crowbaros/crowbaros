@@ -1018,6 +1018,216 @@ fn a_selected_thread_cannot_drop_back_to_sending_a_loose_match(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn activity_search_keeps_the_selected_thread_when_it_starts_waiting(cx: &mut TestAppContext) {
+    for (second, edit) in [(false, false), (true, false), (true, true)] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| m.agent = agent::connected_controller());
+        for (title, waiting) in [("Ferry", false), ("Ferry", true), ("Pier map", true)] {
+            model.update(cx, |m, _| {
+                m.agent.handle_event(
+                    parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                        {"thread":"a","title":title,"state":"working","working":true},
+                        {"thread":"b","title":"Timetable","state":"working","archived":!second}
+                    ]}))
+                    .unwrap(),
+                );
+                m.agent.handle_event(AgentEvent::Activity {
+                    working: if second {
+                        vec!["a".into(), "b".into()]
+                    } else {
+                        vec!["a".into()]
+                    },
+                    waiting: if waiting { vec!["a".into()] } else { vec![] },
+                });
+            });
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+            if !waiting {
+                win.simulate_input("@working");
+            }
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert_eq!(
+                tree.find(Role::ListBoxOption, title).map(|n| n.selected),
+                Some(Some(true))
+            );
+            let label = if waiting { "Waiting for you" } else { "Working" };
+            assert!(tree.find(Role::Status, label).is_some());
+            assert_eq!(tree.find(Role::Status, "Thread updated").is_some(), waiting);
+            handle
+                .read_with(cx, |v, _| {
+                    assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
+                    assert_eq!(v.matches.len(), 1 + usize::from(second));
+                    assert_eq!(v.query, "@working");
+                })
+                .unwrap();
+        }
+        if edit {
+            win.simulate_keystrokes("backspace g");
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert!(tree.find(Role::ListBoxOption, "Pier map").is_none());
+            assert!(tree.find(Role::Status, "Thread updated").is_none());
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some(if edit { "b" } else { "a" }));
+            assert_eq!(m.agent.state().waiting_threads(), ["a"]);
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn finishing_the_selected_request_cannot_give_enter_to_another_thread(cx: &mut TestAppContext) {
+    for query in ["", "waiting", "@waiting"] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":"Ferry","state":"done"},
+                    {"thread":"b","title":"Timetable","state":"working"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        for pending in [true, false] {
+            model.update(cx, |m, _| {
+                m.agent.handle_event(AgentEvent::Activity {
+                    working: vec![],
+                    waiting: if pending {
+                        vec!["a".into(), "b".into()]
+                    } else {
+                        vec!["b".into()]
+                    },
+                });
+            });
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+            if pending && !query.is_empty() {
+                win.simulate_input(query);
+            }
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| {
+                    let row = v.selected_item().unwrap();
+                    assert_eq!(row.id, "crowbaros:thread/a", "{query:?} pending {pending}");
+                    assert_eq!(row.kind.label(), if pending { "Waiting for you" } else { "Done" });
+                    if query.is_empty() && !pending {
+                        assert_eq!(v.matches.len(), 7);
+                        assert!(v.items[v.matches[0].index].kind.waiting());
+                        assert_eq!(v.selected, 1);
+                    }
+                })
+                .unwrap();
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("a"));
+            assert_eq!(m.agent.state().waiting_threads(), ["b"]);
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_renamed_thread_or_project_cannot_silently_select_the_next_result(cx: &mut TestAppContext) {
+    for project in [false, true] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| m.agent = agent::connected_controller());
+        for name in ["Ferry", "Island map"] {
+            let event = if project {
+                serde_json::json!({"event":"projects","projects":[
+                    {"id":"a","name":name,"primary":"/work/first"},
+                    {"id":"b","name":"Ferry schedule","primary":"/work/second"}
+                ]})
+            } else {
+                serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":name,"state":"done"},
+                    {"thread":"b","title":"Ferry schedule","state":"done"}
+                ]})
+            };
+            model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&event).unwrap()));
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+            if name == "Ferry" {
+                win.simulate_input("@ferry");
+                win.run_until_parked();
+                handle
+                    .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().title, name))
+                    .unwrap();
+            }
+        }
+        handle.update(cx, |v, _, cx| v.history_loaded(cx)).unwrap();
+        win.simulate_keystrokes("tab enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.agent_window.is_none());
+            assert!(!m.agent.state().sending());
+        });
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert_eq!(
+            tree.find(Role::ListBoxOption, "Ferry schedule").unwrap().selected,
+            Some(false)
+        );
+        assert!(tree.find(Role::Status, "Enter open").is_none());
+        assert!(tree.find(Role::Status, "No longer matches").is_some());
+        win.simulate_keystrokes("backspace y");
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                assert_eq!(v.selected_item().unwrap().title, "Ferry schedule")
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn removing_the_selected_thread_requires_a_fresh_choice(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    for archived in [false, true] {
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":"Ferry","state":"working","archived":archived},
+                    {"thread":"b","title":"Timetable","state":"working"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        if !archived {
+            win.simulate_input("@working");
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| {
+                    assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a")
+                })
+                .unwrap();
+        }
+    }
+    handle.update(cx, |v, _, cx| v.history_loaded(cx)).unwrap();
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.agent.state().thread().is_none());
+        assert!(!m.agent.state().sending());
+    });
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Thread unavailable").is_some());
+    assert!(tree.find(Role::ListBoxOption, "Ferry").is_none());
+    assert_eq!(
+        tree.find(Role::ListBoxOption, "Timetable").unwrap().selected,
+        Some(false)
+    );
+    win.simulate_keystrokes("down enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| assert_eq!(m.agent.state().thread(), Some("b")));
+}
+
+#[gpui::test]
 fn finishing_the_last_matching_thread_cannot_turn_enter_into_send(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {
@@ -1054,11 +1264,17 @@ fn finishing_the_last_matching_thread_cannot_turn_enter_into_send(cx: &mut TestA
     });
     cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
     win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Done").is_some());
+    assert!(tree.find(Role::Status, "Thread updated").is_some());
     win.simulate_keystrokes("enter");
     win.run_until_parked();
-    model.read_with(cx, |m, _| assert!(!m.agent.state().sending()));
-    let tree = crowbar_ui::assert_window_tree(&mut win);
-    assert!(tree.find(Role::Status, "No results found").is_some());
+    model.read_with(cx, |m, _| {
+        assert!(!m.agent.state().sending());
+        assert_eq!(m.agent.state().thread(), Some("a"));
+    });
+    cx.update(|cx| crate::launcher::toggle(model.clone(), cx));
+    win.run_until_parked();
     win.simulate_keystrokes("ctrl-a");
     win.simulate_input("@how do I start");
     win.run_until_parked();

@@ -18,6 +18,13 @@ pub(in crate::launcher) enum Status {
 }
 
 impl Status {
+    pub(in crate::launcher) fn active(self) -> bool {
+        matches!(
+            self,
+            Self::Working | Self::Waiting | Self::Ask | Self::Queued | Self::Stopping
+        )
+    }
+
     pub(in crate::launcher) fn label(self) -> &'static str {
         match self {
             Self::Ask => "Ask pending",

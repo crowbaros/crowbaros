@@ -5,7 +5,7 @@ use crate::dock::BASE_PINS;
 use crowbar_protocol::launcher::LauncherUsage;
 use std::collections::HashMap;
 
-const RECENT: usize = 6;
+pub(super) const RECENT: usize = 6;
 
 pub(super) fn home(usage: &LauncherUsage, items: &[LauncherItem], pins: &[String], time: u64) -> Vec<Hit> {
     let mut hits = Vec::new();

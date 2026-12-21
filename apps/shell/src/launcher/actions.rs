@@ -428,8 +428,12 @@ impl Launcher {
         let len = self.matches.len();
         if self.can_choose(cx) && len > 0 {
             self.confirming = None;
-            self.navigated = true;
-            self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
+            let index = if self.lost_selection().is_some() {
+                self.selected
+            } else {
+                (self.selected as i32 + delta).rem_euclid(len as i32) as usize
+            };
+            self.select_result(index);
             self.reveal();
             cx.notify();
         }
