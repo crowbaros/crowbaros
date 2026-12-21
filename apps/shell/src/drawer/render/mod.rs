@@ -132,7 +132,8 @@ impl AgentSurface {
     }
 
     fn accepts_request_keys(&self, window: &Window, cx: &App) -> bool {
-        !self.browsing_threads(window, cx)
+        !(self.interrupted_private_input && self.focus.is_focused(window))
+            && !self.browsing_threads(window, cx)
             && !self.input.read(cx).has_context_menu()
             && !self.model.read(cx).agent.header_menu_open()
     }
@@ -182,6 +183,9 @@ impl AgentSurface {
 
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            self.interrupted_private_input = false;
+        }
         self.clear_selection_frame_for_render();
         let mut previous = self.frame.take();
         if let Some(ready) = previous.after_draw.take() {
@@ -432,6 +436,7 @@ impl Render for AgentSurface {
                 if previous.is_focused(w) {
                     if interrupted {
                         w.focus(&this.focus, cx);
+                        this.interrupted_private_input = true;
                     } else if let Some(focus) = this.decision_focus() {
                         w.focus(&focus.heading, cx);
                     } else {

@@ -415,6 +415,65 @@ fn private_answers_from_other_clients_and_timeouts_leave_only_the_label_and_outc
 }
 
 #[gpui::test]
+fn digits_after_interrupted_private_input_cannot_answer_a_queued_question(cx: &mut TestAppContext) {
+    use super::projects::deliver;
+
+    for (state, answer, trailing_keys, shortcut) in [
+        ("answered", "provided", "1", "1"),
+        ("answered", "declined", "alt-1", "alt-1"),
+        ("withdrawn", "timed_out", "1 2 3 enter", "1"),
+    ] {
+        let (view, win) = single(cx);
+        let fields = inputs(&view, win);
+        click_drawer_control(&view, win, "secret-field:ask:0");
+        win.simulate_input("unfinished-fixture");
+        deliver(
+            &view,
+            win,
+            json!({
+                "event":"request","thread":"parent","turn":1,"request":"next","kind":"question","state":"waiting",
+                "questions":[{"id":"day","prompt":"Which day?","options":[{"id":"today","label":"Today"}]}]
+            }),
+        );
+        assert_focus(win, "Passphrase");
+        deliver(
+            &view,
+            win,
+            json!({
+                "event":"request","thread":"parent","turn":1,"request":"ask","kind":"request_secret",
+                "title":"Example sign-in","state":state,"answer":answer
+            }),
+        );
+        frame(win);
+        assert_cleared(win, &fields);
+        win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+        win.simulate_keystrokes(trailing_keys);
+        frame(win);
+        win.executor().advance_clock(std::time::Duration::from_millis(220));
+        frame(win);
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            let question = agent.pending_question().unwrap();
+            assert!(!question.sending, "{answer}");
+            assert!(question.selected_options.is_empty());
+            assert!(question.custom_answer.is_empty());
+            assert!(agent.current_draft().is_empty());
+            assert!(v.question_advance_task.is_none());
+        });
+        win.simulate_keystrokes("tab");
+        frame(win);
+        win.update(|w, cx| assert!(!view.read(cx).focus.is_focused(w)));
+        win.simulate_keystrokes(shortcut);
+        frame(win);
+        win.executor().advance_clock(std::time::Duration::from_millis(220));
+        frame(win);
+        view.read_with(win, |v, cx| {
+            assert!(v.model.read(cx).agent.pending_question().unwrap().sending);
+        });
+    }
+}
+
+#[gpui::test]
 fn disconnecting_during_private_input_clears_the_fields_and_returns_focus_to_the_drawer(cx: &mut TestAppContext) {
     let (view, win) = single(cx);
     let fields = inputs(&view, win);

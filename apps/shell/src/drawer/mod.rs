@@ -466,6 +466,7 @@ pub(crate) struct AgentSurface {
     pub(crate) rename_blur: Option<Subscription>,
     /// Timer that auto-advances after selecting a single-choice Q&A option.
     pub(crate) question_advance_task: Option<Task<()>>,
+    interrupted_private_input: bool,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
     pub(crate) quotes: selection::QuoteSelection,
     _input_sub: Subscription,
@@ -663,6 +664,7 @@ impl AgentSurface {
             _rename_sub: rename_sub,
             rename_blur: None,
             question_advance_task: None,
+            interrupted_private_input: false,
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             quotes,
             _input_sub: input_sub,

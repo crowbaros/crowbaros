@@ -1174,9 +1174,12 @@ historical behavior evidence, not a current Fedora workflow.
   advances to the next field or submits from the last field. Leave an
   optional field empty to skip it. Escape declines the request.
   Closing the drawer or folding the card clears the fields. The first
-  answer from any client settles the request. History keeps the label and
-  outcome. Never enter your local CrowbarOS password here. Fulcrum
-  handles requests to act as root.
+  answer from any client settles the request. If another client answers,
+  the request expires or Lever disconnects while you type, focus moves
+  off the fields. Press Tab or click a control before using number
+  shortcuts on the next request. History keeps the label and outcome.
+  Never enter your local CrowbarOS password here. Fulcrum handles
+  requests to act as root.
   When there are live details, press the status (`working-footer:<turn>`)
   to fold or reopen them. A folded row names the current action. Compaction,
   reasoning and tool rows shimmer only while visible and connected, and stay
