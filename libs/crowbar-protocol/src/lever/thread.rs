@@ -492,6 +492,37 @@ pub struct RequestQuestion {
     pub options: Vec<RequestQuestionOption>,
 }
 
+pub const MAX_SECRET_FIELD_BYTES: usize = 8192;
+pub const MAX_SECRET_FIELDS: usize = 8;
+pub const SECRET_FILE_TTL_SECONDS: u64 = 24 * 60 * 60;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretField {
+    pub name: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default = "super::serde_helpers::default_true")]
+    pub secret: bool,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretRequest {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub fields: Vec<SecretField>,
+    pub expires_at: i64,
+    pub ttl_seconds: u64,
+}
+
+pub fn valid_secret_field(value: &str) -> bool {
+    value.len() <= MAX_SECRET_FIELD_BYTES && !value.contains(['\r', '\n', '\0'])
+}
+
 /// A permission request on the wire (inside a turn or `request` event).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestWire {
@@ -517,10 +548,23 @@ pub struct RequestWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub questions: Vec<RequestQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretRequest>,
     #[serde(default = "default_request_waiting")]
     pub state: RequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+}
+
+impl RequestWire {
+    pub fn secret_receipt(&self) -> &'static str {
+        match self.answer.as_deref() {
+            Some("provided") => "Provided",
+            Some("timed_out") => "Timed out",
+            Some("declined") => "Declined",
+            _ => "Withdrawn",
+        }
+    }
 }
 
 /// One message recorded inside a subagent.

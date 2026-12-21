@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use crate::secret::{Secret, wipe};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -174,6 +175,20 @@ pub fn write_frame<T: Serialize + ?Sized>(stream: &mut impl Write, message: &T) 
     stream.write_all(&bytes)
 }
 
+/// Writes a single JSON frame from a bounded buffer wiped even on a short write.
+pub fn write_private_frame<T: Serialize + ?Sized>(
+    stream: &mut impl Write,
+    message: &T,
+    max_bytes: usize,
+) -> io::Result<()> {
+    let mut frame = Secret::zeroed(max_bytes);
+    let mut output = io::Cursor::new(frame.as_mut_slice());
+    serde_json::to_writer(&mut output, message)?;
+    let len = u32::try_from(output.position()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    stream.write_all(&len.to_be_bytes())?;
+    stream.write_all(&frame.as_bytes()[..len as usize])
+}
+
 /// Reads one length-prefixed frame payload, joining the parts of a longer
 /// message, and rejects a message longer than `max_bytes` before allocating
 /// for it.
@@ -247,24 +262,71 @@ pub fn state_version(stream: &mut (impl Read + Write), version: u32, max_bytes: 
 
 /// Incremental frame decoder that checks advertised frame lengths before
 /// buffering an oversized payload.
-#[derive(Debug)]
 pub struct FrameDecoder {
     limit: usize,
+    private: bool,
     waiting: Vec<u8>,
     joined: Vec<u8>,
+}
+
+impl fmt::Debug for FrameDecoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrameDecoder")
+            .field("limit", &self.limit)
+            .field("pending", &self.pending_len())
+            .finish()
+    }
+}
+
+impl Drop for FrameDecoder {
+    fn drop(&mut self) {
+        if self.private {
+            wipe(&mut self.waiting);
+            wipe(&mut self.joined);
+        }
+    }
+}
+
+fn append(buffer: &mut Vec<u8>, bytes: &[u8], private: bool) {
+    let needed = buffer.len() + bytes.len();
+    if private && needed > buffer.capacity() {
+        let mut grown = Vec::with_capacity(needed.max(buffer.capacity().saturating_mul(2)));
+        grown.extend_from_slice(buffer);
+        wipe(buffer);
+        *buffer = grown;
+    }
+    buffer.extend_from_slice(bytes);
 }
 
 impl FrameDecoder {
     pub fn new(limit: usize) -> Self {
         Self {
             limit,
+            private: false,
             waiting: Vec::new(),
             joined: Vec::new(),
         }
     }
 
+    /// Wipes buffered input on consumption, growth and drop. The caller owns
+    /// and must wipe the returned frames and the original read buffer.
+    pub fn new_private(limit: usize) -> Self {
+        let mut decoder = Self::new(limit);
+        decoder.private = true;
+        decoder
+    }
+
     pub fn push(&mut self, bytes: &[u8]) {
-        self.waiting.extend_from_slice(bytes);
+        append(&mut self.waiting, bytes, self.private);
+    }
+
+    fn consume(&mut self, count: usize) {
+        let remaining = self.waiting.len() - count;
+        self.waiting.copy_within(count.., 0);
+        if self.private {
+            wipe(&mut self.waiting[remaining..]);
+        }
+        self.waiting.truncate(remaining);
     }
 
     pub fn pending_len(&self) -> usize {
@@ -308,18 +370,18 @@ impl FrameDecoder {
             }
             let payload = &self.waiting[4..4 + len];
             if len > 1 && payload.first() == Some(&PART_MARK) {
-                self.joined.extend_from_slice(&payload[1..]);
-                self.waiting.drain(..4 + len);
+                append(&mut self.joined, &payload[1..], self.private);
+                self.consume(4 + len);
                 continue;
             }
             let message = if self.joined.is_empty() {
                 payload.to_vec()
             } else {
                 let mut joined = std::mem::take(&mut self.joined);
-                joined.extend_from_slice(payload);
+                append(&mut joined, payload, self.private);
                 joined
             };
-            self.waiting.drain(..4 + len);
+            self.consume(4 + len);
             return Ok(Some(message));
         }
     }
