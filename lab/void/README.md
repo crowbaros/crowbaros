@@ -1065,9 +1065,13 @@ end in ` today` once typing finishes, with no click or send. Check the
 with `@#2` should find the second thread and open it without sending.
 Under `@build proof`, Tab should show the command and its folder.
 Only **Run action** should write the proof in LauncherBook. Check for
-**Succeeded** on the action. A thread with a pending command should appear
-on Home and under `@waiting`. Enter returns to the request so the person
-can decline it. The fifteen captures are named `launcher-agent-*.png`.
+**Succeeded** on the action. With nothing running, Enter on `@working`
+should leave the launcher open. Watch the highlighted thread change
+from **Working** to **Waiting for you** while the search stays the same.
+Enter should open the pending command with the unsent follow-up intact.
+The same request should appear on Home and under `@waiting`. Enter returns
+to the request so the person can decline it. The nineteen captures are
+named `launcher-agent-*.png`.
 
 `desktop_check.py --only launcher` checks the shell, Fulcrum and launcher
 service against the build. It installs a sample entry and icon while the

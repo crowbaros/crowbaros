@@ -5,8 +5,19 @@ from scenarios.agent_threads import StubModelSession
 
 def run(session):
     question = 'why is my fan loud'
-    rules = [{'match': question, 'reply': 'LAUNCHER_FAN_OK'}, {'match': 'editor', 'reply': 'LAUNCHER_EDITOR_OK'}]
-    with StubModelSession(session, seed_clipboard=False, rules=rules) as stub:
+    review = 'check the ferry timetable'
+    note = 'keep this note'
+    tmp = '/tmp/crowbar-drawer-check'
+    release = f'{tmp}/launcher-release'
+    rules = [
+        {'match': question, 'reply': 'LAUNCHER_FAN_OK'},
+        {'match': 'editor', 'reply': 'LAUNCHER_EDITOR_OK'},
+        {'match': review, 'hold_until': release,
+         'tool_call': {'name': 'shell', 'arguments': {
+             'command': 'echo NO_CMD_RAN', 'description': 'Check the ferry timetable'}},
+         'after_tool': 'Timetable checked'},
+    ]
+    with StubModelSession(session, tmp=tmp, seed_clipboard=False, rules=rules) as stub:
         def hide():
             session.key(*AGENT_SUMMON)
             session.wait('the Agent surface closes', lambda: not session.agent_view()['drawer_up'])
@@ -132,12 +143,36 @@ def run(session):
         session.capture('launcher-agent-10-result')
         session.key('esc')
 
-        ask('please no-cmd')
+        ask('@working')
+        session.key('ret')
+        session.capture('launcher-agent-10a-no-work')
+        session.check('an empty activity search sends no prompt',
+                      not session.agent_view()['drawer_up'] and len(sends()) == 2)
+        session.key('ctrl', 'a')
+        session.type(review)
         session.key('ctrl', 'ret')
+        working = session.wait('the third thread starts working',
+                               lambda: (v := session.agent_view()) and v['drawer_up']
+                               and v['state']['mark'] == 'working' and len(sends()) == 3 and v, timeout=45)
+        session.type(note)
+        session.wait('the follow-up is unsent', lambda: session.agent_view()['draft'] == note)
+        hide()
+        ask('@working')
+        session.capture('launcher-agent-10b-working')
+        session.run(f'touch {release}')
         waiting = session.wait('the scripted command waits for a decision',
-                               lambda: (v := session.agent_view()) and v['drawer_up'] and stub.waiting_request(v)
+                               lambda: (v := session.agent_view()) and not v['drawer_up'] and stub.waiting_request(v)
                                and v['state']['mark'] == 'waiting' and v, timeout=45)
         request = stub.waiting_request(waiting)['request']
+        session.capture('launcher-agent-10c-updated')
+        session.key('ret')
+        returned = session.wait('the selected thread opens for review',
+                                lambda: (v := session.agent_view()) and v['drawer_up']
+                                and stub.control(v, f'answer:{request}:no') and v)
+        session.check('Enter keeps the same request and draft when the activity changes',
+                      returned['state']['thread'] == working['state']['thread'] and returned['draft'] == note
+                      and stub.waiting_request(returned)['request'] == request and len(sends()) == 3)
+        session.capture('launcher-agent-10d-review')
         hide()
         launcher_entries._open_launcher(session)
         session.capture('launcher-agent-11-waiting-home')

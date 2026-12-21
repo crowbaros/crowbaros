@@ -38,12 +38,19 @@ const ROW_HEIGHT: f32 = 44.;
 const ROW_GAP: f32 = 2.;
 const CHECKING_DEVICES: &str = "Checking devices. Try again in a moment.";
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SelectionChange {
+    ThreadUpdated(usize),
+    Lost(&'static str),
+}
+
 pub(crate) struct Launcher {
     model: Entity<Model>,
     input: Entity<TextInput>,
     themes: themes::Themes,
     items: Vec<LauncherItem>,
     matches: Vec<Hit>,
+    selection_change: Option<SelectionChange>,
     ask_sends: bool,
     layout: view::Layout,
     query: String,
@@ -314,6 +321,7 @@ impl Launcher {
         let model = self.model.read(cx);
         let history = &model.launcher_history;
         self.results_revision += 1;
+        self.selection_change = None;
         self.matches = if self.themes.parent.is_some() {
             self.themes.ranked(&self.items, &self.query, model)
         } else if crowbar_calc::launcher_expression(&self.query) {
@@ -342,8 +350,29 @@ impl Launcher {
         }
     }
 
+    fn lost_selection(&self) -> Option<&'static str> {
+        match self.selection_change {
+            Some(SelectionChange::Lost(reason)) => Some(reason),
+            _ => None,
+        }
+    }
+
     fn selected_item(&self) -> Option<&LauncherItem> {
+        if self.lost_selection().is_some() {
+            return None;
+        }
         self.matches.get(self.selected).map(|hit| &self.items[hit.index])
+    }
+
+    fn select_result(&mut self, index: usize) {
+        if self.selected != index {
+            self.confirming = None;
+        }
+        if self.lost_selection().is_some() {
+            self.selection_change = None;
+        }
+        self.navigated = true;
+        self.selected = index;
     }
 
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
@@ -380,18 +409,16 @@ impl Launcher {
     fn refresh_ranking(&mut self, items: Option<Vec<LauncherItem>>, cx: &mut Context<Self>) {
         let offered_ask = self.ask_fallback().is_some();
         let sending_was_offered = self.ask_sends;
-        let selected = self
-            .selected_item()
-            .filter(|item| {
-                self.navigated
-                    || self.menu.is_some()
-                    || self.busy
-                    || (!self.query.trim().is_empty()
-                        && matches!(
-                            item.kind,
-                            ItemKind::Thread { .. } | ItemKind::Project { .. } | ItemKind::ProjectAction(_)
-                        ))
-            })
+        let updated = self.selection_change == Some(SelectionChange::ThreadUpdated(self.selected));
+        let current = self.selected_item();
+        let (thread, missing) = match current.map(|item| &item.kind) {
+            Some(ItemKind::Thread { status, .. }) => (Some(*status), Some("Thread unavailable")),
+            Some(ItemKind::Project { .. }) => (None, Some("Project unavailable")),
+            Some(ItemKind::ProjectAction(_)) => (None, Some("Action unavailable")),
+            _ => (None, self.lost_selection()),
+        };
+        let selected = current
+            .filter(|_| self.navigated || self.menu.is_some() || self.busy || missing.is_some())
             .map(|item| item.id.clone());
         if let Some(items) = items {
             self.items = items;
@@ -411,6 +438,19 @@ impl Launcher {
         self.ask_sends = sending_was_offered && self.ask_sends && !hide_ask;
         if let Some(index) = new_index {
             self.selected = index.saturating_sub(usize::from(hide_ask));
+        } else if let Some(reason) = missing {
+            let entry = selected.and_then(|id| self.items.iter().position(|item| item.id == id));
+            if let Some(index) = entry
+                && let Some(previous) = thread
+                && let ItemKind::Thread { status, .. } = self.items[index].kind
+                && (updated || previous.active() || previous != status)
+            {
+                self.follow_thread(index);
+            } else if entry.is_some() {
+                self.selection_change = Some(SelectionChange::Lost("No longer matches"));
+            } else {
+                self.selection_change = Some(SelectionChange::Lost(reason));
+            }
         }
         self.reveal();
         if let Some(act) = self.confirming
@@ -419,6 +459,25 @@ impl Launcher {
             self.confirming = None;
         }
         cx.notify();
+    }
+
+    fn follow_thread(&mut self, index: usize) {
+        let position = if self.query.trim().is_empty() {
+            let waiting = self.matches.partition_point(|hit| self.items[hit.index].kind.waiting());
+            self.matches.truncate(waiting + home::RECENT - 1);
+            waiting
+        } else {
+            self.selected.min(self.matches.len())
+        };
+        self.selected = position;
+        self.matches.insert(
+            position,
+            Hit {
+                index,
+                spans: Vec::new(),
+            },
+        );
+        self.selection_change = Some(SelectionChange::ThreadUpdated(position));
     }
 
     pub(crate) fn history_loaded(&mut self, cx: &mut Context<Self>) {
@@ -460,8 +519,7 @@ impl Launcher {
         let offset = self.offset();
         if offset != previous {
             self.confirming = None;
-            self.navigated = true;
-            self.selected = offset + self.selected.saturating_sub(previous).min(self.layout.rows - 1);
+            self.select_result(offset + self.selected.saturating_sub(previous).min(self.layout.rows - 1));
             cx.notify();
         }
     }
@@ -478,9 +536,8 @@ impl Launcher {
             }
         };
         self.confirming = None;
-        self.navigated = true;
-        self.selected = move_by_page(self.selected);
         self.scroll_rows = move_by_page(self.offset()) as f32;
+        self.select_result(move_by_page(self.selected));
         self.reveal();
         cx.notify();
     }
@@ -643,6 +700,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 });
                 let mut launcher = Launcher {
                     matches: Vec::new(),
+                    selection_change: None,
                     ask_sends: false,
                     layout,
                     menu_focus: cx.focus_handle(),

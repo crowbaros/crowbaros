@@ -3,7 +3,7 @@
 mod review;
 
 use super::{
-    Command, ItemKind, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT,
+    Command, ItemKind, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, SelectionChange,
     actions::{Action, Sheet},
     pinnable,
 };
@@ -426,7 +426,7 @@ impl Launcher {
     fn row(&self, i: usize, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hit = &self.matches[i];
         let item = &self.items[hit.index];
-        let selected = self.selected == i;
+        let selected = self.selected == i && self.lost_selection().is_none();
         let enabled = self.can_choose(cx);
         let dock = item.app().is_some_and(pinnable);
         let m = self.model.read(cx);
@@ -594,29 +594,22 @@ impl Launcher {
                 d.child(hint(more, tip.into(), p))
             })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if page.can_select(this, cx) && (this.selected != i || !this.navigated) {
-                    if this.selected != i {
-                        this.confirming = None;
-                    }
-                    this.navigated = true;
-                    this.selected = i;
+                if page.can_select(this, cx)
+                    && (this.selected != i || !this.navigated || this.lost_selection().is_some())
+                {
+                    this.select_result(i);
                     cx.notify();
                 }
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if page.can_select(this, cx) && event.click_count() == 1 {
-                    if this.selected != i {
-                        this.confirming = None;
-                    }
-                    this.navigated = true;
-                    this.selected = i;
+                    this.select_result(i);
                     this.open(w, cx);
                 }
             }))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if event.is_right_click() && page.can_select(this, cx) {
-                    this.navigated = true;
-                    this.selected = i;
+                    this.select_result(i);
                     this.show_menu(w, cx);
                 }
             }))
@@ -869,6 +862,21 @@ impl Launcher {
         if self.input.read(cx).is_composing() {
             return bar.child("Finish typing to choose");
         }
+        if let Some(reason) = self.lost_selection() {
+            return bar
+                .child(
+                    div()
+                        .id("launcher-selection-lost")
+                        .role(Role::Status)
+                        .aria_label(reason)
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(reason),
+                )
+                .when(total > 0 && layout.holds(240.), |d| {
+                    d.child(shortcut("↑ ↓", "choose", p.ui))
+                });
+        }
         let show_ask = layout.holds(530.) && !super::Query::parse(&self.query).text.is_empty();
         let ask_hint = |d: Div| {
             d.child(
@@ -882,6 +890,8 @@ impl Launcher {
             let prompt = match math {
                 Some(true) => "Calculator",
                 Some(false) => "Edit the expression to try again",
+                None if self.query.trim_start().starts_with('@') && !layout.holds(286.) => "Try @ on its own",
+                None if self.query.trim_start().starts_with('@') => "Type @ to browse threads and projects",
                 None if !layout.holds(286.) => "Try a shorter name",
                 None => "Try a shorter name or clear your search",
             };
@@ -891,7 +901,16 @@ impl Launcher {
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if self.layout.rows == 1 && total > 1 {
+        let updated = self.selection_change == Some(SelectionChange::ThreadUpdated(self.selected));
+        let project = match self.selected_item().map(|item| &item.kind) {
+            Some(ItemKind::Thread { project, .. }) if layout.compact => project.as_ref(),
+            _ => None,
+        };
+        let count = if updated && layout.holds(240.) {
+            "Thread updated".into()
+        } else if updated && project.is_none() && total == 1 {
+            "Updated".into()
+        } else if self.layout.rows == 1 && total > 1 {
             format!("{} of {total}", offset + 1)
         } else if total > self.layout.rows {
             format!("{}–{} of {total}", offset + 1, offset + self.layout.rows)
@@ -900,20 +919,18 @@ impl Launcher {
         } else {
             format!("{total} results")
         };
-        bar = bar.child(
-            div()
-                .id("launcher-result-count")
-                .role(Role::Status)
-                .aria_label(count.clone())
-                .min_w_0()
-                .text_ellipsis()
-                .child(count),
-        );
-        if layout.compact
-            && let Some(ItemKind::Thread {
-                project: Some(project), ..
-            }) = self.selected_item().map(|item| &item.kind)
-        {
+        if project.is_none() || layout.holds(240.) || total > 1 {
+            bar = bar.child(
+                div()
+                    .id("launcher-result-count")
+                    .role(Role::Status)
+                    .aria_label(count.clone())
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(count),
+            );
+        }
+        if let Some(project) = project {
             bar = bar.child(
                 div()
                     .id("launcher-thread-project")

@@ -72,8 +72,13 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         });
     let normalized = (terms.len() > 1).then(|| terms.join(" "));
     let phrase = normalized.as_deref().unwrap_or(&text);
+    let activity = if agent_search {
+        Status::from_search(phrase)
+    } else {
+        None
+    };
     let mut waiting = Vec::new();
-    let mut working = Vec::new();
+    let mut active = Vec::new();
     let mut matches = Vec::new();
     let mut ask = None;
     let mut spans = Vec::new();
@@ -82,24 +87,18 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             continue;
         }
         if matches!(item.kind, ItemKind::Ask { .. }) {
-            if !text.is_empty() && !numbered {
+            if !text.is_empty() && !numbered && activity.is_none() {
                 ask = Some(index);
             }
             continue;
         }
-        if agent_search && text.is_empty() {
-            if item.kind.waiting() {
+        if agent_search && let ItemKind::Thread { status, .. } = item.kind {
+            if (text.is_empty() || activity == Some(Status::Waiting)) && item.kind.waiting() {
                 waiting.push(index);
                 continue;
             }
-            if matches!(
-                item.kind,
-                ItemKind::Thread {
-                    status: Status::Working,
-                    ..
-                }
-            ) {
-                working.push(index);
+            if activity == Some(status) || (text.is_empty() && status == Status::Working) {
+                active.push(index);
                 continue;
             }
         }
@@ -133,7 +132,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     let fallback = ask.filter(|_| matches.first().is_none_or(|(score, ..)| *score < ALIAS_PREFIX));
     waiting
         .into_iter()
-        .chain(working)
+        .chain(active)
         .chain(fallback)
         .map(|index| Hit {
             index,

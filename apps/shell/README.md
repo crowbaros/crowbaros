@@ -310,31 +310,39 @@ historical behavior evidence, not a current Fedora workflow.
 - Start with `>` for commands or `@` for Agent threads, projects and
   their named actions. Typing `@` alone keeps the waiting requests
   first, followed by work in progress. Search by thread title, project,
-  harness or activity. Threads with the same title in one project have the same
+  harness or activity. In searches such as `@working`, `@waiting` and
+  `@done`, threads with that activity come before matching names.
+  When no result matches an activity or thread number, Enter leaves
+  the search open. Threads with the same title in one project have the same
   numbers as in the Agent's surface. Their start times help tell them
   apart. For tied results with the same title, live requests come first, then
   running threads, then the other matches in Lever’s order.
-  Use `@#2` to find the second one. If no thread matches a
-  number, Enter leaves the search open. In an `@` search the first
+  Use `@#2` to find the second one. In an `@` search the first
   letter of each word can already match a folder or activity.
   On small screens the footer names the selected thread's project.
   Press Tab to see the project and harness together.
   Each result shows the current activity or how the turn ended, such as
   **Waiting for you**, **Stopping**, **Failed** or **Done**. Enter opens
   the thread in the Agent's surface. You can start typing your reply
-  as the thread opens. A new title can reorder search results.
-  Your highlighted thread, project or project action stays
-  selected while it still matches. Editing the search selects the best
-  match again. If a thread finishes while its Tab menu is open,
-  **Open thread in Agent** still opens that thread.
-  Use `:` for Settings pages. For example, `:resolution` finds Displays
+  as the thread opens. If a thread you highlight in `@working` starts
+  waiting for permission, it stays selected and shows **Waiting for you**.
+  Enter opens the request and leaves the decision to you. On Home, a
+  highlighted thread that stops waiting moves to the top of **Recent**.
+  If the thread finishes while its Tab menu is open, **Open thread in
+  Agent** still opens that thread.
+- A new title can reorder results. The highlight follows a matching
+  thread, project or project action. If the selected item disappears or
+  an idle thread or project no longer matches, the highlight clears.
+  Use the arrows to choose another result. Editing the search selects
+  the best match again.
+- Use `:` for Settings pages. For example, `:resolution` finds Displays
   and `:windows` finds Windows in Studio Settings. Use `:harnesses` for
   Harnesses in Lever Settings.
   Enter focuses the app's existing window or opens one directly on that
   page. Finish unsaved edits in that window before changing pages.
   Use `#` for windows and workspaces.
-- When a plain search or an `@` search has no strong match, **Ask Agent**
-  comes first. Enter on it, or Ctrl+Enter with any query, sends the
+- When a question has no strong match in a plain search or an `@` search,
+  **Ask Agent** comes first. Enter on it, or Ctrl+Enter with any query, sends the
   text in a new thread with your usual starting choices. A leading
   scope character stays in the launcher. In **Themes**, Ctrl+Enter sends
   the filter text and closes the preview without saving it. Typing makes
