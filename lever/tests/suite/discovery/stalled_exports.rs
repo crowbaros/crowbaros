@@ -551,6 +551,215 @@ fn a_first_message_in_the_wal_during_the_recheck_is_seen_before_a_stalled_export
     first_message_during_export(StoreWrite::WalAfterStartup);
 }
 
+#[test]
+fn a_first_message_during_a_recheck_survives_the_pass_budget_and_the_older_export_finishing() {
+    first_message_across_passes(Stall::Finishes);
+}
+
+#[test]
+fn a_first_message_in_the_wal_survives_the_pass_budget_while_the_older_export_stalls() {
+    first_message_across_passes(Stall::Continues);
+}
+
+#[test]
+fn a_foreground_recheck_survives_the_pass_budget_and_a_new_background_export() {
+    first_message_across_passes(Stall::Replaced);
+}
+
+enum Stall {
+    Finishes,
+    Continues,
+    Replaced,
+}
+
+fn first_message_across_passes(stall: Stall) {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "growing");
+    let (_lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
+    write_sessions_file(&db, &json!([session("old", 1), unstamped("growing")]));
+    let mut first = wait_for_reader(&held);
+    let sessions = json!([session("old", 1), unstamped("growing"), unstamped("tail")]);
+    let tail = if matches!(stall, Stall::Replaced) {
+        Some(hold_export(&dir.0, "tail"))
+    } else {
+        fs::write(dir.0.join("export-ses_tail.json"), EMPTY).unwrap();
+        None
+    };
+    write_sessions_file(&db, &sessions);
+    first.write_all(EMPTY).unwrap();
+    drop(first);
+    let mut recheck = wait_for_attempt(&held, 3);
+    fs::remove_file(&held).unwrap();
+    if !matches!(stall, Stall::Continues) {
+        older.write_all(EMPTY).unwrap();
+        drop(older);
+    }
+    match stall {
+        Stall::Finishes => {
+            fs::write(&held, NONEMPTY).unwrap();
+            write_sessions_file(&db, &sessions);
+        }
+        Stall::Continues => {
+            fs::write(&held, NONEMPTY).unwrap();
+            fs::write(dir.0.join("opencode.db-wal"), b"first message").unwrap();
+        }
+        Stall::Replaced => fs::write(&held, EMPTY).unwrap(),
+    }
+    std::thread::sleep(Duration::from_millis(1650));
+    recheck.write_all(EMPTY).unwrap();
+    drop(recheck);
+    let _slow = tail.map(|fifo| {
+        let pending = wait_for_reader(&fifo);
+        std::thread::sleep(Duration::from_millis(750));
+        fs::write(&held, NONEMPTY).unwrap();
+        write_sessions_file(&db, &sessions);
+        pending
+    });
+    expect_arrival(&mut watcher, "growing", None);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("exports.log")).unwrap(),
+        "ses_old\nses_growing\nses_growing\nses_tail\nses_growing\n"
+    );
+}
+
+#[test]
+fn a_first_message_after_a_background_recheck_is_seen_while_the_next_export_stalls() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let growing = hold_export(&dir.0, "growing");
+    let next = hold_export(&dir.0, "next");
+    write_sessions_file(&db, &json!([unstamped("growing")]));
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut first = wait_for_reader(&growing);
+    std::thread::sleep(Duration::from_millis(650));
+    fs::write(&wal, b"startup").unwrap();
+    first.write_all(EMPTY).unwrap();
+    drop(first);
+    let mut recheck = wait_for_attempt(&growing, 2);
+    std::thread::sleep(Duration::from_millis(650));
+    write_sessions_file(&db, &json!([unstamped("growing"), session("next", 2)]));
+    let mut short = wait_for_attempt(&next, 3);
+    wait_until("the short attempt to end", || {
+        short
+            .write_all(b" ")
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::BrokenPipe)
+    });
+    fs::remove_file(&growing).unwrap();
+    fs::write(&growing, EMPTY).unwrap();
+    recheck.write_all(EMPTY).unwrap();
+    drop(recheck);
+    let _slow = wait_for_attempt(&next, 4);
+    std::thread::sleep(Duration::from_millis(800));
+    fs::write(&growing, NONEMPTY).unwrap();
+    fs::write(&wal, b"first message").unwrap();
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "growing", None);
+}
+
+#[test]
+fn an_idle_write_during_another_background_recheck_reveals_the_first_message() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let old = dir.0.join("export-ses_old.json");
+    let growing = dir.0.join("export-ses_growing.json");
+    let sessions = json!([unstamped("old"), unstamped("growing")]);
+    fs::write(&old, EMPTY).unwrap();
+    fs::write(&growing, EMPTY).unwrap();
+    write_sessions_file(&db, &sessions);
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let exports = dir.0.join("exports.log");
+    wait_until("both empty exports", || count_lines(&exports) == 2);
+    fs::remove_file(&old).unwrap();
+    let held = hold_export(&dir.0, "old");
+    write_sessions_file(&db, &sessions);
+    let _older = wait_for_reader(&held);
+    wait_until("both rechecks", || count_lines(&exports) == 4);
+    std::thread::sleep(Duration::from_millis(350));
+    fs::write(&growing, NONEMPTY).unwrap();
+    fs::write(dir.0.join("opencode.db-wal"), b"first message").unwrap();
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "growing", None);
+}
+
+#[test]
+fn a_first_message_while_the_next_listing_is_in_flight_invalidates_a_foreground_recheck() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    let old = hold_export(&dir.0, "old");
+    let growing = hold_export(&dir.0, "growing");
+    fs::write(&db, b"data").unwrap();
+    write_sessions_file(&data, &json!([session("old", 1)]));
+    let lever = opencode(&dir.0, &data)
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut older = wait_for_reader(&old);
+    let rows = json!([session("old", 1), unstamped("growing")]);
+    write_sessions_file(&data, &rows);
+    fs::write(&wal, b"new session").unwrap();
+    let mut first = wait_for_reader(&growing);
+    fs::write(&wal, b"startup").unwrap();
+    first.write_all(EMPTY).unwrap();
+    drop(first);
+    let mut recheck = wait_for_attempt(&growing, 3);
+    replace_with_fifo(&data);
+    older.write_all(EMPTY).unwrap();
+    drop(older);
+    recheck.write_all(EMPTY).unwrap();
+    drop(recheck);
+    let mut listing = wait_for_reader(&data);
+    fs::remove_file(&growing).unwrap();
+    fs::write(&growing, NONEMPTY).unwrap();
+    write_sessions_file(&data, &rows);
+    fs::write(&wal, b"first message").unwrap();
+    serde_json::to_writer(&mut listing, &rows).unwrap();
+    drop(listing);
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "growing", None);
+}
+
+#[test]
+fn a_first_message_during_repeated_budget_rollovers_is_seen_without_another_write() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let growing = hold_export(&dir.0, "growing");
+    let other = hold_export(&dir.0, "other");
+    let (_lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
+    let mut sessions = json!([session("old", 1), unstamped("growing"), unstamped("other")]);
+    write_sessions_file(&db, &sessions);
+    wait_for_attempt(&growing, 2).write_all(EMPTY).unwrap();
+    let mut initial = wait_for_attempt(&other, 3);
+    sessions.as_array_mut().unwrap().push(unstamped("tail"));
+    fs::write(dir.0.join("export-ses_tail.json"), EMPTY).unwrap();
+    write_sessions_file(&db, &sessions);
+    initial.write_all(EMPTY).unwrap();
+    drop(initial);
+    wait_for_attempt(&growing, 4).write_all(EMPTY).unwrap();
+    let mut recheck = wait_for_attempt(&other, 5);
+    fs::remove_file(&other).unwrap();
+    fs::write(&other, EMPTY).unwrap();
+    write_sessions_file(&db, &sessions);
+    std::thread::sleep(Duration::from_millis(1650));
+    recheck.write_all(EMPTY).unwrap();
+    drop(recheck);
+    let mut stale = wait_for_attempt(&growing, 7);
+    fs::remove_file(&growing).unwrap();
+    fs::write(&growing, NONEMPTY).unwrap();
+    write_sessions_file(&db, &sessions);
+    older.write_all(EMPTY).unwrap();
+    drop(older);
+    std::thread::sleep(Duration::from_millis(1650));
+    stale.write_all(EMPTY).unwrap();
+    drop(stale);
+    expect_arrival(&mut watcher, "growing", None);
+}
+
 fn first_message_during_export(write: StoreWrite) {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");

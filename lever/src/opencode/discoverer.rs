@@ -351,7 +351,7 @@ impl OpenCodeSessionDiscoverer {
                 _ => {
                     self.failures().remove(&held.id);
                     work.inconclusive.remove(&held.id);
-                    work.record_quiet(held.id, held.started);
+                    work.record_quiet(held.id, held.started, true);
                     return None;
                 }
             },
@@ -385,7 +385,7 @@ impl OpenCodeSessionDiscoverer {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
             } else {
-                work.record_quiet(sid, started);
+                work.record_quiet(sid, started, false);
             }
         } else {
             session.created = summary.created_secs.or(session.created);
@@ -473,7 +473,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
                 return false;
             }
-            work.needs_export(session, known.last_store_write)
+            work.needs_export(session, known, &mut found)
         });
         found.more = work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()));
         for (index, session) in unseen.into_iter().enumerate() {
@@ -507,9 +507,10 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         }
         found.pending = work.pending.is_some();
         found.more |= !found.pending && !work.interrupted.is_empty();
-        if !found.more {
-            work.foreground_finished();
-        }
+        found.rechecking = work
+            .pending
+            .as_ref()
+            .is_some_and(|p| work.unstamped_quiet.contains_key(&p.id));
         found
     }
 }
@@ -524,7 +525,8 @@ struct ExportWork {
 
 enum QuietExport {
     Checked(Instant),
-    Rechecked(Instant),
+    ForegroundRecheck(Instant),
+    BackgroundRecheck(Instant),
 }
 
 impl ExportWork {
@@ -538,37 +540,49 @@ impl ExportWork {
             .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
     }
 
-    fn record_quiet(&mut self, id: String, started: Instant) {
+    fn record_quiet(&mut self, id: String, started: Instant, deferred: bool) {
         self.unstamped_quiet
             .entry(id)
-            .and_modify(|state| *state = QuietExport::Rechecked(started))
+            .and_modify(|state| {
+                *state = if deferred {
+                    QuietExport::BackgroundRecheck(started)
+                } else {
+                    QuietExport::ForegroundRecheck(started)
+                }
+            })
             .or_insert(QuietExport::Checked(started));
     }
 
-    fn needs_export(&self, session: &ExternalSession, write: Option<Instant>) -> bool {
+    fn needs_export(&self, session: &ExternalSession, known: &KnownSessions, found: &mut Classified) -> bool {
         match self.unstamped_quiet.get(&session.harness_session_id) {
             None => true,
-            Some(QuietExport::Checked(started)) => write.is_some_and(|at| at >= *started),
-            Some(QuietExport::Rechecked(_)) => false,
-        }
-    }
-
-    fn foreground_finished(&mut self) {
-        let Some(held) = &self.pending else {
-            self.unstamped_quiet.clear();
-            return;
-        };
-        for state in self.unstamped_quiet.values_mut() {
-            if let QuietExport::Rechecked(started) = state
-                && *started >= held.started
-            {
-                *state = QuietExport::Checked(*started);
+            Some(QuietExport::Checked(started)) => known.writes.latest.is_some_and(|at| at >= *started),
+            Some(QuietExport::ForegroundRecheck(started)) => known.writes.foreground.is_some_and(|at| at >= *started),
+            Some(QuietExport::BackgroundRecheck(started)) => {
+                if known.writes.background.is_some_and(|at| at >= *started) {
+                    return true;
+                }
+                if let Some(at) = known.writes.latest.filter(|at| at >= started) {
+                    found.reconcile = Some(at);
+                }
+                false
             }
         }
     }
 
     fn order(&mut self, unseen: &mut Vec<ExternalSession>, confirm: Option<&str>) -> bool {
-        unseen.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.stamp.cmp(&a.stamp)));
+        let revisit = |session: &ExternalSession| {
+            matches!(
+                self.unstamped_quiet.get(&session.harness_session_id),
+                Some(QuietExport::ForegroundRecheck(_) | QuietExport::BackgroundRecheck(_))
+            )
+        };
+        unseen.sort_by(|a, b| {
+            b.updated
+                .cmp(&a.updated)
+                .then_with(|| b.stamp.cmp(&a.stamp))
+                .then_with(|| revisit(a).cmp(&revisit(b)))
+        });
         if self.interrupted.is_empty() && confirm.is_none() {
             return false;
         }

@@ -68,7 +68,6 @@ struct InstanceDiscovery {
     schedule: DiscoverySchedule,
     debounce: Duration,
     store_seen: StoreSeen,
-    last_store_write: Option<Instant>,
     live_list_owner: Option<HarnessKey>,
     live_list_asked: Option<Instant>,
     live_list_rescan_wanted: bool,
@@ -104,7 +103,6 @@ impl InstanceDiscovery {
             schedule,
             debounce,
             store_seen,
-            last_store_write: None,
             live_list_owner: None,
             live_list_asked: None,
             live_list_rescan_wanted: false,
@@ -512,7 +510,6 @@ impl Service {
             if let StoreSeen::Settling { written, .. } = &mut disc.store_seen {
                 *written = now;
             }
-            disc.last_store_write = Some(now);
             disc.schedule.store_changed(now, disc.busy());
         }
     }
@@ -599,6 +596,7 @@ impl Service {
             );
         }
         d.schedule.classification_pending = found.pending;
+        d.schedule.rechecking = found.rechecking;
         d.export_retry_pending = deferred_ready || found.pending || found.more || found.retry_at.is_some();
         if let Some(retry) = found.retry_at {
             d.schedule.request_followup(retry);
@@ -621,7 +619,9 @@ impl Service {
             && !applied.read_failed
             && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
         {
-            d.schedule.request_followup(Instant::now() + d.debounce);
+            d.schedule
+                .continue_classification(Instant::now() + d.debounce, fingerprint, settled);
+            return applied.effects;
         }
         self.discovery.pass_finished(
             instance_id,
@@ -632,6 +632,11 @@ impl Service {
                 progressed: settled,
             },
         );
+        if let Some(write) = found.reconcile
+            && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
+        {
+            d.schedule.reconcile_write(Instant::now(), write);
+        }
         applied.effects
     }
 
@@ -835,7 +840,7 @@ impl Service {
         };
         let d = self.discovery.by_instance.get_mut(instance_id)?;
         d.read_retry = DISCOVERY_READ_RETRY;
-        let last_store_write = d.last_store_write;
+        let writes = d.schedule.writes;
         for sid in self.harnesses.own_session_ids_of_peers(&peers) {
             owned.insert(sid);
         }
@@ -847,7 +852,7 @@ impl Service {
             ignored,
             quiet,
             listing_started: None,
-            last_store_write,
+            writes,
         })
     }
 

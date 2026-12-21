@@ -78,13 +78,32 @@ impl Listing {
     }
 }
 
+/// The store writes a discovery pass can act on.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StoreWrites {
+    /// The most recent write, including one a command may have made itself.
+    pub latest: Option<Instant>,
+    /// The most recent write that can invalidate a foreground recheck.
+    pub foreground: Option<Instant>,
+    /// The most recent write that can invalidate a background recheck.
+    pub background: Option<Instant>,
+}
+
+impl StoreWrites {
+    fn revisit(&mut self, write: Instant, include_background: bool) {
+        self.foreground = self.foreground.max(Some(write));
+        if include_background {
+            self.background = self.background.max(Some(write));
+        }
+    }
+}
+
 /// What Lever already knows of a harness's sessions.
 #[derive(Debug, Clone, Default)]
 pub struct KnownSessions {
     /// When Lever asked the harness for this listing, before any of its pages arrived.
     pub listing_started: Option<Instant>,
-    /// The last write observed by the instance's store watcher.
-    pub last_store_write: Option<Instant>,
+    pub writes: StoreWrites,
     /// Sessions of Lever's threads, and those its harness holds now.
     pub owned: HashSet<String>,
     /// Sessions that are never threads: subagents, deleted, probes, replaced.
@@ -128,6 +147,10 @@ pub struct Classified {
     pub rescan_when_done: Option<std::thread::JoinHandle<()>>,
     /// Whether a future listing still has to reconcile a delayed classification.
     pub pending: bool,
+    /// Whether the delayed command is itself revisiting a quiet session.
+    pub rechecking: bool,
+    /// A write that may have invalidated a completed background recheck.
+    pub reconcile: Option<Instant>,
 }
 
 /// What a job found, and a fingerprint of the listing it classified.
@@ -289,16 +312,24 @@ pub struct DiscoverySchedule {
     /// When a pass was asked for, whatever the store does.
     requested_due: Option<Instant>,
     dirty_since: Option<Instant>,
-    missed: bool,
+    missed: Option<Instant>,
+    continuing: bool,
+    pub(crate) writes: StoreWrites,
+    pub(crate) rechecking: bool,
     pub(crate) classification_pending: bool,
     followup_next: bool,
     followup_now: bool,
     last_listing: Option<u64>,
     /// Follow-ups in a row that listed the same and saw a change after.
     unchanged_followups: u32,
-    /// Whether the later pass a full run of such follow-ups brings has been
-    /// asked for since the last pass of the person's own.
-    reconciled: bool,
+    reconciliation: Reconciliation,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Reconciliation {
+    Available,
+    Scheduled { due: Instant, write: Instant },
+    Done,
 }
 
 /// How long after a full run of unchanged follow-ups the one later pass
@@ -334,22 +365,27 @@ impl DiscoverySchedule {
             debounce_due: None,
             requested_due: None,
             dirty_since: None,
-            missed: false,
+            missed: None,
+            continuing: false,
+            writes: StoreWrites::default(),
+            rechecking: false,
             classification_pending: false,
             followup_next: false,
             followup_now: false,
             last_listing: None,
             unchanged_followups: 0,
-            reconciled: false,
+            reconciliation: Reconciliation::Available,
         }
     }
 
     /// The harness's store changed. `busy` is whether a pass is running.
     pub fn store_changed(&mut self, now: Instant, busy: bool) {
+        self.writes.latest = Some(now);
         if busy {
-            self.missed = true;
+            self.missed = Some(now);
             return;
         }
+        self.writes.revisit(now, !self.rechecking);
         self.followup_next = self.classification_pending;
         let since = *self.dirty_since.get_or_insert(now);
         self.debounce_due = Some((now + self.debounce).min(since + self.max_wait));
@@ -371,10 +407,15 @@ impl DiscoverySchedule {
     }
 
     fn due(&self) -> Option<Instant> {
-        match (self.debounce_due, self.requested_due) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let later = match self.reconciliation {
+            Reconciliation::Scheduled { due, .. } => Some(due),
+            _ => None,
+        };
+        self.debounce_due
+            .into_iter()
+            .chain(self.requested_due)
+            .chain(later)
+            .min()
     }
 
     /// Whether a pass is due now, and if so, takes it.
@@ -382,11 +423,49 @@ impl DiscoverySchedule {
         if !self.due().is_some_and(|due| now >= due) {
             return false;
         }
+        if let Reconciliation::Scheduled { due, write } = self.reconciliation
+            && due <= now
+        {
+            self.reconciliation = Reconciliation::Done;
+            self.writes.revisit(write, true);
+            self.followup_next |= self.debounce_due.is_none();
+        }
         self.debounce_due = None;
         self.requested_due = None;
         self.dirty_since = None;
         self.followup_now = std::mem::take(&mut self.followup_next);
         true
+    }
+
+    fn observe_listing(&mut self, fingerprint: u64, progressed: bool) -> bool {
+        let changed = self.last_listing.replace(fingerprint) != Some(fingerprint);
+        if !self.followup_now || changed || progressed {
+            self.unchanged_followups = 0;
+            if !matches!(self.reconciliation, Reconciliation::Scheduled { .. }) {
+                self.reconciliation = Reconciliation::Available;
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn continue_classification(&mut self, at: Instant, fingerprint: u64, progressed: bool) {
+        self.observe_listing(fingerprint, progressed);
+        self.continuing = true;
+        self.request_followup(at);
+    }
+
+    pub(crate) fn reconcile_write(&mut self, now: Instant, write: Instant) {
+        match &mut self.reconciliation {
+            Reconciliation::Available => {
+                self.reconciliation = Reconciliation::Scheduled {
+                    due: now + RECONCILE_AFTER,
+                    write,
+                }
+            }
+            Reconciliation::Scheduled { write: pending, .. } => *pending = write.max(*pending),
+            Reconciliation::Done => {}
+        }
     }
 
     /// The pass that was taken has ended.
@@ -398,35 +477,32 @@ impl DiscoverySchedule {
     /// classified, so this ends. A failed pass brings no follow-up of a
     /// follow-up.
     pub fn pass_finished(&mut self, now: Instant, end: PassEnd) {
+        let continuing = std::mem::take(&mut self.continuing);
         let again = match end {
             PassEnd::Listed {
                 fingerprint,
                 changed_after,
                 progressed,
             } => {
-                let changed = self.last_listing != Some(fingerprint);
-                self.last_listing = Some(fingerprint);
-                if !self.followup_now || changed || progressed {
-                    self.unchanged_followups = 0;
-                    self.reconciled = false;
+                let changed_after = changed_after || continuing;
+                if self.observe_listing(fingerprint, progressed) {
                     true
                 } else if changed_after && self.unchanged_followups < MAX_UNCHANGED_FOLLOWUPS {
                     self.unchanged_followups += 1;
                     true
                 } else {
-                    if changed_after && self.missed && !self.reconciled {
-                        // Schedule one delayed reconciliation pass in case a trailing write was the person's.
-                        self.reconciled = true;
-                        self.missed = false;
-                        self.followup_next = true;
-                        self.request(now + RECONCILE_AFTER);
+                    if changed_after && let Some(write) = self.missed.take() {
+                        self.reconcile_write(now, write);
                     }
                     false
                 }
             }
             PassEnd::Failed => !self.followup_now,
         };
-        if std::mem::take(&mut self.missed) && again {
+        if let Some(write) = self.missed.take()
+            && again
+        {
+            self.writes.revisit(write, !continuing);
             self.followup_next = true;
             self.request(now + self.debounce);
         }
@@ -758,6 +834,59 @@ mod tests {
         schedule.store_changed(now, true);
         schedule.pass_finished(now, unchanged);
         assert!(schedule.take_due(now + Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_write_during_a_backlog_survives_every_pass_needed_to_drain_it() {
+        for passes in 1..=MAX_UNCHANGED_FOLLOWUPS + 3 {
+            let (mut s, mut now) = schedule();
+            s.request(now);
+            assert!(s.take_due(now));
+            let write = now + Duration::from_millis(50);
+            s.store_changed(write, true);
+            for _ in 0..passes {
+                now += Duration::from_secs(2);
+                s.continue_classification(now, 1, false);
+                assert!(s.take_due(now));
+                assert_eq!(s.writes.foreground, None);
+            }
+            s.pass_finished(now, listed(1));
+            assert!(s.take_due(now + Duration::from_millis(400)));
+            assert_eq!(s.writes.foreground, Some(write));
+            s.pass_finished(now + Duration::from_secs(1), listed(1));
+            assert_eq!(s.wait(now + Duration::from_secs(1)), None);
+        }
+    }
+
+    #[test]
+    fn a_background_recheck_cannot_spend_or_renew_the_later_pass_by_writing() {
+        let (mut s, start) = schedule();
+        s.request(start);
+        assert!(s.take_due(start));
+        s.pass_finished(start, listed(1));
+        s.classification_pending = true;
+        s.rechecking = true;
+        s.reconcile_write(start, start);
+        let mut last = start;
+        for n in 1..=4 {
+            last = start + Duration::from_secs(n);
+            s.store_changed(last, false);
+            s.request_followup(last);
+            assert!(s.take_due(last));
+            assert_eq!(s.writes.foreground, Some(last));
+            assert_eq!(s.writes.background, None);
+            s.pass_finished(last, listed(1));
+            s.reconcile_write(last, last);
+        }
+        let due = start + RECONCILE_AFTER;
+        assert!(s.take_due(due));
+        assert_eq!(s.writes.background, Some(last));
+        s.pass_finished(due, listed(1));
+        s.reconcile_write(due, due);
+        assert_eq!(s.wait(due), None);
+        s.rechecking = false;
+        s.store_changed(due, false);
+        assert_eq!(s.writes.background, Some(due));
     }
 
     #[test]
