@@ -96,7 +96,7 @@ fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
 }
 
 #[test]
-fn theme_summaries_alone_route_omarchy_themes_to_the_import() {
+fn theme_summaries_and_schemas_route_omarchy_themes_to_the_import() {
     let summary = |id| descriptor_for(id).summary;
     for id in [ActionId::ThemeInstall, ActionId::ThemeDownload] {
         let text = summary(id);
@@ -118,6 +118,9 @@ fn theme_summaries_alone_route_omarchy_themes_to_the_import() {
     ] {
         assert!(text.contains(part), "{text}");
     }
+    let create = descriptor_for(ActionId::ThemeCreate).input_schema;
+    let local = &create["properties"]["import"]["oneOf"][0]["properties"]["path"]["description"];
+    assert!(local.as_str().unwrap().contains("colors.toml"), "{local}");
 }
 
 #[test]

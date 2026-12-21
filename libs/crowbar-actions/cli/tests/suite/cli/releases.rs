@@ -215,7 +215,9 @@ fn an_omarchy_folder_is_refused_with_the_import_that_accepts_it() {
     let before = success(&home, &["theme", "list", "--json"]);
     let install = ["theme", "install", path, "--json"];
     let message = refuse(&home, &install, "invalid-input");
-    assert!(message.contains("theme create") && message.contains("--import omarchy"));
+    for part in ["theme create NAME --import omarchy", "theme_create", "import.path"] {
+        assert!(message.contains(part), "{message}");
+    }
     assert!(!message.contains(path));
     assert_eq!(success(&home, &["theme", "list", "--json"]), before);
 
@@ -227,6 +229,13 @@ fn an_omarchy_folder_is_refused_with_the_import_that_accepts_it() {
     assert_eq!(success(&home, &["theme", "list", "--json"]), before);
 
     fs::write(root.join("theme.json"), serde_json::to_vec(&harbor()).unwrap()).unwrap();
+    let message = refuse(&home, &install, "invalid-input");
+    assert!(message.contains("only theme data") && !message.contains("omarchy"));
+
+    fs::remove_file(root.join("theme.json")).unwrap();
+    let palette = home.root.join("palette.toml");
+    fs::rename(root.join("colors.toml"), &palette).unwrap();
+    std::os::unix::fs::symlink(&palette, root.join("colors.toml")).unwrap();
     let message = refuse(&home, &install, "invalid-input");
     assert!(message.contains("only theme data") && !message.contains("omarchy"));
 }

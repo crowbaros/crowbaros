@@ -1228,7 +1228,8 @@ class Desktop(BuildFixture):
              '--expected-appearance', '$appearance', '--json'],
         ])
         for text in ('private draft', 'Never run', 'credits', 'Apply separately only after the person confirms',
-                     '`omarchy.org/themes/`', '`themes.omarchy.org/themes/`', 'Import once.',
+                     '`omarchy.org/themes/`', '`themes.omarchy.org/themes/`', '`import.path`',
+                     'use that draft instead of importing again', 'even if they asked to set or install it',
                      'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
                      'crowbar appearance get --json',
                      'Show the desktop roles and bright ANSI order from `import.mapping`',

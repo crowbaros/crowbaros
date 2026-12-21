@@ -226,7 +226,7 @@ pub(super) fn create(id: ActionId) -> ActionDescriptor {
         "properties":{"name":name(),"from":super::theme_id_schema(),"image":image(),"variant":variant(),"study":study(),"accent":accent(),
             "import":{"oneOf":[
                 {"type":"object","required":["format","path"],"additionalProperties":false,
-                    "properties":{"format":{"enum":["omarchy","base16","base24","ghostty"]},"path":{"type":"string","pattern":"^/"}}},
+                    "properties":{"format":{"enum":["omarchy","base16","base24","ghostty"]},"path":{"type":"string","pattern":"^/","description":"Absolute path to a scheme or theme file, an Omarchy folder or its colors.toml."}}},
                 {"type":"object","required":["format","repository"],"additionalProperties":false,
                     "properties":{"format":{"enum":["omarchy"]},"repository":{"type":"string","description":"Public https://github.com/OWNER/REPO with optional /tree/REF for a branch, tag or commit."}}}
             ]}}}),
