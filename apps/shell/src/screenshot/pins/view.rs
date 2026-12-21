@@ -15,6 +15,23 @@ fn at(bounds: Bounds<Pixels>) -> Div {
 }
 
 impl Pins {
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused else { return };
+        if event.is_held || (self.drag.is_some() && event.keystroke.key != "escape") {
+            return;
+        }
+        let mods = event.keystroke.modifiers;
+        let action = match event.keystroke.key.as_str() {
+            "enter" if !mods.modified() => Action::Edit,
+            "c" if mods == Modifiers::control() => Action::Copy,
+            "s" if mods == Modifiers::control() => Action::Save,
+            "a" if mods == Modifiers::control_shift() => Action::Ask,
+            "escape" if !mods.modified() => Action::Close,
+            _ => return,
+        };
+        self.perform(id, action, w, cx);
+    }
+
     fn hit(&self, at: Point<Pixels>) -> Option<usize> {
         self.cards
             .iter()
@@ -194,15 +211,7 @@ impl Render for Pins {
             .font(p.interface.font())
             .text_size(p.interface.px(12.))
             .text_color(rgb(p.text))
-            .on_key_down(cx.listener(|pins, event: &KeyDownEvent, w, cx| {
-                if !event.is_held
-                    && !event.keystroke.modifiers.modified()
-                    && event.keystroke.key == "escape"
-                    && let Some(id) = pins.focused
-                {
-                    pins.perform(id, Action::Close, w, cx);
-                }
-            }))
+            .on_key_down(cx.listener(Self::key))
             .on_any_mouse_down(cx.listener(Self::press))
             .on_mouse_move(cx.listener(|pins, e: &MouseMoveEvent, w, cx| pins.motion(e.position, false, w, cx)))
             .on_mouse_up(

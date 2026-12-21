@@ -2296,7 +2296,9 @@ and leaves files on disk alone.
 Choose **Pin** in the preview or editor, or press **Ctrl+P** in the editor.
 A card stays above your windows across workspaces. Pinning leaves your
 clipboard and files alone. Other apps keep the keyboard until you click a
-card. Locking hides the cards. Unlocking puts them back in place.
+card. With a card focused, Enter edits it, **Ctrl+C** copies it,
+**Ctrl+S** saves it and **Ctrl+Shift+A** opens Quote. Locking hides the
+cards. Unlocking puts them back in place.
 
 Drag a picture to move it. Scroll over it to zoom from 25% to 200%.
 Double-click to reset to 100%. **Visible cards appear in screenshots.**

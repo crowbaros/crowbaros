@@ -150,6 +150,37 @@ fn draft(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
 }
 
 #[gpui::test]
+fn only_a_clicked_pin_accepts_output_shortcuts_even_after_the_controls_hide(cx: &mut TestAppContext) {
+    cx.update(crate::composer::bind);
+    let (_dir, path) = TempSocketDir::new("pin-keys");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    model.update(cx, |m, _| m.agent = crate::agent::connected_controller());
+    let mut win = draft(&model, cx);
+    let center = hover(&mut win, "Pinned screenshot 1").center();
+    win.simulate_keystrokes("ctrl-c");
+    assert!(cx.read_from_clipboard().is_none());
+    win.simulate_click(center, Default::default());
+    win.simulate_event(MouseExitEvent {
+        position: center,
+        pressed_button: None,
+        modifiers: Default::default(),
+    });
+    win.run_until_parked();
+    assert!(win.debug_bounds("Copy").is_none());
+    win.simulate_keystrokes("ctrl-c");
+    let copied = clipboard(cx);
+    let peer = saves_one_png(server);
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    assert_eq!(peer.join().unwrap(), copied);
+    edit_using(&model, &mut win, cx, |win| win.simulate_keystrokes("enter")).simulate_keystrokes("escape");
+    win.simulate_keystrokes("ctrl-shift-a");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+}
+
+#[gpui::test]
 fn notice_pins_expose_the_same_full_resolution_marks_to_copy_and_save_at_any_zoom(cx: &mut TestAppContext) {
     let (_dir, path) = TempSocketDir::new("save-pin");
     let server = UnixListener::bind(&path).unwrap();
@@ -196,6 +227,18 @@ fn copying_an_older_pin_keeps_the_separately_edited_recent_version(cx: &mut Test
 }
 
 fn edit(model: &Entity<Model>, win: &mut VisualTestContext, cx: &mut TestAppContext) -> VisualTestContext {
+    edit_using(model, win, cx, |win| {
+        hover(win, "Pinned screenshot 1");
+        click(win, "Edit");
+    })
+}
+
+fn edit_using(
+    model: &Entity<Model>,
+    win: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+    open: impl FnOnce(&mut VisualTestContext),
+) -> VisualTestContext {
     let (compositor, reply) = scripted(vec![(
         r#"{"op":"prepare_screenshot"}"#,
         &[r#"{"reply":"screenshot","output":"Virtual-1","width":800,"height":600,"scale_120":180,"windows":[]}"#],
@@ -203,8 +246,8 @@ fn edit(model: &Entity<Model>, win: &mut VisualTestContext, cx: &mut TestAppCont
     model.update(cx, |m, _| {
         m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
     });
-    hover(win, "Pinned screenshot 1");
-    click(win, "Edit");
+    open(win);
+    win.run_until_parked();
     reply.join().unwrap();
     window(model, cx)
 }
