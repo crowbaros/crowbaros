@@ -708,3 +708,60 @@ fn an_unreadable_copy_cannot_block_a_valid_session_and_two_project_histories_nev
     assert_eq!(loaded["turns"][0]["answer"], "One account", "{loaded}");
     assert_no_claude_internals(&loaded, &["Ambiguous"]);
 }
+
+#[test]
+fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let helpers = path.parent().unwrap().join(FIRST).join("subagents");
+    fs::create_dir_all(&helpers).unwrap();
+    for (agent, call) in [
+        ("alice", "toolu_left"),
+        ("bob", "toolu_right"),
+        ("carol", "toolu_right"),
+    ] {
+        fs::write(
+            helpers.join(format!("agent-{agent}.meta.json")),
+            json!({"toolUseId":call}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            helpers.join(format!("agent-{agent}.jsonl")),
+            json!({
+                "type":"assistant","sessionId":FIRST,"agentId":agent,"isSidechain":true,
+                "message":{"role":"assistant","content":format!("Answer from {agent}")}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    fs::write(&path, lines(&[
+        json!({"type":"user","sessionId":FIRST,"cwd":cwd,"message":{"role":"user","content":"Separate tasks"}}),
+        json!({"type":"assistant","sessionId":FIRST,"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"toolu_left","name":"Agent","input":{"description":"Left","prompt":"Go left"}},
+            {"type":"tool_use","id":"toolu_right","name":"Agent","input":{"description":"Right","prompt":"Go right"}},
+            {"type":"tool_use","id":"toolu_up","name":"Agent","input":{"description":"Up","prompt":"Go up"}},
+            {"type":"tool_use","id":"toolu_down","name":"Agent","input":{"description":"Down","prompt":"Go down"}}
+        ]}}),
+        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"alice","toolUseId":"toolu_left","content":"Left only"},
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_right","content":"Result for right"},
+                {"type":"tool_result","tool_use_id":"toolu_left","content":"Result for left"}
+            ]}}),
+        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"alice","content":"Unlinked result"},
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_up","content":"Result for up"},
+                {"type":"tool_result","tool_use_id":"toolu_down","content":"Result for down"}
+            ]}})
+    ])).unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let record = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    let helpers = &record["turns"][0]["subagents"];
+    assert_eq!(helpers[0]["messages"][1]["text"], "Answer from alice");
+    assert_eq!(helpers[1]["messages"][1]["text"], "Result for right");
+    assert_eq!(helpers[2]["messages"][1]["text"], "Result for up");
+    assert_eq!(helpers[3]["messages"][1]["text"], "Result for down");
+}

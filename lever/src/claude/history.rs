@@ -115,7 +115,7 @@ struct Replay<'a> {
     session: &'a str,
     history: SessionHistory,
     calls: HashMap<String, Call>,
-    agents: HashMap<String, String>,
+    agents: HashMap<String, Option<String>>,
     shares: StreamingShareFenceStripper,
 }
 
@@ -147,10 +147,17 @@ impl<'a> Replay<'a> {
         let message = &row["message"];
         let content = &message["content"];
         if row["type"] == "user" {
-            for block in content.as_array().into_iter().flatten() {
-                if block["type"] == "tool_result" {
-                    self.result(block, &row["toolUseResult"]);
-                }
+            let results = content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "tool_result");
+            let single = results.clone().nth(1).is_none();
+            let result = &row["toolUseResult"];
+            let link = result.get("toolUseId").or_else(|| result.get("tool_use_id"));
+            for block in results {
+                let linked = link.map_or(single, |id| *id == block["tool_use_id"]);
+                self.result(block, if linked { result } else { &Value::Null });
             }
             return;
         }
@@ -258,7 +265,7 @@ impl<'a> Replay<'a> {
                 helper.state = state.into();
                 let agent = result["agentId"].as_str().filter(|s| valid_agent(s));
                 if let Some(agent) = agent {
-                    self.agents.insert(id.into(), agent.into());
+                    link_agent(&mut self.agents, id, agent);
                 }
                 let detail = format_tool_result_detail("", result.get("content"), failed)
                     .or_else(|| format_tool_result_detail("", block.get("content"), failed))
@@ -286,10 +293,10 @@ impl<'a> Replay<'a> {
             return;
         }
         let mut remaining = MAX_TRANSCRIPT;
-        let sidecars = agent_sidecars(root, dir, &mut remaining);
+        read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents);
         for helper in self.history.turns.iter_mut().flat_map(|t| &mut t.subagents) {
             let call = &helper.harness_session_id;
-            let Some(agent) = self.agents.get(call).or_else(|| sidecars.get(call)) else {
+            let Some(Some(agent)) = self.agents.get(call) else {
                 continue;
             };
             let path = dir.join(format!("agent-{agent}.jsonl"));
@@ -302,7 +309,7 @@ impl<'a> Replay<'a> {
             let valid = file.rows(|row| {
                 if matches!(row["type"].as_str(), Some("user" | "assistant")) {
                     if row["sessionId"] != self.session
-                        || row["agentId"].as_str().is_some_and(|id| id != agent)
+                        || (!row["agentId"].is_null() && row["agentId"] != *agent)
                         || (row["agentId"] != *agent && row["isSidechain"] != true)
                     {
                         return Err(());
@@ -334,10 +341,22 @@ fn valid_agent(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn agent_sidecars(root: &Path, dir: &Path, remaining: &mut u64) -> HashMap<String, String> {
-    let mut links = HashMap::new();
+fn link_agent(links: &mut HashMap<String, Option<String>>, call: &str, agent: &str) {
+    let link = links.entry(call.into()).or_insert_with(|| Some(agent.into()));
+    if link.as_deref() != Some(agent) {
+        *link = None;
+    }
+}
+
+fn read_sidecars(
+    root: &Path,
+    dir: &Path,
+    remaining: &mut u64,
+    calls: &HashMap<String, Call>,
+    links: &mut HashMap<String, Option<String>>,
+) {
     let Ok(entries) = open_dir_beneath_nofollow(root, dir).and_then(|d| Ok(rustix::fs::Dir::new(d)?)) else {
-        return links;
+        return;
     };
     for entry in entries.flatten() {
         let Ok(name) = entry.file_name().to_str() else { continue };
@@ -356,9 +375,9 @@ fn agent_sidecars(root: &Path, dir: &Path, remaining: &mut u64) -> HashMap<Strin
         if let Ok(metadata) = serde_json::from_reader::<_, Value>(file.take(meta.len()))
             && metadata["parentAgentId"].is_null()
             && let Some(call) = metadata["toolUseId"].as_str()
+            && matches!(calls.get(call), Some(Call::Helper(..)))
         {
-            links.insert(call.into(), agent.into());
+            link_agent(links, call, agent);
         }
     }
-    links
 }
