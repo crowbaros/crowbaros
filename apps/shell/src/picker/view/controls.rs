@@ -4,10 +4,10 @@ use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
-use super::{Event, Host, Look, Mode, Picker, Switch, input::act};
 use crate::{
     capture::PixelRect,
     capture_ui::{button, card, cramped, fresh, help_button, strip},
+    picker::{Event, Host, Look, Mode, Picker, Switch, input::act},
     theme::Palette,
     ui::{hint, palette_keycap},
 };

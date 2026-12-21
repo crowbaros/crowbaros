@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+mod controls;
+mod precision;
+
 use crowbar_markup::{Point as Pt, Region};
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
@@ -6,7 +9,6 @@ use gpui::{prelude::*, *};
 use super::{
     Host, Mode, Picker, Sheet,
     input::{self, act},
-    precision,
 };
 use crate::{
     capture::Selection,

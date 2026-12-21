@@ -12,7 +12,8 @@ use super::{
 use crate::{
     capture::PixelRect,
     capture_ui::{Shortcuts, asks_for_help, navigate, position, window_size},
-    model::Popover,
+    model::{Model, Popover},
+    picker::{Event, Host, Picker},
     theme::Palette,
     ui::display_palette,
 };
@@ -40,6 +41,37 @@ pub(super) enum Action {
     Zoom(f32),
     Fit,
     Export(Output),
+}
+
+impl Host for Overlay {
+    fn model(&self) -> &Entity<Model> {
+        &self.model
+    }
+
+    fn picker(&mut self) -> Option<&mut Picker> {
+        match &mut self.screen {
+            Screen::Pick(picker) => Some(picker),
+            Screen::Edit(_) => None,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        !self.busy && self.sheet.is_none()
+    }
+
+    fn picked(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Began => self.empty_recall = None,
+            Event::Took(selection) => self.capture(selection, w, cx),
+            Event::Sampled(color) => {
+                if self.active(w, cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!("#{color:06X}")));
+                    self.close(w, cx);
+                }
+            }
+            Event::Cancelled => self.close(w, cx),
+        }
+    }
 }
 
 impl Overlay {

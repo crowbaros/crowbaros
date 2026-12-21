@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
-use gpui::{ClipboardItem, Context, Entity, Keystroke, Window};
+use gpui::Keystroke;
 
-use super::{Overlay, Screen};
 use crate::{
     capture_ui::Shortcut,
-    model::{Model, Popover},
-    picker::{Confirm, Event, Host, Look, Mode, Picker, Setup, Switch},
+    picker::{Confirm, Look, Mode, Picker, Setup, Switch},
 };
 
 pub(super) const EDIT: &str = "annotate";
@@ -93,37 +91,6 @@ fn confirm(picker: &Picker) -> Confirm {
             name: "Capture",
             label: "Capture",
             description: "Save and copy",
-        }
-    }
-}
-
-impl Host for Overlay {
-    fn model(&self) -> &Entity<Model> {
-        &self.model
-    }
-
-    fn picker(&mut self) -> Option<&mut Picker> {
-        match &mut self.screen {
-            Screen::Pick(picker) => Some(picker),
-            Screen::Edit(_) => None,
-        }
-    }
-
-    fn ready(&self) -> bool {
-        !self.busy && self.sheet.is_none()
-    }
-
-    fn picked(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            Event::Began => self.empty_recall = None,
-            Event::Took(selection) => self.capture(selection, w, cx),
-            Event::Sampled(color) => {
-                if self.active(w, cx) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(format!("#{color:06X}")));
-                    self.close(w, cx);
-                }
-            }
-            Event::Cancelled => self.close(w, cx),
         }
     }
 }

@@ -4,9 +4,7 @@
 //! A view that captures hosts a [`Picker`]. It brings a [`Setup`] with its modes, switches and
 //! words, draws the picker with [`Picker::view`] and hears what the person chose as an [`Event`].
 mod aim;
-mod controls;
 mod input;
-mod precision;
 mod view;
 
 #[cfg(test)]
