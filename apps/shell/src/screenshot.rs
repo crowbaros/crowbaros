@@ -29,6 +29,8 @@ pub(crate) use notice::close_notice;
 use notice::notice;
 use picker::Picker;
 
+const NO_RECENT: &str = "No recent screenshot";
+
 fn preview(image: RgbaImage) -> Result<Arc<RenderImage>> {
     crowbar_ui::render_image_from_rgba(image.width(), image.height(), image.into_raw()).context("Empty screenshot")
 }
@@ -123,7 +125,7 @@ fn request(model: &Entity<Model>, recall: bool, cx: &mut App) {
     let previous = if recall {
         let Some(saved) = m.screenshots.recent().first() else {
             close_active_popover(model, cx);
-            notice::status(model, "No recent screenshot", cx);
+            notice::status(model, NO_RECENT, cx);
             return;
         };
         Some(Box::new(saved.clone()))
@@ -194,6 +196,7 @@ pub(crate) struct Overlay {
     require_fresh_press: bool,
     busy: bool,
     error: Option<&'static str>,
+    empty_recall: Option<Task<()>>,
     rendering: bool,
     dirty: bool,
 }
@@ -247,6 +250,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
                 require_fresh_press: false,
                 busy: false,
                 error: None,
+                empty_recall: None,
                 rendering: false,
                 dirty: false,
             })
@@ -354,11 +358,19 @@ impl Overlay {
         if self.busy || !self.active(w, cx) || !matches!(&self.screen, Screen::Pick(picker, _) if !picker.dragging()) {
             return;
         }
+        self.set_sheet(None);
         let Some(saved) = self.model.read(cx).screenshots.recent().get(index).cloned() else {
-            notice::status(&self.model, "No recent screenshot", cx);
+            self.empty_recall = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(notice::IDLE).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.empty_recall = None;
+                    cx.notify();
+                });
+            }));
+            cx.notify();
             return;
         };
-        self.set_sheet(None);
+        self.empty_recall = None;
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -409,6 +421,7 @@ impl Overlay {
             });
         }
         let frozen = frozen.clone();
+        self.empty_recall = None;
         self.origin = (rect.x, rect.y);
         let annotate = picker.annotate;
         let output = if picker.ask { Output::Ask } else { Output::Both };

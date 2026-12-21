@@ -164,14 +164,22 @@ impl Render for Overlay {
             .when_some(
                 if self.busy {
                     Some("Preparing screenshot…")
+                } else if self.empty_recall.is_some() {
+                    Some(super::NO_RECENT)
                 } else {
                     self.error
                 },
                 |d, message| {
                     d.child(
-                        strip(true)
-                            .top(px((size.y * 0.4).min(78.)))
-                            .child(card(p).max_w(px((size.x - 12.).max(1.))).px(px(10.)).child(message)),
+                        strip(true).top(px((size.y * 0.4).min(78.))).child(
+                            card(p)
+                                .id("screenshot-status")
+                                .role(Role::Status)
+                                .aria_label(message)
+                                .max_w(px((size.x - 12.).max(1.)))
+                                .px(px(10.))
+                                .child(message),
+                        ),
                     )
                 },
             )

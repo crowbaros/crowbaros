@@ -667,6 +667,10 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         )
         .unwrap();
     assert_eq!(overlay.size, (720, 480));
+    compositor.pointer(1300, 30);
+    compositor.chord(&[42, 99]);
+    assert_eq!(control.message(), r#"{"event":"edit_last_screenshot"}"#);
+    compositor.pointer(0, 0);
     shell
         .request(overlay.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
         .unwrap();

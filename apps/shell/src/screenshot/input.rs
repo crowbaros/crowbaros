@@ -409,7 +409,10 @@ impl Overlay {
                         let mode = picker.mode;
                         self.set_sheet(Some(Sheet::Modes(mode)));
                     }
-                    "h" if !picker.dragging() && !self.model.read(cx).screenshots.recent().is_empty() => {
+                    "h" if !picker.dragging() => {
+                        if self.model.read(cx).screenshots.recent().is_empty() {
+                            return self.recall(0, w, cx);
+                        }
                         self.set_sheet(Some(Sheet::Recents(0)));
                     }
                     "tab" => picker.cycle_aspect(modifiers.shift, frozen),

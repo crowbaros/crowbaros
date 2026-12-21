@@ -10,7 +10,7 @@ use crate::{
     ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, DOCK_HEIGHT, layer, with_margin},
 };
 
-const IDLE: Duration = Duration::from_secs(5);
+pub(super) const IDLE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum Action {

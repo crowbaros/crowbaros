@@ -368,8 +368,48 @@ fn empty_recall_keeps_a_pending_region_available(cx: &mut TestAppContext) {
     let original = selected(&mut win);
     cx.update(|cx| super::super::edit_last(&model, cx));
     win.run_until_parked();
-    assert!(model.read_with(cx, |m, _| m.active_popover.is_some() && m.screenshot_notice.is_some()));
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some() && m.screenshot_notice.is_none()));
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "No recent screenshot").is_some());
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    win.simulate_keystrokes("h");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "No recent screenshot").is_some());
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "No recent screenshot").is_none());
     assert_eq!(selected(&mut win), original);
+}
+
+#[gpui::test]
+fn empty_recall_leaves_the_capture_displays_preview_for_the_result(cx: &mut TestAppContext) {
+    let (_dir, path) = super::TempSocketDir::new("empty-recall-display");
+    let server = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    cx.simulate_display_added(gpui::DisplayId::new(2), None);
+    cx.simulate_display_geometry_change(
+        gpui::DisplayId::new(2),
+        gpui::Bounds::new(point(px(800.), px(0.)), size(px(640.), px(480.))),
+        None,
+    );
+    let mut win = super::show(&model, cx);
+    cx.update(|cx| super::super::edit_last(&model, cx));
+    win.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+    win.simulate_event(gpui::MouseExitEvent {
+        position: point(px(800.), px(250.)),
+        pressed_button: None,
+        modifiers: Default::default(),
+    });
+    let peer = super::saves_one_png(server);
+    win.simulate_keystrokes("ctrl-a");
+    win.run_until_parked();
+    assert_eq!(peer.join().unwrap(), super::clipboard(cx));
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some() && m.active_popover.is_none()));
 }
 
 #[gpui::test]
