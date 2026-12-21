@@ -64,12 +64,15 @@ impl Placement {
 }
 
 pub(super) const CONTROL: f32 = 28.;
+pub(super) const CONTROL_GAP: f32 = 2.;
+pub(super) const CONTROLS_INSET: f32 = 3.;
 const CONTROL_LABELS: f32 = 152.;
-const CONTROLS_CHROME: f32 = 8.;
+const CONTROLS_EDGE: f32 = 2. * (CONTROLS_INSET + 1.);
 
 pub(super) fn controls(card: Bounds<Pixels>, display: Size<Pixels>, text: TextSize) -> Bounds<Pixels> {
-    let width = px(CONTROL + 2. * CONTROLS_CHROME + text.grow(CONTROL_LABELS)).min(display.width);
-    let height = px(text.grow(CONTROL) + CONTROLS_CHROME).min(display.height);
+    let gaps = 4. * CONTROL_GAP;
+    let width = px(CONTROL + CONTROLS_EDGE + gaps + text.grow(CONTROL_LABELS)).min(display.width);
+    let height = px(text.grow(CONTROL) + CONTROLS_EDGE).min(display.height);
     let left = card.left().clamp(px(0.), display.width - width);
     let top = if card.top() >= height {
         card.top() - height

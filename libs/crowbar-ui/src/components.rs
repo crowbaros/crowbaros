@@ -131,7 +131,7 @@ pub fn button<'a>(
         .items_center()
         .justify_center()
         .h(palette.grow(40.))
-        .px_4()
+        .px(px(16.))
         .rounded(px(RADIUS_CONTROL))
         .border_2()
         .when(focused, gpui::Styled::border_dashed)
@@ -172,7 +172,7 @@ pub fn button<'a>(
         ButtonFace::Text => styled.child(name),
         ButtonFace::Icon(icon) => styled.child(palette.icon(icon, ink, 16.).flex_none()),
         ButtonFace::Leading(icon) => styled
-            .gap_2()
+            .gap(px(8.))
             .child(
                 palette
                     .icon(icon, ink, 16.)
@@ -221,7 +221,7 @@ pub fn action_chip(
         .role(Role::Button)
         .aria_label(label.clone())
         .h(palette.grow(32.))
-        .px_3()
+        .px(px(12.))
         .rounded(px(RADIUS_CONTROL))
         .border_2()
         .border_color(rgb(if active { palette.accent } else { palette.line }))
@@ -615,17 +615,17 @@ impl RenderOnce for Titlebar {
             .id(if server { "app-toolbar" } else { "window-titlebar" })
             .h(titlebar_height(self.palette))
             .flex_shrink_0()
-            .px_4()
+            .px(px(16.))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.))
             .bg(rgb(self.palette.surface))
             .border_b_1()
             .border_color(rgb(self.palette.line))
             .when_some(self.leading, gpui::ParentElement::child)
             .child(title)
             .when_some(self.trailing, |d, trailing| {
-                d.child(div().flex_none().flex().items_center().gap_2().child(trailing))
+                d.child(div().flex_none().flex().items_center().gap(px(8.)).child(trailing))
                     .when(!server, |d| {
                         d.child(
                             div()
@@ -670,28 +670,28 @@ pub fn sidebar(width: f32, palette: UiPalette) -> Div {
         .bg(rgb(palette.surface))
         .border_r_1()
         .border_color(rgb(palette.line))
-        .p_4()
+        .p(px(16.))
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(px(8.))
 }
 
 /// Standard surface card (`DESIGN.md`: 12px radius, surface fill, 1px hairline border, padding).
 pub fn card(palette: UiPalette) -> Div {
     div()
-        .p_4()
+        .p(px(16.))
         .rounded(px(RADIUS_CARD))
         .bg(rgb(palette.surface))
         .border_1()
         .border_color(rgb(palette.line))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(12.))
 }
 
 /// Section heading (`DESIGN.md`: 14px SemiBold title + optional 12px muted subtitle).
 pub fn section_header(title: impl Into<SharedString>, subtitle: Option<&str>, palette: UiPalette) -> Div {
-    let mut header = div().flex().flex_col().gap_1().child(
+    let mut header = div().flex().flex_col().gap(px(4.)).child(
         div()
             .text_size(palette.interface.px(TEXT_SECTION))
             .font_weight(palette.interface.emphasis())
@@ -712,7 +712,7 @@ pub fn section_header(title: impl Into<SharedString>, subtitle: Option<&str>, pa
 /// Compact status/category pill badge (`6px` radius, `11px` SemiBold).
 pub fn badge(label: impl Into<SharedString>, palette: UiPalette, accent: bool) -> Div {
     div()
-        .px_2()
+        .px(px(8.))
         .py(px(2.))
         .rounded(px(RADIUS_PREVIEW))
         .bg(rgb(if accent { palette.accent } else { palette.canvas }))
@@ -738,15 +738,15 @@ pub fn divider(palette: UiPalette) -> Div {
 pub fn status_footer(status_text: impl Into<SharedString>, palette: UiPalette) -> Div {
     div()
         .flex_shrink_0()
-        .px_6()
-        .py_4()
+        .px(px(24.))
+        .py(px(16.))
         .border_t_1()
         .border_color(rgb(palette.line))
         .bg(rgb(palette.canvas))
         .text_color(rgb(palette.muted))
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(12.))
         .child(
             div()
                 .flex_1()
@@ -776,9 +776,9 @@ pub fn prompt_bar(label: impl Into<SharedString>, palette: UiPalette) -> Div {
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap_3()
-        .px_4()
-        .py_2()
+        .gap(px(12.))
+        .px(px(16.))
+        .py(px(8.))
         .bg(rgb(palette.surface_elevated))
         .border_b_1()
         .border_color(rgb(palette.line))

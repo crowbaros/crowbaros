@@ -158,10 +158,7 @@ pub(crate) struct Viewer {
 }
 impl Viewer {
     pub(crate) fn new(paths: impl IntoIterator<Item = PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (_, palette) = watch_component_theme(cx, |s, _, palette, cx| {
-            s.palette = palette;
-            cx.notify();
-        });
+        let (_, palette) = watch_component_theme(cx, |s, _, palette, cx| s.set_palette(palette, cx));
         let wallpaper_source = crowbar_ui::watch_user_wallpaper(cx, |viewer, source, cx| {
             viewer.wallpaper_source = source;
             cx.notify();
@@ -1871,7 +1868,11 @@ impl Viewer {
                 } else {
                     0.
                 },
-            chrome && !self.matches.is_empty(),
+            if chrome && !self.matches.is_empty() {
+                self.palette.grow(view_model::MATCH_ROW_HEIGHT).into()
+            } else {
+                0.
+            },
             self.prompt.is_some(),
         );
         (self.pdf_pane_width(), pane_h)
@@ -2146,6 +2147,18 @@ impl Viewer {
         }
         self.refresh_pdf_layout(cx);
         self.flash(self.view.percentage(), cx);
+        cx.notify();
+    }
+    pub(crate) fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
+        let resized = self.palette.text_size() != palette.text_size();
+        self.palette = palette;
+        if resized {
+            if let Some(session) = &mut self.lightbox {
+                session.clamp_pan(self.viewport, palette);
+            }
+            self.fit_image();
+            self.refresh_pdf_layout(cx);
+        }
         cx.notify();
     }
     pub(crate) fn fit_image(&mut self) {

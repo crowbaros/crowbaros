@@ -272,12 +272,13 @@ pub(crate) fn pdf_pane_width(viewport_width: f32, thumbnails: bool, outline: boo
     .max(1.0)
 }
 
-pub(crate) fn pdf_pane_height(viewport_height: f32, chrome_height: f32, has_matches: bool, has_prompt: bool) -> f32 {
+pub(crate) const MATCH_ROW_HEIGHT: f32 = 40.;
+
+pub(crate) fn pdf_pane_height(viewport_height: f32, chrome_height: f32, match_row: f32, has_prompt: bool) -> f32 {
     if !viewport_height.is_finite() || !chrome_height.is_finite() {
         return 120.0;
     }
-    (viewport_height - chrome_height - if has_matches { 40.0 } else { 0.0 } - if has_prompt { 56.0 } else { 0.0 })
-        .max(120.0)
+    (viewport_height - chrome_height - match_row - if has_prompt { 56.0 } else { 0.0 }).max(120.0)
 }
 
 pub(crate) fn compute_page_placement(
@@ -741,7 +742,7 @@ mod tests {
             let aspect = page_size.0 / page_size.1;
             let (layout_width, row_height) = pdf_layout(viewport_w, zoom, thumbnails, outline, text);
             let pane_width = pdf_pane_width(viewport_w, thumbnails, outline, text);
-            let pane_height = pdf_pane_height(viewport_h, 72.0, false, false);
+            let pane_height = pdf_pane_height(viewport_h, 72.0, 0., false);
 
             let base_placement = compute_page_placement(aspect, layout_width, row_height, pane_width, 0.0);
             prop_assert!(base_placement.page_w.is_finite() && base_placement.page_w >= 1.0);

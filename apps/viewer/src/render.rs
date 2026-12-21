@@ -1229,7 +1229,7 @@ impl Render for Viewer {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .h(p.grow(40.))
+                    .h(p.grow(view_model::MATCH_ROW_HEIGHT))
                     .flex_shrink_0()
                     .px(px(12.))
                     .bg(rgb(p.surface))

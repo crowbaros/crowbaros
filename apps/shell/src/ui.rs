@@ -29,12 +29,12 @@ pub(crate) fn bar_strip(text: TextSize, width: f32) -> f32 {
     }
 }
 
-/// The width below which a display is cramped: too narrow to hold larger text in its bar and
-/// its notification cards.
+/// The width below which a display is cramped: too narrow to hold larger text in its bar, its
+/// notification cards, its volume and brightness readout and its screenshot surfaces.
 pub(crate) const CRAMPED_DISPLAY_BELOW: f32 = 600.;
 
-/// `p` as the bar and the notification cards of a display `width` wide draw it: the person's
-/// text size, or the default on a cramped display.
+/// `p` as the surfaces of a display `width` wide that follow that rule draw it: the person's
+/// text size, or the default at most on a cramped display.
 pub(crate) fn display_palette(mut p: crate::theme::Palette, width: f32) -> crate::theme::Palette {
     if width < CRAMPED_DISPLAY_BELOW {
         p.ui = p.ui.cramped(TextSize::DEFAULT);

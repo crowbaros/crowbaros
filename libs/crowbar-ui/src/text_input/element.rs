@@ -273,7 +273,7 @@ impl Render for TextInput {
                 root = root
                     .items_center()
                     .h(p.grow(38.))
-                    .px_3()
+                    .px(px(12.))
                     .rounded(px(8.))
                     .bg(rgb(p.surface))
                     .border_2()

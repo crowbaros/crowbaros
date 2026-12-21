@@ -1011,6 +1011,56 @@ fn osd_overlay_sets_empty_input_region_and_keeps_percentage_visible_at_compact_3
 }
 
 #[gpui::test]
+fn the_volume_and_scale_readout_holds_its_value_on_one_line_at_every_text_size(cx: &mut TestAppContext) {
+    use crate::quick_status::{OsdKind, OsdState};
+    use crate::ui::text_sizes;
+
+    let model = test_model(LauncherClient::default(), cx);
+    let model_for_view = model.clone();
+    let (_, win) = cx.add_window_view(move |_, _| super::OsdOverlay {
+        model: model_for_view,
+        input_region_scheduled: false,
+        input_region_set: false,
+    });
+    for (kind, percent) in [(OsdKind::Volume, 100), (OsdKind::DisplayScale, 300)] {
+        model.update(win, |m, _| {
+            m.osd_state = Some(OsdState::new(kind, percent, false, std::time::Instant::now(), 1));
+        });
+        for width in [213., 640.] {
+            let mut heights = Vec::new();
+            for pixels in text_sizes::WALK {
+                let p = crate::ui::display_palette(text_sizes::set(&model, pixels, win), width + 16.);
+                win.simulate_resize(size(px(width), px(44.)));
+                win.update(|w, _| w.refresh());
+                win.run_until_parked();
+                let asked = win.update(|w, _| w.bounds().size);
+                win.simulate_resize(asked);
+                win.run_until_parked();
+                let frame = win.update(|w, _| w.viewport_size());
+                let pill = win.debug_bounds("osd-pill").unwrap();
+                let value = win.debug_bounds("osd-value").unwrap();
+                let at = format!("{kind:?} at {pixels} px in {width}: value={value:?} pill={pill:?} in {frame:?}");
+                assert_eq!(frame.height, p.grow(38.) + px(6.), "{at}");
+                assert!(
+                    pill.top() >= px(0.) && pill.bottom() <= frame.height && pill.right() <= frame.width,
+                    "{at}"
+                );
+                assert!(
+                    value.top() >= pill.top()
+                        && value.bottom() <= pill.bottom()
+                        && value.left() >= pill.left()
+                        && value.right() <= pill.right(),
+                    "{at}"
+                );
+                assert!(value.size.height < text_sizes::line(p.interface.px(12.)) * 1.5, "{at}");
+                heights.push(f64::from(f32::from(pill.size.height)));
+            }
+            assert!(text_sizes::grows_unless_cramped(&heights, width + 16.), "{heights:?}");
+        }
+    }
+}
+
+#[gpui::test]
 fn quick_settings_reads_outputs_on_open_and_syncs_display_scale_events(cx: &mut TestAppContext) {
     use crate::compositor::{Compositor, CompositorClient, test_support};
     use crowbar_ipc::line::{read_request_line, write_json_line};

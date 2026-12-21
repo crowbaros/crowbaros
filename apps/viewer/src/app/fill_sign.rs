@@ -17,6 +17,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 pub(crate) const TOOLBAR_HEIGHT: f32 = 44.;
+const ROOMY_TOOLBAR: f32 = 900.;
 const MAX_ITEMS: usize = 256;
 
 #[derive(Clone)]

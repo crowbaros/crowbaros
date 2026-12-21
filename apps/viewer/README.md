@@ -276,6 +276,8 @@ page, then choose **Text**, **Date** or **Signature**. Without a click, Viewer
 places the item on the current page. Drag the item to move it or drag its
 lower-right corner to resize it. Double-click a text box to edit it.
 Dates use the local time and date format, falling back to YYYY-MM-DD.
+In a window narrower than 900 px the toolbar draws its labels at 13 px at
+most, so every action stays in reach at a larger text size.
 
 Under **Library**, choose **Import…** and open a transparent PNG or a photo
 of dark ink on plain white paper. For a photo, adjust **Paper threshold**

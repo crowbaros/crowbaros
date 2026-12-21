@@ -104,7 +104,7 @@ pub fn quiet_action(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
     let mut button = button
         .h(p.grow(32.))
         .rounded(px(7.))
-        .px_2()
+        .px(px(8.))
         .text_size(p.interface.px(13.))
         .whitespace_nowrap()
         .border_color(transparent_black())
@@ -150,7 +150,7 @@ pub fn search_field(
         .h(p.grow(34.))
         .flex()
         .items_center()
-        .gap_1()
+        .gap(px(4.))
         .pl(px(11.))
         .pr(px(2.))
         .rounded(px(8.))

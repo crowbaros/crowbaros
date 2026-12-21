@@ -21,6 +21,7 @@ use crate::{
         Change, DISPLAY_SCALE_MAX_120, DISPLAY_SCALE_MIN_120, DeviceRequest, Level, OSD_DURATION, OsdKind, OsdState,
         OutputScale, QuickStatus,
     },
+    theme::Palette,
     ui::{DOCK_HEIGHT, layer, with_margin},
 };
 
@@ -322,12 +323,20 @@ impl Render for OsdOverlay {
                 window.set_input_region(Some(&[]));
             });
         }
+        let viewport = window.viewport_size();
         let m = self.model.read(cx);
-        let p = m.palette();
+        let p = osd_palette(m, viewport.width);
         let Some(osd) = m.osd_state.clone() else {
             return div().size_full();
         };
-        let compact = window.viewport_size().width < px(280.);
+        let wanted = osd_height(p);
+        if (viewport.height - wanted).abs() >= px(1.) {
+            cx.defer_in(window, move |_, window, _| {
+                let width = window.viewport_size().width;
+                window.resize(size(width, wanted));
+            });
+        }
+        let compact = viewport.width < p.grow(280.);
         div()
             .size_full()
             .flex()
@@ -337,8 +346,8 @@ impl Render for OsdOverlay {
             .child(
                 div()
                     .debug_selector(|| "osd-pill".into())
-                    .h(px(38.))
-                    .max_w(window.viewport_size().width.min(px(380.)))
+                    .h(p.grow(OSD_PILL))
+                    .max_w(viewport.width.min(p.grow(380.)))
                     .min_w_0()
                     .px(px(if compact { 8. } else { 12. }))
                     .rounded(px(12.))
@@ -400,11 +409,23 @@ impl Render for OsdOverlay {
                             .debug_selector(|| "osd-value".into())
                             .flex_shrink_0()
                             .text_color(rgb(p.muted))
-                            .when(osd.level().is_some(), |d| d.w(px(40.)).text_right())
+                            .whitespace_nowrap()
+                            .when(osd.level().is_some(), |d| d.w(p.grow(40.)).text_right())
                             .child(osd.value_text()),
                     ),
             )
     }
+}
+
+const OSD_PILL: f32 = 38.;
+const OSD_EDGE: f32 = 8.;
+
+fn osd_palette(model: &Model, layer_width: Pixels) -> Palette {
+    crate::ui::display_palette(model.palette(), f32::from(layer_width) + 2. * OSD_EDGE)
+}
+
+fn osd_height(p: Palette) -> Pixels {
+    p.grow(OSD_PILL) + px(6.)
 }
 
 pub(crate) fn refresh_display_scales(model: &Entity<Model>, cx: &mut App) {
@@ -479,11 +500,11 @@ pub(crate) fn show_osd_with_detail(
                     Layer::Overlay,
                     Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                     0.,
-                    44.,
+                    osd_height(model.read(cx).palette()).into(),
                     Some(-1.),
                     KeyboardInteractivity::None,
                 ),
-                (px(0.), px(8.), px(DOCK_HEIGHT + 20.), px(8.)),
+                (px(0.), px(OSD_EDGE), px(DOCK_HEIGHT + 20.), px(OSD_EDGE)),
             ),
             move |_, cx| {
                 cx.new(|_| OsdOverlay {

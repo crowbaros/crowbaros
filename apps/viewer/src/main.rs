@@ -548,16 +548,14 @@ mod tests {
         let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
         let scale = f64::from(win.update(|w, _| w.scale_factor()));
         for (width, height) in [(1000_f32, 720_f32), (640., 480.)] {
-            for text in [11, 13, 20] {
+            win.simulate_resize(gpui::size(px(width), px(height)));
+            for text in [11, 13, 20, 13] {
                 let size = TextSize::new(text).unwrap();
                 let palette = crowbar_ui::UiPalette::default().with_text_size(size);
                 view.update(win, |viewer, cx| {
-                    viewer.palette = palette;
                     crowbar_ui::sync_component_theme(palette, cx);
-                    cx.notify();
+                    viewer.set_palette(palette, cx);
                 });
-                win.simulate_resize(gpui::size(px(width + 1.), px(height)));
-                win.simulate_resize(gpui::size(px(width), px(height)));
                 win.run_until_parked();
                 let at = format!("{width}x{height} at {text}px");
                 let tree = crowbar_ui::assert_window_tree(win);

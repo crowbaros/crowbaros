@@ -1508,6 +1508,42 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn the_page_pane_ends_where_the_search_row_begins_at_every_text_size(cx: &mut gpui::TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj ET", ""]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(920.), gpui::px(650.)));
+        win.simulate_keystrokes("ctrl-f");
+        win.simulate_input("Hello");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let mut heights = Vec::new();
+        for size in TextSize::STOPS {
+            let palette = crowbar_ui::UiPalette::default().with_text_size(size);
+            view.update(win, |viewer, cx| {
+                crowbar_ui::sync_component_theme(palette, cx);
+                viewer.set_palette(palette, cx);
+            });
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.matches.is_empty() && viewer.prompt.is_none());
+                let drawn = f32::from(viewer.scroll.0.borrow().base_handle.bounds().size.height);
+                let measured = viewer.pdf_pane_size().1;
+                assert!(
+                    (measured - drawn).abs() < 0.5,
+                    "{} px: {measured} against {drawn}",
+                    size.px()
+                );
+                heights.push(drawn);
+            });
+        }
+        assert!(heights.first() > heights.last(), "{heights:?}");
+    }
+
+    #[gpui::test]
     fn toolbar_turns_pages_while_arrows_pan_a_zoomed_page(cx: &mut gpui::TestAppContext) {
         let file = fixture_with_sizes(&[612; 2]);
         cx.update(crate::init);

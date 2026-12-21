@@ -5,6 +5,8 @@ use crowbar_ui::{ButtonVariant, action_button};
 use gpui::{Div, Role, Stateful, relative};
 use std::{cell::Cell, rc::Rc};
 
+const TOOLBAR_TEXT: f32 = 16.;
+
 pub(super) enum Drag {
     Threshold(Bounds<Pixels>),
     Item {
@@ -242,7 +244,7 @@ impl Viewer {
             label,
             focus.as_ref(),
             label,
-            self.palette,
+            self.fill_palette(),
             w,
             variant,
             enabled,
@@ -256,13 +258,23 @@ impl Viewer {
         .flex_shrink_0()
     }
 
+    fn fill_palette(&self) -> UiPalette {
+        if self.viewport.width < px(ROOMY_TOOLBAR) {
+            self.palette
+                .cramped(crowbar_ui::crowbar_theme::typography::TextSize::DEFAULT)
+        } else {
+            self.palette
+        }
+    }
+
     pub(crate) fn fill_toolbar(&mut self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette;
+        let p = self.fill_palette();
         let mut bar = div()
             .flex()
             .items_center()
             .gap(px(4.))
             .px(px(8.))
+            .text_size(p.interface.px(TOOLBAR_TEXT))
             .h(px(TOOLBAR_HEIGHT))
             .flex_shrink_0()
             .bg(rgb(p.surface))
