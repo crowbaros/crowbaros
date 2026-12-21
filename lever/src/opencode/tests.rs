@@ -1,7 +1,7 @@
 use super::*;
 use crate::acp::testing::{HistoryBuilder, extract_model_catalog, extract_modes};
 use crate::acp::{AcpDialect, AcpHarness, ChildUpdateBody, GenericAcpDialect};
-use crate::discovery::{KnownSessions, Listing, SessionDiscoverer};
+use crate::discovery::{Classified, DiscoveryRunner, KnownSessions, Listing, SessionDiscoverer};
 use crate::harness::{ExternalSession, Harness, HarnessConfig, HarnessLaunchOptions, ModelOption};
 use crate::mcp::McpServerSpec;
 use crate::sys;
@@ -946,6 +946,71 @@ fn a_classification_command_that_hangs_is_ended_and_tried_again_later() {
     let changed = vec![fake.session("ses_slow", "2026-01-01T00:00:02Z")];
     let found = discoverer.classify_sessions(changed, &KnownSessions::default());
     assert_eq!(by_id(&found.sessions).get("ses_slow"), Some(&false));
+}
+
+fn listing_now() -> KnownSessions {
+    KnownSessions {
+        listing_started: Some(Instant::now()),
+        ..KnownSessions::default()
+    }
+}
+
+#[test]
+fn a_background_timeout_only_backs_off_a_session_that_still_needs_an_export() {
+    for case in ["unseen", "owned", "gone"] {
+        let fake = FakeOpenCode::new();
+        fake.write("hang-ses_slow", "");
+        let discoverer = fake.discoverer(Duration::from_millis(700));
+        let session = || vec![fake.session("ses_slow", "2026-01-01T00:00:01Z")];
+        let first = discoverer.classify_sessions(session(), &listing_now());
+        assert!(first.pending && first.retry_at.is_none());
+        first.rescan_when_done.unwrap().join().unwrap();
+        let mut known = listing_now();
+        if case == "owned" {
+            known.owned.insert("ses_slow".to_string());
+        }
+        let found = discoverer.classify_sessions(if case == "gone" { vec![] } else { session() }, &known);
+        assert!(!found.pending && !found.changed_after);
+        assert_eq!(found.retry_at.is_some(), case == "unseen");
+        assert_eq!(discoverer.failures().contains_key("ses_slow"), case == "unseen");
+        assert_eq!(fake.calls(), ["export ses_slow"]);
+    }
+}
+
+fn finished_scan(runner: &mut DiscoveryRunner) -> Classified {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some((outcome, _)) = runner.take_result() {
+            return outcome.unwrap().0;
+        }
+        assert!(Instant::now() < deadline, "waiting for classification");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_export_finishing_during_another_scan_requests_one_fresh_listing_when_idle() {
+    let fake = FakeOpenCode::new();
+    fake.write("hang-ses_old", "");
+    fake.write("hang-ses_second", "");
+    let mut runner = DiscoveryRunner::new(Box::new(fake.discoverer(Duration::from_millis(700)))).unwrap();
+    let old = || fake.session("ses_old", "2026-01-01T00:00:01Z");
+    runner.request_classify(vec![old()], listing_now());
+    let overlapping = listing_now();
+    assert!(finished_scan(&mut runner).pending);
+    runner.request_classify(
+        vec![old(), fake.session("ses_second", "2026-01-01T00:00:02Z")],
+        overlapping,
+    );
+    assert!(!runner.take_deferred_rescan());
+    let second = finished_scan(&mut runner);
+    assert!(second.pending && second.retry_at.is_some());
+    assert!(runner.take_deferred_rescan());
+    assert!(!runner.take_deferred_rescan());
+    runner.request_classify(vec![old()], listing_now());
+    let last = finished_scan(&mut runner);
+    assert!(!last.pending && last.retry_at.is_some());
+    assert_eq!(fake.calls(), ["export ses_old", "export ses_second"]);
 }
 
 #[test]

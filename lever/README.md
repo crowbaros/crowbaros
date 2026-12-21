@@ -1468,24 +1468,34 @@ ACP today:
     OpenCode, Lever lists across all directories via one-shot `opencode acp`
     `session/list` and classifies each unseen session with OpenCode's own
     `opencode session export --standalone <id>`, without reading OpenCode's
-    internal SQLite schema. Sessions are classified newest first. The first
-    export gets up to 15 s. After 0.5 s it can finish in the background so
-    a store change can bring a fresh listing. Each instance runs at most
-    one such export and one other discovery command at a time. Later exports,
-    including those in a new pass while that export runs, share the pass's
-    2 s budget. With less than 0.5 s left, the rest wait for the next pass,
-    which follows at once. When the background export finishes, Lever lists
-    again and uses its result only if the session still needs classification
-    and its stamp matches. An unarchived session becomes a thread only
-    when its export has messages and no parent. Only an export that
-    names a parent marks it a subagent. A session whose
-    export fails is tried again after a wait that doubles each time, from 5
-    s up to 5 minutes, or at once when the harness changes it. An empty or
-    archived one is remembered in Lever's database with its `updated` stamp,
-    and looked at again only once that stamp changes. Sessions Lever started
-    itself, the sessions it opens to read what the harness offers, the
-    sessions a replacement took over from, and subagents Lever knows about
-    are never listed twice or promoted to threads.
+    internal SQLite schema. Lever starts with the newest sessions. The
+    first export gets up to 15 s. After 0.5 s it can finish in the
+    background so a store change can bring a fresh listing. Each instance
+    runs at most one such export and one other discovery command at a time.
+    Later exports share the pass's 2 s budget, including in new passes
+    while the first export runs. With less than 0.5 s left, the rest wait
+    for the next pass. An export cut short by that budget gets another
+    turn with the full deadline, oldest interruption first.
+
+    Lever checks a background result against a listing it starts after the
+    export finishes. The session must still need classification and have
+    the same `updated` stamp. Without a stamp, Lever asks for a fresh
+    export before recording a thread or a subagent. If that export also
+    finishes in the background, the two results must agree and the store
+    must have stayed quiet while it ran in the background. Lever records
+    empty and archived sessions in its database until their stamps change.
+    Without a stamp, it remembers them only while working through a listing.
+    A write during that work brings one recheck. A later write between
+    passes lets Lever check again.
+
+    An unarchived session becomes a thread only when its export has messages
+    and no parent. Only an export that names a parent marks it a subagent.
+    A failed export, including one that reaches its full deadline, is tried
+    again after a wait that doubles each time, from 5 s up to 5 minutes,
+    or at once when the harness changes it. Sessions Lever started itself,
+    the sessions it opens to read what the harness offers, the sessions a
+    replacement took over from, and subagents Lever knows about are never
+    listed twice or promoted to threads.
   - **Lazy import on open or send.** A newly discovered session becomes a thread
     in Lever's database with its own `t-...` ID and the folder (`cwd`) it was
     started in, and appears in `list` and live `thread-changes` updates. The first

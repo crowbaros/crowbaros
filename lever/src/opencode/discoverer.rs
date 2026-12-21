@@ -193,7 +193,7 @@ pub(crate) struct OpenCodeSessionDiscoverer {
     config: Arc<HarnessConfig>,
     lister: Box<dyn SessionDiscoverer>,
     cli_timeout: Duration,
-    pending: Mutex<Option<PendingExport>>,
+    work: Mutex<ExportWork>,
     /// Sessions whose export failed.
     failures: Mutex<HashMap<String, Failures>>,
 }
@@ -227,7 +227,7 @@ impl OpenCodeSessionDiscoverer {
             config: Arc::new(config),
             lister,
             cli_timeout,
-            pending: Mutex::new(None),
+            work: Mutex::default(),
             failures: Mutex::new(HashMap::new()),
         }
     }
@@ -248,26 +248,32 @@ impl OpenCodeSessionDiscoverer {
     fn first_export(
         &self,
         session: &ExternalSession,
+        confirm: Option<ExportSummary>,
         pending: &mut Option<PendingExport>,
         found: &mut Classified,
     ) -> Option<Export> {
+        let started = Instant::now();
         let timeout = self.cli_timeout;
         let id = session.harness_session_id.clone();
         let config = Arc::clone(&self.config);
         let (send, result) = mpsc::channel();
         let Ok(worker) = std::thread::Builder::new().name("lever-export".into()).spawn(move || {
-            let _ = send.send(Self::run_cli_export(&config, &id, timeout));
+            let export = Self::run_cli_export(&config, &id, timeout);
+            let _ = send.send((Instant::now(), export));
         }) else {
             return Some(Err(ExportError::Failed));
         };
         match result.recv_timeout(EXPORT_FLOOR) {
-            Ok(export) => Some(export),
+            Ok((_, export)) => Some(export),
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(ExportError::Failed)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 *pending = Some(PendingExport {
                     id: session.harness_session_id.clone(),
                     stamp: session.stamp.clone(),
+                    started,
+                    confirmation: confirm.map(|previous| (Instant::now(), previous)),
                     result,
+                    completed: None,
                 });
                 found.rescan_when_done = Some(worker);
                 None
@@ -277,31 +283,48 @@ impl OpenCodeSessionDiscoverer {
 
     fn collect_pending(
         &self,
-        pending: &mut Option<PendingExport>,
+        work: &mut ExportWork,
         unseen: &mut Vec<ExternalSession>,
+        known: &KnownSessions,
         found: &mut Classified,
-    ) {
-        let Some(held) = pending.as_ref() else {
-            return;
+    ) -> Option<(String, ExportSummary)> {
+        let mut held = work.pending.take()?;
+        let Some(export) = known.listing_started.and_then(|at| held.take_before(at)) else {
+            unseen.retain(|s| s.harness_session_id != held.id);
+            work.pending = Some(held);
+            return None;
         };
-        let export = match held.result.try_recv() {
-            Ok(export) => export,
-            Err(mpsc::TryRecvError::Disconnected) => Err(ExportError::Failed),
-            Err(mpsc::TryRecvError::Empty) => {
-                unseen.retain(|s| s.harness_session_id != held.id);
-                return;
-            }
-        };
-        if let Some(i) = unseen
+        let i = unseen
             .iter()
-            .position(|s| s.harness_session_id == held.id && s.stamp == held.stamp)
-        {
-            self.finish_export(unseen.remove(i), export, found);
-        }
-        *pending = None;
+            .position(|s| s.harness_session_id == held.id && s.stamp == held.stamp)?;
+        let export = match export {
+            Ok(summary) if held.stamp.is_none() => match held.confirmation {
+                None if summary.has_parent || summary.has_messages && !summary.archived => {
+                    return Some((held.id, summary));
+                }
+                Some((at, previous))
+                    if previous == summary && known.last_store_write.is_none_or(|write| write < at) =>
+                {
+                    Ok(summary)
+                }
+                _ => {
+                    work.unstamped_quiet.insert(held.id, held.started);
+                    return None;
+                }
+            },
+            other => other,
+        };
+        self.finish_export(unseen.remove(i), export, found, work);
+        None
     }
 
-    fn finish_export(&self, mut session: ExternalSession, export: Export, found: &mut Classified) {
+    fn finish_export(
+        &self,
+        mut session: ExternalSession,
+        export: Export,
+        found: &mut Classified,
+        work: &mut ExportWork,
+    ) {
         let sid = session.harness_session_id.clone();
         let Ok(summary) = export else {
             let retry = self.failed(&session);
@@ -315,6 +338,8 @@ impl OpenCodeSessionDiscoverer {
         } else if summary.archived || !summary.has_messages {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
+            } else {
+                work.unstamped_quiet.insert(sid, Instant::now());
             }
         } else {
             session.created = summary.created_secs.or(session.created);
@@ -383,17 +408,20 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let mut found = Classified::default();
         let (mut unseen, seen): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|s| known.unseen(s));
         found.sessions = seen.into_iter().filter(|s| !known.is_quiet(s)).collect();
-        let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.collect_pending(&mut pending, &mut unseen, &mut found);
-        // Sort newest first so recent sessions are not delayed behind older unclassified ones.
-        unseen.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.stamp.cmp(&a.stamp)));
+        let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found);
+        if work.pending.is_some()
+            && let Some(write) = known.last_idle_write
+        {
+            work.unstamped_quiet.retain(|_, checked| *checked > write);
+        }
+        work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()));
         for session in unseen {
             if let Some(retry) = self.backing_off(&session) {
                 found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
                 continue;
             }
-            let first = !found.changed_after;
-            let full_timeout = first && pending.is_none();
+            let full_timeout = !found.changed_after && work.pending.is_none();
             let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
             if !full_timeout && left < EXPORT_FLOOR {
                 found.more = true;
@@ -401,27 +429,100 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             }
             found.changed_after = true;
             let export = if full_timeout && self.cli_timeout > EXPORT_FLOOR {
-                let Some(export) = self.first_export(&session, &mut pending, &mut found) else {
+                let check = confirm
+                    .take()
+                    .filter(|(id, _)| *id == session.harness_session_id)
+                    .map(|(_, summary)| summary);
+                let Some(export) = self.first_export(&session, check, &mut work.pending, &mut found) else {
                     continue;
                 };
                 export
             } else {
                 Self::run_cli_export(&self.config, &session.harness_session_id, left.min(self.cli_timeout))
             };
-            if !first && matches!(export, Err(ExportError::TimedOut)) {
+            if !full_timeout && left < self.cli_timeout && matches!(export, Err(ExportError::TimedOut)) {
+                work.interrupted
+                    .insert(session.harness_session_id, (session.stamp, started));
                 found.more = true;
                 break;
             }
-            self.finish_export(session, export, &mut found);
+            self.finish_export(session, export, &mut found, &mut work);
+        }
+        found.pending = work.pending.is_some();
+        found.more |= !found.pending && !work.interrupted.is_empty();
+        if !found.pending && !found.more {
+            let changed = known
+                .last_store_write
+                .is_some_and(|at| work.unstamped_quiet.values().any(|&checked| checked <= at));
+            found.more = changed && !work.rechecking;
+            work.rechecking = found.more;
+            work.unstamped_quiet.clear();
         }
         found
+    }
+}
+
+#[derive(Default)]
+struct ExportWork {
+    pending: Option<PendingExport>,
+    interrupted: HashMap<String, (Option<String>, Instant)>,
+    unstamped_quiet: HashMap<String, Instant>,
+    rechecking: bool,
+}
+
+impl ExportWork {
+    fn order(&mut self, unseen: &mut Vec<ExternalSession>, confirm: Option<&str>) {
+        unseen.retain(|s| s.stamp.is_some() || !self.unstamped_quiet.contains_key(&s.harness_session_id));
+        unseen.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.stamp.cmp(&a.stamp)));
+        if self.interrupted.is_empty() && confirm.is_none() {
+            return;
+        }
+        let mut waiting = std::mem::take(&mut self.interrupted);
+        let mut oldest = None;
+        for (index, session) in unseen.iter().enumerate() {
+            if let Some((id, (stamp, at))) = waiting.remove_entry(&session.harness_session_id)
+                && stamp == session.stamp
+            {
+                if oldest.is_none_or(|(_, first)| at < first) {
+                    oldest = Some((index, at));
+                }
+                self.interrupted.insert(id, (stamp, at));
+            }
+        }
+        let confirmation = confirm.and_then(|id| unseen.iter().position(|s| s.harness_session_id == id));
+        if self.pending.is_none()
+            && let Some(index) = confirmation.or_else(|| oldest.map(|(index, _)| index))
+        {
+            self.interrupted.remove(&unseen[index].harness_session_id);
+            unseen[..=index].rotate_right(1);
+        }
+        unseen.retain(|s| !self.interrupted.contains_key(&s.harness_session_id));
     }
 }
 
 struct PendingExport {
     id: String,
     stamp: Option<String>,
-    result: mpsc::Receiver<Export>,
+    started: Instant,
+    confirmation: Option<(Instant, ExportSummary)>,
+    result: mpsc::Receiver<(Instant, Export)>,
+    completed: Option<(Instant, Export)>,
+}
+
+impl PendingExport {
+    fn take_before(&mut self, listing: Instant) -> Option<Export> {
+        if self.completed.is_none() {
+            self.completed = match self.result.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => return Some(Err(ExportError::Failed)),
+                Err(mpsc::TryRecvError::Empty) => return None,
+            };
+        }
+        if self.completed.as_ref()?.0 >= listing {
+            return None;
+        }
+        self.completed.take().map(|(_, export)| export)
+    }
 }
 
 type Export = Result<ExportSummary, ExportError>;

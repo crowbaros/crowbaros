@@ -80,6 +80,12 @@ impl Listing {
 /// What Lever already knows of a harness's sessions.
 #[derive(Debug, Clone, Default)]
 pub struct KnownSessions {
+    /// When Lever asked the harness for this listing, before any of its pages arrived.
+    pub listing_started: Option<Instant>,
+    /// The last write observed by the instance's store watcher.
+    pub last_store_write: Option<Instant>,
+    /// The last write observed between discovery passes.
+    pub last_idle_write: Option<Instant>,
     /// Sessions of Lever's threads, and those its harness holds now.
     pub owned: HashSet<String>,
     /// Sessions that are never threads: subagents, deleted, probes, replaced.
@@ -120,6 +126,8 @@ pub struct Classified {
     pub retry_at: Option<Instant>,
     /// Ask for a fresh listing when this classification finishes in the background.
     pub rescan_when_done: Option<std::thread::JoinHandle<()>>,
+    /// Whether a future listing still has to reconcile a delayed classification.
+    pub pending: bool,
 }
 
 /// What a job found, and a fingerprint of the listing it classified.
@@ -171,9 +179,10 @@ impl DiscoveryRunner {
 
     /// Starts a background scan if none is running; otherwise marks that one
     /// more scan should run after the current one completes.
-    pub fn request_scan(&mut self, known: KnownSessions) {
+    pub fn request_scan(&mut self, mut known: KnownSessions) {
         let discoverer = Arc::clone(&self.discoverer);
         self.start_job("lever-discover", move || {
+            known.listing_started = Some(Instant::now());
             let mut listing = discoverer.list_sessions()?;
             let fingerprint = listing_fingerprint(&listing.sessions);
             let mut found = discoverer.classify_sessions(std::mem::take(&mut listing.sessions), &known);
@@ -303,9 +312,8 @@ const MAX_UNCHANGED_FOLLOWUPS: u32 = 3;
 pub enum PassEnd {
     /// It listed: the listing's fingerprint ([`listing_fingerprint`]),
     /// whether the store may have changed after it was taken, and whether it
-    /// recorded a session Lever did not know of or left some for the next
-    /// pass: work that ends, so a follow-up of it is not counted against
-    /// the cap.
+    /// recorded a session Lever did not know of. A follow-up of a pass
+    /// that recorded a session is not counted against the cap.
     Listed {
         fingerprint: u64,
         changed_after: bool,
@@ -353,7 +361,9 @@ impl DiscoverySchedule {
     /// of its own while it lists the same.
     pub fn request_followup(&mut self, at: Instant) {
         self.request(at);
-        self.followup_next = true;
+        if self.debounce_due.is_none() {
+            self.followup_next = true;
+        }
     }
 
     fn due(&self) -> Option<Instant> {
@@ -711,6 +721,30 @@ mod tests {
             },
         );
         assert!(s2.wait(now + RECONCILE_AFTER + ms(20)).is_some());
+    }
+
+    #[test]
+    fn an_export_finishing_during_debounce_cannot_hide_a_trailing_store_write() {
+        let (mut schedule, mut now) = schedule();
+        let unchanged = PassEnd::Listed {
+            fingerprint: 1,
+            changed_after: true,
+            progressed: false,
+        };
+        schedule.request(now);
+        for _ in 0..MAX_UNCHANGED_FOLLOWUPS + 3 {
+            assert!(schedule.take_due(now));
+            schedule.store_changed(now, true);
+            schedule.pass_finished(now, unchanged);
+            now += RECONCILE_AFTER;
+        }
+        assert_eq!(schedule.wait(now), None);
+        schedule.store_changed(now, false);
+        schedule.request_followup(now);
+        assert!(schedule.take_due(now));
+        schedule.store_changed(now, true);
+        schedule.pass_finished(now, unchanged);
+        assert!(schedule.take_due(now + Duration::from_millis(400)));
     }
 
     #[test]
