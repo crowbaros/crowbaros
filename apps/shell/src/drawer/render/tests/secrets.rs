@@ -334,10 +334,17 @@ fn assert_visible_field(
         field.size.height >= px(24.) && f64::from(scaled.top().0) >= clip.y0 && f64::from(scaled.bottom().0) <= clip.y1,
         "Field {index} {scaled:?} outside {clip:?}"
     );
-    assert!(field.bottom() <= control_bounds(view, win, "secret-submit:ask").unwrap().top());
+    let viewport = win.update(|w, _| w.viewport_size());
+    let decline = control_bounds(view, win, "secret-decline:ask").unwrap();
+    let submit = control_bounds(view, win, "secret-submit:ask").unwrap();
     assert!(
-        control_bounds(view, win, "secret-decline:ask").unwrap().bottom()
-            <= win.update(|w, _| w.viewport_size().height)
+        decline.left() >= px(0.)
+            && decline.right() < submit.left()
+            && submit.right() <= viewport.width
+            && field.bottom() <= submit.top()
+            && submit.bottom() <= viewport.height
+            && decline.bottom() <= viewport.height,
+        "{decline:?} and {submit:?} inside {viewport:?}"
     );
     field
 }
@@ -382,19 +389,21 @@ fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestApp
         .enumerate()
         .map(|(i, label)| json!({"name":format!("field{i}"),"label":label}))
         .collect();
-    let (view, win) = form(cx, json!(fields), true);
-    win.simulate_resize(size(px(320.), px(400.)));
-    frame(win);
-    let fields = inputs(&view, win);
-    win.update(|w, cx| w.focus(&fields[0].focus_handle(cx), cx));
-    for (index, label) in labels.iter().enumerate() {
-        assert_focus(win, label);
+    for (width, height) in [(420., 560.), (213., 448.), (320., 400.), (240., 300.), (213., 133.)] {
+        let (view, win) = form(cx, json!(fields), true);
+        win.simulate_resize(size(px(width), px(height)));
         frame(win);
-        assert_visible_field(&view, win, index);
-        win.simulate_input("example-value");
-        win.simulate_keystrokes("enter");
+        let fields = inputs(&view, win);
+        win.update(|w, cx| w.focus(&fields[0].focus_handle(cx), cx));
+        for (index, label) in labels.iter().enumerate() {
+            assert_focus(win, label);
+            frame(win);
+            assert_visible_field(&view, win, index);
+            win.simulate_input("example-value");
+            win.simulate_keystrokes("enter");
+        }
+        frame(win);
+        assert_sending(&view, win, Some("provided"));
+        assert_cleared(win, &fields);
     }
-    frame(win);
-    assert_sending(&view, win, Some("provided"));
-    assert_cleared(win, &fields);
 }

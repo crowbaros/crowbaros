@@ -73,16 +73,17 @@ impl AgentSurface {
     pub(super) fn private_panel(
         &self,
         panel: Stateful<Div>,
-        ask: &Arc<agent::PendingAskSnapshot>,
+        scroll_scope: bool,
         scroll: ScrollHandle,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let Some(secret) = ask.private_request() else {
+        let Some(focus) = self.decision_focus() else {
             return panel;
         };
-        let Some(form) = self.decision_focus().and_then(|focus| focus.secret.as_ref()) else {
+        let ask = &focus.shown;
+        let (Some(secret), Some(form)) = (ask.private_request(), focus.secret.as_ref()) else {
             return panel;
         };
         let short = chrome::short_display(window, p);
@@ -99,8 +100,6 @@ impl AgentSurface {
         let scope_line = div()
             .flex_none()
             .w_full()
-            .px(px(pad))
-            .pb(gap)
             .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
             .line_height(p.interface.line(18.))
@@ -116,16 +115,22 @@ impl AgentSurface {
             .pb(px(4.))
             .flex()
             .flex_col()
-            .gap(gap)
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .text_size(p.interface.px(style::BODY))
-                    .text_color(rgb(p.text))
-                    .line_height(p.interface.line(20.))
-                    .child(secret.reason.clone()),
-            );
+            .gap(gap);
+        let panel = if scroll_scope {
+            body = body.child(scope_line);
+            panel
+        } else {
+            panel.child(scope_line.px(px(pad)).pb(gap))
+        };
+        body = body.child(
+            div()
+                .flex_none()
+                .w_full()
+                .text_size(p.interface.px(style::BODY))
+                .text_color(rgb(p.text))
+                .line_height(p.interface.line(20.))
+                .child(secret.reason.clone()),
+        );
         if let Some(host) = secret.url.as_deref().and_then(web_url_host) {
             let label = format!("Open {host}");
             let request = ask.link.request.clone();
@@ -216,7 +221,8 @@ impl AgentSurface {
             .items_center()
             .gap(px(6.))
             .px(px(pad))
-            .py(px(if short { 4. } else { 8. }));
+            .py(px(if short { 4. } else { 8. }))
+            .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
         for (label, submit, enabled) in [("Decline", false, true), ("Submit", true, complete)] {
             let id = format!("secret-{}:{}", label.to_lowercase(), ask.link.request);
             let shown = ask.clone();
@@ -235,7 +241,6 @@ impl AgentSurface {
         }
         panel
             .min_h_0()
-            .child(scope_line)
             .child(request_details(body, scroll, false, p))
             .child(actions)
     }

@@ -1187,9 +1187,10 @@ impl AgentSurface {
                             p,
                             cx,
                         )
-                        .when(tight, |d| d.py(px(3.)));
+                        .when(tight, |d| d.py(px(3.)))
+                        .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
                     let panel = decision(false).child(header);
-                    return self.private_panel(panel, ask, scroll, p, window, cx);
+                    return self.private_panel(panel, compact || small, scroll, p, window, cx);
                 }
                 let waiting = sending.is_none();
                 let interactive = self.reachable && waiting;
