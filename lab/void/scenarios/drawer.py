@@ -11,7 +11,7 @@ PRIVATE_INPUTS = ('sampleuser', 'previewonly')
 PRIVATE_REQUESTS = [
     {'match': 'Connect the sample account', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
         'label': 'Example sign-in', 'reason': 'Sign in to sync the reading list.',
-        'url': 'https://example.org/sign-in',
+        'url': 'http://localhost:18634/',
         'fields': [{'name': 'login', 'label': 'Login', 'secret': False},
                    {'name': 'passphrase', 'label': 'Passphrase'},
                    {'name': 'code', 'label': 'Code', 'optional': True}]}},
@@ -19,6 +19,9 @@ PRIVATE_REQUESTS = [
     {'match': 'Pair the sample device', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
         'label': 'Pairing code', 'reason': 'Pair the reading tablet.', 'placeholder': 'Code on the tablet'}},
      'after_tool': 'The tablet is still unpaired.'},
+    {'match': 'Check the sample deadline', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
+        'label': 'Reading list code', 'reason': 'Verify the reading list.', 'timeoutMs': 15000}},
+     'after_tool': 'The code expired.'},
 ]
 
 
@@ -844,12 +847,32 @@ def exercise_private_requests(stub, terminal):
                       and private(view) and not any(r.get('forbidden_found') for r in stub.stub_requests()))
         frame(session, stage, min_canvas=0.24)
 
+    session.run(f"mkdir -p {stub.tmp}/local-site && "
+                f"echo '<title>Reading list</title>Reading list' > {stub.tmp}/local-site/index.html\n"
+                f"setsid -f timeout 90 python3 -m http.server 18634 --bind 127.0.0.1 "
+                f"--directory {stub.tmp}/local-site </dev/null >{stub.tmp}/web.log 2>&1")
     thread, request = open_request(PRIVATE_REQUESTS[0])
     session.check('the sign-in link and per-field reveal buttons match the form',
                   all(stub.control(session.agent_view(), control) for control in
                       ('secret-open:' + request, 'secret-reveal:' + request + ':1', 'secret-reveal:' + request + ':2'))
                   and not stub.control(session.agent_view(), 'secret-reveal:' + request + ':0'))
     frame(session, '29-private-fields', min_canvas=0.20)
+    click('secret-open:' + request)
+    browser = session.wait('the local reading list opens in the default browser',
+                           lambda: next((c for c in session.snapshot()['clients']
+                                         if c['title'] == 'Reading list - Chromium'), None), timeout=45)
+    session.check("the link opens in the person's workspace outside a thread",
+                  not browser.get('thread') and browser['workspace']['id'] != 0)
+    session.capture('drawer-29a-browser')
+    session.click(240, 250)
+    session.wait('Chromium takes focus', lambda: session.snapshot()['active']['address'] == browser['address'])
+    session.key('ctrl', 'w')
+    session.wait('the reading list closes',
+                 lambda: all(c['address'] != browser['address'] for c in session.snapshot()['clients']))
+    if not session.agent_view()['drawer_up']:
+        session.key(*AGENT_SUMMON)
+    session.wait('the private fields remain available after opening the link',
+                 lambda: (v := session.agent_view()) and v['drawer_up'] and stub.control(v, 'secret-submit:' + request))
     click('secret-field:' + request + ':0')
     session.type(PRIVATE_INPUTS[0])
     session.key('tab')
@@ -877,7 +900,12 @@ def exercise_private_requests(stub, terminal):
     reply = stub.lever_surface({'op': 'answer-secret', 'thread': thread, 'request': request, 'values': None})
     session.check('a different client can decline while the drawer is editing', reply.get('reply') == 'ok')
     settled(thread, request, 'declined', '35-other-client')
+    click('request-back')
+    thread, request = open_request(PRIVATE_REQUESTS[2])
+    click('secret-field:' + request + ':0')
+    session.type(PRIVATE_INPUTS[1])
+    settled(thread, request, 'timed_out', '36-timed-out')
     click('close')
     session.wait('the terminal regains focus after private input',
                  lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)
-    frame(session, '36-closed', terminal=terminal)
+    frame(session, '37-closed', terminal=terminal)
