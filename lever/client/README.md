@@ -14,6 +14,9 @@ crowbar-agent                          # talk with the Agent, a line at a time
 crowbar-agent "<request>"              # one turn, and out
 crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
+crowbar-agent projects                 # list project IDs, names and primary folders
+crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
+              [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]
 crowbar-agent --archive ID             # hide a thread, retaining its record
 crowbar-agent --delete ID              # delete a stopped thread and its session
 crowbar-agent --resume ID [--harness H]
@@ -77,6 +80,19 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the current path, choose an available folder and try again.
   `--resume ID` continues in the thread's saved folder. The `--project`
   and `--path` options with `--resume` move an existing thread.
+- **Starting independent work.** From any folder, run
+  `crowbar-agent launch "My book" "Check the ending"`. Use a unique
+  project name or ID. If two names match, use `crowbar-agent projects`
+  to check the folders and repeat with the intended ID. Use
+  `launch --no-project` to start at home. Omit the message for an idle
+  thread. Put `--` before a message that begins with a dash.
+  [Lever](../README.md#launch-thread) checks explicit choices first,
+  then the destination's preferences and Lever Settings.
+  The command prints the thread link on standard output and exits.
+  Standard error shows the retry key, working folder, choices and
+  `--resume` command. If the connection drops, repeat the same launch
+  with the printed `--key KEY` to recover its link. A new key starts
+  separate work. No answer returns to another thread automatically.
 - **Starting choices.** When exactly one project matches, a fresh thread
   uses its [saved choices](../README.md#set-project-start) before the
   defaults in Lever Settings. Explicit `--harness`, `--model` and

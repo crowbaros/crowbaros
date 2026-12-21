@@ -1,5 +1,7 @@
 use crate::commands::{AddHarnessArgs, Assignment, GenerateImageArgs, SetHarnessArgs};
-use crowbar_protocol::lever::{HarnessKind, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, ReviewRequest};
+use crowbar_protocol::lever::{
+    HarnessKind, LaunchThread, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, ReviewRequest,
+};
 use std::collections::BTreeMap;
 
 pub(crate) const USAGE: &str = "\
@@ -7,6 +9,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent \"<request>\"              one turn, and out
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
+       crowbar-agent projects                 list project names, IDs and folders
+       crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
+                     [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]
+                                              start independent work by name or ID and print its link
        crowbar-agent --archive ID             hide a thread, keeping its record
        crowbar-agent --delete ID              delete a stopped thread and its session
        crowbar-agent --resume ID [--harness H]
@@ -133,6 +139,8 @@ pub(crate) enum Command {
         id: String,
     },
     List,
+    Projects,
+    Launch(LaunchThread),
     Lifecycle {
         op: String,
         thread: String,
@@ -376,6 +384,46 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_launch(args: &[String]) -> Result<Command, String> {
+    let usage = "Use launch PROJECT|--no-project [--harness ID] [--model M] [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
+    let Some((destination, mut rest)) = args.split_first() else {
+        return Err(usage.into());
+    };
+    let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
+    let mut launch = LaunchThread::default();
+    match destination.as_str() {
+        "--no-project" => launch.plain_talk = true,
+        name if valid(name) => launch.project = Some(name.to_owned()),
+        _ => return Err(usage.into()),
+    }
+    while let [flag, value, tail @ ..] = rest {
+        if flag == "--" {
+            break;
+        }
+        let choice = match flag.as_str() {
+            "--harness" => &mut launch.instance,
+            "--model" => &mut launch.model,
+            "--effort" => &mut launch.effort,
+            "--mode" => &mut launch.mode,
+            "--title" => &mut launch.title,
+            "--key" if value.len() <= 128 => &mut launch.request_id,
+            _ => return Err(usage.into()),
+        };
+        if !valid(value) || choice.is_some() {
+            return Err(usage.into());
+        }
+        *choice = Some(value.clone());
+        rest = tail;
+    }
+    launch.message = match rest {
+        [] => None,
+        [message] if !message.starts_with('-') && !message.trim().is_empty() => Some(message.clone()),
+        [end, message] if end == "--" && !message.trim().is_empty() => Some(message.clone()),
+        _ => return Err(usage.into()),
+    };
+    Ok(Command::Launch(launch))
+}
+
 fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> {
     let usage = if research {
         "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
@@ -514,6 +562,16 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         }
         if first == "harnesses" {
             return parse_harnesses_subcommand(&args[1..]);
+        }
+        if first == "projects" {
+            return if args.len() == 1 {
+                Ok(Command::Projects)
+            } else {
+                Err("projects takes no arguments".into())
+            };
+        }
+        if first == "launch" {
+            return parse_launch(&args[1..]);
         }
         if matches!(first, "capabilities" | "capability-status") {
             return match &args[1..] {
@@ -1003,6 +1061,60 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Command, String> {
         command(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn launch_keeps_only_the_explicit_choices_and_never_moves_or_delegates() {
+        assert_eq!(
+            read(&["launch", "My book"]),
+            Ok(Command::Launch(LaunchThread {
+                project: Some("My book".into()),
+                ..Default::default()
+            }))
+        );
+        assert_eq!(
+            read(&[
+                "launch",
+                "--no-project",
+                "--harness",
+                "work",
+                "--model",
+                "writer",
+                "--effort",
+                "high",
+                "--mode",
+                "ask-first",
+                "--key",
+                "retry",
+                "--title",
+                "Check",
+                "--",
+                "- read this"
+            ]),
+            Ok(Command::Launch(LaunchThread {
+                plain_talk: true,
+                instance: Some("work".into()),
+                model: Some("writer".into()),
+                effort: Some("high".into()),
+                mode: Some("ask-first".into()),
+                request_id: Some("retry".into()),
+                title: Some("Check".into()),
+                message: Some("- read this".into()),
+                ..Default::default()
+            }))
+        );
+        for option in ["--harness", "--model", "--effort", "--mode", "--key", "--title"] {
+            assert!(read(&["launch", "Book", option]).is_err());
+            assert!(read(&["launch", "Book", option, " "]).is_err());
+            assert!(read(&["launch", "Book", option, "one", option, "two"]).is_err());
+        }
+        for option in ["--project", "--path", "--resume", "--delegate", "--no-project"] {
+            assert!(read(&["launch", "Book", option, "other"]).is_err());
+        }
+        assert!(read(&["launch"]).is_err());
+        assert!(read(&["launch", " ", "message"]).is_err());
+        assert!(read(&["launch", "Book", "--key", &"é".repeat(65)]).is_err());
+        assert!(read(&["projects", "message"]).is_err());
     }
 
     #[test]
