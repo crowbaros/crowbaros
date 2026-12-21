@@ -3412,8 +3412,6 @@ fn catalog_error(code: &str, message: &str) -> AgentEvent {
 
 #[gpui::test]
 fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
-
     bind(cx);
     cx.update(crowbar_ui::load_fonts);
     let model = new_thread_before_inventory(cx);
@@ -3433,18 +3431,14 @@ fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mu
         assert!(has(win, Role::Alert, message));
         assert_eq!(has(win, Role::Button, "Recover folder"), code == "project-error");
     }
-    for scale in [Size::Medium, Size::Large] {
+    for scale in [11, 13, 20] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
             catalog.active = crate::theme::embedded(&m.preferences);
-            FontEdits {
-                interface_size: Some(scale),
-                ..Default::default()
-            }
-            .apply(&mut catalog.active.typography);
+            catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });
-        for (width, height) in [(320., 320.), (360., 480.), (580., 560.)] {
+        for (width, height) in [(320., 320.), (360., 480.), (320., 560.), (360., 640.), (580., 560.)] {
             win.simulate_resize(size(px(width), px(height)));
             win.run_until_parked();
             let action = control_bounds(&view, win, "recover-draft-folder").unwrap();
