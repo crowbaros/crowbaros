@@ -1,11 +1,41 @@
 # Research, reviews and independent threads
 
-Use a native helper for work that fits this thread. Use Lever when the
-person wants another harness, a separate thread or an answer they can
-inspect independently. No project is required. Only an eligible parent
-session in OpenCode, Codex or Claude Code can give work through Lever.
+Choose the relationship the person wants.
+
+- A native helper works within this turn and stops with it.
+- In **Side** the person can ask a read-only question using the current
+  conversation. Only what they choose comes back.
+- Give an attached research or review task with `delegate` for a separate
+  record and an automatic result for this turn. No project is required.
+- Use `launch_thread` for a fresh conversation that can continue on its
+  own. Return its link. There is no automatic result.
+
+Stop on the source reaches its helpers, Side and attached tasks. An
+independent thread keeps working. Super+Escape stops all Agent work.
+
+## Starting an independent thread
+
+Use `list_projects` to look up a name or check the folder and saved
+choices. It shows only this thread's verified project. If names collide,
+use the returned ID only when the intended folder is clear. Only the
+person can choose a different project in the drawer or terminal. For an
+explicit **No project** request use `plain_talk` to start at home.
+
+For “Start a thread in Book to check the ending”, a verified main session
+in Book can call `launch_thread(project="Book", message="Check the ending", request_id="ending-1")`.
+Omit the message for an empty thread. Respect explicit choices. Otherwise
+leave them to the destination's preferences and Lever Settings. History,
+Shares and allowances stay with the source. A link grants no access.
+
+Wait for any approval. If the reply is lost, repeat the identical request
+with the same `request_id`. Give the person the returned `link` verbatim.
+Check the thread for completion. If Lever refuses, explain
+what blocked it. Never use a terminal command to bypass that decision.
 
 ## Giving work
+
+Only an eligible parent session in OpenCode, Codex or Claude Code can
+give work through Lever.
 
 Check `review_targets` for the parent's folder. Honor the person's exact
 instance, Model and effort. If access cannot be verified, ask the person
