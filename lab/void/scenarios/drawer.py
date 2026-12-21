@@ -1,7 +1,7 @@
 import json
 import shlex
 
-from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP, canvas_fraction, drawer_reached_lever_idle, frames_differ
+from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP, CANVAS, canvas_fraction, drawer_reached_lever_idle, frames_differ, like
 import guest
 from scenarios.agent_threads import StubModelSession
 
@@ -852,8 +852,10 @@ def exercise_private_requests(stub, terminal):
                           after['draft'] == '' and private(after))
         frame(session, stage, min_canvas=0.24)
 
+    paper = CANVAS['warm-paper']
+    page = f'<title>Reading list</title><body style="background:rgb{paper}"><h1>Reading list</h1>'
     session.run(f"mkdir -p {stub.tmp}/local-site && "
-                f"echo '<title>Reading list</title>Reading list' > {stub.tmp}/local-site/index.html\n"
+                f"echo {shlex.quote(page)} > {stub.tmp}/local-site/index.html\n"
                 f"setsid -f timeout 90 python3 -m http.server 18634 --bind 127.0.0.1 "
                 f"--directory {stub.tmp}/local-site </dev/null >{stub.tmp}/web.log 2>&1")
     thread, request = open_request(PRIVATE_REQUESTS[0])
@@ -868,7 +870,8 @@ def exercise_private_requests(stub, terminal):
                                          if c['title'] == 'Reading list - Chromium'), None), timeout=45)
     session.check("the link opens in the person's workspace outside a thread",
                   not browser.get('thread') and browser['workspace']['id'] != 0)
-    session.capture('drawer-29a-browser')
+    session.wait('Chromium paints the local reading list',
+                 lambda: like(session.pixel('drawer-29a-browser', 240, 250), paper), timeout=15)
     session.click(240, 250)
     session.wait('Chromium takes focus', lambda: session.snapshot()['active']['address'] == browser['address'])
     session.key('ctrl', 'w')
