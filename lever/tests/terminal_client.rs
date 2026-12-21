@@ -3898,18 +3898,14 @@ fn sign_in_to_work(choice: SignInChoice) {
         hide_model(&lab, "work/model-1");
         writeln!(keys, "confirm").unwrap();
     }
-    wait_for("the prompt or a refusal after sign-in", || {
-        running.err.lock().unwrap().contains("> ") || running.child.try_wait().unwrap().is_some()
-    });
     if matches!(choice, SignInChoice::Unselected) {
-        assert!(
-            running
-                .err
-                .lock()
-                .unwrap()
-                .contains("All Models for this folder are hidden.")
-        );
+        wait_for("the client to exit after refusing to start", || {
+            running.child.try_wait().unwrap().is_some()
+        });
         assert_eq!(running.ended(), 1);
+        let err = running.err.lock().unwrap();
+        assert!(err.contains("All Models for this folder are hidden."), "{err}");
+        assert!(!err.contains("> "), "{err}");
         let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
         write_framed(&mut person, &json!({"version":1}));
         assert_eq!(read_framed(&mut person)["version"], 1);
@@ -3917,10 +3913,7 @@ fn sign_in_to_work(choice: SignInChoice) {
         assert_eq!(read_framed(&mut person)["threads"], json!([]));
         return;
     }
-    {
-        let err = running.err.lock().unwrap();
-        assert!(err.contains("> "), "{err}");
-    }
+    running.wait_for_err("> ");
     keys.write_all(b"hello work\n").unwrap();
     keys.flush().unwrap();
     running.wait_for_out(if matches!(choice, SignInChoice::Project) {
