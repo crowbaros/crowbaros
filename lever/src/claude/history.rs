@@ -3,7 +3,7 @@ use super::format::{format_tool_call, format_tool_result_detail, redact_claude_t
 use super::protocol::is_valid_uuid;
 use super::transcript::{MAX_TRANSCRIPT, Transcript, projects};
 use super::{configured_dir, store_key};
-use crate::fulcrum::strip_share_fences;
+use crate::fulcrum::{StreamingShareFenceStripper, strip_share_fences};
 use crate::harness::{HarnessConfig, HarnessEvent, ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
 use crowbar_fs::{open_dir_beneath_nofollow, open_regular_beneath_nofollow};
 use serde_json::Value;
@@ -84,20 +84,23 @@ fn read_history(root: &Path, home: &Path, id: &str, cwd: &str) -> Result<Session
         return Err(());
     }
     let name = format!("{id}.jsonl");
-    let mut matching = projects(root)
-        .map_err(|_| ())?
-        .into_iter()
-        .filter(|dir| root.join(dir).join(&name).symlink_metadata().is_ok());
-    let dir = matching.next().ok_or(())?;
-    if matching.next().is_some() {
-        return Err(());
+    let mut found = None;
+    for dir in projects(root).map_err(|_| ())? {
+        let Ok(file) = Transcript::open(root, &dir.join(&name), MAX_TRANSCRIPT) else {
+            continue;
+        };
+        let mut replay = Replay::new(home, id);
+        let Ok(Some(session)) = file.main_session(id, |row, prompt| replay.message(row, prompt)) else {
+            continue;
+        };
+        if session.cwd != cwd || found.is_some() {
+            return Err(());
+        }
+        replay.history.title = session.title;
+        found = Some((dir, replay));
     }
-    let mut replay = Replay::new(home, id);
-    let session = Transcript::open(root, &dir.join(name), MAX_TRANSCRIPT)?
-        .main_session(id, |row, prompt| replay.message(row, prompt))?
-        .filter(|session| session.cwd == cwd)
-        .ok_or(())?;
-    replay.history.title = session.title;
+    let (dir, mut replay) = found.ok_or(())?;
+    replay.finish_text();
     replay.load_helpers(root, &dir.join(id).join("subagents"));
     Ok(replay.history)
 }
@@ -113,6 +116,7 @@ struct Replay<'a> {
     history: SessionHistory,
     calls: HashMap<String, Call>,
     agents: HashMap<String, String>,
+    shares: StreamingShareFenceStripper,
 }
 
 impl<'a> Replay<'a> {
@@ -123,11 +127,13 @@ impl<'a> Replay<'a> {
             history: SessionHistory::default(),
             calls: HashMap::new(),
             agents: HashMap::new(),
+            shares: StreamingShareFenceStripper::default(),
         }
     }
 
     fn message(&mut self, row: &Value, prompt: Option<&str>) {
         if let Some(text) = prompt {
+            self.finish_text();
             self.history.turns.push(ImportedTurn {
                 message: redact_claude_text(text, vec![self.session]),
                 reference: row["promptId"]
@@ -170,7 +176,7 @@ impl<'a> Replay<'a> {
     }
 
     fn text(&mut self, text: &str) {
-        let text = strip_share_fences(text);
+        let text = self.shares.push(text);
         if text.is_empty() {
             return;
         }
@@ -182,6 +188,12 @@ impl<'a> Replay<'a> {
             answer.push('\n');
         }
         answer.push_str(&redact_claude_text(&text, vec![self.session]));
+    }
+
+    fn finish_text(&mut self) {
+        if let Some(turn) = self.history.turns.last_mut() {
+            turn.answer.push_str(&std::mem::take(&mut self.shares).flush());
+        }
     }
 
     fn tool(&mut self, block: &Value) {
@@ -210,6 +222,7 @@ impl<'a> Replay<'a> {
                 state: "stopped".into(),
                 prompt: input["prompt"].as_str().map(clean),
                 at,
+                after_acts: Some(turn.acts.len()),
                 ..ImportedSubagent::default()
             });
         } else {
@@ -219,7 +232,7 @@ impl<'a> Replay<'a> {
                 harness_call_id: id.into(),
                 kind: formatted.kind.into(),
                 title: clean(&formatted.title),
-                state: "stopped".into(),
+                state: "failed".into(),
                 detail: formatted.detail.as_deref().map(clean),
                 at,
             });
@@ -232,28 +245,36 @@ impl<'a> Replay<'a> {
         };
         let failed = block["is_error"] == true;
         let state = if failed { "failed" } else { "done" };
-        let detail = |title| {
-            format_tool_result_detail(title, block.get("content"), failed)
-                .map(|text| redact_claude_text(&text, vec![self.session, id]))
-        };
         match self.calls.get(id) {
             Some(&Call::Act(t, i)) => {
                 let act = &mut self.history.turns[t].acts[i];
                 act.state = state.into();
-                if let Some(output) = detail(&act.title) {
-                    act.detail = Some(output);
+                if let Some(output) = format_tool_result_detail(&act.title, block.get("content"), failed) {
+                    act.detail = Some(redact_claude_text(&output, vec![self.session, id]));
                 }
             }
             Some(&Call::Helper(t, i)) => {
                 let helper = &mut self.history.turns[t].subagents[i];
                 helper.state = state.into();
-                if let Some(agent) = result["agentId"].as_str().filter(|s| valid_agent(s)) {
+                let agent = result["agentId"].as_str().filter(|s| valid_agent(s));
+                if let Some(agent) = agent {
                     self.agents.insert(id.into(), agent.into());
                 }
+                let detail = format_tool_result_detail("", result.get("content"), failed)
+                    .or_else(|| format_tool_result_detail("", block.get("content"), failed))
+                    .map(|text| {
+                        let visible = text
+                            .lines()
+                            .take_while(|line| !line.trim_start().starts_with("agentId:"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        redact_claude_text(&visible, vec![self.session, id, agent.unwrap_or_default()])
+                    })
+                    .filter(|text| !text.is_empty());
                 if failed {
-                    helper.error = detail("");
+                    helper.error = detail;
                 } else {
-                    helper.answer = detail("").unwrap_or_default();
+                    helper.answer = detail.unwrap_or_default();
                 }
             }
             None => {}
@@ -292,6 +313,7 @@ impl<'a> Replay<'a> {
                 }
                 Ok(())
             });
+            child.finish_text();
             if valid.is_ok()
                 && let Some(turn) = child.history.turns.pop()
             {

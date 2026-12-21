@@ -386,6 +386,7 @@ pub struct ImportedSubagent {
     pub answer: String,
     pub acts: Vec<ImportedAct>,
     pub at: Option<u64>,
+    pub after_acts: Option<usize>,
 }
 
 /// One imported turn read from a harness's history into Lever's record.

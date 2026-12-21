@@ -339,6 +339,8 @@ fn a_terminal_stub_session_imports_acts_and_nested_work_then_continues_under_its
     let child = &first["subagents"][0];
     assert_eq!(child["title"], "Read the draft");
     assert_eq!(child["state"], "done");
+    assert!(acts[0]["order"].as_u64().unwrap() < child["order"].as_u64().unwrap());
+    assert!(child["order"].as_u64().unwrap() < acts[1]["order"].as_u64().unwrap());
     assert_eq!(child["at"], "Café\nOne file.".len());
     assert_eq!(
         child["messages"],
@@ -509,4 +511,200 @@ fn changing_an_instances_account_cannot_replace_an_unopened_sessions_title_or_hi
 
     let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
     assert_eq!(resume(&mut peer, thread)["turns"][0]["answer"], "First account");
+}
+
+fn lines(rows: &[Value]) -> String {
+    rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn parallel_results_stay_with_their_call_and_only_visible_content_reaches_the_thread() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("sample");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let msg = |role: &str, content: Value| json!({"type":role,"cwd":cwd,"sessionId":FIRST,"message":{"role":role,"content":content}});
+    let mut meta = msg("user", json!("Hidden context"));
+    meta["isMeta"] = json!(true);
+    let mut side = msg("assistant", json!("Other agent"));
+    side["isSidechain"] = json!(true);
+    let mut parent = msg("user", json!("Helper input"));
+    parent["parentToolUseId"] = json!("toolu_launcher");
+    let mut compact = msg("user", json!("Summary for the model"));
+    compact["isCompactSummary"] = json!(true);
+    let visible = lines(&[
+        meta,
+        parent,
+        compact,
+        msg(
+            "user",
+            json!("<local-command-caveat>Internal command</local-command-caveat>"),
+        ),
+        msg(
+            "user",
+            json!("<command-name>/clear</command-name><command-args></command-args>"),
+        ),
+        msg(
+            "user",
+            json!([
+                {"type":"text","text":"Compare these<shared-clipboard>Private clipboard</shared-clipboard>"},
+                {"type":"image","source":{"type":"base64","data":"Private image"}},
+                {"type":"document","source":{"type":"base64","data":"Private document"}}
+            ]),
+        ),
+        side,
+        msg(
+            "assistant",
+            json!([
+                {"type":"thinking","thinking":"Private thought","signature":"private signature"},
+                {"type":"tool_use","id":"toolu_one","name":"Read","input":{"file_path":"one"}},
+                {"type":"tool_use","id":"toolu_two","name":"Read","input":{"file_path":"two"}},
+                {"type":"tool_use","id":"toolu_three","name":"Bash","input":{"command":"pwd"}},
+                {"type":"tool_use","id":"toolu_ask","name":"AskUserQuestion","input":{"questions":["Private question"]}}
+            ]),
+        ),
+        msg(
+            "user",
+            json!([
+                {"type":"tool_result","tool_use_id":"toolu_two","content":"Missing","is_error":true},
+                {"type":"tool_result","tool_use_id":"toolu_one","content":[
+                    {"type":"text","text":"Hello<shared-window>Private window</shared-window>"},
+                    {"type":"image","source":{"data":"Hidden output"}}]},
+                {"type":"tool_result","tool_use_id":"unknown","content":"Unrelated output"}
+            ]),
+        ),
+        msg("assistant", json!("Only one file.")),
+        json!({"type":"summary","summary":"An old summary"}),
+        json!({"type":"ai-title","aiTitle":"Compare two documents","sessionId":FIRST}),
+    ]);
+    fs::write(path, visible).unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    assert_eq!(rows[0]["title"], "Compare two documents");
+    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    assert_eq!(saved["turns"].as_array().unwrap().len(), 1, "{saved}");
+    let turn = &saved["turns"][0];
+    assert_eq!(turn["message"], "Compare these\n[Image]\n[Document]");
+    assert_eq!(turn["answer"], "Only one file.");
+    let acts = turn["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), 3, "{saved}");
+    assert_eq!(acts[0]["detail"], "Hello");
+    assert_eq!(acts[0]["state"], "done");
+    assert_eq!(acts[1]["detail"], "Missing");
+    assert_eq!(acts[1]["state"], "failed");
+    assert_eq!(acts[2]["state"], "failed");
+    assert_no_claude_internals(
+        &saved,
+        &[
+            FIRST,
+            "toolu_",
+            "Private",
+            "private signature",
+            "Hidden",
+            "Unrelated",
+            "Other agent",
+            "Helper input",
+        ],
+    );
+}
+
+#[test]
+fn broken_and_unrelated_helpers_cannot_replace_a_siblings_history() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let helpers = path.parent().unwrap().join(FIRST).join("subagents");
+    fs::create_dir_all(&helpers).unwrap();
+    let mut records = vec![
+        json!({"type":"user","sessionId":FIRST,"cwd":cwd,"message":{"role":"user","content":"Ask three helpers"}}),
+    ];
+    for id in ["right", "broken", "other"] {
+        records.push(json!({"type":"assistant","sessionId":FIRST,"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":format!("toolu_{id}"),"name":"Task","input":{"description":id,"prompt":format!("Ask {id}")}}
+        ]}}));
+        let mut message = json!({"type":"user","sessionId":FIRST,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":format!("toolu_{id}"),"content":[
+                {"type":"text","text":format!("Fallback for {id}")},
+                {"type":"text","text":format!("agentId: agent_{id} (for resuming this agent)")}
+            ]}
+        ]}});
+        if id == "right" {
+            fs::write(
+                helpers.join("agent-agent_right.meta.json"),
+                r#"{"toolUseId":"toolu_right"}"#,
+            )
+            .unwrap();
+        } else {
+            message["toolUseResult"] = json!({"agentId":format!("agent_{id}"),"content":[
+                {"type":"text","text":format!("Fallback for {id}")}
+            ]});
+        }
+        records.push(message);
+        let mut child = json!({"type":"assistant","sessionId":FIRST,"isSidechain":true,"agentId":format!("agent_{id}"),
+            "message":{"role":"assistant","content":format!("Nested answer for {id}")}});
+        if id == "other" {
+            child["sessionId"] = json!(SECOND);
+        }
+        let tail = if id == "broken" { "\n{" } else { "" };
+        fs::write(
+            helpers.join(format!("agent-agent_{id}.jsonl")),
+            format!("{child}{tail}"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        helpers.join("agent-orphan.meta.json"),
+        r#"{"toolUseId":"toolu_right","parentAgentId":"agent_right"}"#,
+    )
+    .unwrap();
+    fs::write(
+        helpers.join("agent-orphan.jsonl"),
+        dialogue(&cwd, FIRST, "Other task", "Orphan"),
+    )
+    .unwrap();
+    fs::write(&path, lines(&records)).unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    let parent = &saved["turns"][0];
+    assert_eq!(parent["answer"], "");
+    let children = parent["subagents"].as_array().unwrap();
+    assert_eq!(children.len(), 3, "{saved}");
+    for (i, expected) in ["Nested answer for right", "Fallback for broken", "Fallback for other"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(&children[i]["messages"][1]["text"], expected);
+    }
+    assert_no_claude_internals(&saved, &[FIRST, SECOND, "Orphan", "agent_", "agentId:", "toolu_"]);
+}
+
+#[test]
+fn an_unreadable_copy_cannot_block_a_valid_session_and_two_project_histories_never_mix() {
+    let dir = TempDir::new();
+    let cfg = dir.0.join("account");
+    let left = dir.0.join("left");
+    let right = dir.0.join("right");
+    for cwd in [&left, &right] {
+        fs::create_dir(cwd).unwrap();
+        fs::write(
+            session(&cfg, cwd, SECOND),
+            dialogue(cwd, SECOND, "Both projects", "Ambiguous"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        session(&cfg, &left, FIRST),
+        dialogue(&left, FIRST, "Left", "One account"),
+    )
+    .unwrap();
+    fs::write(session(&cfg, &right, FIRST), "{").unwrap();
+    let (lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    assert_eq!(rows[0]["title"], "Left");
+    assert!(lever.log_text().contains("unreadable"));
+    let loaded = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    assert_eq!(loaded["turns"][0]["answer"], "One account", "{loaded}");
+    assert_no_claude_internals(&loaded, &["Ambiguous"]);
 }

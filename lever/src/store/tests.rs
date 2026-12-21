@@ -422,6 +422,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
                 prompt: Some("Inspect".to_string()),
                 answer: "Read the manifest".to_string(),
                 at: Some(5),
+                after_acts: Some(1),
                 acts: vec![ImportedAct {
                     harness_call_id: "call-1".to_string(),
                     kind: "read".to_string(),
@@ -488,6 +489,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     let helper = &rec.turns[0].subagents[0];
     assert_eq!(helper.title, "Helper");
     assert_eq!(helper.at, Some(5));
+    assert!(helper.seq > rec.turns[0].acts[0].seq);
     assert_eq!(helper.messages[0].text, "Inspect");
     assert_eq!(helper.messages[1].text, "Read the manifest");
     assert_eq!(helper.acts[0].title, "Cargo.toml");
@@ -704,6 +706,7 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
                     at: Some(4),
                 }],
                 at: Some(0),
+                after_acts: None,
             }],
             origin: None,
         }],

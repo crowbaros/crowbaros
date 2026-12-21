@@ -1,6 +1,6 @@
 use super::format::redact_claude_text;
 use crate::discovery::{meta_indicates_subagent, parse_rfc3339_unix};
-use crate::fulcrum::strip_share_fences;
+use crate::fulcrum::{StreamingShareFenceStripper, strip_share_fences};
 use crate::harness::ExternalSession;
 use crowbar_fs::open_regular_beneath_nofollow;
 use serde_json::Value;
@@ -185,7 +185,8 @@ pub(super) fn user_prompt(row: &Value) -> Option<String> {
         if blocks.iter().any(|block| block["type"] == "tool_result") {
             return None;
         }
-        blocks
+        let mut shares = StreamingShareFenceStripper::default();
+        let mut text = blocks
             .iter()
             .filter_map(|block| match block["type"].as_str()? {
                 "text" => block["text"].as_str(),
@@ -193,14 +194,20 @@ pub(super) fn user_prompt(row: &Value) -> Option<String> {
                 "document" => Some("[Document]"),
                 _ => None,
             })
+            .map(|text| shares.push(text))
+            .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        text.push_str(&shares.flush());
+        text
     };
     let text = strip_share_fences(&text);
     let first = text.trim_start();
     if first.is_empty()
         || [
             "<local-command-",
+            "<command-name>",
+            "<command-message>",
             "<session-start-hook>",
             "<task-notification>",
             "[Request interrupted by user",

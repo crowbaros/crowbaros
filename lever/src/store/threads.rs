@@ -2068,9 +2068,8 @@ impl Store {
             }
 
             let turn_time = updated_at.max(created_at);
-            let mut act_seq: i64 = 0;
+            let mut activity_seq = self.next_activity_seq(thread_id)? - 1;
             let mut note_seq: i64 = 0;
-            let mut sub_seq: i64 = 0;
 
             let subagent_instance = self.thread_instance_scope(thread_id)?;
             for (turn_number, turn) in self.history_updates(thread_id, history)? {
@@ -2098,17 +2097,6 @@ impl Store {
                     )
                     .map_err(|e| format!("could not insert imported turn: {e}"))?;
 
-                if !turn.in_progress {
-                    self.import_acts(
-                        thread_id,
-                        ActOwner::Turn(turn_number),
-                        &mut act_seq,
-                        &turn.acts,
-                        &turn.answer,
-                        &safe_answer,
-                    )?;
-                }
-
                 for (raw_json, plain_text) in &turn.notes {
                     note_seq += 1;
                     let note_id = format!("note-{}", sys::random_hex(6));
@@ -2130,8 +2118,22 @@ impl Store {
                         .map_err(|e| format!("could not insert imported note: {e}"))?;
                 }
 
-                for sub in turn.subagents.iter().filter(|_| !turn.in_progress) {
-                    sub_seq += 1;
+                if turn.in_progress {
+                    continue;
+                }
+                let mut next_act = 0;
+                for sub in &turn.subagents {
+                    let end = sub.after_acts.unwrap_or(turn.acts.len()).clamp(next_act, turn.acts.len());
+                    self.import_acts(
+                        thread_id,
+                        ActOwner::Turn(turn_number),
+                        &mut activity_seq,
+                        &turn.acts[next_act..end],
+                        &turn.answer,
+                        &safe_answer,
+                    )?;
+                    next_act = end;
+                    activity_seq += 1;
                     let sub_id = format!("sub-{}", sys::random_hex(6));
                     let safe_sub_title = super::strip_base64_png_payloads(&sub.title);
                     let safe_sub_error = sub
@@ -2154,7 +2156,7 @@ impl Store {
                                 safe_sub_error.as_deref(),
                                 created_at,
                                 turn_time,
-                                sub_seq,
+                                activity_seq,
                                 sub.at.map(|at| place_in_kept(&turn.answer, &safe_answer, at) as i64),
                             ],
                         )
@@ -2184,6 +2186,14 @@ impl Store {
                         &safe_reply,
                     )?;
                 }
+                self.import_acts(
+                    thread_id,
+                    ActOwner::Turn(turn_number),
+                    &mut activity_seq,
+                    &turn.acts[next_act..],
+                    &turn.answer,
+                    &safe_answer,
+                )?;
             }
 
             let new_title = history
