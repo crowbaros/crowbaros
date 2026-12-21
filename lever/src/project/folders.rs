@@ -144,6 +144,18 @@ fn check_creation(
     Ok(Some(destination))
 }
 
+fn folder_access_error(path: &Path, error: &std::io::Error) -> ProjectError {
+    let name = path.display();
+    match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            ProjectError::MissingFolder(format!("Could not find {name}. Check its location."))
+        }
+        _ => ProjectError::Filesystem(format!(
+            "Could not open {name}. Check the folder and try again. {error}"
+        )),
+    }
+}
+
 impl Folder {
     pub(crate) fn for_start(cwd: &str, home: &Path, reserved: &[Folder]) -> Result<Vec<Self>, ProjectError> {
         check_location(Path::new(cwd), reserved)?;
@@ -164,9 +176,7 @@ impl Folder {
 
     fn inspect(path: &Path) -> Result<Self, ProjectError> {
         let name = checked_text(path)?;
-        let metadata = path.symlink_metadata().map_err(|err| {
-            ProjectError::Filesystem(format!("Could not open {name}. Check the folder and try again. {err}"))
-        })?;
+        let metadata = path.symlink_metadata().map_err(|err| folder_access_error(path, &err))?;
         if !metadata.is_dir() {
             return Err(ProjectError::Filesystem(format!("{name} is not a folder.")));
         }
@@ -187,7 +197,18 @@ impl Folder {
             FolderRecovery::Change { path, identity } => (path, identity),
         };
         reserved.retain(|saved| saved.path != request.path || saved.identity != request.identity.0);
-        let folder = Self::open(path, home, &reserved)?;
+        let folder = Self::open(path, home, &reserved).map_err(|error| match error {
+            ProjectError::MissingFolder(_) => {
+                let message = match request.action {
+                    FolderRecovery::TryAgain => "The original folder is missing. If it moved, choose Locate folder.",
+                    FolderRecovery::Locate { .. } | FolderRecovery::Change { .. } => {
+                        "The selected folder is missing. Go back and choose its current location."
+                    }
+                };
+                ProjectError::MissingFolder(message.into())
+            }
+            other => other,
+        })?;
         if folder.path != *path || folder.identity != identity.0 {
             let message = match request.action {
                 FolderRecovery::TryAgain => {
@@ -253,16 +274,10 @@ impl Folder {
     fn open(raw: &str, home: &Path, reserved: &[Folder]) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
         check_location(&path, reserved)?;
-        let real = path.canonicalize().map_err(|err| {
-            ProjectError::Filesystem(format!(
-                "Could not open {}. Check the folder and try again. {err}",
-                path.display()
-            ))
-        })?;
+        let real = path.canonicalize().map_err(|err| folder_access_error(&path, &err))?;
         check_root(&real, home)?;
         let folder = Self::inspect(&real)?;
-        fs::read_dir(&real)
-            .map_err(|err| ProjectError::Filesystem(format!("Could not read {}. {err}", folder.path)))?;
+        fs::read_dir(&real).map_err(|err| folder_access_error(&real, &err))?;
         Ok(folder)
     }
 
