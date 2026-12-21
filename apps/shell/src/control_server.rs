@@ -486,20 +486,26 @@ mod tests {
     #[test]
     fn a_restart_validates_the_entire_file_before_clearing_and_replays_each_scope_once() {
         let (adapter, peer) = scripted(vec![
-            (r#"{"op":"clear_window_placement","all":true}"#, &[r#"{"reply":"ok"}"#]),
+            (
+                contract!("../shell-control/clear_window_placement.request"),
+                &[contract!("../shell-control/clear_window_placement.reply")],
+            ),
             (
                 contract!("configure_window_default.request"),
                 &[contract!("configure_window_default.reply")],
             ),
             (
-                r#"{"op":"configure_window_app","app_id":"foot","mode":"app_default"}"#,
-                &[r#"{"reply":"ok"}"#],
+                contract!("../shell-control/configure_window_app.request"),
+                &[contract!("../shell-control/configure_window_app.reply")],
             ),
             (
                 contract!("configure_window_app.request"),
                 &[contract!("configure_window_app.reply")],
             ),
-            (r#"{"op":"clear_window_placement","all":true}"#, &[r#"{"reply":"ok"}"#]),
+            (
+                contract!("../shell-control/clear_window_placement.request"),
+                &[contract!("../shell-control/clear_window_placement.reply")],
+            ),
         ]);
         let saved = serde_json::json!({
             "schema_version":1,
@@ -520,18 +526,18 @@ mod tests {
 
     #[test]
     fn a_refusal_during_replay_clears_the_partial_placement() {
-        let clear = r#"{"op":"clear_window_placement","all":true}"#;
+        let clear = contract!("../shell-control/clear_window_placement.request");
         let (adapter, peer) = scripted(vec![
-            (clear, &[r#"{"reply":"ok"}"#]),
+            (clear, &[contract!("../shell-control/clear_window_placement.reply")]),
             (
                 contract!("configure_window_default.request"),
                 &[contract!("configure_window_default.reply")],
             ),
             (
-                r#"{"op":"configure_window_app","app_id":"foot","mode":"app_default"}"#,
+                contract!("../shell-control/configure_window_app.request"),
                 &[r#"{"reply":"error","message":"rejected"}"#],
             ),
-            (clear, &[r#"{"reply":"ok"}"#]),
+            (clear, &[contract!("../shell-control/clear_window_placement.reply")]),
         ]);
         let saved = serde_json::json!({
             "schema_version":1,
