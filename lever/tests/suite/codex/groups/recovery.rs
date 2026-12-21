@@ -369,7 +369,11 @@ fn policy_and_stop_are_checked_before_resuming_and_again_before_the_prompt() {
             let stale = decision(&parent, &stopped[0], json!({"kind":"return-results"}));
             assert_eq!(call(&mut peer, stale)["code"], "refused");
             let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
-            assert!(listed.contains("Stopped. No report will be sent."), "{listed}");
+            assert_eq!(
+                listed.matches("Stopped. No report will be sent.").count(),
+                1,
+                "{listed}"
+            );
             expect_delivery(&store(&lever), "suppressed");
         } else {
             assert_eq!(tasks(&mut peer, &parent), held);
@@ -657,6 +661,8 @@ fn a_held_group_stays_stopped_after_a_new_parent_message_and_restart() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent, held) = before_dispatch(&dir.0);
     let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
+    assert_eq!(listed.matches("Report on hold").count(), 1, "{listed}");
+    assert_eq!(listed.matches("Prompt not sent").count(), 3, "{listed}");
     assert_eq!(listed.matches("--task ").count(), 3, "{listed}");
     assert_eq!(listed.matches("--remaining ").count(), 1, "{listed}");
     let stale = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));

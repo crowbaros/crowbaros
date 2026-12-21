@@ -9,7 +9,7 @@ use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, REPEAT_WARNING,
-    RecoveryAction, Reply, ReviewMembers, ReviewRequest, TaskHistory, ThreadState,
+    RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -891,7 +891,7 @@ pub(crate) fn recover(
                 let Some(task) = tasks.iter().find(|t| action.selects(t)) else {
                     continue;
                 };
-                eprintln!("{}", task_line(task));
+                eprintln!("{}", task_line(task, None));
                 eprintln!("{REPEAT_WARNING}");
                 if let Some(ended) = confirm(lever, "Send this assignment again?")? {
                     return Ok(ended);
@@ -944,9 +944,13 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             if let Some(purpose) = &first.group_purpose {
                 print!("{} · ", plain(purpose));
             }
-            println!("{group} · turn {}", first.turn);
+            let status = first
+                .recovery
+                .map(|r| if r.state.held() { RecoveryState::Held } else { r.state });
+            let label = status.map_or_else(String::new, |state| format!(" · {}", state.label()));
+            println!("{group} · turn {}{label}", first.turn);
             for task in tasks {
-                println!("  {}", task_line(task));
+                println!("  {}", task_line(task, status));
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
                     println!("    {}", plain(activity));
                 }

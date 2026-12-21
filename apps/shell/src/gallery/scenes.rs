@@ -1905,7 +1905,15 @@ fn reviews(name: &str) -> Scene {
                 _ if row.working => Some("Reading worker/retry.rs".into()),
                 _ => None,
             },
-            excerpt: (status == "done" && !row.working).then(|| "Looks solid; one edge case noted on restart.".into()),
+            excerpt: (status == "done" && !row.working).then(|| {
+                match (recovery, id) {
+                    (Some(_), "limit") => "The worker stops after the third attempt.",
+                    (Some(_), "restart") => "The retry count survives a restart.",
+                    (Some(_), _) => "One test covers a restart after the second attempt.",
+                    _ => "Looks solid; one edge case noted on restart.",
+                }
+                .into()
+            }),
             at: None,
             seq: None,
         });

@@ -6,9 +6,9 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
-    SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate,
-    TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
+    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
+    TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -158,7 +158,7 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
     )
 }
 
-pub(crate) fn task_line(task: &TaskSummary) -> String {
+pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {
     let target = match &task.effort {
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
         None => plain(&task.model).into_owned(),
@@ -190,8 +190,10 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
         if task.state == TaskState::Done && task.child.is_some() {
             line.push_str(" · Answer saved");
         }
-        line.push_str(" · ");
-        line.push_str(&recovery.state.label());
+        if group_status != Some(recovery.state) {
+            line.push_str(" · ");
+            line.push_str(&recovery.state.label());
+        }
         if let Some(progress) = task
             .activity
             .as_deref()
@@ -231,7 +233,9 @@ impl ThreadActivity {
     fn should_print_task(&self, task: &TaskSummary) -> bool {
         match self.tasks.get(&task.id) {
             None => true,
-            Some(old) => task.supersedes(old) && (old.turn != task.turn || task_line(old) != task_line(task)),
+            Some(old) => {
+                task.supersedes(old) && (old.turn != task.turn || task_line(old, None) != task_line(task, None))
+            }
         }
     }
 
@@ -247,7 +251,7 @@ impl ThreadActivity {
             return Ok(());
         }
         answer.make_way()?;
-        eprintln!("[task] turn {} · {}", task.turn, task_line(task));
+        eprintln!("[task] turn {} · {}", task.turn, task_line(task, None));
         Ok(())
     }
 
