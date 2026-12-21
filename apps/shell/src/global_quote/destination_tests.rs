@@ -925,6 +925,13 @@ fn a_busy_attach_row_takes_no_keyboard(cx: &mut TestAppContext) {
     popover(&mut win, |popover, _, _| {
         popover.snapshot = Some(super::OfferedSnapshot::Loading);
     });
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    let (_, row) = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Preparing preview…"))
+        .unwrap();
+    assert!(!row.supports_action(gpui::AccessibleAction::Focus));
     click(&mut win, Role::Button, "Preparing preview…");
     assert!(!focused(&mut win, Stop::Attach));
     for stop in [Stop::Cancel, Stop::Destination, Stop::Picture(1)] {
