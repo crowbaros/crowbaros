@@ -1909,3 +1909,59 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_malformed_transcript_is_reported_each_scan_and_read_only_when_it_changes() {
+    use crowbar_fs::inotify::Inotify;
+    use std::fs;
+
+    let home = std::env::temp_dir().join(format!("claude-cache-{}", new_uuid_v4()));
+    let project = home.join(".claude/projects/sample");
+    fs::create_dir_all(&project).unwrap();
+    let id = new_uuid_v4();
+    let path = project.join(format!("{id}.jsonl"));
+    let complete =
+        json!({"type":"user","cwd":home,"sessionId":id,"message":{"role":"user","content":"Hello"}}).to_string();
+    fs::write(&path, format!("{complete}{{")).unwrap();
+    let reads = Inotify::new().unwrap();
+    reads.add_watch(&path, libc::IN_ACCESS).unwrap();
+    let mut cfg = claude_thread_config();
+    cfg.env.push(("HOME".into(), home.display().to_string()));
+    let discovery = super::discoverer(&cfg, None, Vec::new()).unwrap();
+    for first in [true, false] {
+        fs::write(project.join("unrelated"), "").unwrap();
+        let listing = discovery.list_sessions().unwrap();
+        assert_eq!(listing.unreadable, 1);
+        assert!(listing.sessions.is_empty());
+        assert_eq!(!reads.read(4096).events.is_empty(), first);
+    }
+    fs::write(&path, complete).unwrap();
+    let repaired = discovery.list_sessions().unwrap();
+    assert!(!reads.read(4096).events.is_empty());
+    assert_eq!(repaired.unreadable, 0);
+    assert_eq!(repaired.sessions.len(), 1);
+    assert_eq!(repaired.sessions[0].title.as_deref(), Some("Hello"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn listing_a_project_again_rejects_a_link_swapped_in_after_enumeration() {
+    use super::transcript::{entries, projects};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let home = std::env::temp_dir().join(format!("claude-list-{}", new_uuid_v4()));
+    let root = home.join("projects");
+    let project = root.join("project");
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir_all(&project).unwrap();
+    let dirs = projects(&root).unwrap();
+    assert_eq!(dirs, [PathBuf::from("project")]);
+    fs::rename(&project, &elsewhere).unwrap();
+    symlink(&elsewhere, &project).unwrap();
+    assert!(entries(&root, &dirs[0]).is_err());
+    let linked = home.join("linked");
+    symlink(&root, &linked).unwrap();
+    assert!(projects(&linked).is_err());
+    fs::remove_dir_all(home).unwrap();
+}

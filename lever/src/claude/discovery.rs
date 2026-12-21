@@ -1,12 +1,11 @@
 use super::protocol::is_valid_uuid;
-use super::transcript::{MAX_TRANSCRIPT, Transcript, projects};
+use super::transcript::{MAX_TRANSCRIPT, Transcript, entries, projects};
 use super::{configured_dir, private_account};
 use crate::discovery::{Listing, SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{ExternalSession, HarnessConfig};
 use crate::keyring::Keyring;
 use crowbar_fs::dir_watcher::Target;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,7 +33,7 @@ struct ClaudeDiscovery {
 
 struct Cached {
     stamp: (u64, u64, u64, i64, i64),
-    session: Option<ExternalSession>,
+    session: Result<Option<ExternalSession>, ()>,
 }
 
 impl ClaudeDiscovery {
@@ -47,7 +46,7 @@ impl ClaudeDiscovery {
         {
             return Ok(cached);
         }
-        let session = file.main_session(id, |_, _| {})?;
+        let session = file.main_session(id, |_, _| {});
         Ok(Cached { stamp, session })
     }
 }
@@ -79,7 +78,7 @@ impl SessionDiscoverer for ClaudeDiscovery {
         let mut cache = HashMap::new();
         let mut sessions = BTreeMap::new();
         for dir in projects(root).map_err(|_| "Could not list Claude Code projects.")? {
-            let Ok(entries) = fs::read_dir(root.join(&dir)) else {
+            let Ok(entries) = entries(root, &dir) else {
                 listing.unreadable += 1;
                 continue;
             };
@@ -88,20 +87,18 @@ impl SessionDiscoverer for ClaudeDiscovery {
                     listing.unreadable += 1;
                     continue;
                 };
-                let name = entry.file_name();
-                let Some(id) = name
-                    .to_str()
-                    .and_then(|s| s.strip_suffix(".jsonl"))
-                    .filter(|s| is_valid_uuid(s))
-                else {
+                let Ok(name) = entry.file_name().to_str() else {
                     continue;
                 };
-                let path = dir.join(&name);
+                let Some(id) = name.strip_suffix(".jsonl").filter(|s| is_valid_uuid(s)) else {
+                    continue;
+                };
+                let path = dir.join(name);
                 let Ok(cached) = self.session(root, &path, id) else {
                     listing.unreadable += 1;
                     continue;
                 };
-                if let Some(session) = &cached.session {
+                if let Ok(Some(session)) = &cached.session {
                     sessions
                         .entry(id.to_owned())
                         .and_modify(|entry| {
@@ -109,6 +106,8 @@ impl SessionDiscoverer for ClaudeDiscovery {
                             listing.unreadable += 1;
                         })
                         .or_insert_with(|| Some(session.clone()));
+                } else if cached.session.is_err() {
+                    listing.unreadable += 1;
                 }
                 cache.insert(path, cached);
             }

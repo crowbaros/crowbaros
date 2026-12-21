@@ -2,25 +2,37 @@ use super::format::redact_claude_text;
 use crate::discovery::{meta_indicates_subagent, parse_rfc3339_unix};
 use crate::fulcrum::{strip_share_fences, visible_share_blocks};
 use crate::harness::ExternalSession;
-use crowbar_fs::open_regular_beneath_nofollow;
+use crowbar_fs::{open_dir_beneath_nofollow, open_regular_beneath_nofollow};
+use rustix::fs::{Dir, FileType};
 use serde_json::Value;
-use std::fs::{self, File, Metadata};
+use std::ffi::OsStr;
+use std::fs::{File, Metadata};
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub(super) const MAX_TRANSCRIPT: u64 = 64 * 1024 * 1024;
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 
+pub(super) fn entries(root: &Path, dir: &Path) -> std::io::Result<Dir> {
+    Ok(Dir::new(open_dir_beneath_nofollow(root, dir)?)?)
+}
+
 pub(super) fn projects(root: &Path) -> std::io::Result<Vec<PathBuf>> {
-    if !root.symlink_metadata()?.is_dir() {
-        return Err(std::io::ErrorKind::NotADirectory.into());
+    let mut dirs = Vec::new();
+    for entry in entries(root, Path::new(""))?.flatten() {
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
+        }
+        let path = Path::new(OsStr::from_bytes(name));
+        if entry.file_type() == FileType::Directory
+            || (entry.file_type() == FileType::Unknown && open_dir_beneath_nofollow(root, path).is_ok())
+        {
+            dirs.push(path.to_owned());
+        }
     }
-    let mut dirs: Vec<_> = fs::read_dir(root)?
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|entry| PathBuf::from(entry.file_name()))
-        .collect();
     dirs.sort_unstable();
     Ok(dirs)
 }

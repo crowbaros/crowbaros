@@ -917,3 +917,53 @@ fn replay_redacts_helper_and_launcher_ids_in_nested_text_and_acts() {
     assert_eq!(helper["acts"][0]["at"], visible.len());
     assert_no_claude_internals(&saved, &["agent42", "toolu_"]);
 }
+
+#[test]
+fn even_empty_helper_files_count_toward_the_read_limit() {
+    use crowbar_fs::inotify::Inotify;
+
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let helpers = path.parent().unwrap().join(FIRST).join("subagents");
+    fs::create_dir_all(&helpers).unwrap();
+    let records = [
+        json!({"type":"user","sessionId":FIRST,"cwd":cwd,"message":{"role":"user","content":"Review"}}),
+        json!({"type":"assistant","sessionId":FIRST,"message":{"role":"assistant","content":[
+            {"type":"tool_use","name":"Agent","id":"toolu_check","input":{"description":"Review","prompt":"Check"}}
+        ]}}),
+        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"agent42"},"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"toolu_check","content":"Parent result"}
+        ]}}),
+    ];
+    fs::write(path, lines(&records)).unwrap();
+    for n in 0..1050 {
+        fs::write(helpers.join(format!("agent-{n}.meta.json")), "").unwrap();
+    }
+    fs::write(
+        helpers.join("agent-agent42.jsonl"),
+        json!({
+            "type":"assistant","sessionId":FIRST,"agentId":"agent42","isSidechain":true,
+            "message":{"role":"assistant","content":"Unverified answer"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let reads = Inotify::new().unwrap();
+    reads.add_watch(&helpers, libc::IN_OPEN).unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    let opens = reads
+        .read(256 * 1024)
+        .events
+        .into_iter()
+        .filter(|event| event.mask & libc::IN_ISDIR == 0)
+        .count();
+    assert_eq!(opens, 0, "an oversized directory cannot establish unambiguous links");
+    assert_eq!(
+        saved["turns"][0]["subagents"][0]["messages"][1]["text"],
+        "Parent result"
+    );
+}

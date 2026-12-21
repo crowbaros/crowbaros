@@ -1,11 +1,11 @@
 use super::events::usable_task_title;
 use super::format::{format_tool_call, format_tool_result_detail, redact_claude_text};
 use super::protocol::is_valid_uuid;
-use super::transcript::{MAX_TRANSCRIPT, Transcript, projects};
+use super::transcript::{MAX_TRANSCRIPT, Transcript, entries, projects};
 use super::{configured_dir, store_key};
 use crate::fulcrum::{strip_share_fences, visible_share_blocks};
 use crate::harness::{HarnessConfig, HarnessEvent, ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
-use crowbar_fs::{open_dir_beneath_nofollow, open_regular_beneath_nofollow};
+use crowbar_fs::open_regular_beneath_nofollow;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -14,6 +14,8 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+const MAX_HELPER_FILES: usize = 1024;
 
 pub(super) struct Load {
     thread: String,
@@ -309,14 +311,20 @@ impl<'a> Replay<'a> {
             return;
         }
         let mut remaining = MAX_TRANSCRIPT;
-        read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents);
-        for helper in self.history.turns.iter_mut().flat_map(|t| &mut t.subagents) {
+        if read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents).is_err() {
+            return;
+        }
+        let helpers = self.history.turns.iter_mut().flat_map(|t| &mut t.subagents);
+        for helper in helpers.take(MAX_HELPER_FILES) {
             let call = &helper.harness_session_id;
             let Some(Some(agent)) = self.agents.get(call) else {
                 continue;
             };
             helper.answer = redact_claude_text(&helper.answer, vec![agent]);
             helper.error = helper.error.take().map(|text| redact_claude_text(&text, vec![agent]));
+            if remaining == 0 {
+                continue;
+            }
             let path = dir.join(format!("agent-{agent}.jsonl"));
             let Ok(file) = Transcript::open(root, &path, remaining) else {
                 continue;
@@ -373,11 +381,19 @@ fn read_sidecars(
     remaining: &mut u64,
     calls: &HashMap<String, Call>,
     links: &mut HashMap<String, Option<String>>,
-) {
-    let Ok(entries) = open_dir_beneath_nofollow(root, dir).and_then(|d| Ok(rustix::fs::Dir::new(d)?)) else {
-        return;
-    };
-    for entry in entries.flatten() {
+) -> Result<(), ()> {
+    let entries = entries(root, dir).map_err(|_| ())?;
+    let mut names = Vec::new();
+    let mut count = 0;
+    for entry in entries {
+        let entry = entry.map_err(|_| ())?;
+        if matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            continue;
+        }
+        count += 1;
+        if count > MAX_HELPER_FILES {
+            return Err(());
+        }
         let Ok(name) = entry.file_name().to_str() else { continue };
         let Some(agent) = name
             .strip_prefix("agent-")
@@ -386,8 +402,14 @@ fn read_sidecars(
         else {
             continue;
         };
-        let Ok((file, meta)) = open_regular_beneath_nofollow(root, &dir.join(name), Some((*remaining).min(64 * 1024)))
-        else {
+        names.push(agent.to_owned());
+    }
+    for agent in names {
+        if *remaining == 0 {
+            return Err(());
+        }
+        let path = dir.join(format!("agent-{agent}.meta.json"));
+        let Ok((file, meta)) = open_regular_beneath_nofollow(root, &path, Some((*remaining).min(64 * 1024))) else {
             continue;
         };
         *remaining -= meta.len();
@@ -396,7 +418,8 @@ fn read_sidecars(
             && let Some(call) = metadata["toolUseId"].as_str()
             && matches!(calls.get(call), Some(Call::Helper(..)))
         {
-            link_agent(links, call, agent);
+            link_agent(links, call, &agent);
         }
     }
+    Ok(())
 }
