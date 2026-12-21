@@ -51,7 +51,7 @@ impl Launcher {
             } else if matches!(item.kind, ItemKind::Command(Command::TextSize)) {
                 Sheet::text_sizes(item, quick_settings::text_size(model))
             } else {
-                Sheet::new(item, model, &self.themes, Query::parse(&self.query).text)
+                Sheet::new(item, model, self)
             });
             self.navigated = true;
             self.results_revision += 1;
@@ -91,7 +91,7 @@ impl Launcher {
                 launcher_client.launch_settings_from_search(entry, compositor, tx, choice);
                 cx.notify();
             }
-            ItemKind::Ask { send } => self.ask_agent(*send, window, cx),
+            ItemKind::Ask { .. } => self.ask_agent(self.ask_sends, window, cx),
             ItemKind::ProjectAction(_) => self.show_menu(window, cx),
             ItemKind::Thread { id, .. } => self.open_thread(id.clone(), window, cx),
             ItemKind::Project { id, primary, .. } => {

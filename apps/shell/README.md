@@ -329,7 +329,8 @@ historical behavior evidence, not a current Fedora workflow.
   the filter text and closes the preview without saving it. Typing makes
   no Model calls. If a match disappears while you type, the launcher
   waits for you to edit the search before offering **Ask Agent** in its
-  place.
+  place. If Lever reconnects while **Enter** offers a draft, Enter still
+  opens that draft. Use Ctrl+Enter to send or edit the search again.
 - To edit before sending, press Shift+Ctrl+Enter. On **Ask Agent** you
   can also press Shift+Enter or choose **Draft in Agent…** from Tab.
   If Lever is offline or a harness needs setup, the text stays unsent.

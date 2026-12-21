@@ -231,6 +231,65 @@ fn the_ask_row_explains_setup_and_keeps_the_question_unsent(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn reconnecting_cannot_turn_open_draft_into_send(cx: &mut TestAppContext) {
+    for (start_online, menu_open, key, send) in [
+        (false, false, "enter", false),
+        (true, false, "enter", false),
+        (false, true, "enter", false),
+        (true, true, "enter", false),
+        (false, false, "tab enter", false),
+        (false, false, "ctrl-enter", true),
+        (false, false, "backspace enter", true),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        let update = |cx: &mut TestAppContext, online| {
+            model.update(cx, |m, _| {
+                m.agent = if online {
+                    agent::connected_controller()
+                } else {
+                    agent::AgentController::new(true)
+                };
+            });
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        };
+        update(cx, start_online);
+        win.simulate_input("why is my fan loud");
+        win.run_until_parked();
+        update(cx, false);
+        win.run_until_parked();
+        assert_ask_row(
+            &mut win,
+            "Lever is offline · Open a draft in the Agent’s surface",
+            "Enter open",
+        );
+        if menu_open {
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+        }
+        update(cx, true);
+        handle.update(cx, |v, _, cx| v.history_loaded(cx)).unwrap();
+        win.run_until_parked();
+        if menu_open {
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            assert!(!tree.find(Role::MenuItem, "Draft in Agent…").unwrap().disabled);
+        } else {
+            assert_ask_row(&mut win, "Open a draft · Ctrl+Enter to send", "Enter open");
+        }
+        if key.starts_with("backspace") {
+            win.simulate_input("?");
+            win.run_until_parked();
+        }
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.popover::<Launcher>().is_none(), "{key}");
+            assert_eq!(m.agent.current_draft(), "why is my fan loud", "{key}");
+            assert_eq!(m.agent.state().sending(), send, "{key}");
+        });
+    }
+}
+
+#[gpui::test]
 fn the_ask_hint_and_send_follow_the_new_threads_harness_even_when_another_thread_is_open(cx: &mut TestAppContext) {
     for (default, current, send) in [("locked", "ready", false), ("ready", "locked", true)] {
         let (model, _, mut win) = opened(cx);
@@ -574,6 +633,45 @@ fn the_launcher_keeps_the_list_number_and_withdraws_the_offer_to_answer_after_st
             })
             .unwrap();
     }
+}
+
+#[gpui::test]
+fn a_selected_thread_cannot_drop_back_to_sending_a_loose_match(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    for title in ["Harbor location Z", "Another title"] {
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":title,"state":"done"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.run_until_parked();
+        if title == "Harbor location Z" {
+            win.simulate_input("@hz");
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().id, "crowbaros:ask"))
+                .unwrap();
+            win.simulate_keystrokes("down");
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| {
+                    assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
+                })
+                .unwrap();
+        }
+    }
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(!m.agent.state().sending());
+        assert!(m.popover::<Launcher>().is_some());
+        assert!(m.agent_window.is_none());
+    });
 }
 
 #[gpui::test]

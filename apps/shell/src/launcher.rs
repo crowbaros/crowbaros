@@ -43,6 +43,7 @@ pub(crate) struct Launcher {
     themes: themes::Themes,
     items: Vec<LauncherItem>,
     matches: Vec<Hit>,
+    ask_sends: bool,
     layout: view::Layout,
     query: String,
     selected: usize,
@@ -314,6 +315,7 @@ impl Launcher {
         } else {
             search::ranked(&self.items, &Query::parse(&self.query), &history.usage, usage::now())
         };
+        self.ask_sends = self.ask_fallback() == Some(true);
     }
 
     fn can_choose(&self, cx: &App) -> bool {
@@ -356,14 +358,16 @@ impl Launcher {
         }
     }
 
-    fn offers_ask(&self) -> bool {
-        self.matches
-            .first()
-            .is_some_and(|hit| matches!(self.items[hit.index].kind, ItemKind::Ask { .. }))
+    fn ask_fallback(&self) -> Option<bool> {
+        match self.items[self.matches.first()?.index].kind {
+            ItemKind::Ask { send } => Some(send),
+            _ => None,
+        }
     }
 
     fn refresh_ranking(&mut self, items: Option<Vec<LauncherItem>>, cx: &mut Context<Self>) {
-        let offered_ask = self.offers_ask();
+        let offered_ask = self.ask_fallback().is_some();
+        let sending_was_offered = self.ask_sends;
         let selected = self
             .selected_item()
             .filter(|_| self.navigated || self.menu.is_some() || self.busy)
@@ -375,13 +379,17 @@ impl Launcher {
             }
         }
         self.rank(cx);
-        if !offered_ask && self.offers_ask() {
+        let new_index = selected
+            .as_ref()
+            .and_then(|id| self.matches.iter().position(|hit| &self.items[hit.index].id == id));
+        let lost_selection = selected.is_some() && new_index.is_none();
+        let hide_ask = (!offered_ask || lost_selection) && self.ask_fallback().is_some();
+        if hide_ask {
             self.matches.remove(0);
         }
-        if let Some(id) = selected
-            && let Some(index) = self.matches.iter().position(|hit| self.items[hit.index].id == id)
-        {
-            self.selected = index;
+        self.ask_sends = sending_was_offered && self.ask_sends && !hide_ask;
+        if let Some(index) = new_index {
+            self.selected = index.saturating_sub(usize::from(hide_ask));
         }
         self.reveal();
         if let Some(act) = self.confirming
@@ -607,6 +615,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 });
                 let mut launcher = Launcher {
                     matches: Vec::new(),
+                    ask_sends: false,
                     layout,
                     menu_focus: cx.focus_handle(),
                     themes: themes::Themes::new(model_for_view.clone(), cx),

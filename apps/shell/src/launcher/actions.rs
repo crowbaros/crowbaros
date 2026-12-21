@@ -95,7 +95,7 @@ impl Action {
         }
     }
 
-    fn list(item: &LauncherItem, m: &Model, themes: &super::themes::Themes, query: &str) -> Vec<Self> {
+    fn list(item: &LauncherItem, m: &Model, launcher: &Launcher) -> Vec<Self> {
         match &item.kind {
             ItemKind::App(app) => {
                 let primary = if m.recent_window(app).is_some() {
@@ -146,7 +146,7 @@ impl Action {
                     Self::Primary("Open project in Agent"),
                     Self::ProjectThread(format!("New thread in {}", item.title)),
                 ];
-                let folders = item.matched_folders(m, query);
+                let folders = item.matched_folders(m, super::Query::parse(&launcher.query).text);
                 let primary_label = if folders.is_empty() {
                     "Open folder in Files"
                 } else {
@@ -167,8 +167,11 @@ impl Action {
                 Self::About(format!("Ask Agent about {}…", item.title)),
             ],
             ItemKind::Themes => vec![Self::Primary("Browse themes")],
-            ItemKind::Theme(_) | ItemKind::Tone(_) => themes.commands(item).into_iter().map(Self::Theme).collect(),
-            ItemKind::Ask { .. } => vec![Self::Primary("Ask Agent"), Self::Draft],
+            ItemKind::Theme(_) | ItemKind::Tone(_) => {
+                launcher.themes.commands(item).into_iter().map(Self::Theme).collect()
+            }
+            ItemKind::Ask { .. } if launcher.ask_sends => vec![Self::Primary("Ask Agent"), Self::Draft],
+            ItemKind::Ask { .. } => vec![Self::Draft],
             ItemKind::Thread { id, .. } => vec![Self::OpenThread(id.clone())],
             ItemKind::Command(command) => vec![Self::Primary(command.title())],
             ItemKind::DesktopAction { .. } => vec![Self::Primary("Run action")],
@@ -188,8 +191,8 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    pub(super) fn new(item: &LauncherItem, model: &Model, themes: &super::themes::Themes, query: &str) -> Self {
-        let actions = Action::list(item, model, themes, query);
+    pub(super) fn new(item: &LauncherItem, model: &Model, launcher: &Launcher) -> Self {
+        let actions = Action::list(item, model, launcher);
         Self {
             id: item.id.clone(),
             kind: item.kind.clone(),
@@ -362,6 +365,11 @@ impl Sheet {
         if matches!(self.kind, ItemKind::Thread { .. }) {
             return self.thread(&launcher.items);
         }
+        if matches!(self.kind, ItemKind::Ask { .. }) {
+            return launcher
+                .selected_item()
+                .filter(|item| matches!(item.kind, ItemKind::Ask { .. }));
+        }
         let target = if matches!(self.kind, ItemKind::Window { .. }) {
             self.window(&launcher.items)
         } else {
@@ -406,6 +414,7 @@ impl Sheet {
             Action::Primary(label) if item.app().is_some() => {
                 (*label == "Focus window") == item.app().and_then(|a| m.recent_window(a)).is_some()
             }
+            Action::Primary(_) if matches!(item.kind, ItemKind::Ask { .. }) => launcher.ask_sends,
             _ => true,
         }
     }

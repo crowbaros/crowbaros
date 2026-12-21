@@ -437,6 +437,9 @@ impl Launcher {
             let detail = format!("{} matching folders", folders.len());
             let description = format!("Project · {detail}");
             (detail, Some(description))
+        } else if !self.ask_sends && matches!(item.kind, ItemKind::Ask { send: true }) {
+            let detail = "Open a draft · Ctrl+Enter to send".to_owned();
+            (detail.clone(), Some(detail))
         } else if let Some(description) = self.themes.description(item) {
             (description.clone(), Some(description))
         } else {
@@ -876,7 +879,7 @@ impl Launcher {
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
             Some(ItemKind::Command(Command::Scale | Command::TextSize)) => "choose",
             Some(ItemKind::Command(_)) => "run",
-            Some(ItemKind::Ask { send: true }) => "send",
+            Some(ItemKind::Ask { .. }) if self.ask_sends => "send",
             Some(super::ItemKind::ProjectAction(_)) => "review",
             _ => "open",
         };
