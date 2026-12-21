@@ -185,7 +185,14 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
         ("#notes", "shift-enter", false, new),
         ("incognito", "enter", false, private.clone()),
         ("Editor", "tab n e w space i n c enter", false, private),
-        ("@books", "tab down down enter", false, folder),
+        ("@books", "tab down down enter", false, folder.clone()),
+        (
+            "@field maps",
+            "tab down down enter",
+            false,
+            json!({"op":"open_folder","folder":{"app":"files","path":"/art/Field Maps","identity":"1:43"}}),
+        ),
+        ("@maps", "tab p r i m a r y enter", false, folder),
         (
             "@books",
             "tab s e t t i n g s enter",
@@ -237,8 +244,12 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
                     pinned: false,
                     icon: "pencil".into(),
                     primary: "/work/Books".into(),
-                    folders: vec!["/work/Books".into()],
-                    folder_identities: [("/work/Books".into(), DirectoryIdentity("1:42".into()))].into(),
+                    folders: vec!["/work/Books".into(), "/art/Field Maps".into()],
+                    folder_identities: [
+                        ("/work/Books".into(), DirectoryIdentity("1:42".into())),
+                        ("/art/Field Maps".into(), DirectoryIdentity("1:43".into())),
+                    ]
+                    .into(),
                     start: Default::default(),
                 }],
                 None,

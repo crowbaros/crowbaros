@@ -1597,7 +1597,10 @@ historical behavior evidence, not a current Fedora workflow.
   opened the project from the project list, Escape returns to that list.
   You can also search the launcher by project name or folder. Choosing a
   project there opens a closed drawer on the launcher's display and
-  leaves the current draft in its own folder.
+  leaves the current draft in its own folder. When a search finds an
+  additional folder, the result names it. Press Tab to open that folder
+  in Files or choose the primary folder. If several folders match,
+  the result gives the count and Tab shows their paths.
 - **Open folder** starts at home. Type part of a folder name to narrow the
   list, or a full path from `/` or `~` to reach a hidden or unlisted folder.
   Inside a repository, the picker also offers the repository root. Up and

@@ -5,6 +5,99 @@ use crate::agent::{self, AgentEvent, AgentIntent, wire::parse_agent_event};
 use gpui::{Role, TestAppContext};
 
 #[gpui::test]
+fn a_project_match_names_each_folder_and_never_opens_a_replacement(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
+    let (model, handle, mut win) = opened(cx);
+    let mut project = ProjectSummary {
+        id: "maps".into(),
+        name: "Atlas".into(),
+        primary: "/work/Atlas".into(),
+        folders: vec!["/north/Maps".into(), "/south/Maps".into(), "/notes/Été".into()],
+        folder_identities: [
+            ("/work/Atlas".into(), DirectoryIdentity("1:42".into())),
+            ("/north/Maps".into(), DirectoryIdentity("1:43".into())),
+            ("/south/Maps".into(), DirectoryIdentity("1:44".into())),
+        ]
+        .into(),
+        pinned: false,
+        icon: "folder".into(),
+        start: Default::default(),
+    };
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(AgentEvent::Projects(vec![project.clone()], None));
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_input("@ atlas  ÉTÉ");
+    win.simulate_resize(gpui::size(gpui::px(320.), gpui::px(200.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::ListBoxOption, "Atlas · Été").is_some());
+    win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItem, "Open Été in Files").unwrap().disabled);
+    win.simulate_keystrokes("escape");
+    for (query, location) in [
+        ("@north maps", "/north/Maps"),
+        ("@north south", "2 matching folders"),
+        ("@maps", "2 matching folders"),
+    ] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input(query);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+        let (_, row) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Atlas"))
+            .unwrap();
+        assert_eq!(
+            row.description(),
+            Some(format!("Project · {location}").as_str()),
+            "{query}"
+        );
+    }
+    win.simulate_keystrokes("tab down down");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for path in ["/north/Maps", "/south/Maps"] {
+        assert!(
+            !tree
+                .find(Role::MenuItem, &format!("Open {path} in Files"))
+                .unwrap()
+                .disabled
+        );
+    }
+    project
+        .folder_identities
+        .insert("/north/Maps".into(), DirectoryIdentity("1:48".into()));
+    project.folders.remove(1);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Projects(vec![project], None));
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    win.simulate_keystrokes("enter down enter");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for path in ["/north/Maps", "/south/Maps"] {
+        assert!(
+            tree.find(Role::MenuItem, &format!("Open {path} in Files"))
+                .unwrap()
+                .disabled
+        );
+    }
+    assert!(
+        !tree
+            .find(Role::MenuItem, "Open primary folder in Files")
+            .unwrap()
+            .disabled
+    );
+    assert!(handle.read_with(cx, |v, _| v.menu.is_some() && !v.busy).unwrap());
+}
+
+#[gpui::test]
 fn only_an_unscoped_or_agent_query_with_no_strong_match_offers_to_send(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {

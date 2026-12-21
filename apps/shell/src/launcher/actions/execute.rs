@@ -51,7 +51,7 @@ impl Launcher {
             } else if matches!(item.kind, ItemKind::Command(Command::TextSize)) {
                 Sheet::text_sizes(item, quick_settings::text_size(model))
             } else {
-                Sheet::new(item, model, &self.themes)
+                Sheet::new(item, model, &self.themes, Query::parse(&self.query).text)
             });
             self.navigated = true;
             self.results_revision += 1;

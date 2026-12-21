@@ -123,6 +123,12 @@ pub(super) struct LauncherItem {
     pub(super) metadata: String,
 }
 
+pub(super) struct FolderMatch<'a> {
+    pub(super) path: &'a str,
+    pub(super) name: &'a str,
+    pub(super) identity: Option<&'a crowbar_protocol::lever::DirectoryIdentity>,
+}
+
 impl LauncherItem {
     pub(super) fn new(id: String, title: String, subtitle: String, aliases: &str, kind: ItemKind) -> Self {
         let metadata = subtitle.to_lowercase();
@@ -141,6 +147,56 @@ impl LauncherItem {
         self.metadata.push(' ');
         self.metadata.push_str(&text.to_lowercase());
         self
+    }
+
+    pub(super) fn matched_folders<'a>(&self, model: &'a Model, query: &str) -> Vec<FolderMatch<'a>> {
+        let ItemKind::Project { id, primary, .. } = &self.kind else {
+            return Vec::new();
+        };
+        let Some(project) = model.agent.project().get(id) else {
+            return Vec::new();
+        };
+        if project.primary != *primary || project.folders.is_empty() {
+            return Vec::new();
+        }
+        let text = query.to_lowercase();
+        let shown = self.subtitle.to_lowercase();
+        let terms: Vec<_> = text
+            .split_whitespace()
+            .filter(|term| !self.folded.contains(term) && !shown.contains(term))
+            .collect();
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        let mut partial = Vec::new();
+        for path in &project.folders {
+            let folded = path.to_lowercase();
+            let folder = FolderMatch {
+                path,
+                name: path,
+                identity: project.folder_identities.get(path),
+            };
+            if terms.iter().all(|term| folded.contains(term)) {
+                matches.push(folder);
+            } else if terms.iter().any(|term| folded.contains(term)) {
+                partial.push(folder);
+            }
+        }
+        if matches.is_empty() {
+            return partial;
+        }
+        if let [folder] = matches.as_mut_slice()
+            && let Some((_, leaf)) = folder.path.rsplit_once('/')
+            && leaf.trim() == leaf
+            && !leaf.contains(char::is_control)
+        {
+            let folded = leaf.to_lowercase();
+            if terms.iter().all(|term| folded.contains(term)) {
+                folder.name = leaf;
+            }
+        }
+        matches
     }
 
     pub(super) fn app(&self) -> Option<&AppEntry> {

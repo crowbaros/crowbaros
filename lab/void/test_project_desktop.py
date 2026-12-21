@@ -121,6 +121,27 @@ class ProjectDesktop(unittest.TestCase):
                 projects.open_folder(self.stub, 'p-a', 1, 'files', projects.MAPS)
             self.stub.click_control.assert_called_with('project-files:p-a:1', click=self.session.click)
 
+    def test_the_launcher_must_focus_a_fresh_personal_files_window_at_the_match_without_sending(self):
+        self.session.agent_view.return_value = {'drawer_up': False}
+        files = {'address': 'new', 'class': 'com.crowbaros.Files', 'title': 'Files — ' + projects.MAPS}
+        old = dict(files, address='old')
+        before = {'clients': [old], 'active': old}
+
+        def launch(window, *, focus='new', sent=False):
+            self.session.snapshot.side_effect = [before, {'clients': [old, window], 'active': dict(window, address=focus)}]
+            self.stub.stub_requests.side_effect = [[], [{'has_tools': True}] if sent else []]
+            with patch.object(projects, 'capture'), patch.object(projects, 'search_launcher') as search:
+                projects.open_matching_folder(self.stub)
+                search.assert_called_once_with(self.session, '@field maps')
+
+        launch(files)
+        self.assertEqual(self.session.key.call_args_list, [call('tab'), call('down'), call('down'), call('ret')])
+        for data in [dict(window=old, focus='old'), dict(window=files, focus='old'),
+                     dict(window=dict(files, thread='agent')), dict(window=dict(files, title='Files — ' + projects.ATLAS)),
+                     dict(window=files, sent=True)]:
+            with self.subTest(data=data), self.assertRaisesRegex(AssertionError, 'Files opens'):
+                launch(**data)
+
     @staticmethod
     def review():
         project = dict(id='p-a', primary=projects.ATLAS)

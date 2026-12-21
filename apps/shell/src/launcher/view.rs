@@ -143,7 +143,7 @@ impl Page {
 
 fn item_details(
     item: &super::LauncherItem,
-    title: &str,
+    text: (&str, &str),
     spans: &[std::ops::Range<usize>],
     launcher: &Launcher,
     cx: &App,
@@ -154,10 +154,7 @@ fn item_details(
     let size = if compact { 16. } else { 20. };
     let m = launcher.model.read(cx);
     let theme = launcher.themes.index(item).map(|i| &launcher.themes.browser.themes[i]);
-    let subtitle = launcher
-        .themes
-        .description(item)
-        .unwrap_or_else(|| item.subtitle.clone());
+    let (title, subtitle) = text;
     let app = match &item.kind {
         super::ItemKind::Window { app: Some(id), .. } | super::ItemKind::DesktopAction { app: id, .. } => {
             m.apps.iter().find(|app| app.id == *id)
@@ -222,6 +219,10 @@ fn item_details(
                         .line_height(p.interface.line(18.))
                         .font_weight(p.interface.emphasis())
                         .text_ellipsis()
+                        .when(
+                            compact && matches!(item.kind, ItemKind::Project { .. }),
+                            gpui::Styled::text_ellipsis_middle,
+                        )
                         .child(title),
                 )
                 .when(!compact && !subtitle.is_empty(), |d| {
@@ -231,7 +232,11 @@ fn item_details(
                             .line_height(p.interface.line(16.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
-                            .child(subtitle),
+                            .when(
+                                matches!(item.kind, ItemKind::Project { .. }),
+                                gpui::Styled::text_ellipsis_middle,
+                            )
+                            .child(subtitle.to_owned()),
                     )
                 }),
         )
@@ -406,15 +411,37 @@ impl Launcher {
             ItemKind::Command(command) => self.satisfied(command),
             _ => None,
         };
+        let compact = self.layout.compact;
+        let query = super::Query::parse(&self.query);
+        let folders = item.matched_folders(m, query.text);
         let name = if confirming {
             format!("{} now?", item.title)
         } else if matches!(item.kind, ItemKind::Ask { .. }) {
-            format!("Ask Agent: “{}”", super::Query::parse(&self.query).text)
+            format!("Ask Agent: “{}”", query.text)
+        } else if compact && !folders.is_empty() {
+            match folders.as_slice() {
+                [folder] => format!("{} · {}", item.title, folder.name),
+                _ => format!("{} · {} folders", item.title, folders.len()),
+            }
         } else {
             satisfied.unwrap_or(&item.title).to_owned()
         };
+        let (detail, description) = if let [folder] = folders.as_slice() {
+            let detail = match folder.path.rsplit_once('/') {
+                Some((parent, leaf)) if leaf == folder.name && !parent.is_empty() => format!("{leaf} · {parent}"),
+                _ => folder.path.to_owned(),
+            };
+            (detail, Some(format!("Project · {}", folder.path)))
+        } else if !folders.is_empty() {
+            let detail = format!("{} matching folders", folders.len());
+            let description = format!("Project · {detail}");
+            (detail, Some(description))
+        } else if let Some(description) = self.themes.description(item) {
+            (description.clone(), Some(description))
+        } else {
+            (item.subtitle.clone(), None)
+        };
         let pinned = dock && m.dock.is_pinned(&item.id);
-        let compact = self.layout.compact;
         div()
             .id(SharedString::from(format!("launcher-result-{}", item.id)))
             .role(Role::ListBoxOption)
@@ -430,9 +457,7 @@ impl Launcher {
                 (false, true) => item.kind.label().to_owned(),
                 (false, false) => item.subtitle.clone(),
             })
-            .when_some(self.themes.description(item), |d, description| {
-                d.aria_description(description)
-            })
+            .when_some(description, |d, description| d.aria_description(description))
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
             .flex_none()
@@ -464,7 +489,7 @@ impl Launcher {
             })
             .when(!confirming, |row| {
                 let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
-                row.child(item_details(item, &name, spans, self, cx, ink, p))
+                row.child(item_details(item, (&name, &detail), spans, self, cx, ink, p))
             })
             .when_some(
                 match item.kind {
@@ -637,6 +662,10 @@ impl Launcher {
                         .flex_1()
                         .min_w_0()
                         .text_ellipsis()
+                        .when(
+                            matches!(action, Action::Folder { .. }),
+                            gpui::Styled::text_ellipsis_middle,
+                        )
                         .child(label),
                 )
                 .when(matches!(action, Action::New) && layout.holds(340.), |d| {

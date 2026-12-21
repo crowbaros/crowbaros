@@ -34,7 +34,10 @@ pub(super) enum Action {
     Theme(super::themes::Command),
     Close,
     Move(i32),
-    Folder(Option<FolderLaunch>),
+    Folder {
+        label: String,
+        target: Option<FolderLaunch>,
+    },
     Scale {
         output: String,
         scale_120: u32,
@@ -65,8 +68,7 @@ impl Action {
             Self::Theme(command) => command.label(),
             Self::Close => "Close window",
             Self::Move(_) => "Move to current workspace",
-            Self::Folder(_) => "Open folder in Files",
-            Self::Scale { label, .. } | Self::TextSize { label, .. } => label,
+            Self::Folder { label, .. } | Self::Scale { label, .. } | Self::TextSize { label, .. } => label,
         }
     }
 
@@ -80,7 +82,18 @@ impl Action {
         }
     }
 
-    fn list(item: &LauncherItem, m: &Model, themes: &super::themes::Themes) -> Vec<Self> {
+    fn folder(label: String, path: &str, identity: Option<&crowbar_protocol::lever::DirectoryIdentity>) -> Self {
+        Self::Folder {
+            label,
+            target: identity.cloned().map(|identity| FolderLaunch {
+                app: FolderApp::Files,
+                path: path.to_owned(),
+                identity,
+            }),
+        }
+    }
+
+    fn list(item: &LauncherItem, m: &Model, themes: &super::themes::Themes, query: &str) -> Vec<Self> {
         match &item.kind {
             ItemKind::App(app) => {
                 let primary = if m.recent_window(app).is_some() {
@@ -126,16 +139,24 @@ impl Action {
                 actions.push(Self::About(format!("Ask Agent about {}…", item.title)));
                 actions
             }
-            ItemKind::Project { primary, identity, .. } => vec![
-                Self::Primary("Open project in Agent"),
-                Self::ProjectThread(format!("New thread in {}", item.title)),
-                Self::Folder(identity.clone().map(|identity| FolderLaunch {
-                    app: FolderApp::Files,
-                    path: primary.clone(),
-                    identity,
-                })),
-                Self::ProjectSettings,
-            ],
+            ItemKind::Project { primary, identity, .. } => {
+                let mut actions = vec![
+                    Self::Primary("Open project in Agent"),
+                    Self::ProjectThread(format!("New thread in {}", item.title)),
+                ];
+                let folders = item.matched_folders(m, query);
+                let primary_label = if folders.is_empty() {
+                    "Open folder in Files"
+                } else {
+                    "Open primary folder in Files"
+                };
+                actions.extend(folders.into_iter().map(|folder| {
+                    Self::folder(format!("Open {} in Files", folder.name), folder.path, folder.identity)
+                }));
+                actions.push(Self::folder(primary_label.into(), primary, identity.as_ref()));
+                actions.push(Self::ProjectSettings);
+                actions
+            }
             ItemKind::ProjectAction(_) => Vec::new(),
             ItemKind::Workspace(_) | ItemKind::AgentWorkspace(_) => vec![Self::Primary("Switch workspace")],
             ItemKind::Setting(page) => vec![
@@ -165,8 +186,8 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    pub(super) fn new(item: &LauncherItem, model: &Model, themes: &super::themes::Themes) -> Self {
-        let actions = Action::list(item, model, themes);
+    pub(super) fn new(item: &LauncherItem, model: &Model, themes: &super::themes::Themes, query: &str) -> Self {
+        let actions = Action::list(item, model, themes, query);
         Self {
             id: item.id.clone(),
             kind: item.kind.clone(),
@@ -337,7 +358,7 @@ impl Sheet {
         let m = launcher.model.read(cx);
         match action {
             Action::Theme(command) => launcher.themes.enabled(item, *command, cx),
-            Action::Full | Action::Folder(None) => false,
+            Action::Full | Action::Folder { target: None, .. } => false,
             Action::Scale { output, .. } => m.quick_status.display_scale.scale_of(output).is_some(),
             Action::Run => {
                 self.review_rows_shown == self.actions.len()
@@ -357,9 +378,12 @@ impl Sheet {
                     && matches!(&item.kind, ItemKind::Window { address, .. }
                     if m.snapshot.clients.iter().any(|c| c.address == *address && c.workspace.id != *workspace))
             }
-            Action::Folder(Some(folder)) => matches!(&item.kind, ItemKind::Project { id, .. }
-                if m.agent.project().get(id).is_some_and(|p| p.primary == folder.path
-                    && p.folder_identities.get(&p.primary) == Some(&folder.identity))),
+            Action::Folder {
+                target: Some(folder), ..
+            } => matches!(&item.kind, ItemKind::Project { id, primary, .. }
+                if m.agent.project().get(id).is_some_and(|p| p.primary == *primary
+                    && (p.primary == folder.path || p.folders.contains(&folder.path))
+                    && p.folder_identities.get(&folder.path) == Some(&folder.identity))),
             Action::Primary(label) if item.app().is_some() => {
                 (*label == "Focus window") == item.app().and_then(|a| m.recent_window(a)).is_some()
             }
@@ -613,8 +637,10 @@ impl Launcher {
             }
             Action::Scale { output, scale_120, .. } => self.set_scale(output, scale_120, w, cx),
             Action::TextSize { size, .. } => self.set_text_size(size, w, cx),
-            Action::Folder(Some(folder)) => self.launch(SearchLaunch::Folder(folder), cx),
-            Action::Folder(None) | Action::Full => {}
+            Action::Folder {
+                target: Some(folder), ..
+            } => self.launch(SearchLaunch::Folder(folder), cx),
+            Action::Folder { target: None, .. } | Action::Full => {}
         }
     }
 }
