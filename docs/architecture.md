@@ -202,6 +202,15 @@ pointer and window bounds in output-local logical pixels. For a new capture
 the shell freezes that output once. The guides, loupe, color sample and
 final crop all use that frame’s native pixels.
 
+Choosing what to capture and showing the result are parts of the shell
+that any capture can host. The [picker](../apps/shell/src/picker.rs) takes
+its modes, switches and words from its host and returns the part of the
+display the person took. The
+[result card](../apps/shell/src/result_card.rs) shows its host's thumbnail,
+details and actions. Neither knows what is captured. Layers, undo history,
+recent captures and pins stay in
+[`screenshot`](../apps/shell/src/screenshot.rs), which alone offers Smart.
+
 The preview stays on the capture display even if the pointer moves.
 An empty recall inside the picker shows a message there. Standalone
 messages use the `crowbaros-capture-status` layer on the pointer’s
@@ -1994,8 +2003,8 @@ it. Where no check does, a reviewer holds it.
       the service scripts state too, [Base's tests](#bases-tests). No check
       holds the person's launcher-entry, program, and icon folders
       (`PERSONAL_APPLICATIONS`, `PERSONAL_BIN`, and `PERSONAL_ICONS` in
-      `crowbar_actions::apps`) or their screenshots
-      folder (`crowbar_fs::screenshot::dir`), which are named the same way.
+      `crowbar_actions::apps`) or their captures' folders
+      (`crowbar_fs::capture::Kind::dir`), which are named the same way.
 11. **`unsafe` code is in a file named for it.** Outside `compositor/`, put
     it in a small module behind a safe interface, declare it with
     `#[expect(unsafe_code, reason = "...")]`, and name the file in

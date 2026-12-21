@@ -40,6 +40,7 @@ use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
+use crowbar_fs::capture;
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
@@ -435,14 +436,14 @@ fn dispatch(
             launch_activated(command, activation_token.as_ref(), runner)
         }
         Request::SaveScreenshot { stamp, bytes } => {
-            let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
+            let name = capture::save_screenshot(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
             Ok(Reply::Accepted(ScreenshotSaved { name }).to_value())
         }
         Request::OpenScreenshot { name } => {
-            if !crowbar_fs::screenshot::valid_filename(&name) {
+            if !capture::Kind::Screenshot.valid_filename(&name) {
                 return Err("Invalid screenshot name".into());
             }
-            let path = crowbar_fs::screenshot::dir(&person.dir).join(name);
+            let path = capture::Kind::Screenshot.dir(&person.dir).join(name);
             runner.launch(
                 app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
                     .arg("open")
