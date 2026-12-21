@@ -2092,7 +2092,7 @@ fn the_command_and_its_choices_follow_the_text_size() {
                     .size
                     .height
             });
-            let p = view.read_with(win, |v, cx| v.palette(cx));
+            let p = view.read_with(win, AgentSurface::palette);
             let cramped = height < 560.;
             assert_eq!(
                 p.text_size(),

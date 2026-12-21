@@ -393,7 +393,6 @@ pub(crate) struct AgentSurface {
     /// How many letters of an act's title fit its row, as of the frame
     /// being drawn.
     pub(crate) act_chars: usize,
-    height: Option<f32>,
     /// The person's home, as of the frame being drawn, where Lever has said.
     pub(crate) home: Option<String>,
     /// The names of the apps the requests in front ask to start, by their
@@ -621,7 +620,6 @@ impl AgentSurface {
             resize_grab: None,
             reachable: true,
             act_chars: 40,
-            height: None,
             home: None,
             app_names: Default::default(),
             unwrapped_code: Default::default(),
@@ -661,12 +659,12 @@ impl AgentSurface {
     /// `Render::render` performs zero entity updates.
     /// The palette this surface draws with: the person's, capped while the surface is cramped.
     pub(crate) fn palette(&self, cx: &App) -> crate::theme::Palette {
-        style::fitted(self.model.read(cx).palette(), self.height)
+        style::fitted(self.model.read(cx).palette(), self.scroll.viewport_height)
     }
 
     pub(crate) fn fit_palette(&mut self, window: &Window, cx: &mut Context<Self>) -> crate::theme::Palette {
         let before = self.palette(cx).to_ui_palette();
-        self.height = Some(window.viewport_size().height.into());
+        self.scroll.viewport_height = Some(window.viewport_size().height.into());
         let fitted = self.palette(cx);
         if fitted.to_ui_palette() != before {
             self.sync_palette(cx);
