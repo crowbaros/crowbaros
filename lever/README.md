@@ -4885,7 +4885,8 @@ Lever replies `{"reply":"ok"}` when it accepts Stop. It records the Stop
 and suppresses the group's automatic return together. It withdraws
 pending starts and asks unfinished attached work to stop, including native
 helpers and turns the harness started to finish the assignment. The person's
-Stop drops messages queued behind those assignments. **Stopping group**
+Stop drops messages queued behind those assignments. A follow-up queued
+after Stop cannot restart the cancelled work. **Stopping group**
 changes to **Group stopped** as the work ends. The parent, sibling groups,
 independent threads and later turns on completed assignments keep going.
 The person can still open every saved answer. If only independent threads

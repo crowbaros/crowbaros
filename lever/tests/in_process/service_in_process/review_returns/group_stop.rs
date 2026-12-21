@@ -22,6 +22,11 @@ fn cancel_from_parent(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut L
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
+fn stop_from_person(svc: &mut Service, _: &FakeHarnessHandle, log: &mut Log) {
+    let reply = svc.handle_request(1, true, false, &stop(), log).reply.unwrap();
+    assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
 fn only_sibling_returns(
     svc: &mut Service,
     handle: &FakeHarnessHandle,
@@ -109,41 +114,45 @@ fn finish_stopped_continuation(
 
 #[test]
 fn a_queued_follow_up_does_not_release_the_first_helper_reported_after_group_stop() {
-    let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
-    working_parent(&mut svc, &handle, &mut log);
-    handle.take_calls();
-    cancel_from_parent(&mut svc, &handle, &mut log);
-    assert_eq!(task_cancellations(&handle), ["s-review"]);
-    finish_turn(&mut svc, &handle, &mut log, &child, 1);
-    queue_follow_up(&mut svc, &mut log, &child);
-    handle.push_event(task_helper(&child, "working"));
-    svc.on_harness_readable(&mut log);
-    assert_eq!(task_cancellations(&handle), ["helper"]);
-    handle.push_events([
-        task_helper(&child, "done"),
-        HarnessEvent::TextChunk {
-            thread_id: child.clone(),
-            text: "Late continuation".into(),
-        },
-    ]);
-    svc.on_harness_readable(&mut log);
-    finish_stopped_continuation(&mut svc, &handle, &mut log, &db, &child);
-    svc.shutdown(&mut log).unwrap();
+    for stop_group in [cancel_from_parent, stop_from_person] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        working_parent(&mut svc, &handle, &mut log);
+        handle.take_calls();
+        stop_group(&mut svc, &handle, &mut log);
+        assert_eq!(task_cancellations(&handle), ["s-review"]);
+        finish_turn(&mut svc, &handle, &mut log, &child, 1);
+        queue_follow_up(&mut svc, &mut log, &child);
+        handle.push_event(task_helper(&child, "working"));
+        svc.on_harness_readable(&mut log);
+        assert_eq!(task_cancellations(&handle), ["helper"]);
+        handle.push_events([
+            task_helper(&child, "done"),
+            HarnessEvent::TextChunk {
+                thread_id: child.clone(),
+                text: "Late continuation".into(),
+            },
+        ]);
+        svc.on_harness_readable(&mut log);
+        finish_stopped_continuation(&mut svc, &handle, &mut log, &db, &child);
+        svc.shutdown(&mut log).unwrap();
+    }
 }
 
 #[test]
 fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment() {
-    let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
-    working_parent(&mut svc, &handle, &mut log);
-    buffer_continuation(&mut svc, &handle, &mut log, &child);
-    handle.take_calls();
-    cancel_from_parent(&mut svc, &handle, &mut log);
-    queue_follow_up(&mut svc, &mut log, &child);
-    svc.on_wake(&mut log);
-    finish_stopped_continuation(&mut svc, &handle, &mut log, &db, &child);
-    svc.shutdown(&mut log).unwrap();
+    for stop_group in [cancel_from_parent, stop_from_person] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        working_parent(&mut svc, &handle, &mut log);
+        buffer_continuation(&mut svc, &handle, &mut log, &child);
+        handle.take_calls();
+        stop_group(&mut svc, &handle, &mut log);
+        queue_follow_up(&mut svc, &mut log, &child);
+        svc.on_wake(&mut log);
+        finish_stopped_continuation(&mut svc, &handle, &mut log, &db, &child);
+        svc.shutdown(&mut log).unwrap();
+    }
 }
 
 fn check_personal_follow_up(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, child: &str, turn: u64) {
@@ -265,7 +274,7 @@ enum PromotedGroup {
 }
 
 fn stop_promoted_report(group: PromotedGroup) {
-    for by_person in [true, false] {
+    for stop_group in [cancel_from_parent, stop_from_person] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
         let other = sibling(&mut svc, &handle, &mut log, &db);
@@ -292,12 +301,7 @@ fn stop_promoted_report(group: PromotedGroup) {
         let ready = matches!(group, PromotedGroup::Ready);
         assert_eq!(task_delivery(&db), if ready { "ready" } else { "collecting" });
         handle.take_calls();
-        if by_person {
-            let reply = svc.handle_request(1, true, false, &stop(), &mut log).reply.unwrap();
-            assert_eq!(reply["reply"], "ok", "{reply}");
-        } else {
-            cancel_from_parent(&mut svc, &handle, &mut log);
-        }
+        stop_group(&mut svc, &handle, &mut log);
         assert_eq!(task_delivery(&db), "suppressed");
         assert!(task_cancellations(&handle).is_empty());
         if !ready {

@@ -66,9 +66,12 @@ impl Service {
         self.cancel_image_gen_for_thread_with_reason(thread, turn, reason, log);
     }
 
-    fn stop_assignment(&mut self, child: &TaskChild, log: &mut Log) -> Vec<Broadcast> {
-        let mut broadcasts = Vec::new();
+    fn stop_assignment(&mut self, child: &TaskChild, by_person: bool, log: &mut Log) -> Vec<Broadcast> {
         let continuation = self.hold_assignment_continuation(&child.thread, child.turn);
+        if by_person {
+            return self.stop_attached(std::slice::from_ref(&child.thread), log);
+        }
+        let mut broadcasts = Vec::new();
         for turn in std::iter::once(child.turn).chain(continuation) {
             self.cancel_image_gen_for_thread(&child.thread, Some(turn), log);
             broadcasts.extend(self.withdraw_stopped_work(&child.thread, Some(turn), false, log));
@@ -79,7 +82,7 @@ impl Service {
 
     pub(super) fn cancel_review(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
         let mut broadcasts = self.save_stop(PendingStop::Review(child.clone()), log);
-        broadcasts.extend(self.stop_assignment(&child, log));
+        broadcasts.extend(self.stop_assignment(&child, false, log));
         let reply = if self.recorded().work_stop_pending(&child.thread) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else {
@@ -95,11 +98,7 @@ impl Service {
     pub(super) fn stop_group(&mut self, stop: GroupStop, log: &mut Log) -> RequestOutcome {
         let mut broadcasts = self.save_stop(PendingStop::Group(stop.clone()), log);
         for child in &stop.children {
-            broadcasts.extend(if stop.by_person {
-                self.stop_attached(std::slice::from_ref(&child.thread), log)
-            } else {
-                self.stop_assignment(child, log)
-            });
+            broadcasts.extend(self.stop_assignment(child, stop.by_person, log));
         }
         let record = self.recorded();
         let reply = if record.group_stop_pending(&stop.group)
