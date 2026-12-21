@@ -144,6 +144,7 @@ impl AssetSource for Assets {
             "folder" => include_bytes!("../assets/folder.svg"),
             "folder-plus" => include_bytes!("../assets/folder-plus.svg"),
             "plus" => crowbar_ui::Icon::Plus.svg(crowbar_theme::icons::Treatment::Outline),
+            "refresh" => crowbar_ui::Icon::Refresh.svg(crowbar_theme::icons::Treatment::Outline),
             "new-thread" => include_bytes!("../assets/new-thread.svg"),
             "alert" => include_bytes!("../assets/alert.svg"),
             "pointer" => include_bytes!("../assets/pointer.svg"),

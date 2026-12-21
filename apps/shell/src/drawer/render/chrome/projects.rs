@@ -4,9 +4,12 @@ use super::*;
 use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
 use crate::drawer::ProjectCursor;
 use crowbar_protocol::lever::ProjectSummary;
+use std::collections::HashMap;
 
 mod clone;
 mod moves;
+
+const OPEN_TERMINAL: &str = "Open terminal here";
 
 enum Pick {
     Source(&'static str),
@@ -27,6 +30,13 @@ fn folder_key(project: &ProjectSummary, path: &str) -> u64 {
 }
 
 impl ProjectItem {
+    fn folder_action(&self) -> Option<&str> {
+        match self.action()? {
+            ThreadAction::OpenProjectFolder { path, .. } | ThreadAction::RecoverFolder(path) => Some(path),
+            _ => None,
+        }
+    }
+
     fn action(&self) -> Option<&ThreadAction> {
         match &self.pick {
             Pick::Action(action) => Some(action),
@@ -211,7 +221,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                 let key = folder_key(project, path);
                 for (app, glyph, name) in [
                     (FolderApp::Files, "folder", "Open in Files"),
-                    (FolderApp::Terminal, "terminal", "Open terminal here"),
+                    (FolderApp::Terminal, "terminal", OPEN_TERMINAL),
                 ] {
                     items.push(ProjectItem {
                         glyph,
@@ -228,7 +238,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                 }
                 if project.folder_identities.contains_key(path) {
                     items.push(ProjectItem {
-                        glyph: "folder",
+                        glyph: "refresh",
                         name: "Recover folder".into(),
                         detail: display_folder_path(path, proj.browse_home.as_deref()),
                         folder_key: Some(key),
@@ -254,6 +264,51 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
             items
         }
     }
+}
+
+fn short_folder_names<'a>(
+    project: &'a ProjectSummary,
+    width: f32,
+    p: Palette,
+    window: &Window,
+) -> HashMap<&'a str, &'a str> {
+    let mut names = HashMap::new();
+    for path in std::iter::once(&project.primary).chain(&project.folders) {
+        let leaf = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+        names
+            .entry(leaf.trim().to_lowercase())
+            .and_modify(|name| *name = None)
+            .or_insert(Some((path.as_str(), leaf)));
+    }
+    let measure = |text: &str, font: Font, size: Pixels| {
+        let run = TextRun {
+            len: text.len(),
+            font,
+            ..Default::default()
+        };
+        window
+            .text_system()
+            .shape_line(text.to_owned().into(), size, &[run], None)
+            .width()
+            .ceil()
+    };
+    let action = Font {
+        weight: FontWeight::SEMIBOLD,
+        ..p.interface.font()
+    };
+    let insets = 2. * (1. + 6. + 1. + 10.);
+    let icons_and_gaps = 18. + 14. + 3. * 12.;
+    let room = px(width - insets - icons_and_gaps) - measure(OPEN_TERMINAL, action, p.interface.px(style::BODY));
+    names
+        .into_values()
+        .flatten()
+        .filter(|(_, name)| {
+            !name.is_empty()
+                && name.trim() == *name
+                && !name.contains(char::is_control)
+                && measure(name, literal_font(p.mono), p.mono.px(style::SMALL)) <= room
+        })
+        .collect()
 }
 
 fn project_label(text: &'static str, p: Palette) -> Div {
@@ -604,13 +659,14 @@ impl AgentSurface {
                         this.action(ThreadAction::CancelMakeProject, w, cx);
                     })),
             );
+        let card_width = (column - 2. * style::GUTTER).min(520.);
         let mut card = div()
             .id("agent-project")
             .role(Role::Dialog)
             .track_focus(&self.focus)
             .aria_label(title.clone())
             .max_h_full()
-            .w(px((column - 2. * style::GUTTER).min(520.)))
+            .w(px(card_width))
             .rounded(px(style::RADIUS_L))
             .bg(rgb(p.elevated()))
             .border_1()
@@ -626,13 +682,17 @@ impl AgentSurface {
 
         match step {
             ProjectStep::Sources => {
-                let mut single_folder = false;
+                let mut multiple_folders = false;
+                let mut folder_names = HashMap::new();
                 if let Some(info) = moves::summary(proj, p) {
                     card = card.child(info.track_scroll(self.project_review_scroll()));
                 }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
                     if let Some(project) = proj.get(id) {
-                        single_folder = project.folders.is_empty();
+                        multiple_folders = !project.folders.is_empty();
+                        if multiple_folders {
+                            folder_names = short_folder_names(project, card_width, p, window);
+                        }
                         let mut folders = div()
                             .id("project-folders")
                             .w_full()
@@ -724,6 +784,17 @@ impl AgentSurface {
                         )
                     );
                     let open_saved = matches!(item.pick, Pick::Action(ThreadAction::InspectProject(_)));
+                    let start_folder = multiple_folders
+                        && matches!(
+                            item.action(),
+                            Some(ThreadAction::OpenProjectFolder {
+                                app: crowbar_protocol::launcher::FolderApp::Files,
+                                ..
+                            })
+                        );
+                    let target = item.folder_action().filter(|_| multiple_folders);
+                    let short_name = target.and_then(|path| folder_names.get(path).copied());
+                    let show_detail = !inspecting || (target.is_some() && short_name.is_none());
                     let enabled = !busy && (state.connected() || proj.picking_destination());
                     rows = rows.child(
                         div()
@@ -735,7 +806,7 @@ impl AgentSurface {
                             .relative()
                             .w_full()
                             .flex_none()
-                            .when(at == 3 && open_saved, |r| r.mt(px(10.)))
+                            .when((at == 3 && open_saved) || start_folder, |r| r.mt(px(10.)))
                             .px(px(10.))
                             .py(px(8.))
                             .rounded(px(style::RADIUS_M))
@@ -765,24 +836,42 @@ impl AgentSurface {
                                     .child(
                                         div()
                                             .w_full()
-                                            .text_size(px(style::BODY))
-                                            .line_height(px(20.))
+                                            .text_size(p.interface.px(style::BODY))
+                                            .line_height(p.interface.px(20.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(p.text))
                                             .text_ellipsis()
                                             .child(item.name.clone()),
                                     )
-                                    .when(!single_folder, |row| {
+                                    .when(show_detail, |row| {
                                         row.child(
                                             div()
                                                 .w_full()
-                                                .text_size(px(style::SMALL))
-                                                .line_height(px(18.))
+                                                .text_size(p.interface.px(style::SMALL))
+                                                .line_height(p.interface.px(18.))
+                                                .when(target.is_some(), |line| {
+                                                    line.font(literal_font(p.mono))
+                                                        .text_size(p.mono.px(style::SMALL))
+                                                        .line_height(p.mono.px(18.))
+                                                })
                                                 .text_color(rgb(p.muted))
                                                 .child(item.detail.clone()),
                                         )
                                     }),
                             )
+                            .when_some(short_name, |r, name| {
+                                r.child(
+                                    div()
+                                        .debug_selector(|| format!("folder-target:{id}:{name}"))
+                                        .flex_none()
+                                        .when(direct, |d| d.mr(px(26.)))
+                                        .font(literal_font(p.mono))
+                                        .text_size(p.mono.px(style::SMALL))
+                                        .line_height(p.mono.px(18.))
+                                        .text_color(rgb(p.muted))
+                                        .child(name.to_owned()),
+                                )
+                            })
                             .when(!direct, |r| {
                                 r.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
                             })

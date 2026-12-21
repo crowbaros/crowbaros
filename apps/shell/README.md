@@ -377,8 +377,11 @@ historical behavior evidence, not a current Fedora workflow.
 - Search by project name or by any of its folder paths. Click the project
   or press Enter to inspect it in the Agent drawer. Opening this menu
   keeps the selected thread and draft. Choose **New thread in** the
-  project or **Open in Files** or **Open terminal here** for the folder
-  shown under the action. Use Up, Down and Enter for the same actions.
+  project, **Open in Files** or **Open terminal here**. The full paths
+  are at the top. When there are several folders, each group of actions
+  names its folder. If a name is too long or appears twice, the path
+  appears below each action. Up and Down move the highlight. Enter
+  chooses the highlighted action.
 - Type a calculation in the search field. Click the result or press Enter
   to copy it. Start with `=` to treat the input as an expression.
   [Launcher in One Light](docs/assets/launcher.webp) ·
