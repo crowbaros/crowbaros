@@ -364,6 +364,78 @@ fn holds_the_largest_text(height: f32) -> bool {
 }
 
 #[test]
+fn a_compact_search_names_the_selected_threads_project_even_when_titles_match() {
+    use crate::agent::{self, AgentEvent, wire::parse_agent_event};
+    use crowbar_protocol::lever::ProjectSummary;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (model, _, mut view) = opened(&mut cx);
+    model.update(&mut cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(AgentEvent::Projects(
+            ["north", "south"]
+                .map(|id| ProjectSummary {
+                    id: id.into(),
+                    name: "Book".into(),
+                    primary: format!("/{id}/Book"),
+                    folders: Vec::new(),
+                    folder_identities: Default::default(),
+                    pinned: false,
+                    icon: "folder".into(),
+                    start: Default::default(),
+                })
+                .into(),
+            None,
+        ));
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Copy notes","project":"north","harness_name":"Example","state":"done"},
+                {"thread":"b","title":"Copy notes","project":"south","harness_name":"Example","state":"done"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| refresh_entries(&model, cx));
+    query(&mut view, "@copy notes");
+    for pixels in text_sizes::WALK {
+        let p = text_sizes::set(&model, pixels, &mut view);
+        let (width, height) = if pixels == 20 { (320., 200.) } else { (213., 133.) };
+        for (key, parent, position) in [("pageup", "north", "1 of 2"), ("down", "south", "2 of 2")] {
+            view.simulate_keystrokes(key);
+            fits(&mut view, width, height);
+            let tree = crowbar_ui::assert_window_tree(&mut view);
+            let project = format!("Project · {parent}/Book");
+            let context = tree
+                .find(Role::Status, &project)
+                .unwrap_or_else(|| panic!("{project} at {pixels} px"));
+            let bounds = context.bounds.unwrap();
+            let needed = text_sizes::shaped(
+                &mut view,
+                &format!("{parent}…"),
+                p.interface.font(),
+                p.interface.px(12.),
+            );
+            let enter = tree.find(Role::Status, "Enter open").unwrap().bounds.unwrap();
+            let count = tree.find(Role::Status, position).unwrap().bounds.unwrap();
+            assert!(
+                count.x1 <= bounds.x0 && bounds.x1 <= enter.x0 && bounds.width() >= needed,
+                "{project} at {pixels} px, {bounds:?} needs {needed}"
+            );
+            view.simulate_keystrokes("tab");
+            fits(&mut view, width, height);
+            let tree = crowbar_ui::assert_window_tree(&mut view);
+            assert!(tree.find(Role::Status, &format!("{parent}/Book · Example")).is_some());
+            view.simulate_keystrokes("escape");
+        }
+    }
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    model.read_with(&cx, |m, _| assert_eq!(m.agent.state().thread(), Some("b")));
+}
+
+#[test]
 fn compact_threads_show_the_status_in_words_and_leave_room_for_the_number() {
     use crate::agent::{self, AgentEvent, wire::parse_agent_event};
 
@@ -440,7 +512,7 @@ fn compact_threads_show_the_status_in_words_and_leave_room_for_the_number() {
             }
             query(&mut view, "@ferry");
             let mut positions = None;
-            for key in ["home", "down"] {
+            for key in ["pageup", "down"] {
                 view.simulate_keystrokes(key);
                 fits(&mut view, 320., 480.);
                 let report = crowbar_ui::assert_window_tree(&mut view);

@@ -100,13 +100,11 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
             .unwrap_or("Untitled thread");
         let project = row
             .and_then(|r| r.project.as_deref())
-            .and_then(|p| m.agent.project().get(p));
-        let mut details = vec![project.map_or_else(
-            || "Agent".to_owned(),
-            |p| drawer::rows::project_name(p, &m.agent.project().saved),
-        )];
+            .and_then(|p| m.agent.project().get(p))
+            .map(|p| drawer::rows::project_name(p, &m.agent.project().saved));
+        let mut details = vec![project.as_deref().unwrap_or("Agent")];
         if let Some(harness) = row.and_then(|r| r.harness_name.as_ref().or(r.instance.as_ref())) {
-            details.push(harness.clone());
+            details.push(harness);
         }
         let mut item = LauncherItem::new(
             format!("crowbaros:thread/{id}"),
@@ -122,6 +120,7 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
                 id: id.clone(),
                 status,
                 title_len: title.len(),
+                project,
             },
         );
         if let Some(hint) = hints.get(id.as_str()) {

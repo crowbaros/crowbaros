@@ -809,6 +809,11 @@ impl Launcher {
                 format!("Filter · {}", menu.filter)
             } else if menu.matches.len() > self.layout.rows {
                 format!("{} of {}", menu.selected + 1, menu.matches.len())
+            } else if let Some(item) = menu
+                .target(self)
+                .filter(|item| matches!(item.kind, ItemKind::Thread { .. }))
+            {
+                item.subtitle.clone()
             } else {
                 "Type to filter".into()
             };
@@ -904,6 +909,22 @@ impl Launcher {
                 .text_ellipsis()
                 .child(count),
         );
+        if layout.compact
+            && let Some(ItemKind::Thread {
+                project: Some(project), ..
+            }) = self.selected_item().map(|item| &item.kind)
+        {
+            bar = bar.child(
+                div()
+                    .id("launcher-thread-project")
+                    .role(Role::Status)
+                    .aria_label(format!("Project · {project}"))
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(project.clone()),
+            );
+        }
         let label = match self.selected_item().map(|item| &item.kind) {
             Some(ItemKind::Theme(_) | ItemKind::Tone(_)) => self
                 .selected_theme()

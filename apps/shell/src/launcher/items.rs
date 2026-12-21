@@ -47,6 +47,7 @@ pub(super) enum ItemKind {
         id: String,
         status: Status,
         title_len: usize,
+        project: Option<String>,
     },
     Ask {
         send: bool,
