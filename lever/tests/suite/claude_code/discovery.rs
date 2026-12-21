@@ -533,6 +533,76 @@ fn lines(rows: &[Value]) -> String {
 }
 
 #[test]
+fn custom_commands_with_replies_start_turns_and_local_commands_do_not() {
+    let dir = TempDir::new();
+    let config = dir.0.join("account");
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let command = "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>src/main.rs</command-args>";
+    let local = "<command-name>/clear</command-name><command-args></command-args>";
+    for (id, mixed) in [(FIRST, true), (SECOND, false)] {
+        let msg = |role: &str, content: Value| json!({"type":role,"cwd":cwd,"sessionId":id,"message":{"role":role,"content":content}});
+        let mut expansion = msg("user", json!("Private expansion"));
+        expansion["isMeta"] = json!(true);
+        let mut rows = vec![
+            msg("user", json!(command)),
+            expansion.clone(),
+            msg(
+                "assistant",
+                json!([
+                    {"type":"tool_use","name":"Read","id":"toolu_review","input":{"file_path":"src/main.rs"}}
+                ]),
+            ),
+            msg(
+                "user",
+                json!([{"type":"tool_result","tool_use_id":"toolu_review","content":"Source"}]),
+            ),
+            msg("assistant", json!("Reviewed.")),
+        ];
+        if mixed {
+            rows.extend([
+                msg("user", json!(local)),
+                msg("user", json!("<local-command-stdout>Cleared</local-command-stdout>")),
+                msg("user", json!("A regular question")),
+                msg("assistant", json!("Answer.")),
+                msg("user", json!([{"type":"text","text":"<command-name>/team:check</command-name><command-message>team:check</command-message><command-args> docs </command-args>"}])),
+                expansion,
+                msg("assistant", json!("Checked.")),
+                msg("user", json!(local)),
+            ]);
+        }
+        fs::write(session(&config, &cwd, id), lines(&rows)).unwrap();
+    }
+    let local_id = "03030303-0000-4000-8000-030303030303";
+    fs::write(
+        session(&config, &cwd, local_id),
+        json!({"type":"user","cwd":cwd,"sessionId":local_id,"message":{"role":"user","content":local}}).to_string(),
+    )
+    .unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 2);
+    let mut counts = Vec::new();
+    for row in rows {
+        assert_eq!(row["title"], "/review src/main.rs");
+        let record = resume(&mut peer, row["thread"].as_str().unwrap());
+        let turns = record["turns"].as_array().unwrap();
+        counts.push(turns.len());
+        assert_eq!(turns[0]["message"], "/review src/main.rs");
+        assert_eq!(turns[0]["answer"], "Reviewed.");
+        assert_eq!(turns[0]["acts"][0]["detail"], "Source");
+        if turns.len() == 3 {
+            assert_eq!(turns[1]["message"], "A regular question");
+            assert_eq!(turns[1]["answer"], "Answer.");
+            assert_eq!(turns[2]["message"], "/team:check docs");
+            assert_eq!(turns[2]["answer"], "Checked.");
+        }
+        assert_no_claude_internals(&record, &["Private expansion", "<command-", "/clear", "Cleared"]);
+    }
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 3]);
+}
+
+#[test]
 fn parallel_results_stay_with_their_call_and_only_visible_content_reaches_the_thread() {
     let dir = TempDir::new();
     let cwd = dir.0.join("sample");

@@ -85,6 +85,7 @@ impl Transcript {
             .ok()
             .and_then(|v| v.duration_since(UNIX_EPOCH).ok());
         let mut summary = Summary::default();
+        let mut pending: Option<(Value, String)> = None;
         self.rows(|row| {
             if row["entrypoint"] == "crowbar-lever" {
                 summary.lever = true;
@@ -110,14 +111,23 @@ impl Transcript {
                         summary.created.get_or_insert(stamp);
                         summary.updated = Some(stamp);
                     }
-                    let prompt = user_prompt(&row);
-                    if let Some(text) = &prompt {
-                        if summary.cwd.is_none() {
-                            summary.cwd = Some(folder(&row["cwd"])?);
+                    if row["type"] == "assistant" {
+                        if let Some((command, text)) = pending.take() {
+                            summary.prompt(&command, &text, id)?;
+                            visit(&command, Some(&text));
                         }
-                        summary.first.get_or_insert_with(|| short_title(text, id));
+                        visit(&row, None);
+                    } else {
+                        pending = None;
+                        match user_prompt(&row) {
+                            Some(Prompt::Command(text)) => pending = Some((row, text)),
+                            Some(Prompt::Message(text)) => {
+                                summary.prompt(&row, &text, id)?;
+                                visit(&row, Some(&text));
+                            }
+                            None => visit(&row, None),
+                        }
                     }
-                    visit(&row, prompt.as_deref());
                 }
                 _ => {}
             }
@@ -163,6 +173,16 @@ struct Summary {
     lever: bool,
 }
 
+impl Summary {
+    fn prompt(&mut self, row: &Value, text: &str, id: &str) -> Result<(), ()> {
+        if self.cwd.is_none() {
+            self.cwd = Some(folder(&row["cwd"])?);
+        }
+        self.first.get_or_insert_with(|| short_title(text, id));
+        Ok(())
+    }
+}
+
 fn folder(value: &Value) -> Result<String, ()> {
     value
         .as_str()
@@ -192,10 +212,12 @@ fn main_message(row: &Value) -> bool {
         && !meta_indicates_subagent(row.as_object())
 }
 
-pub(super) fn user_prompt(row: &Value) -> Option<String> {
-    if row["type"] != "user" {
-        return None;
-    }
+enum Prompt {
+    Message(String),
+    Command(String),
+}
+
+fn user_prompt(row: &Value) -> Option<Prompt> {
     let content = &row["message"]["content"];
     let text = if let Some(text) = content.as_str() {
         text.to_owned()
@@ -217,11 +239,22 @@ pub(super) fn user_prompt(row: &Value) -> Option<String> {
     };
     let text = strip_share_fences(&text);
     let first = text.trim_start();
+    if first.starts_with("<command-name>") || first.starts_with("<command-message>") {
+        let field = |start, end| Some(first.split_once(start)?.1.split_once(end)?.0.trim());
+        let name = field("<command-name>", "</command-name>")?.trim_start_matches('/');
+        if name.is_empty() || name.contains(char::is_whitespace) || name.contains(['<', '>']) {
+            return None;
+        }
+        let args = field("<command-args>", "</command-args>").unwrap_or_default();
+        return Some(Prompt::Command(if args.is_empty() {
+            format!("/{name}")
+        } else {
+            format!("/{name} {args}")
+        }));
+    }
     if first.is_empty()
         || [
             "<local-command-",
-            "<command-name>",
-            "<command-message>",
             "<session-start-hook>",
             "<task-notification>",
             "[Request interrupted by user",
@@ -231,5 +264,5 @@ pub(super) fn user_prompt(row: &Value) -> Option<String> {
     {
         return None;
     }
-    Some(text)
+    Some(Prompt::Message(text))
 }
