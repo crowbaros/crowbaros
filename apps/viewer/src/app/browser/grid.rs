@@ -598,7 +598,8 @@ impl Viewer {
                     .items_center()
                     .gap(px(4.))
                     .px(px(12.))
-                    .h(px(40.))
+                    .h(p.grow(40.))
+                    .flex_shrink_0()
                     .bg(rgb(p.surface))
                     .child(div().flex_1().min_w_0().truncate().child(status))
                     .when(self.trash.can_undo(), |d| {
@@ -668,6 +669,39 @@ mod tests {
                 assert!(s.focus.is_focused(w));
             });
         }
+    }
+
+    #[gpui::test]
+    fn the_folder_bar_holds_its_buttons_at_every_text_size(cx: &mut gpui::TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..4 {
+            image::RgbaImage::new(8, 4)
+                .save(dir.path().join(format!("{i}.png")))
+                .unwrap();
+        }
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
+        win.simulate_resize(size(px(crate::app::ROOMY_WINDOW), px(720.)));
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).grid.visible));
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let mut heights = Vec::new();
+        for text in TextSize::STOPS {
+            let palette = UiPalette::default().with_text_size(text);
+            view.update(win, |viewer, cx| viewer.set_palette(palette, cx));
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            let button = tree
+                .find(Role::Button, "Move to Trash")
+                .and_then(|control| control.bounds)
+                .unwrap();
+            assert!(button.y1 <= 720. * scale, "{} px: {button:?}", text.px());
+            assert_eq!(button.height(), f64::from(f32::from(palette.grow(32.))) * scale);
+            heights.push(button.height());
+        }
+        assert!(heights.first() < heights.last(), "{heights:?}");
     }
 
     #[gpui::test]

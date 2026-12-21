@@ -967,7 +967,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .justify_center()
         .gap(px(8.))
         .w_full()
-        .h(px(44.))
+        .h(p.grow(44.))
         .flex_shrink_0()
         .child(
             view.button("back-five", "Back 5 s", Previous, true, w)
