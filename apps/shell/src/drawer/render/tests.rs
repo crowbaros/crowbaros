@@ -5355,6 +5355,43 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
 }
 
 #[test]
+fn independent_review_timers_keep_their_position_as_the_digits_change() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (mut cx, model) = large_text_drawer(review_drawer);
+    let now = crate::agent::unix_now();
+    let review = |position: usize, hours: i64| {
+        json!({"id":format!("review-{position}"),"group":"check","turn":1,"position":position,
+               "state":"working","instance":"work","model":"example","started":now - hours * 3600,
+               "independent":true,"group_stopped":true,"child":{"thread":format!("child-{position}"),"turn":1}})
+    };
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[review(0,1),review(1,8)]}]}))
+            .unwrap(),
+        );
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let timer = |prefix: &str| {
+        tree.nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.role() == Role::Label && node.label().is_some_and(|s| s.starts_with(prefix)))
+            .unwrap()
+            .bounds()
+            .unwrap()
+    };
+    let one = timer("Independent · 1h ");
+    let eight = timer("Independent · 8h ");
+    assert_eq!((one.x0, one.x1), (eight.x0, eight.x1));
+}
+
+#[test]
 fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_controls() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Focusable, px, size};

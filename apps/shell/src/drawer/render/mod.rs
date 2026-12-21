@@ -39,6 +39,12 @@ fn disclosure_icon(expanded: bool, color: u32) -> Svg {
     icon(if expanded { "chevron-down" } else { "chevron-right" }, color, 12.).flex_none()
 }
 
+fn tabular_font(face: crowbar_ui::Typeface) -> Font {
+    let mut font = literal_font(face);
+    std::sync::Arc::make_mut(&mut font.features.0).push(("tnum".into(), 1));
+    font
+}
+
 mod asks;
 mod attachments;
 mod beside;

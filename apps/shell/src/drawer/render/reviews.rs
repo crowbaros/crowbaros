@@ -864,6 +864,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .when(!right_text.is_empty() && is_active, |status| status.gap(px(6.)))
+                        .when(is_active, |status| status.font(tabular_font(p.interface)))
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(right_color))
                         .when(!right_text.is_empty(), |status| status.child(right_text))
