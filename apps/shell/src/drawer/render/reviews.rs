@@ -221,12 +221,16 @@ impl AgentSurface {
                     state.shown_mode().map(|mode| agent::mode_name(&mode, state.modes()))
                 },
                 |line, name| {
+                    let description = state
+                        .task_parent()
+                        .and_then(|parent| parent.tools)
+                        .map_or("Access to this folder", |tools| tools.description());
                     line.child(
                         div()
                             .id("review-access")
                             .role(Role::Label)
                             .aria_label(name.clone())
-                            .aria_description("Access to this folder")
+                            .aria_description(description)
                             .flex_none()
                             .flex()
                             .items_center()
@@ -235,7 +239,7 @@ impl AgentSurface {
                             .h(p.grow(22.))
                             .child(icon("shield", p.muted, 13.))
                             .child(name)
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description, p)).into()),
                     )
                 },
             );
@@ -465,8 +469,8 @@ impl AgentSurface {
             },
             None => ThreadAction::Open(thread.to_owned()),
         };
-        let click = target.clone();
-        div()
+        let saved = self.review_link_focus(&id, thread, state).filter(|_| enabled);
+        let button = div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
             .relative()
@@ -474,6 +478,7 @@ impl AgentSurface {
             .aria_disabled(!enabled)
             .when(selected, |row| row.aria_description("Shown beside the parent"))
             .when(enabled, |row| row.tab_index(0))
+            .when_some(saved, InteractiveElement::track_focus)
             .border_1()
             .border_color(transparent_black())
             .focus(style::button_focus(p))
@@ -499,19 +504,21 @@ impl AgentSurface {
             .when(enabled && !matches!(link, ReviewLink::Task(_)), |row| {
                 row.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
             })
-            .child(self.control(id, scrolls))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(cx.listener(move |this, _, w, cx| {
+            .child(self.control(id.clone(), scrolls))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default());
+        let child = thread.to_owned();
+        activate_with_source(
+            button,
+            move |this, keyboard, w, cx| {
                 if enabled {
-                    this.action(click.clone(), w, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if enabled {
+                    if keyboard {
+                        this.remember_review_focus(&id, &child, w, cx);
+                    }
                     this.action(target.clone(), w, cx);
                 }
-            }))
+            },
+            cx,
+        )
     }
 
     pub(super) fn earlier_review_links(
@@ -692,10 +699,16 @@ impl AgentSurface {
         };
         let is_active = matches!(activity, Activity::Working | Activity::Waiting | Activity::Independent);
         let turn = task.child.as_ref().map(|link| format!("Assigned turn {}", link.turn));
-        let details = turn.as_ref().map_or_else(
+        let mut details = turn.as_ref().map_or_else(
             || format!("{} · {model}", mark.name),
             |turn| format!("{} · {model} · {turn}", mark.name),
         );
+        if let Some(effort) = &task.effort {
+            let _ = write!(details, " · {effort}");
+        }
+        if let Some(tools) = task.tools {
+            let _ = write!(details, "\n{}", tools.description());
+        }
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
             Activity::Working if task.state == TaskState::Done => "Working",
@@ -710,6 +723,12 @@ impl AgentSurface {
             let _ = write!(label, " · {right_text}");
         }
         let _ = write!(label, " · {} · {model}", mark.name);
+        if let Some(effort) = &task.effort {
+            let _ = write!(label, " · {effort}");
+        }
+        if let Some(tools) = task.tools {
+            let _ = write!(label, " · {}", tools.description());
+        }
         if has_draft {
             label.push_str(" · Draft");
         }

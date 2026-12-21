@@ -1256,10 +1256,9 @@ fn lever_speaks_every_message_documented_in_readme() {
     while !seen_replies.contains_key("tasks") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
-    write_frame(&mut peer, &json!({"op":"review-targets","thread":thread_id})).unwrap();
-    while !seen_replies.contains_key("review-targets") {
-        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
-    }
+    let unavailable = ask_lever(&mut peer, json!({"op":"review-targets","thread":thread_id}));
+    assert_eq!(unavailable["reply"], "review-targets");
+    assert!(unavailable.get("capacity").is_none());
     write_frame(
         &mut peer,
         &json!({ "op": "read-turns", "thread": thread_id, "before": 2 }),
@@ -1447,6 +1446,9 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     let group_fixture = TempDir::new();
     let (_groups, mut caller, parent_id) = crate::codex::review_parent(&group_fixture.0);
+    let available = ask_lever(&mut caller, json!({"op":"review-targets","thread":parent_id}));
+    assert_eq!(available["capacity"], json!({"active":0,"limit":3,"available":3}));
+    record(available, &mut seen_replies, &mut seen_events);
     let mut group = blocks.iter().find(|b| b["assignments"].is_array()).unwrap().clone();
     for assignment in group["assignments"].as_array_mut().unwrap() {
         assignment["instance"] = json!("fixture");

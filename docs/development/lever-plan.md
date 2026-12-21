@@ -79,7 +79,7 @@ child cannot replace that result. Related assignments form a task group.
 | --- | --- | --- |
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
 | OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
-| Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
+| Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | [Files only](lever-claude-review-2026-12-13.md) or [offline commands with private scratch space](../../lever/README.md#review-tools) |
 | Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | Only [1.5.30 with Gemini Neon at high effort and a verified read-only agent](lever-council-isolation-2026-12-14.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
 
@@ -95,6 +95,11 @@ can pass one check without passing the other. The person can also
   and any text explicitly chosen for it. The child stays read-only.
   The same harness checks apply in a plain folder. [Research results][L45]
   inform the remaining work under the person's latest instructions.
+- **[Choose by access][L53].** Check the tools and free places in
+  `review_targets`, `crowbar-agent reviewers` or the `@` menu. Require
+  offline commands for a Git diff. [Claude Code][L52] can also run
+  tests that write temporary files while the original stays read-only.
+  File-only sessions remain useful for reading named files.
 - **[Say what done means][L47].** A brief is enough for a review or
   research task. Each assignment can also name an observable result and
   a stopping point. Those [conditions](../../lever/README.md#assignment-conditions)
@@ -108,6 +113,8 @@ can pass one check without passing the other. The person can also
   means the work was recorded. A child can still fail to start.
 - **Follow the work.** The [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
   and [terminal](../../lever/README.md#tasks) show the same assignments.
+  A [failed task][L51] gives a safe reason and a next step. Check
+  partial work in the child. Leave private output out of the report.
   Stop one child to leave the others working. Stop the parent to stop
   attached work and suppress pending returns.
 - **[Make a branch independent][L09].** In the child, choose **Make
@@ -134,24 +141,18 @@ can pass one check without passing the other. The person can also
 
 A parent can [read more of an answer][L43], open a [topic guide][L44],
 [continue work after research][L45] and [check capacity][L46] before
-delegating. Build in these stages. Keep the ordinary thread and native
-helpers usable throughout.
+delegating. [Review tools][L53] let the parent request a Git review
+without preparing a patch file. Keep ordinary threads and native helpers
+usable throughout the next stages. Offer skills, tools and native helpers
+wherever their effects fit the assignment and its independence.
 
-1. **Review a change directly.** [Explain failures][L51] and let
-   [Claude Code run commands][L52] without changing the project. The
-   parent can request a review without preparing a patch file.
-2. **Choose by verified access.** [Describe what each target can do][L53].
-   File visibility and command networking start within the parent's
-   permissions and can be narrowed separately. Keep sign-in separate from
-   command access. Offer skills, tools and native helpers wherever their
-   effects fit the assignment and its independence.
-3. **Implement and test.** Allow [coordinated edits][L31] without mandatory
+1. **Implement and test.** Allow [coordinated edits][L31] without mandatory
    locks or [choose a copy][L32]. Preserve intervening work and a recovery
    point. The parent checks the [combined result][L35].
-4. **Collaborate.** Let a child [ask the parent][L17] for routine decisions.
+2. **Collaborate.** Let a child [ask the parent][L17] for routine decisions.
    Keep questions for the person and protected asks with their origin.
    Apply [branch limits][L18] and [group Stop][L13].
-5. **Keep the request open.** Preserve progress, [resume safely][L14],
+3. **Keep the request open.** Preserve progress, [resume safely][L14],
    [bound retries][L15] and keep interactive work responsive under
    [project limits][L26]. The parent may wait for an event or work on,
    then accept the evidence, request corrections or reassign within policy.

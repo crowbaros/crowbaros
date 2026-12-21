@@ -769,6 +769,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
     ];
     first.tasks = vec![
         TaskSummary {
+            tools: None,
             independent: false,
             id: "rev-done".into(),
             kind: TaskKind::Review,
@@ -794,6 +795,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             seq: None,
         },
         TaskSummary {
+            tools: None,
             independent: false,
             id: "rev-wait".into(),
             kind: TaskKind::Review,

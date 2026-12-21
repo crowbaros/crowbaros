@@ -12,8 +12,8 @@ use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
-    InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewTarget, SecretValue, StatusInfo,
-    TitleModel,
+    InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewCapacity, ReviewTarget, ReviewTools,
+    SecretValue, StatusInfo, TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -55,6 +55,8 @@ pub struct ReviewRequest {
     pub instance: String,
     pub model: String,
     pub effort: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ReviewTools>,
     pub brief: String,
     #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
     pub done_when: Option<String>,
@@ -71,6 +73,8 @@ pub struct ResearchRequest {
     pub instance: String,
     pub model: String,
     pub effort: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ReviewTools>,
     pub brief: String,
     #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
     pub done_when: Option<String>,
@@ -119,6 +123,8 @@ pub struct ReviewAssignment {
     pub instance: String,
     pub model: String,
     pub effort: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ReviewTools>,
     pub brief: String,
     #[serde(default, deserialize_with = "condition")]
     pub done_when: Option<String>,
@@ -722,6 +728,8 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delegation: Option<DelegationWhen>,
         required_access: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capacity: Option<ReviewCapacity>,
         targets: Vec<ReviewTarget>,
     },
     Models {

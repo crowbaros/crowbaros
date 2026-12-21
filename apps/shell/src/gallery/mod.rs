@@ -24,7 +24,7 @@ use std::{
 };
 
 use crate::{
-    agent::{AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot},
+    agent::{AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, types::ResumedThread},
     catalog::AppEntry,
     chrome, composer,
     compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 80] = [
+pub(crate) const SCENES: [&str; 82] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -123,6 +123,8 @@ pub(crate) const SCENES: [&str; 80] = [
     "reviews",
     "reviews-done",
     "reviews-failed",
+    "review-picker",
+    "review-empty",
     "review-child",
     "review-question",
     "review-finding",
@@ -148,6 +150,10 @@ pub(crate) const SCENES: [&str; 80] = [
 /// What a scene does once the drawer is up.
 pub(super) enum Then {
     Event(Box<AgentEvent>),
+    ReviewHistory {
+        parent: Box<ResumedThread>,
+        child: Box<ResumedThread>,
+    },
     Intent(AgentIntent),
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
@@ -442,6 +448,34 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 break;
             };
             match then {
+                Then::ReviewHistory { parent, child } => {
+                    let Ok(drawer) = window.entity(cx) else {
+                        continue;
+                    };
+                    let model = model.clone();
+                    cx.observe(&drawer, move |_, cx| {
+                        let state = model.read(cx).agent.state();
+                        if !state.loading() {
+                            return;
+                        }
+                        if state.thread() == Some(&child.thread) {
+                            handle_agent_event(&model, AgentEvent::Resumed(*child.clone()), cx);
+                            let link = AgentEvent::ReviewParent {
+                                thread: child.thread.clone(),
+                                parent: Some(parent.clone()),
+                            };
+                            handle_agent_event(&model, link, cx);
+                            let evidence = AgentEvent::ReviewEvidence {
+                                thread: child.thread.clone(),
+                                evidence: None,
+                            };
+                            handle_agent_event(&model, evidence, cx);
+                        } else if state.thread() == Some(&parent.thread) {
+                            handle_agent_event(&model, AgentEvent::Resumed(*parent.clone()), cx);
+                        }
+                    })
+                    .detach();
+                }
                 Then::Event(event) => {
                     handle_agent_event(&model, *event, cx);
                 }
@@ -595,6 +629,20 @@ mod tests {
             let _ = controller.handle_intent(AgentIntent::DrawerOpened);
             for then in scene.then {
                 let intent = match then {
+                    Then::ReviewHistory { parent, child } => {
+                        assert_eq!(controller.state().thread(), Some(parent.thread.as_str()));
+                        let link = child.parent.as_ref().unwrap();
+                        assert_eq!(link.thread, parent.thread);
+                        assert!(
+                            parent
+                                .turns
+                                .iter()
+                                .flat_map(|turn| &turn.tasks)
+                                .any(|task| task.id == link.task
+                                    && task.child.as_ref().is_some_and(|c| c.thread == child.thread))
+                        );
+                        continue;
+                    }
                     Then::Event(event) => {
                         let _ = controller.handle_event(*event);
                         continue;
@@ -704,6 +752,16 @@ mod tests {
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
+                }
+                "review-picker" | "review-empty" => {
+                    assert!(state.review_targets_known());
+                    let menu = controller.render_snapshot().menu.unwrap();
+                    if name == "review-empty" {
+                        assert!(menu.note.as_deref().is_some_and(|note| note.contains("No reviewers")));
+                    } else {
+                        assert_eq!(state.review_capacity().unwrap().available, 2);
+                        assert!(menu.items.iter().any(|i| i.detail.contains("temporary files")));
+                    }
                 }
                 "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => {
                     let display = controller.render_snapshot();

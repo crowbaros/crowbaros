@@ -8,6 +8,7 @@ use crowbar_protocol::lever::{QueuedState, ReviewModel, ReviewStatus, ReviewTarg
 fn sample_review_targets() -> Vec<ReviewTarget> {
     vec![
         ReviewTarget {
+            capabilities: None,
             instance: "codex".into(),
             name: "Codex".into(),
             status: ReviewStatus::Available,
@@ -17,6 +18,7 @@ fn sample_review_targets() -> Vec<ReviewTarget> {
             }],
         },
         ReviewTarget {
+            capabilities: None,
             instance: "claude-code".into(),
             name: "Claude Code".into(),
             status: ReviewStatus::DelegationOff,
@@ -75,6 +77,7 @@ fn delegate_search_finds_the_display_name_before_a_partial_match_in_another_name
                 targets.reverse();
             }
             ctrl.handle_event(AgentEvent::ReviewTargets {
+                capacity: None,
                 key: ctrl.state().review_targets_key(),
                 targets,
             });
@@ -99,6 +102,7 @@ fn same_named_delegates_remain_distinct_in_the_list_and_on_the_unsent_message() 
         let mut other = target.clone();
         other.instance = "work".into();
         ctrl.handle_event(AgentEvent::ReviewTargets {
+            capacity: None,
             key: ctrl.state().review_targets_key(),
             targets: vec![target, other],
         });
@@ -125,6 +129,7 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         let mut targets = sample_review_targets();
         targets[1].status = status;
         ctrl.handle_event(AgentEvent::ReviewTargets {
+            capacity: None,
             key: ctrl.state().review_targets_key(),
             targets,
         });
@@ -167,6 +172,7 @@ fn typing_at_offers_review_targets_beside_file_references_and_ignores_paths_and_
     assert!(loading_menu.items.iter().any(|item| item.id == "target:files"));
 
     let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        capacity: None,
         key: expected_key,
         targets: sample_review_targets(),
     });
@@ -203,6 +209,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Check @\"/tmp/a.rs\" @cod".into()));
     let key = ctrl.render_snapshot().state.review_targets_key();
     let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        capacity: None,
         key,
         targets: sample_review_targets(),
     });
@@ -217,6 +224,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.draft, "Check @\"/tmp/a.rs\" ");
     let expected = TurnDelegate {
+        tools: None,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -242,7 +250,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
             AgentEffect::SendLeverCommand(AgentCommand::Send {
                 thread: Some(t),
                 text,
-                delegate: Some(SendDelegate::Exact { instance, model, effort }),
+                delegate: Some(SendDelegate::Exact { instance, model, effort, .. }),
                 ..
             }) if t == "t-parent"
                 && text == "Check @\"/tmp/a.rs\""
@@ -303,6 +311,7 @@ fn stale_review_targets_reply_is_discarded_after_mode_or_draft_change() {
     assert_ne!(old_key, new_key);
 
     let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        capacity: None,
         key: old_key,
         targets: sample_review_targets(),
     });
@@ -312,6 +321,7 @@ fn stale_review_targets_reply_is_discarded_after_mode_or_draft_change() {
     );
 
     let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        capacity: None,
         key: new_key,
         targets: sample_review_targets(),
     });
@@ -331,6 +341,7 @@ fn stale_review_targets_reply_is_discarded_after_mode_or_draft_change() {
         ..draft_key.clone()
     };
     let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        capacity: None,
         key: wrong_folder_key,
         targets: sample_review_targets(),
     });
@@ -352,6 +363,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
     let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
 
     let expected = TurnDelegate {
+        tools: None,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -423,6 +435,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
 fn queued_message_preserves_delegate_in_state() {
     let mut ctrl = connected_parent_controller();
     let expected = TurnDelegate {
+        tools: None,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -463,6 +476,7 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
     let key = ctrl.render_snapshot().state.review_targets_key();
     let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        capacity: None,
         key: key.clone(),
         targets: sample_review_targets(),
     });
@@ -496,6 +510,7 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
         ("Recovered", AgentEvent::Recovered(resumed_parent())),
     ] {
         let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+            capacity: None,
             key: key.clone(),
             targets: sample_review_targets(),
         });
@@ -547,6 +562,7 @@ fn arriving_choices_keep_reference_files_under_the_same_key_and_pointer() {
         ctrl.handle_intent(AgentIntent::DraftChanged("Inspect @".into()));
         assert_eq!(ctrl.menu().unwrap().items[0].id, "target:files");
         ctrl.handle_event(AgentEvent::ReviewTargets {
+            capacity: None,
             key: ctrl.state().review_targets_key(),
             targets: sample_review_targets(),
         });
@@ -558,6 +574,102 @@ fn arriving_choices_keep_reference_files_under_the_same_key_and_pointer() {
 }
 
 #[test]
+fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
+    use crowbar_protocol::lever::ReviewCapacity;
+    let mut ctrl = connected_parent_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(AgentEvent::Message {
+        thread: "t-parent".into(),
+        turn: 1,
+        text: "Review".into(),
+        origin: None,
+        images: vec![],
+        documents: vec![],
+        delegate: None,
+    });
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
+    let capacity = |active| AgentEvent::ReviewTargets {
+        key: ctrl.state().review_targets_key(),
+        capacity: Some(ReviewCapacity {
+            limit: 3,
+            active,
+            available: 3 - active,
+        }),
+        targets: sample_review_targets(),
+    };
+    let initial = capacity(0);
+    let working = capacity(1);
+    ctrl.handle_event(initial.clone());
+    ctrl.handle_intent(AgentIntent::StepMenu(1));
+    for (state, refresh) in [("starting", true), ("working", false), ("done", true)] {
+        let effects = ctrl.handle_event(AgentEvent::Task {
+            thread: "t-parent".into(),
+            task: serde_json::from_value(serde_json::json!({
+                "id":"task", "group":"group", "turn":1, "position":0,
+                "instance":"codex", "model":"gpt-5.4", "state":state, "started":1,
+                "child":{"thread":"child", "turn":1}
+            }))
+            .unwrap(),
+        });
+        assert_eq!(
+            has_command(&effects, |cmd| matches!(cmd, AgentCommand::FetchReviewTargets { .. })),
+            refresh,
+            "{state}"
+        );
+        if refresh {
+            ctrl.handle_event(if state == "done" {
+                initial.clone()
+            } else {
+                working.clone()
+            });
+        }
+        let free = if state == "done" { 3 } else { 2 };
+        assert!(
+            ctrl.menu()
+                .unwrap()
+                .title
+                .unwrap()
+                .ends_with(&format!("{free} of 3 free"))
+        );
+        assert_eq!(ctrl.render_snapshot().highlight, 1);
+    }
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert_eq!(ctrl.render_snapshot().staged_delegate.unwrap().effort, "high");
+}
+
+#[test]
+fn refreshing_an_open_picker_cannot_change_the_tools_under_the_highlight() {
+    use crowbar_protocol::lever::{ReviewCapabilities, ReviewTools};
+    let mut ctrl = connected_parent_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
+    for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+        let mut targets = sample_review_targets();
+        targets[0].capabilities = Some(ReviewCapabilities {
+            tools,
+            file_reads: true,
+            project_writes: false,
+            command_network: false,
+            provider_network: true,
+            free_hosted: false,
+            integrations: vec![],
+        });
+        ctrl.handle_event(AgentEvent::ReviewTargets {
+            key: ctrl.state().review_targets_key(),
+            capacity: None,
+            targets,
+        });
+        if tools == ReviewTools::FilesOnly {
+            ctrl.handle_intent(AgentIntent::StepMenu(1));
+        }
+    }
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert_eq!(ctrl.current_draft(), "Check @cod");
+    assert!(ctrl.render_snapshot().staged_delegate.is_none());
+    assert!(ctrl.menu().unwrap().items[1].refusal.is_some());
+}
+
+#[test]
 fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
     for withdrawn in [false, true] {
         let mut ctrl = connected_parent_controller();
@@ -566,6 +678,7 @@ fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
         let key = ctrl.state().review_targets_key();
         let mut targets = sample_review_targets();
         ctrl.handle_event(AgentEvent::ReviewTargets {
+            capacity: None,
             key: key.clone(),
             targets: targets.clone(),
         });
@@ -584,7 +697,11 @@ fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
         } else {
             choices.reverse();
         }
-        ctrl.handle_event(AgentEvent::ReviewTargets { key, targets });
+        ctrl.handle_event(AgentEvent::ReviewTargets {
+            capacity: None,
+            key,
+            targets,
+        });
         let effects = ctrl.handle_intent(AgentIntent::Enter);
         assert!(!effects.contains(&AgentEffect::OpenFileReferencePicker));
         let snap = ctrl.render_snapshot();
@@ -614,7 +731,11 @@ fn enter_in_an_empty_mention_list_keeps_the_draft_until_escape() {
         let key = ctrl.state().review_targets_key();
         match state {
             "none" => {
-                ctrl.handle_event(AgentEvent::ReviewTargets { key, targets: vec![] });
+                ctrl.handle_event(AgentEvent::ReviewTargets {
+                    capacity: None,
+                    key,
+                    targets: vec![],
+                });
             }
             "error" => {
                 ctrl.handle_event(AgentEvent::ReviewTargetsError {

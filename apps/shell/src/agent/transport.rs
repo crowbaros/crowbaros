@@ -370,7 +370,8 @@ fn review_targets_reply(
     )
     .ok()?;
     match reply {
-        Reply::ReviewTargets { targets, .. } => Some(AgentEvent::ReviewTargets {
+        Reply::ReviewTargets { capacity, targets, .. } => Some(AgentEvent::ReviewTargets {
+            capacity,
             key: key.clone(),
             targets,
         }),

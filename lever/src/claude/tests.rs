@@ -1581,6 +1581,7 @@ fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
     let options = HarnessLaunchOptions {
         thread_id: Some("review".into()),
         review: Some(ReviewSession {
+            tools: None,
             cwd: "/tmp".into(),
             model: "sonnet".into(),
             effort: "high".into(),

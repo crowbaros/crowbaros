@@ -542,7 +542,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_REVIEW_TARGETS,
-            "description":"List read-only review and research choices for this folder, even outside a project. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
+            "description":"List read-only review and research choices for this folder, even outside a project. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Check capabilities.tools before assigning work. Commands have no network access. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
@@ -563,6 +563,8 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                     "items":{
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
+                            "tools":{"type":"string","enum":crowbar_protocol::lever::ReviewTools::ALL,
+                                "description":"Omit to use the available review tools. Require commands for Git or tests, commands-with-scratch for temporary writes, or files-only to prohibit commands."},
                             "brief":{"type":"string","minLength":1,"description":"The goal for this child. A plain brief is enough. Keep the whole message, including conditions, selected context and formatting, within 64 KiB."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
                                 "description":"Observable result for this assignment, up to 4096 UTF-8 bytes. The parent request can remain open when the child finishes."},

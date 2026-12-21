@@ -396,6 +396,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             ..Default::default()
         }),
         ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
+            tools: None,
             thread: thread(),
             turn: 1,
             key: "key".into(),
@@ -407,6 +408,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             stop_when: None,
         }),
         ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
+            tools: None,
             thread: thread(),
             turn: 1,
             key: "key".into(),

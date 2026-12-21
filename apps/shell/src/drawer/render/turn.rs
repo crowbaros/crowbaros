@@ -2742,6 +2742,10 @@ impl AgentSurface {
                 .id(SharedString::from(id.to_owned()))
                 .role(Role::Label)
                 .aria_label(format!("Delegation target: {label}"))
+                .when_some(delegate.tools, |d, tools| {
+                    d.aria_description(tools.description())
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tools.description(), p)).into())
+                })
                 .h(p.grow(26.))
                 .px(px(10.))
                 .rounded(px(style::RADIUS_S))

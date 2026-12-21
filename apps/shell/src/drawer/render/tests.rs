@@ -937,6 +937,7 @@ fn send_again_is_hidden_while_confirming_or_answering() {
     assert!(!can_offer_send_again(&snap));
     snap.visual_share = agent::VisualShareMode::Off;
     snap.staged_delegate = Some(crowbar_protocol::lever::TurnDelegate {
+        tools: None,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -5558,6 +5559,7 @@ fn send_again_preserves_persisted_delegate_on_failed_turn(cx: &mut gpui::TestApp
     use serde_json::json;
 
     let expected = TurnDelegate {
+        tools: None,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -5689,7 +5691,7 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
 }
 
 #[gpui::test]
-fn a_failed_review_leaves_room_for_the_reason_and_opens_by_keyboard(cx: &mut gpui::TestAppContext) {
+fn a_failed_review_leaves_room_for_the_reason_and_returns_to_the_row_by_keyboard(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Focusable, px, size};
     use serde_json::json;
@@ -5697,17 +5699,15 @@ fn a_failed_review_leaves_room_for_the_reason_and_opens_by_keyboard(cx: &mut gpu
     cx.update(crate::composer::bind);
     let model = review_drawer(cx);
     let reason = "The harness exited unexpectedly. Check the child thread before trying again.";
+    let parent = json!({
+        "reply":"resumed","thread":"parent","turns":[{"turn":1,"message":"Review","state":"done",
+        "tasks":[{"id":"test","group":"check","turn":1,"position":0,"state":"failed",
+        "purpose":"Review the retry policy for interrupted network requests and timeouts",
+        "instance":"work","model":"example","started":1,"ended":5,"error":reason,
+        "child":{"thread":"child","turn":1}}]}]
+    });
     model.update(cx, |m, _| {
-        m.agent.handle_event(
-            parse_agent_event(&json!({
-                "reply":"resumed","thread":"parent","turns":[{"turn":1,"message":"Review","state":"done",
-                "tasks":[{"id":"test","group":"check","turn":1,"position":0,"state":"failed",
-                "purpose":"Review the retry policy for interrupted network requests and timeouts",
-                "instance":"work","model":"example","started":1,"ended":5,"error":reason,
-                "child":{"thread":"child","turn":1}}]}]
-            }))
-            .unwrap(),
-        );
+        m.agent.handle_event(parse_agent_event(&parent).unwrap());
     });
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
@@ -5731,6 +5731,30 @@ fn a_failed_review_leaves_room_for_the_reason_and_opens_by_keyboard(cx: &mut gpu
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
+    projects::deliver(
+        &view,
+        win,
+        json!({
+            "reply":"resumed","thread":"child","title":"Check the tests",
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"message":"Review brief","state":"failed","answer":"Partial work","error":"The harness exited unexpectedly."}]
+        }),
+    );
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("parent")));
+    projects::deliver(&view, win, parent);
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some(label))
+    );
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
 }
 
 #[gpui::test]
@@ -11072,7 +11096,9 @@ fn inline_commands_stand_out_from_the_line_and_remain_readable_in_each_theme() {
 #[gpui::test]
 fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::TestAppContext) {
     use crate::agent::AgentEvent;
-    use crowbar_protocol::lever::{ReviewModel, ReviewStatus, ReviewTarget};
+    use crowbar_protocol::lever::{
+        ReviewCapabilities, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools,
+    };
     use gpui::{Focusable, px, size};
 
     cx.update(crate::ui::bind_keys);
@@ -11088,8 +11114,22 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         let before = projects::control_bounds(&view, win, "target:files").unwrap();
         model.update(win, |m, _| {
             m.agent.handle_event(AgentEvent::ReviewTargets {
+                capacity: Some(ReviewCapacity {
+                    limit: 3,
+                    active: 1,
+                    available: 2,
+                }),
                 key: m.agent.state().review_targets_key(),
                 targets: vec![ReviewTarget {
+                    capabilities: Some(ReviewCapabilities {
+                        tools: ReviewTools::CommandsWithScratch,
+                        file_reads: true,
+                        project_writes: false,
+                        command_network: false,
+                        provider_network: true,
+                        free_hosted: false,
+                        integrations: vec![],
+                    }),
                     instance: "other".into(),
                     name: "Other".into(),
                     status: ReviewStatus::Available,
@@ -11110,17 +11150,21 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
             Some(before),
             "{height}"
         );
+        let target = "target:other:lamp-0:high:commands-with-scratch";
+        let first = projects::control_bounds(&view, win, target);
         win.simulate_keystrokes("down");
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();
-        assert!(
-            projects::control_bounds(&view, win, "target:other:lamp-0:high").is_some(),
-            "{height}"
-        );
+        assert!(projects::control_bounds(&view, win, target).is_some(), "{height}");
+        if count == 2 {
+            assert_eq!(projects::control_bounds(&view, win, target), first);
+        }
         win.simulate_keystrokes("enter");
         win.run_until_parked();
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.render_snapshot().staged_delegate.unwrap().model, "lamp-0");
+            let choice = m.agent.render_snapshot().staged_delegate.unwrap();
+            assert_eq!(choice.model, "lamp-0");
+            assert_eq!(choice.tools, Some(ReviewTools::CommandsWithScratch));
             assert_eq!(m.agent.current_draft(), "Review ");
         });
     }

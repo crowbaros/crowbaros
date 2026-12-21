@@ -83,6 +83,8 @@
     "xdg-utils",
     "perl-File-MimeInfo",
     "ripgrep",
+    "bubblewrap",
+    "socat",
     "starship",
     "git",
     "github-cli",

@@ -42,12 +42,13 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent reviewers THREAD [--harness ID]
                                               check read-only review and research choices
        crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
+                     [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give one read-only review
        crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--context TEXT] [--reuse-child ID]
-                     [--done-when TEXT] [--stop-when TEXT] BRIEF
+                     [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give one read-only research task
+       TOOLS is files-only, commands or commands-with-scratch
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
@@ -378,9 +379,9 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
 
 fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> {
     let usage = if research {
-        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF."
     } else {
-        "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF."
     };
     let [thread, turn, options @ .., brief] = args else {
         return Err(usage.into());
@@ -397,6 +398,7 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
     while let [name, value, tail @ ..] = rest {
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" => valid(value),
+            "--tools" => crowbar_protocol::lever::ReviewTools::parse(value).is_some(),
             "--reuse-child" if research => valid(value),
             "--context" if research => !value.trim().is_empty() && value.len() <= MAX_ASSIGNMENT_BYTES,
             "--done-when" | "--stop-when" => !value.trim().is_empty() && value.len() <= MAX_CONDITION_BYTES,
@@ -426,6 +428,9 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
             model: values.remove("--model").ok_or(usage)?,
             effort: values.remove("--effort").ok_or(usage)?,
             key: values.remove("--key").unwrap_or_default(),
+            tools: values
+                .get("--tools")
+                .and_then(|value| crowbar_protocol::lever::ReviewTools::parse(value)),
             brief: brief.clone(),
             done_when: values.remove("--done-when"),
             stop_when: values.remove("--stop-when"),
@@ -1032,6 +1037,15 @@ mod tests {
             assert_eq!(request.brief, "Check the count");
             assert_eq!(request.done_when.as_deref(), Some("Give a total"));
             assert_eq!(request.stop_when.as_deref(), Some("No source"));
+            assert_eq!(request.tools, None);
+            for tools in crowbar_protocol::lever::ReviewTools::ALL {
+                let Command::Assign(request, _) = parse(&["--tools", tools.id()]).unwrap() else {
+                    panic!("expected an assignment");
+                };
+                assert_eq!(request.tools, Some(tools));
+            }
+            assert!(parse(&["--tools", "write"]).is_err());
+            assert!(parse(&["--tools", "commands", "--tools", "files-only"]).is_err());
             for flag in ["--done-when", "--stop-when"] {
                 assert!(parse(&[flag, " "]).is_err());
                 assert!(parse(&[flag, &"é".repeat(2049)]).is_err());

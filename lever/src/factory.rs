@@ -17,7 +17,7 @@ use crate::keyring::Keyring;
 use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewTools};
 use std::sync::Arc;
 
 type DiscovererBuilder =
@@ -140,6 +140,45 @@ pub(crate) fn private_review_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
 
+pub(crate) fn review_capabilities(
+    instance: &HarnessInstanceConfig,
+    version: Option<&str>,
+    cwd: &str,
+) -> ReviewCapabilities {
+    let tools = match instance.kind {
+        HarnessKind::Codex => ReviewTools::Commands,
+        HarnessKind::ClaudeCode if claude::sandbox::offered(instance, version, cwd) => ReviewTools::CommandsWithScratch,
+        _ => ReviewTools::FilesOnly,
+    };
+    ReviewCapabilities {
+        tools,
+        file_reads: true,
+        project_writes: false,
+        command_network: crate::harness::REVIEW_ACCESS.network,
+        provider_network: true,
+        free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
+        integrations: Vec::new(),
+    }
+}
+
+pub(crate) fn select_review_tools(
+    kind: HarnessKind,
+    offered: ReviewTools,
+    required: Option<ReviewTools>,
+) -> Result<ReviewTools, &'static str> {
+    match required {
+        None => Ok(offered),
+        Some(tools) if offered == tools => Ok(tools),
+        Some(ReviewTools::FilesOnly) if kind == HarnessKind::ClaudeCode => Ok(ReviewTools::FilesOnly),
+        Some(ReviewTools::FilesOnly) => Err("This harness cannot disable commands. Choose a files-only reviewer."),
+        Some(ReviewTools::Commands) if offered == ReviewTools::CommandsWithScratch => Ok(offered),
+        Some(ReviewTools::Commands) => Err("This reviewer cannot run commands. Choose a reviewer that can run them."),
+        Some(ReviewTools::CommandsWithScratch) => {
+            Err("This reviewer cannot run commands with private scratch space. Check the available reviewers.")
+        }
+    }
+}
+
 pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
     match kind {
         HarnessKind::OpenCode => opencode::review::free_model(model),
@@ -222,6 +261,18 @@ impl HarnessFactory for ProductionHarnessFactory {
                 ));
             }
         }
+        if let Some(tools) = options.review.as_ref().and_then(|review| review.tools) {
+            let fits = match config.kind {
+                HarnessKind::Codex => tools == ReviewTools::Commands,
+                HarnessKind::ClaudeCode => matches!(tools, ReviewTools::FilesOnly | ReviewTools::CommandsWithScratch),
+                _ => tools == ReviewTools::FilesOnly,
+            };
+            if !fits {
+                return Err(HarnessSpawnError::Harness(
+                    crate::harness::review_failure::CHANGED.into(),
+                ));
+            }
+        }
         if options
             .review
             .as_ref()
@@ -290,6 +341,33 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn every_review_requirement_is_honored_or_refused_before_launch() {
+        use HarnessKind::{Antigravity, ClaudeCode, Codex, OpenCode};
+        use ReviewTools::{Commands, CommandsWithScratch, FilesOnly};
+        for (kind, offered) in [
+            (ClaudeCode, CommandsWithScratch),
+            (ClaudeCode, FilesOnly),
+            (Codex, Commands),
+            (OpenCode, FilesOnly),
+            (Antigravity, FilesOnly),
+        ] {
+            assert_eq!(select_review_tools(kind, offered, None), Ok(offered));
+            for required in ReviewTools::ALL {
+                let expected = match required {
+                    FilesOnly => (kind != Codex).then_some(FilesOnly),
+                    Commands => (offered != FilesOnly).then_some(offered),
+                    CommandsWithScratch => (offered == CommandsWithScratch).then_some(offered),
+                };
+                assert_eq!(
+                    select_review_tools(kind, offered, Some(required)).ok(),
+                    expected,
+                    "{kind:?} {offered:?} {required:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn codex_background_compaction_needs_a_verified_cli() {

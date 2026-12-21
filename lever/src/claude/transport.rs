@@ -233,7 +233,7 @@ pub(crate) fn probe_args() -> Vec<String> {
 }
 
 /// CLI flags for persistent per-thread Claude Code processes.
-pub(crate) fn thread_args(session_id: &str, resume: bool, mcp_config_path: &Path) -> Vec<String> {
+pub(crate) fn thread_args(session_id: &str, resume: bool, mcp_config_path: Option<&Path>) -> Vec<String> {
     let mut args = vec![
         "--output-format".into(),
         "stream-json".into(),
@@ -244,7 +244,10 @@ pub(crate) fn thread_args(session_id: &str, resume: bool, mcp_config_path: &Path
         "stdio".into(),
         "--include-partial-messages".into(),
         "--mcp-config".into(),
-        mcp_config_path.to_string_lossy().into_owned(),
+        mcp_config_path.map_or_else(
+            || r#"{"mcpServers":{}}"#.into(),
+            |path| path.to_string_lossy().into_owned(),
+        ),
     ];
     if resume {
         args.push(format!("--resume={session_id}"));
@@ -280,6 +283,7 @@ pub(crate) struct ClaudeTransport {
 }
 
 pub(crate) struct SpawnEnv<'a> {
+    pub(crate) clear: bool,
     pub(crate) set: &'a [(String, String)],
     pub(crate) remove: &'a [&'a str],
 }
@@ -300,7 +304,16 @@ impl ClaudeTransport {
                 .map(cgroup::open_procs_for_exec)
                 .transpose()
                 .map_err(HarnessSpawnError::Cgroup)?;
-            match sys::spawn_harness_in_cgroup_cwd(program, args, env.set, env.remove, cwd, cgroup_procs) {
+            let mut command = sys::harness_command(program, args, env.set, env.remove);
+            if env.clear {
+                command
+                    .env_clear()
+                    .envs(env.set.iter().map(|(key, value)| (key, value)));
+            }
+            if let Some(directory) = cwd {
+                command.current_dir(directory);
+            }
+            match sys::spawn_harness_command(command, cgroup_procs) {
                 Ok(child) => break (child, cgroup_dir.is_some()),
                 Err(SpawnHarnessError::Cgroup(err)) => {
                     return Err(HarnessSpawnError::Cgroup(err));

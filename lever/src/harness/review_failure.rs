@@ -5,6 +5,8 @@ pub(crate) const TOOLS: &str =
 pub(crate) const ACCESS: &str =
     "Read-only access could not be verified. Check the child thread and the instance settings.";
 pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Check the choices in Lever Settings.";
+pub(crate) const SANDBOX: &str =
+    "Command isolation could not be verified. Check the harness and sandbox tools before trying again.";
 pub(crate) const SETTINGS: &str = "The harness could not verify its settings. Check the instance in Lever Settings.";
 pub(crate) const HOOKS: &str =
     "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
@@ -19,6 +21,7 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         Some(MODEL) => MODEL,
         Some(CHANGED) => CHANGED,
         Some(SETTINGS) => SETTINGS,
+        Some(SANDBOX) => SANDBOX,
         Some(HOOKS) => HOOKS,
         Some(SERVERS) => SERVERS,
         Some("The harness exited unexpectedly.") => {

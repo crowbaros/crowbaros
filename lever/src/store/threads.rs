@@ -164,7 +164,8 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='failed' THEN EXISTS (
                         SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
                           AND ct.review_source IS NOT NULL
-                    ) END AS checked_folder";
+                    ) END AS checked_folder,
+                    (SELECT c.review_tools FROM threads c WHERE c.id=t.child_thread) AS review_tools";
 
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
@@ -235,6 +236,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         _ => None,
     };
     Ok(TaskSummary {
+        tools: r
+            .get::<_, Option<String>>("review_tools")?
+            .as_deref()
+            .and_then(crowbar_protocol::lever::ReviewTools::parse),
         independent: r.get(17)?,
         kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
@@ -260,6 +265,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
 
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
     Ok(TaskParent {
+        tools: row
+            .get::<_, Option<String>>("review_tools")?
+            .as_deref()
+            .and_then(crowbar_protocol::lever::ReviewTools::parse),
         thread: row.get("parent_thread")?,
         turn: row.get::<_, i64>("parent_turn")? as u64,
         group: row.get("group_id")?,
@@ -309,7 +318,7 @@ impl Store {
     pub(crate) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(
-                &format!("{REVIEW_THREADS} SELECT * FROM reviews WHERE child_thread=?1"),
+                &format!("{REVIEW_THREADS} SELECT reviews.*, (SELECT review_tools FROM threads WHERE id=?1) AS review_tools FROM reviews WHERE child_thread=?1"),
                 [thread],
                 |row| Ok((task_parent(row)?, row.get("instance")?)),
             )
@@ -2527,7 +2536,7 @@ impl Store {
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
-                        t.project_id, t.project_choices, t.rowid AS list_order,
+                        t.project_id, t.project_choices, t.rowid AS list_order, t.review_tools,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,

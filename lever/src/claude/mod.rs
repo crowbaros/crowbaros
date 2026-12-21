@@ -7,6 +7,7 @@ pub(crate) mod format;
 pub(crate) mod probe;
 mod protocol;
 mod review;
+pub(crate) mod sandbox;
 pub(crate) use review::supports_review;
 mod session;
 pub(crate) mod transport;
@@ -420,6 +421,7 @@ impl ClaudeHarness {
             &self.config.program,
             &args,
             transport::SpawnEnv {
+                clear: false,
                 set: &env_set,
                 remove: &env_remove,
             },
@@ -502,7 +504,11 @@ impl Harness for ClaudeHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id: spawn.thread_id,
                         turn: spawn.turn,
-                        message: "Claude Code exited before starting the session.".to_string(),
+                        message: if self.review.as_ref().is_some_and(review::Review::commands) {
+                            crate::harness::review_failure::SANDBOX.into()
+                        } else {
+                            "Claude Code exited before starting the session.".into()
+                        },
                         no_models: false,
                     });
                 } else {

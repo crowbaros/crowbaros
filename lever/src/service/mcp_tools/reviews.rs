@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewCapacity, ReviewTargetsQuery};
+use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -13,13 +13,6 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 struct Discovery {
     instance: Option<String>,
-}
-
-#[derive(Serialize)]
-struct DiscoveryReply<'a> {
-    #[serde(flatten)]
-    choices: &'a WireReply,
-    capacity: ReviewCapacity,
 }
 
 #[derive(serde::Deserialize)]
@@ -92,7 +85,7 @@ pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutc
 
 impl Service {
     pub(in super::super) fn review_targets_reply(&self, mut outcome: RequestOutcome) -> RequestOutcome {
-        let Some(choices @ WireReply::ReviewTargets { thread, targets, .. }) =
+        let Some(choices @ WireReply::ReviewTargets { capacity, targets, .. }) =
             outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
         else {
             return review_reply(outcome);
@@ -110,9 +103,10 @@ impl Service {
             outcome.reply = Some(tool_json(&serde_json::json!({"targets": [], "message": message})));
             return outcome;
         }
-        outcome.reply = Some(match self.review_capacity(thread) {
-            Ok(capacity) => tool_json(&DiscoveryReply { choices, capacity }),
-            Err(_) => mcp_result(false, "Could not check this thread’s task capacity.".into(), None),
+        outcome.reply = Some(if capacity.is_some() {
+            tool_json(choices)
+        } else {
+            mcp_result(false, "Could not check this thread’s task capacity.".into(), None)
         });
         outcome
     }

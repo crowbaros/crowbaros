@@ -135,6 +135,7 @@ pub struct LaunchSession {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewSession {
+    pub tools: Option<crowbar_protocol::lever::ReviewTools>,
     pub cwd: String,
     pub model: String,
     pub effort: String,

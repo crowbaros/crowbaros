@@ -1497,7 +1497,17 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(!behind.err.contains("went away"), "{behind:?}");
     let targets = lab.run(&["reviewers", "t-01a2b3c4d5e6"], "");
     assert_eq!(targets.status, 0, "{targets:?}");
-    for part in ["Full access", "Read only", "work/one", "low, high", "unverified"] {
+    for part in [
+        "Full access",
+        "Read only",
+        "work/one",
+        "low, high",
+        "unverified",
+        "2 of 3 places free",
+        "commands-with-scratch",
+        "run offline",
+        "contact its provider",
+    ] {
         assert!(targets.out.contains(part), "{targets:?}");
     }
 
@@ -1509,6 +1519,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "task-a",
         "work/one",
         "high",
+        "Commands and scratch space",
         "done",
         "t-abcdef012345",
     ] {

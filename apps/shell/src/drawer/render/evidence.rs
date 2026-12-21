@@ -457,6 +457,14 @@ impl AgentSurface {
         }
         detail = detail
             .child(links)
+            .when_some(link.tools, |d, tools| {
+                d.child(
+                    line(tools.description(), p)
+                        .id("review-tool-limits")
+                        .role(Role::Label)
+                        .aria_label(tools.description()),
+                )
+            })
             .children(self.review_observation(controller, record, p, cx));
         if let Some(follow) = &record.latest {
             let text = follow.source.as_ref().map_or_else(

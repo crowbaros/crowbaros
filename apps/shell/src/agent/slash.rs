@@ -9,7 +9,7 @@
 //! for words.
 
 use crate::agent::{self, AgentState, Provider};
-use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewStatus, TurnDelegate};
+use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, TurnDelegate};
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
 
@@ -507,6 +507,15 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     let mut available: Vec<(Item, String)> = Vec::new();
     let mut unavailable: Vec<(Item, String)> = Vec::new();
     let targets = state.review_targets();
+    if let Some(capacity) = state.review_capacity() {
+        menu.title = Some(format!(
+            "Read-only reviewers · {} of {} free",
+            capacity.available, capacity.limit
+        ));
+    }
+    if targets.is_empty() && query.is_empty() {
+        menu.note = Some("No reviewers are available for this folder.".into());
+    }
     for target in targets {
         let name = target.name.trim();
         let display = if name.is_empty() {
@@ -523,17 +532,26 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
+                        tools: target.capabilities.as_ref().map(|c| c.tools),
                         instance: target.instance.clone(),
                         name: display.clone(),
                         model: model.id.clone(),
                         effort: effort.clone(),
                     };
                     let search = format!("{display} {} {} {effort}", target.instance, model.id);
+                    let mut id = format!("target:{}:{}:{effort}", target.instance, model.id);
+                    if let Some(tools) = delegate.tools {
+                        id.push(':');
+                        id.push_str(tools.id());
+                    }
                     available.push((
                         Item {
-                            id: format!("target:{}:{}:{}", target.instance, model.id, effort),
+                            id,
                             label: format!("{display} · {}", model.id),
-                            detail: String::new(),
+                            detail: target
+                                .capabilities
+                                .as_ref()
+                                .map_or_default(ReviewCapabilities::description),
                             tag: Some(effort.clone()),
                             current: false,
                             refusal: None,

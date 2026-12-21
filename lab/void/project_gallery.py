@@ -210,8 +210,26 @@ def reviews(*args):
         capture(0, 'failed')
         run('wtype', '-M', 'shift', *(['-s', '100', '-k', 'Tab'] * 2), '-m', 'shift')
         capture(1, 'task-focus', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(2, 'failed-child')
+        run('wtype', '-s', '160', '-k', 'Escape')
+        capture(3, 'back')
+        run('wtype', *(['-s', '100', '-k', 'Tab'] * 2), '-s', '160', 'Check this first')
+        capture(4, 'parent-draft', channels=300)
     with gallery_scene('review-proof', *args) as (_, capture, _, _):
-        capture(2, 'details')
+        capture(5, 'details')
+    with gallery_scene('review-picker', *args) as (run, capture, _, _):
+        capture(6, 'picker')
+        run('wtype', '-s', '160', '-k', 'Down')
+        capture(7, 'commands', channels=300)
+        run('wtype', '-s', '160', '-k', 'Down')
+        capture(8, 'files-only', channels=300)
+        run('wtype', '-s', '160', '-k', 'Up', '-s', '100', '-k', 'Return')
+        capture(9, 'selected')
+        run('wtype', '-s', '160', 'before merging')
+        capture(10, 'draft', channels=300)
+    with gallery_scene('review-empty', *args) as (_, capture, _, _):
+        capture(11, 'empty')
 
 
 def main():
@@ -220,8 +238,10 @@ def main():
     group.add_argument('--reviews', action='store_true', help='Check review outcomes, keyboard focus and evidence')
     group.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
     options = parser.parse_args()
+    layouts = LAYOUTS
     if options.reviews:
-        prefix, check, steps = 'reviews', reviews, 3
+        prefix, check, steps = 'reviews', reviews, 12
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4
     else:
@@ -237,7 +257,7 @@ def main():
     with (directory / 'gallery.log').open('w') as log, display(log) as env:
         start = 1
         for theme in THEMES:
-            for place, width, text in LAYOUTS:
+            for place, width, text in layouts:
                 check(binary, theme, place, width, text, env, log, directory, start)
                 start += steps
 

@@ -1684,6 +1684,25 @@ from what [Lever supports today](../lever/README.md#review).
   Discovery describes what can be verified. Reject a missing requirement
   before sending text, including after a restart or change of settings.
   A file-only reviewer can still take work that requires only reading.
+- **Bind the tools to the child.** The adapter factory reports a
+  [reviewer's capabilities](../lever/README.md#review-tools) for the
+  checked folder. Resolve a named target once, including the tools in
+  the person's selection. Carry that choice through the queue. Record
+  the effective tools with the child in the assignment transaction.
+  A reused child keeps its tools. Older records without a selection
+  retain the adapter's original limits. Recheck the offer and verify
+  the live session separately. Discovery starts no harness.
+- **Isolate Claude Code commands.** The [Claude adapter](../lever/src/claude/sandbox.rs)
+  starts the trusted CLI through Bubblewrap with a read-only working
+  folder, private temporary storage, process and IPC namespaces and
+  a fresh environment. It exposes the CLI's account for session data.
+  The CLI retains its provider connection. Its own Linux sandbox
+  isolates Bash and its descendants, denies network access and hides
+  the account and provider variables. The adapter verifies the live
+  sandbox, settings and exact tool list before releasing a message.
+  It refuses contradictory evidence, including a change during work.
+  The outer process dies with its parent. Scratch files live only
+  for that process. Keep ordinary sessions on their existing launch path.
 - **Coordination carries no authority.** A collaborator can ask the parent
   for context and engineering decisions. Keep independent reviews fresh.
   Sharing context never transfers a protected decision, a credential, a share

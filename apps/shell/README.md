@@ -781,8 +781,11 @@ historical behavior evidence, not a current Fedora workflow.
   to see the current order.
 - Type `@` to reference files or name a delegate. **Reference files**
   stays beside the message box while the delegates load. Down moves
-  from it to the first delegate. Each choice shows its effort. If two
-  harnesses have the same name, the drawer shows their instance IDs.
+  from it to the first delegate. Each choice shows its effort and
+  [review tools](../../lever/README.md#review-tools). The heading shows
+  free places when known. A choice whose tools change stays unavailable
+  under the pointer or keyboard highlight. Select the new choice to use it.
+  If two harnesses have the same name, the drawer shows their instance IDs.
   Enter on an unavailable delegate explains why. Removing a delegate
   returns the keyboard to the draft. Type `$` to look for a skill. Both lists
   keep the highlighted choice as results arrive. If it disappears or
@@ -1195,13 +1198,18 @@ historical behavior evidence, not a current Fedora workflow.
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
 - A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
-  renders inline at its chronological place on the parent turn as flat one-line agent rows
-  (`task:<id>`) showing the harness mark (with a tooltip naming the Model and assigned turn),
+  renders inline at its chronological place on the parent turn. Each row
+  (`task:<id>`) shows the harness mark (with a tooltip naming the Model,
+  effort, assigned turn and tools when recorded),
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
-  optional `Draft` / `May be stale` indicators, and elapsed time or completion time. Clicking
-  a delegated row opens the child thread in the right-side pane beside the parent (at 760 pixels
-  wide or more) or full-width on narrow screens; **Back** (`review-back`) or Escape returns to
-  the parent. A refusal or deleted child has no thread to open. A partial review group notes
+  optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
+  A failure, interruption or refusal can add a reason and next step
+  within the same keyboard target. Clicking a delegated row opens the
+  child thread in the right-side pane beside the parent (at 760 pixels
+  wide or more) or full-width on narrow screens. **Back** (`review-back`)
+  or Escape returns to the parent. When you open a review by keyboard,
+  focus returns to its row if still visible. A refusal or deleted child
+  has no thread to open. A partial review group notes
   how many results are available and links straight to a single available result. **Waiting for
   you** above the parent conversation opens the asking child, even if the review is on an
   earlier page. Lever brings results back automatically when the parent is free; if the parent
@@ -1228,7 +1236,8 @@ historical behavior evidence, not a current Fedora workflow.
   **Stop thread** reaches this branch. Stopping the former parent leaves
   the branch running. Super+Escape still stops everything.
 - **Show evidence** opens the [local comparison](../../lever/README.md#review-evidence)
-  for the latest assigned turn. A change to the revision, folder or Lever settings
+  for the latest assigned turn and describes its tools when recorded.
+  A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
   Model. A missing observation stays unknown. Choose the revision to copy
   it, or a turn to inspect its work. When the assigned turn has an
