@@ -23,6 +23,11 @@ fn invalid() -> ActionError {
     ActionError::invalid_input("Use only theme data and plain license notices, without links or executable files.")
 }
 
+fn omarchy(root: &Path) -> bool {
+    root.join("colors.toml").symlink_metadata().is_ok_and(|m| m.is_file())
+        && root.join("theme.json").symlink_metadata().is_err()
+}
+
 pub(super) fn notice(name: &str) -> bool {
     matches!(
         name,
@@ -76,7 +81,15 @@ impl Package {
             artwork: prior,
             ..Self::default()
         };
-        package.collect(root, "")?;
+        package.collect(root, "").map_err(|error| {
+            if omarchy(root) {
+                ActionError::invalid_input(
+                    "This looks like an Omarchy theme. Import it with theme create and import.format set to omarchy (crowbar theme create NAME --import omarchy PATH).",
+                )
+            } else {
+                error
+            }
+        })?;
         Ok(package)
     }
 

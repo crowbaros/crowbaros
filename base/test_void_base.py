@@ -1228,7 +1228,8 @@ class Desktop(BuildFixture):
              '--expected-appearance', '$appearance', '--json'],
         ])
         for text in ('private draft', 'Never run', 'credits', 'Apply separately only after the person confirms',
-                     'omarchy.org/themes/', 'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
+                     '`omarchy.org/themes/`', '`themes.omarchy.org/themes/`', 'Import once.',
+                     'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
                      'crowbar appearance get --json',
                      'Show the desktop roles and bright ANSI order from `import.mapping`',
                      'Never launch Ghostty or change its configuration to import colors.'):
@@ -1250,6 +1251,7 @@ class Desktop(BuildFixture):
         self.assertNotIn('--review', install)
         self.assertEqual(install[install.index('--sha256') + 1], '$sha256')
         self.assertIn('Apply separately', section)
+        self.assertIn('For an Omarchy theme, follow **Importing colors** above.', section)
 
     def test_installed_guides_review_one_release_before_accepting_and_keep_apply_separate(self):
         self.install_skills()

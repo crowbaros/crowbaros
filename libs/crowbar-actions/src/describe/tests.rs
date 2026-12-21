@@ -96,6 +96,31 @@ fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
 }
 
 #[test]
+fn theme_summaries_alone_route_omarchy_themes_to_the_import() {
+    let summary = |id| descriptor_for(id).summary;
+    for id in [ActionId::ThemeInstall, ActionId::ThemeDownload] {
+        let text = summary(id);
+        for part in [
+            "CrowbarOS theme package",
+            "Omarchy",
+            "theme_create",
+            "import.format set to omarchy",
+        ] {
+            assert!(text.contains(part), "{id:?}: {text}");
+        }
+    }
+    let text = summary(ActionId::ThemeCreate);
+    for part in [
+        "Omarchy GitHub URL",
+        "local folder",
+        "themes.omarchy.org/themes/",
+        "import.repository",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
+#[test]
 fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands() {
     let catalog = describe();
     let action = |thing: &str, act: &str| {
