@@ -4240,6 +4240,7 @@ fn changing_folders_disconnects_the_old_lookup_and_skips_its_queued_efforts() {
 #[test]
 fn launch_receipts_survive_a_lost_reply_without_blocking_stop_or_changing_the_selected_thread() {
     use crowbar_protocol::lever::LaunchThread;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use serde_json::json;
     let dir = short_temp_dir("cs-launch");
     let socket = dir.join("surface");
@@ -4291,10 +4292,44 @@ fn launch_receipts_survive_a_lost_reply_without_blocking_stop_or_changing_the_se
         "model":"writer", "mode":"ask-first", "turn":1, "state":"working"
     });
     retry.write_all(&encode_frame(&receipt)).unwrap();
-    expect(LaunchOutcome::Started {
+    let started = LaunchOutcome::Started {
         thread: "t-fresh".into(),
         title: "Index".into(),
-    });
+    };
+    expect(started.clone());
+    assert_eq!(retry.read(&mut [0]).unwrap(), 0);
+    sender.dispatch(launch.clone());
+    let mut submitted = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut submitted).unwrap(), request);
+    sender.dispatch(AgentCommand::StopAll);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+    submitted.write_all(&encode_frame(&receipt)).unwrap();
+    drop(submitted);
+    let timeout = Timespec::try_from(INIT_DEADLINE).unwrap();
+    assert_eq!(
+        poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout)).unwrap(),
+        1
+    );
+    let mut stop = catalog_peer(&listener);
+    assert_eq!(
+        read_frame(&mut stop).unwrap(),
+        json!({"op":"stop","thread":"t-fresh","turn":1})
+    );
+    stop.write_all(&encode_frame(&json!({"reply":"ok"}))).unwrap();
+    expect(started.clone());
+    for (state, turn, outcome) in [("done", 1, started), ("working", 2, LaunchOutcome::Unconfirmed)] {
+        sender.dispatch(launch.clone());
+        let mut submitted = catalog_peer(&listener);
+        assert_eq!(read_frame(&mut submitted).unwrap(), request);
+        sender.dispatch(AgentCommand::StopAll);
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+        let mut late = receipt.clone();
+        late["state"] = json!(state);
+        late["turn"] = json!(turn);
+        submitted.write_all(&encode_frame(&late)).unwrap();
+        assert_eq!(submitted.read(&mut [0]).unwrap(), 0);
+        expect(outcome);
+    }
     sender.dispatch(launch);
     let (mut connecting, _) = listener.accept().unwrap();
     connecting.set_read_timeout(Some(INIT_DEADLINE)).unwrap();

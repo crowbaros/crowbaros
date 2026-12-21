@@ -1,19 +1,79 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, read_message_before, read_reply,
+    AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
+    read_message_before, read_reply,
 };
 use crate::agent::types::LaunchOutcome;
 use crowbar_protocol::lever::{
-    LaunchThread, ListProjects, ProjectScriptStatus, RunProjectScript, UpdateProject, thread_link,
+    LaunchThread, ListProjects, ProjectScriptStatus, RunProjectScript, ThreadState, UpdateProject, thread_link,
 };
 use std::{
     collections::HashSet,
+    net::Shutdown,
+    os::{fd::AsFd, unix::net::UnixStream},
     path::Path,
-    sync::Arc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+const LAUNCH_DEADLINE: Duration = Duration::from_secs(210);
+
+#[derive(Default)]
+pub(super) struct LaunchControl(Mutex<Submission>);
+
+#[derive(Default)]
+enum Submission {
+    #[default]
+    Ready,
+    Writing(UnixStream),
+    Stopped,
+}
+
+impl LaunchControl {
+    pub(super) fn stop(&self) {
+        if let Ok(mut state) = self.0.lock() {
+            if let Submission::Writing(peer) = &*state {
+                let _ = peer.shutdown(Shutdown::Write);
+            }
+            *state = Submission::Stopped;
+        }
+    }
+
+    fn begin_write(&self, stream: &FramedStream) -> Result<(), LaunchOutcome> {
+        let mut state = self.0.lock().map_err(|_| LaunchOutcome::Unconfirmed)?;
+        if matches!(*state, Submission::Stopped) {
+            return Err(LaunchOutcome::Refused("Launch stopped.".into()));
+        }
+        let peer = stream
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|_| LaunchOutcome::Unconfirmed)?;
+        *state = Submission::Writing(peer.into());
+        Ok(())
+    }
+
+    fn submit(
+        &self,
+        stream: &mut FramedStream,
+        request: &ClientRequest,
+        deadline: Instant,
+    ) -> Result<(), LaunchOutcome> {
+        self.begin_write(stream)?;
+        let sent = stream.write_frame_before(request, deadline);
+        let mut state = self.0.lock().map_err(|_| LaunchOutcome::Unconfirmed)?;
+        if matches!(*state, Submission::Writing(_)) {
+            *state = Submission::Ready;
+        } else if sent.is_err() {
+            return Err(LaunchOutcome::Refused("Launch stopped.".into()));
+        }
+        sent.map_err(|_| LaunchOutcome::Unconfirmed)
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.lock().is_ok_and(|state| matches!(*state, Submission::Stopped))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct ProjectActions(Arc<Path>);
@@ -40,21 +100,38 @@ impl ProjectActions {
         Some(stream)
     }
 
-    pub(super) fn launch(&self, launch: LaunchThread, stopped: &AtomicBool) -> LaunchOutcome {
-        let start = Instant::now() + INIT_DEADLINE;
-        let Some(mut stream) = self.connect(start) else {
+    pub(super) fn launch(
+        &self,
+        launch: LaunchThread,
+        control: &LaunchControl,
+        events: &Sender<AgentEvent>,
+    ) -> LaunchOutcome {
+        let start = Instant::now();
+        let Some(mut stream) = self.connect(start + INIT_DEADLINE) else {
             return LaunchOutcome::Unconfirmed;
         };
-        if stopped.load(Ordering::Acquire) {
-            return LaunchOutcome::Refused("Launch stopped.".into());
-        }
         let project = launch.project.clone();
+        let turn = launch.message.as_ref().map(|_| 1);
         let request = ClientRequest::LaunchThread(launch);
-        match exchange(&mut stream, &request, start + Duration::from_secs(180)) {
+        if let Err(outcome) = control.submit(&mut stream, &request, start + INIT_DEADLINE) {
+            return outcome;
+        }
+        match reply_before(&mut stream, start + LAUNCH_DEADLINE) {
             Some(Reply::ThreadLaunched(receipt))
                 if receipt.project_id == project
+                    && receipt.turn == turn
                     && thread_link(&receipt.thread_id, &receipt.title).as_deref() == Some(&receipt.link) =>
             {
+                if let Some(turn) = receipt.turn
+                    && receipt.state == ThreadState::Working
+                    && control.stopped()
+                    && !self.stop_launched_turn(&mut stream, &receipt.thread_id, turn)
+                {
+                    let _ = events.send(AgentEvent::RowRefused {
+                        thread: receipt.thread_id.clone(),
+                        message: "Could not confirm Stop. Open the new thread to check it.".into(),
+                    });
+                }
                 LaunchOutcome::Started {
                     thread: receipt.thread_id,
                     title: receipt.title,
@@ -63,6 +140,19 @@ impl ProjectActions {
             Some(Reply::Error { message, .. }) => LaunchOutcome::Refused(message),
             _ => LaunchOutcome::Unconfirmed,
         }
+    }
+
+    fn stop_launched_turn(&self, stream: &mut FramedStream, thread: &str, turn: u64) -> bool {
+        let stop = ClientRequest::Stop {
+            thread: thread.into(),
+            turn: Some(turn),
+        };
+        let deadline = Instant::now() + INIT_DEADLINE;
+        let reply = exchange(stream, &stop, deadline).or_else(|| {
+            self.connect(deadline)
+                .and_then(|mut peer| exchange(&mut peer, &stop, deadline))
+        });
+        matches!(reply, Some(Reply::Ok))
     }
 
     pub(crate) fn list(&self, count: usize) -> Option<Vec<Arc<SavedAction>>> {
@@ -147,6 +237,10 @@ impl ProjectActions {
 
 fn exchange(stream: &mut FramedStream, request: &ClientRequest, deadline: Instant) -> Option<Reply> {
     stream.write_frame_before(request, deadline).ok()?;
+    reply_before(stream, deadline)
+}
+
+fn reply_before(stream: &mut FramedStream, deadline: Instant) -> Option<Reply> {
     read_reply(stream, |stream| read_message_before(stream, deadline), |_, _| Ok(())).ok()
 }
 
@@ -155,7 +249,10 @@ pub(crate) mod tests {
     use super::*;
     use crowbar_ipc::frames::{encode_frame, state_version};
     use crowbar_protocol::lever::{ProjectInfo, ProjectPage, ProjectScript, ProjectScriptRun};
-    use std::{io::Write, os::unix::net::UnixListener};
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixListener,
+    };
 
     fn page(id: &str, cursor: Option<u32>) -> Reply {
         Reply::ProjectList(ProjectPage {
@@ -196,6 +293,34 @@ pub(crate) mod tests {
 
     fn request(peer: &mut std::os::unix::net::UnixStream) -> ClientRequest {
         serde_json::from_value(crate::agent::wire::read_frame(peer).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn global_stop_prevents_a_launch_write_even_after_the_worker_clears_the_handshake() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || connect(&listener));
+        let mut stream = ProjectActions::new(&path)
+            .connect(Instant::now() + INIT_DEADLINE)
+            .unwrap();
+        let mut peer = server.join().unwrap();
+        let control = LaunchControl::default();
+        control.begin_write(&stream).unwrap();
+        control.stop();
+        let request = ClientRequest::LaunchThread(LaunchThread {
+            plain_talk: true,
+            message: Some("Check dates".into()),
+            request_id: Some("first".into()),
+            ..Default::default()
+        });
+        assert!(
+            stream
+                .write_frame_before(&request, Instant::now() + INIT_DEADLINE)
+                .is_err()
+        );
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert!(control.stopped());
     }
 
     pub(crate) fn project_service(path: &Path) -> (crate::agent::CommandSender, std::thread::JoinHandle<()>) {
