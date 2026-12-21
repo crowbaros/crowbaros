@@ -83,7 +83,7 @@ impl Viewer {
     fn markup_button(&self, name: &'static str, w: &Window) -> Stateful<Div> {
         button(name, None, name, self.palette, w, ButtonVariant::Ghost, !self.busy)
             .h(self.palette.grow(32.))
-            .px_2()
+            .px(px(8.))
             .rounded(px(7.))
             .whitespace_nowrap()
             .flex_none()
@@ -189,8 +189,8 @@ impl Viewer {
             .flex_none()
             .flex()
             .items_center()
-            .gap_1()
-            .px_3()
+            .gap(px(4.))
+            .px(px(12.))
             .h(p.grow(FOOT_HEIGHT))
             .bg(rgb(p.surface));
         if m.discard.is_some() {
@@ -252,7 +252,7 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .ml_2()
+                .ml(px(8.))
                 .text_color(rgb(p.muted))
                 .child(status),
         )
@@ -282,7 +282,7 @@ impl Viewer {
                     !self.busy,
                 )
                 .h(p.grow(32.))
-                .px_2()
+                .px(px(8.))
                 .rounded(px(7.))
                 .flex_none()
                 .aria_label("Save a copy and create a theme in Theme Studio")

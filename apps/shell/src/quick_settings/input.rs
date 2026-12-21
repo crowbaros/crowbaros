@@ -544,3 +544,41 @@ impl QuickSettingsPopover {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{QuickStatus, TextSize, Update};
+    use crate::quick_status::SavedTextSize;
+
+    #[test]
+    fn a_device_read_and_an_older_reply_leave_the_newest_saved_text_size() {
+        let size = |px| TextSize::new(px).unwrap();
+        let newest = Some(SavedTextSize {
+            size: size(16),
+            revision: 11,
+        });
+        let mut status = QuickStatus::default();
+        let _ = Update::TextSize {
+            size: size(20),
+            revision: 9,
+        }
+        .publish(&mut status, 9);
+        assert_eq!(status.text_size, None);
+        let _ = Update::TextSize {
+            size: size(16),
+            revision: 11,
+        }
+        .publish(&mut status, 9);
+        assert_eq!(status.text_size, newest);
+        let mut read = QuickStatus::default();
+        read.audio.volume = 40;
+        let _ = Update::All(read).publish(&mut status, 9);
+        assert_eq!((status.audio.volume, status.text_size), (40, newest));
+        let _ = Update::TextSize {
+            size: size(12),
+            revision: 10,
+        }
+        .publish(&mut status, 9);
+        assert_eq!(status.text_size, newest);
+    }
+}

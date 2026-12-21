@@ -189,7 +189,7 @@ impl Workspace {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(8.))
             .px(px(if compact { 10. } else { 24. }))
             .py(px(if w.viewport_size().height < px(280.) { 6. } else { 28. }));
         if self.downloading() {
@@ -199,7 +199,7 @@ impl Workspace {
             let field = div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(4.))
                 .w_full()
                 .child(component_input(&self.repository, w, cx).aria_label("Omarchy repository URL"))
                 .when_some(self.error.as_ref(), |d, error| {
@@ -209,7 +209,7 @@ impl Workspace {
                 .child(heading("Local palette"))
                 .child(note("Omarchy colors.toml, Ghostty, Base16 or Base24 YAML"))
                 .child(button(Command::File, "Choose file…", controls, cx).self_start())
-                .child(div().my_3().h(px(1.)).bg(rgb(p.line)))
+                .child(div().my(px(12.)).h(px(1.)).bg(rgb(p.line)))
                 .child(heading("Omarchy on GitHub"))
                 .child(note(
                     "Paste a public repository URL. Add /tree/REF to choose a branch, tag or commit.",

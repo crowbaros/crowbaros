@@ -221,11 +221,11 @@ fn edition(label: &'static str, item: &Edition, p: UiPalette, wide: bool) -> Div
         .flex_1()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(4.))
         .rounded(px(10.))
         .bg(rgb(p.surface))
         .when(wide, Styled::p_4)
-        .when(!wide, |d| d.p_1().gap(px(2.)))
+        .when(!wide, |d| d.p(px(4.)).gap(px(2.)))
         .child(heading.font_weight(p.interface.emphasis()))
         .child(colors)
         .when(wide, |d| {
@@ -268,8 +268,8 @@ fn body(studio: &Studio, page: &Workspace, w: &Window) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .when(wide, |d| d.px_6().py_5().gap_3())
-        .when(!wide, |d| d.px_2().py_1().gap_1());
+        .when(wide, |d| d.px(px(24.)).py(px(20.)).gap(px(12.)))
+        .when(!wide, |d| d.px(px(8.)).py(px(4.)).gap(px(4.)));
     let heading = div()
         .text_size(p.interface.px(if wide { 22. } else { 15. }))
         .font_weight(p.interface.emphasis())
@@ -369,9 +369,9 @@ pub(super) fn panel(studio: &mut Studio, w: &Window, cx: &mut Context<Studio>) -
         .items_center()
         .justify_center()
         .flex_none()
-        .gap_1()
+        .gap(px(4.))
         .when(compact, Styled::p_1)
-        .when(!compact, |d| d.p_3().gap_2())
+        .when(!compact, |d| d.p(px(12.)).gap(px(8.)))
         .bg(rgb(p.surface));
     for (key, name, icon) in page.buttons() {
         let label = match icon {
@@ -391,7 +391,7 @@ pub(super) fn panel(studio: &mut Studio, w: &Window, cx: &mut Context<Studio>) -
         .primary(key == Command::Accept)
         .draw(&mut studio.controls, p, false, w, cx)
         .aria_label(name)
-        .when(compact, |b| b.px_1().h(px(30.)))
+        .when(compact, |b| b.px(px(4.)).h(px(30.)))
         .when(compact && icon.is_some(), |b| b.w(px(30.)).px_0())
         .when(tiny, |b| b.text_size(p.interface.px(12.)))
         .tooltip(move |w, cx| Tooltip::new(name).build(w, cx));

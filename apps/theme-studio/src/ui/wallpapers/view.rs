@@ -95,8 +95,8 @@ impl Workspace {
             .min_h_0()
             .flex()
             .items_center()
-            .when(split, |d| d.justify_center().gap_6().px_4().py_3())
-            .when(!split, |d| d.flex_col().gap_1().pt_1())
+            .when(split, |d| d.justify_center().gap(px(24.)).px(px(16.)).py(px(12.)))
+            .when(!split, |d| d.flex_col().gap(px(4.)).pt(px(4.)))
             .child(hero)
             .child(settings);
         Some((toolbar, content))
@@ -125,7 +125,7 @@ impl View<'_> {
         .enabled(enabled)
         .primary(command == Command::Use)
         .draw(self.controls, self.palette, command == Command::Palette, w, cx)
-        .px_2()
+        .px(px(8.))
         .h(px(30.))
     }
 
@@ -137,7 +137,7 @@ impl View<'_> {
         } else {
             ButtonLabel::leading(Icon::ArrowLeft, "Back to draft")
         };
-        let mut bar = div().flex().items_center().gap_1().child(
+        let mut bar = div().flex().items_center().gap(px(4.)).child(
             self.button(Command::Back, back, w, cx)
                 .when(compact, |b| b.w(px(28.)).px_0())
                 .tooltip(|w, cx| Tooltip::new("Discard preview and return to draft · Esc").build(w, cx)),
@@ -199,14 +199,20 @@ impl View<'_> {
                             .object_fit(ObjectFit::Contain),
                     )
             });
-        let mut body = div().flex_none().flex().flex_col().items_center().gap_2().child(image);
+        let mut body = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .child(image);
         if self.layout.gallery {
             body = body.child(self.gallery(w, cx));
         } else if self.layout.short {
             return div()
                 .flex_none()
                 .flex()
-                .gap_2()
+                .gap(px(8.))
                 .items_center()
                 .child(body)
                 .child(self.status(true));
@@ -243,7 +249,7 @@ impl View<'_> {
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_1()
+                .gap(px(4.))
                 .p(px(4.))
                 .rounded(px(9.))
                 .cursor_pointer()
@@ -331,7 +337,7 @@ impl View<'_> {
             .child(if brief { short } else { message }.to_owned())
             .when(summary, |d| {
                 d.child(
-                    div().flex().mt_1().gap(px(3.)).children(
+                    div().flex().mt(px(4.)).gap(px(3.)).children(
                         self.session
                             .working
                             .swatches()
@@ -369,9 +375,9 @@ impl View<'_> {
             .flex_none()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.))
             .h(px(if self.layout.short { 34. } else { 38. }))
-            .px_1()
+            .px(px(4.))
             .rounded(px(7.))
             .border_2()
             .border_color(transparent_black())
@@ -396,7 +402,7 @@ impl View<'_> {
                 .is_some_and(|h| h.is_focused(w));
         let tight = self.layout.panel < 224.;
         let input = crowbar_ui::component_input(self.seed, w, cx)
-            .px_2()
+            .px(px(8.))
             .when(tight, Styled::px_1);
         let row = div()
             .flex()
@@ -433,8 +439,8 @@ impl View<'_> {
         if self.layout.gallery {
             fields = fields.child(
                 div()
-                    .px_1()
-                    .mb_2()
+                    .px(px(4.))
+                    .mb(px(8.))
                     .font_weight(p.interface.emphasis())
                     .text_size(p.interface.px(22.))
                     .child(settings.generator.label()),
@@ -459,7 +465,7 @@ impl View<'_> {
                 .flex_none()
                 .items_center()
                 .justify_between()
-                .px_1()
+                .px(px(4.))
                 .h(px(28.))
                 .child(
                     div()
@@ -497,7 +503,7 @@ impl View<'_> {
             );
         }
         if self.layout.gallery {
-            fields = fields.child(div().px_1().h(px(48.)).flex_none().child(self.status(false)));
+            fields = fields.child(div().px(px(4.)).h(px(48.)).flex_none().child(self.status(false)));
         }
         scroll::follow(div().child(fields), &self.session.scroll, !browsing, Some(focus))
             .id("art-controls")

@@ -214,7 +214,7 @@ impl Picker {
             .aria_label(format!("Sample {value}"))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.))
             .when(!short, |d| d.child(editor.colors.role.label()))
             .child(compact::color_sample(p, color).size(px(18.)).rounded(px(4.)))
             .child(div().font(p.mono.font()).text_size(p.mono.px(13.)).child(value))

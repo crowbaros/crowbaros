@@ -59,7 +59,7 @@ impl Layout {
         let quotes = m.agent.total_staged_quotes() > 0 && m.agent_window.is_none();
         let tiny = width < 320.;
         let timer_left = timer && (width < 800. || (width < 940. && stop));
-        let text = crate::ui::bar_palette(m.palette(), width).text_size();
+        let text = crate::ui::display_palette(m.palette(), width).text_size();
         let (pad, gap, space, tools_gap, clock, menu) = if tiny {
             (1., 1., 1., 1., 36., 24.)
         } else if narrow {

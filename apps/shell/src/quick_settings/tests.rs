@@ -971,12 +971,6 @@ fn the_text_size_readout_shows_the_newest_saved_size_whichever_arrives_first(cx:
             revision: 11
         })
     );
-    model.update(cx, |m, _| {
-        m.quick_status = QuickStatus {
-            text_size: m.quick_status.text_size,
-            ..devices()
-        };
-    });
     assert_eq!(shown(&mut win), 16);
     cx.update(|cx| assert!(crate::apply_appearance(&model, appearance(12, 14), cx)));
     assert_eq!(shown(&mut win), 14, "a newer commit from elsewhere wins");

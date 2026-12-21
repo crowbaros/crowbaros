@@ -77,7 +77,7 @@ impl Sheet {
             checks.len()
         );
         let columns = columns_for(w.viewport_size().width);
-        let grid = || div().grid().grid_cols(columns).gap_4().w_full();
+        let grid = || div().grid().grid_cols(columns).gap(px(16.)).w_full();
         let heading = |title| {
             div()
                 .text_size(p.interface.px(18.))
@@ -96,8 +96,8 @@ impl Sheet {
                 div()
                     .flex()
                     .flex_col()
-                    .p_4()
-                    .gap_4()
+                    .p(px(16.))
+                    .gap(px(16.))
                     .child(heading("Sample desktop"))
                     .child(div().id("review-contrast").role(Role::Status).aria_label(summary.clone()).child(summary))
                     .child("Left and Right change the palette. Page Down shows more. Escape returns to the editor.")
@@ -111,7 +111,7 @@ impl Sheet {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(px(4.))
                             .font(p.mono.font())
                             .text_size(p.mono.px(TEXT_SUPPORTING))
                             .children(gaps.into_iter().map(|pair| div().child(pair.to_string()))),
@@ -144,9 +144,9 @@ pub(super) fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette, mark: Option<I
                 .items_center()
                 .justify_between()
                 .flex_wrap()
-                .gap_1()
-                .px_3()
-                .py_2()
+                .gap(px(4.))
+                .px(px(12.))
+                .py(px(8.))
                 .when(narrow, Styled::py_1)
                 .rounded_t(px(RADIUS_CARD - 1.))
                 .bg(rgb(c.surface))
@@ -169,7 +169,7 @@ pub(super) fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette, mark: Option<I
                 ),
         )
         .child(
-            div().flex().flex_col().p_3().gap_2().children(
+            div().flex().flex_col().p(px(12.)).gap(px(8.)).children(
                 scene
                     .rows
                     .iter()
@@ -183,7 +183,7 @@ fn target(element: Div) -> Div {
 }
 
 fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<Ink>, narrow: bool) -> Div {
-    let inset = || div().min_w_0().px_2().py_1().rounded(px(RADIUS_PREVIEW));
+    let inset = || div().min_w_0().px(px(8.)).py(px(4.)).rounded(px(RADIUS_PREVIEW));
     let note = |text: &'static str| {
         div()
             .text_size(p.interface.px(TEXT_SUPPORTING))
@@ -194,8 +194,8 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
         inset()
             .flex()
             .items_center()
-            .gap_2()
-            .when(narrow, |d| d.flex_col().items_start().gap_1())
+            .gap(px(8.))
+            .when(narrow, |d| d.flex_col().items_start().gap(px(4.)))
             .child(div().min_w_0().when(!narrow, Styled::flex_1).child(label))
             .child(
                 note(state)
@@ -213,7 +213,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
             .border_2()
             .border_color(rgb(c.line))
             .child(text),
-        Sample::Primary(text) => div().flex().flex_wrap().gap_1().children(
+        Sample::Primary(text) => div().flex().flex_wrap().gap(px(4.)).children(
             [(Ink::Accent, text), (Ink::Hover, "Hover"), (Ink::Pressed, "Pressed")].map(|(role, label)| {
                 inset()
                     .bg(rgb(role.rgb(c)))
@@ -275,7 +275,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
         Sample::Ansi => div()
             .grid()
             .grid_cols(if narrow { 4 } else { 8 })
-            .gap_1()
+            .gap(px(4.))
             .font(p.mono.font())
             .text_size(p.mono.px(TEXT_SUPPORTING))
             .children(review::ansi(c).into_iter().enumerate().map(|(i, pair)| {
@@ -293,19 +293,19 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette, mark: Option<
                     .child(format!("{i:02}"))
             })),
         Sample::LightPage(text) => inset()
-            .p_4()
+            .p(px(16.))
             .bg(rgb(LIGHT_CONTENT))
             .text_color(rgb(DARK_CONTENT))
             .child(text),
         Sample::DarkPage(text) => inset()
-            .p_4()
+            .p(px(16.))
             .bg(rgb(DARK_CONTENT))
             .text_color(rgb(LIGHT_CONTENT))
             .child(text),
         Sample::Meter(text, percent) => div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(4.))
             .child(format!("{text}  ·  {percent}%"))
             .child(
                 div()
@@ -336,15 +336,15 @@ fn overlay(sample: Overlay, p: UiPalette) -> Div {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(4.))
         .child(div().font_weight(p.interface.emphasis()).child(sample.name))
         .child(format!("{material} · {motion}"))
         .children(
             [(LIGHT_CONTENT, sample.on_light), (DARK_CONTENT, sample.on_dark)].map(|(behind, pair)| {
-                div().p_2().bg(rgb(behind)).child(
+                div().p(px(8.)).bg(rgb(behind)).child(
                     div()
-                        .px_3()
-                        .py_2()
+                        .px(px(12.))
+                        .py(px(8.))
                         .rounded(px(RADIUS_PREVIEW))
                         .border_1()
                         .border_color(rgb(pair.foreground))

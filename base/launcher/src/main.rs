@@ -1157,6 +1157,40 @@ mod tests {
         assert!(runner.launched.is_empty() && runner.powered.is_empty());
     }
 
+    #[test]
+    fn gsettings_takes_a_text_size_wanted_while_an_earlier_one_was_being_given() {
+        use crowbar_theme::typography::TextSize;
+
+        let home = tempfile::tempdir().unwrap();
+        let alex = person(home.path());
+        let scaling = Arc::new(gtk_text::TextScaling::default());
+        let during = scaling.clone();
+        let mut calls = 0;
+        let mut runner = FakeRunner::with_handler(move |_| {
+            calls += 1;
+            if calls == 2 {
+                during.want(TextSize::DEFAULT);
+            }
+            CommandOutput {
+                success: true,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }
+        });
+        scaling.want(TextSize::DEFAULT);
+        assert!(scaling.give(&alex, &mut runner));
+        scaling.want(TextSize::new(20).unwrap());
+        assert!(scaling.give(&alex, &mut runner));
+        assert!(scaling.give(&alex, &mut runner));
+        assert!(!scaling.give(&alex, &mut runner));
+        let factors: Vec<_> = runner
+            .outputs_ran
+            .iter()
+            .map(|command| command.args.last().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(factors, ["1.0", "1.5454545454545454", "1.0"]);
+    }
+
     impl CommandRunner for FakeRunner {
         fn launch(&mut self, command: &mut Command) -> Result<(), String> {
             self.launched.push(RecordedCommand::from_command(command));

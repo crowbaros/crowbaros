@@ -40,7 +40,7 @@ impl Layout {
             slider: action.min(text.grow(28.)),
             line: text.scale(line),
             width: text.grow(344.),
-            bar: bar_strip(text),
+            bar: bar_strip(text, viewport.width.into()),
         }
     }
 }

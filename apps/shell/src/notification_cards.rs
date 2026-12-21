@@ -169,10 +169,14 @@ impl CardsView {
     }
 }
 
+fn palette(m: &crate::model::Model, display: Size<Pixels>) -> Palette {
+    crate::ui::display_palette(m.palette(), display.width.into())
+}
+
 impl Render for CardsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let p = m.palette();
+        let p = palette(m, self.layout.display);
         div()
             .size_full()
             .flex()
@@ -369,14 +373,15 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     if !redraw
         && have.is_some_and(|place| (place.right - layout::right(agent)).abs() < 0.5)
         && window.is_some_and(|w| {
-            w.read(cx)
-                .is_ok_and(|v| v.layout.display == display && v.layout.face == model.read(cx).palette().interface)
+            w.read(cx).is_ok_and(|v| {
+                v.layout.display == display && v.layout.face == palette(model.read(cx), display).interface
+            })
         })
     {
         return;
     }
     let m = model.read(cx);
-    let layout = Layout::fit(m.notifications.shown(), display, m.palette().interface, cx);
+    let layout = Layout::fit(m.notifications.shown(), display, palette(m, display).interface, cx);
     let want = layout.place(agent);
     if let (Some(w), Some(place), Some(previous)) = (window, want, have)
         && (place.top - previous.top).abs() < 0.5

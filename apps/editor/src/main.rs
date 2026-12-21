@@ -435,8 +435,8 @@ impl Render for Editor {
                 div()
                     .id(("tab", i))
                     .flex_shrink_0()
-                    .px_4()
-                    .py_2()
+                    .px(px(16.))
+                    .py(px(8.))
                     .cursor_pointer()
                     .when(i == self.active, |d| {
                         d.border_b_2().border_color(rgb(p.focus)).bg(rgb(p.canvas))
@@ -454,10 +454,10 @@ impl Render for Editor {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(4.))
                     .flex_wrap()
-                    .px_2()
-                    .py_1()
+                    .px(px(8.))
+                    .py(px(4.))
                     .bg(rgb(p.surface))
                     .relative()
                     .child(control("New", New, p))
@@ -522,7 +522,7 @@ impl Render for Editor {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .p_3()
+            .p(px(12.))
             .child(body)
             .when(self.prompt.is_some(), |d| d.child(div().absolute().inset_0().occlude()));
         view.child(self.spelling_area(body, cx))
@@ -530,8 +530,8 @@ impl Render for Editor {
             .child(
                 div()
                     .flex_shrink_0()
-                    .px_4()
-                    .py_1()
+                    .px(px(16.))
+                    .py(px(4.))
                     .bg(rgb(p.surface))
                     .text_color(rgb(p.muted))
                     .text_size(p.interface.px(12.))
@@ -686,6 +686,7 @@ mod tests {
         for (width, height) in [(520_f32, 320_f32), (960., 640.)] {
             win.simulate_resize(gpui::size(px(width), px(height)));
             let mut heights = Vec::new();
+            let mut spacing = Vec::new();
             for text in [11, 13, 20] {
                 let size = TextSize::new(text).unwrap();
                 editor.update(win, |editor, cx| {
@@ -712,7 +713,16 @@ mod tests {
                     );
                 }
                 heights.push(tree.find(gpui::Role::Button, "Save").unwrap().bounds.unwrap().height());
+                let new = tree.find(gpui::Role::Button, "New").unwrap().bounds.unwrap();
+                let open = tree.find(gpui::Role::Button, "Open").unwrap().bounds.unwrap();
+                spacing.push((new.x0, open.x0 - new.x1));
             }
+            assert!(
+                spacing.iter().all(|(inset, gap)| *gap > 0.
+                    && (inset - spacing[0].0).abs() < 0.5
+                    && (gap - spacing[0].1).abs() < 0.5),
+                "{width}: {spacing:?}"
+            );
             assert!(
                 (heights[0] - heights[1]).abs() < 0.5 && heights[1] < heights[2],
                 "{width}: {heights:?}"

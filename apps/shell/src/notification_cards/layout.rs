@@ -199,7 +199,7 @@ impl Layout {
         (!self.rows.is_empty()).then(|| Place {
             width: self.width,
             height: self.height(),
-            top: bar_strip(self.face.text_size) + self.edge,
+            top: bar_strip(self.face.text_size, self.display.width.into()) + self.edge,
             right: right(agent),
         })
     }

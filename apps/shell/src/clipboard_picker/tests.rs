@@ -617,7 +617,7 @@ fn the_picker_grows_its_rows_and_stays_between_the_bar_and_dock_at_every_text_si
                 height - 4.
             };
             assert!(
-                frame.top() >= px(bar_strip(text)) && frame.bottom() <= px(bottom),
+                frame.top() >= px(bar_strip(text, width)) && frame.bottom() <= px(bottom),
                 "{pixels} at {width} × {height}: {frame:?}"
             );
             let options: Vec<_> = report

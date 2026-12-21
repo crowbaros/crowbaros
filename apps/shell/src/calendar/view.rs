@@ -456,7 +456,7 @@ impl Render for CalendarPopover {
         }
         let compact = self.compact();
         let margin = if compact { 4. } else { 8. };
-        let bar = bar_strip(p.text_size());
+        let bar = bar_strip(p.text_size(), viewport.width.into());
         let (top, bottom, gap) = if compact {
             (6., 6., 7.)
         } else if self.short() {

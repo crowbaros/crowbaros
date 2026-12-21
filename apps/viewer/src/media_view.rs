@@ -956,7 +956,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 .items_center()
                 .text_size(p.mono.px(12.))
                 .bg(rgb(p.surface))
-                .p_1()
+                .p(px(4.))
                 .child(img(image).w_full().h(px(86.)).object_fit(ObjectFit::Contain))
                 .child(clock(view.scrub_at.unwrap_or_default())),
         )
@@ -965,7 +965,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .flex()
         .items_center()
         .justify_center()
-        .gap_2()
+        .gap(px(8.))
         .w_full()
         .h(px(44.))
         .flex_shrink_0()
@@ -1042,10 +1042,10 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 .overflow_y_scroll()
                 .flex_shrink_0()
                 .bg(rgb(p.surface))
-                .p_3()
+                .p(px(12.))
                 .flex()
                 .flex_col()
-                .gap_2();
+                .gap(px(8.));
             if media.latest.image.is_some() {
                 panel = panel
                     .child(div().font_weight(p.interface.emphasis()).child("Frame tools"))
@@ -1088,14 +1088,14 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                         )
                         .h(px(60.))
                         .flex_shrink_0()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(img(image.clone()).w(px(88.)).h(px(56.)).object_fit(ObjectFit::Contain))
                         .on_click(cx.listener(move |view, _, _, cx| control(view, Control::Seek(time), cx)))
                     }));
                 }
             }
             panel = panel
-                .child(div().pt_2().font_weight(p.interface.emphasis()).child("Playback"))
+                .child(div().pt(px(8.)).font_weight(p.interface.emphasis()).child("Playback"))
                 .child(div().child(format!("Speed {:.2}×", state.speed)))
                 .child(
                     view.button(
@@ -1107,7 +1107,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                     )
                     .aria_keyshortcuts("R"),
                 )
-                .child(div().pt_2().font_weight(p.interface.emphasis()).child("Tracks"))
+                .child(div().pt(px(8.)).font_weight(p.interface.emphasis()).child("Tracks"))
                 .when(info.audio_tracks().count() > 1, |panel| {
                     panel.child(
                         view.button(
@@ -1146,7 +1146,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 }));
             if !info.chapters.is_empty() {
                 panel = panel
-                    .child(div().pt_2().font_weight(p.interface.emphasis()).child("Chapters"))
+                    .child(div().pt(px(8.)).font_weight(p.interface.emphasis()).child("Chapters"))
                     .children(info.chapters.iter().enumerate().filter_map(|(index, chapter)| {
                         let at = milliseconds(chapter.start_time.parse().ok()?)?;
                         let label = format!("{}  {}", clock(at), chapter.tags.title.as_deref().unwrap_or("Untitled"));

@@ -19,17 +19,24 @@ pub(crate) const DOCK_HEIGHT: f32 = 48.;
 pub(crate) const DOCK_LAYER_HEIGHT: f32 = 76.;
 pub(crate) const DOCK_LABEL_LINE: f32 = 16.;
 
-/// The strip the bar reserves along the top of a display, taller beside larger text.
-pub(crate) fn bar_strip(text: TextSize) -> f32 {
-    text.grow(BAR_HEIGHT)
+/// The strip the bar reserves along the top of a display `width` wide: taller beside larger text,
+/// and as designed on a cramped display.
+pub(crate) fn bar_strip(text: TextSize, width: f32) -> f32 {
+    if width < CRAMPED_DISPLAY_BELOW {
+        BAR_HEIGHT
+    } else {
+        text.grow(BAR_HEIGHT)
+    }
 }
 
-/// The width below which a bar is cramped: too narrow to hold larger text beside its controls.
-pub(crate) const BAR_CRAMPED_BELOW: f32 = 600.;
+/// The width below which a display is cramped: too narrow to hold larger text in its bar and
+/// its notification cards.
+pub(crate) const CRAMPED_DISPLAY_BELOW: f32 = 600.;
 
-/// `p` as a bar `width` wide draws it: the person's text size, or the default in a cramped bar.
-pub(crate) fn bar_palette(mut p: crate::theme::Palette, width: f32) -> crate::theme::Palette {
-    if width < BAR_CRAMPED_BELOW {
+/// `p` as the bar and the notification cards of a display `width` wide draw it: the person's
+/// text size, or the default on a cramped display.
+pub(crate) fn display_palette(mut p: crate::theme::Palette, width: f32) -> crate::theme::Palette {
+    if width < CRAMPED_DISPLAY_BELOW {
         p.ui = p.ui.cramped(TextSize::DEFAULT);
     }
     p
@@ -87,7 +94,7 @@ impl LayerArea {
     }
 
     pub(crate) fn below_bar(mut self, text: TextSize) -> Self {
-        self.bar = bar_strip(text);
+        self.bar = bar_strip(text, self.width);
         self
     }
 

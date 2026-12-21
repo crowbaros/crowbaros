@@ -138,7 +138,7 @@ fn the_panel_and_its_controls_grow_to_hold_their_text_below_the_bar_at_every_siz
             );
             let frame = win.debug_bounds("Quick Settings panel").unwrap();
             assert!(
-                frame.top() >= px(bar_strip(text))
+                frame.top() >= px(bar_strip(text, width))
                     && frame.bottom() <= px(height)
                     && frame.left() >= px(0.)
                     && frame.right() <= px(width),

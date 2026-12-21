@@ -988,7 +988,7 @@ fn the_bar_and_its_strip_grow_to_hold_text_at_every_size() {
             let width = 1280.;
             let report = resized(&mut win, width);
             no_overlaps(&mut win, &report, width);
-            assert_eq!(strip(&mut win), bar_strip(text), "{pixels}");
+            assert_eq!(strip(&mut win), bar_strip(text, width), "{pixels}");
             assert_eq!(strip(&mut win), text.grow(BAR_HEIGHT));
             let surface = win.debug_bounds("Desktop bar surface").unwrap();
             assert_eq!(
@@ -1079,7 +1079,10 @@ fn the_workspace_menu_opens_under_the_strip_and_grows_its_rows_at_every_text_siz
         assert_eq!(chips.len(), 5);
         let digit = text_sizes::shaped(&mut menu, "9", p.interface.font(), p.interface.px(12.5));
         for chip in &chips {
-            assert!(chip.y0 >= f64::from(bar_strip(text)) * scale, "{pixels}: {chip:?}");
+            assert!(
+                chip.y0 >= f64::from(bar_strip(text, 213.)) * scale,
+                "{pixels}: {chip:?}"
+            );
             assert_eq!(chip.height(), f64::from(text.grow(28.)) * scale, "{pixels}");
             assert!(chip.height() >= f64::from(text.scale(17.)) * scale && chip.width() >= digit);
         }

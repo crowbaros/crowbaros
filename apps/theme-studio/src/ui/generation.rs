@@ -315,7 +315,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
         .flex()
         .flex_col()
         .w_full()
-        .gap_1()
+        .gap(px(4.))
         .when_some(page.error.as_ref(), |d, reason| {
             d.child(status("generation-error", reason.clone()).text_color(rgb(p.danger)))
         })
@@ -331,7 +331,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
         .flex_none()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(12.))
         .p(px(if narrow { 10. } else { 24. }))
         .child(
             status(
@@ -360,7 +360,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
             div()
                 .flex()
                 .flex_wrap()
-                .gap_1()
+                .gap(px(4.))
                 .child(button(Command::Choose, choose, cx))
                 .when(page.reference.is_some(), |d| {
                     d.child(button(Command::Remove, "Remove reference", cx))
@@ -372,9 +372,9 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(4.))
                 .w_full()
-                .p_3()
+                .p(px(12.))
                 .rounded(px(10.))
                 .bg(rgb(p.surface))
                 .map(|d| match &recipient {
@@ -403,7 +403,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
                 }),
         );
     if !running {
-        let mut actions = div().flex().flex_wrap().gap_1().justify_end();
+        let mut actions = div().flex().flex_wrap().gap(px(4.)).justify_end();
         if page.error.is_some() || recipient.is_err() {
             actions = actions.child(button(Command::Check, "Check again", cx));
         }

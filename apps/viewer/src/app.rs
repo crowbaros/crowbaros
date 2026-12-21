@@ -2437,7 +2437,7 @@ impl Viewer {
         )
         .h(px(32.))
         .rounded(px(7.))
-        .px_2()
+        .px(px(8.))
         .whitespace_nowrap()
         .when(enabled, |b| {
             b.on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))

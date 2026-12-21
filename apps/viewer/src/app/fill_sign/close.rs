@@ -59,7 +59,7 @@ impl Viewer {
             "Discard unsaved Fill & Sign edits and close this window?"
         };
         let p = self.palette;
-        let mut choices = div().flex().gap_2();
+        let mut choices = div().flex().gap(px(8.));
         for (label, variant, discard) in [
             ("Keep editing", ButtonVariant::Primary, false),
             ("Discard edits", ButtonVariant::Secondary, true),
@@ -89,8 +89,8 @@ impl Viewer {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_4()
-                .p_4()
+                .gap(px(16.))
+                .p(px(16.))
                 .bg(rgb(p.canvas))
                 .text_color(rgb(p.text))
                 .font(p.interface.font())

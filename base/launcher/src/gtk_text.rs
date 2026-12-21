@@ -56,7 +56,11 @@ impl TextScaling {
             .env("DBUS_SESSION_BUS_ADDRESS", crate::session_bus::address(person.uid))
             .args(gsettings::text_scaling_args(size));
         match runner.output(&mut command) {
-            Ok(out) if out.success => self.sizes().given = Some(size),
+            Ok(out) if out.success => {
+                let mut sizes = self.sizes();
+                sizes.given = Some(size);
+                sizes.pending = sizes.wanted != sizes.given;
+            }
             Ok(out) => eprintln!(
                 "Could not give GTK the text size: {}",
                 String::from_utf8_lossy(&out.stderr).trim()

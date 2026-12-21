@@ -346,7 +346,7 @@ fn a_draft_preview_grows_with_text_size_and_keeps_its_result_and_actions_whole()
         let mut view = draft(&model, &mut cx);
         let frame = view.update(|w, _| w.bounds().size);
         assert_eq!(frame, size(px(text.grow(328.)), px(text.grow(72.))), "{pixels}");
-        assert!(frame.height + px(bar_strip(text) + DOCK_HEIGHT + 8.) <= px(800.));
+        assert!(frame.height + px(bar_strip(text, 1280.) + DOCK_HEIGHT + 8.) <= px(800.));
         view.simulate_resize(frame);
         view.run_until_parked();
         let scale = f64::from(view.update(|w, _| w.scale_factor()));

@@ -276,7 +276,7 @@ impl Render for Menu {
         let size = w.viewport_size();
         let m = self.model.read(cx);
         let p = m.palette();
-        let top = px(bar_strip(p.text_size()) + 4.);
+        let top = px(bar_strip(p.text_size(), size.width.into()) + 4.);
         let accent = signal(p.ui);
         let rows = rows(m, size.width);
         let grid = Grid::new(&rows, size.width, p.text_size());

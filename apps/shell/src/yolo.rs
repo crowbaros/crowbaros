@@ -174,7 +174,7 @@ impl Render for YoloPopover {
         let width = (viewport.width - px(16.)).clamp(px(1.), p.grow(MENU_WIDTH));
         let shield = (self.shield_center)(self.model.read(cx), viewport.width);
         let left = (shield - width / 2.).min(viewport.width - width - px(8.)).max(px(8.));
-        let top = px(bar_strip(p.text_size()) + 4.);
+        let top = px(bar_strip(p.text_size(), viewport.width.into()) + 4.);
         let panel = div()
             .id("yolo-menu")
             .role(Role::Menu)

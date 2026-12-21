@@ -288,7 +288,10 @@ History names a change `text-size` and undoes it like the switches.
 Recovery returns it to 13 px, as it does every other size. A
 record at the default omits the field, and a record without it reads as
 13. Font records written with a size of their own still load, and that
-size is dropped.
+size is dropped. Earlier readers reject the text size in saved settings
+and history, and need the size each font record used to carry. Upgrade
+readers and writers together and keep a copy of the store from before
+the upgrade if you need to roll back.
 
 `gtk_text_scaling_factor` is GTK's factor for a text size, and
 `GTK_INTERFACE_SETTINGS` and `GTK_TEXT_SCALING_KEY` name where GTK reads
@@ -304,9 +307,10 @@ that includes it, so that line would replace the person's own size. It
 is therefore their own size scaled, to the half point: the last
 `font-size` their `config` or `config.ghostty` sets, or Ghostty's 12
 points where neither sets one. At 13 px the line is left out and their
-setting applies as written. The line is written when the appearance is
-saved, so a size the person changes in their own file takes effect at the
-next appearance change, or at once at 13 px.
+setting applies as written. The line is written when the terminal
+settings are, so a size the person changes in their own file takes
+effect at the next change of theme, colors or text size, at
+`crowbar appearance sync`, or at once at 13 px.
 
 ### Icons
 

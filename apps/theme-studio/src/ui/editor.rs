@@ -45,19 +45,19 @@ fn accent_result(p: UiPalette, colors: &crowbar_theme::ThemeColors) -> Option<St
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_1()
+            .gap(px(4.))
             .text_size(p.interface.px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(4.))
                     .child("Theme accent")
                     .child(compact::color_sample(p, colors.accent).size(px(14.)).rounded_full())
                     .child(div().font(p.mono.font()).child(hex)),
             )
             .child(
-                div().flex().items_center().gap_1().child(badge).child(
+                div().flex().items_center().gap(px(4.)).child(badge).child(
                     div()
                         .font(p.mono.font())
                         .child(format!("{ratio:.2}:1 / {:.1}:1", worst.minimum)),
@@ -77,8 +77,8 @@ fn import_details(report: &ImportReport, p: UiPalette, width: f32) -> Stateful<D
         .flex_none()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
+        .gap(px(8.))
+        .p(px(12.))
         .rounded(px(10.))
         .bg(rgb(p.surface))
         .children(report.rows().into_iter().map(|(label, detail)| {
@@ -251,16 +251,16 @@ impl Studio {
         div()
             .min_h_full()
             .w_full()
-            .p_2()
+            .p(px(8.))
             .text_center()
             .flex()
             .flex_col()
             .justify_center()
             .items_center()
-            .gap_3()
+            .gap(px(12.))
             .when(suggestions, |d| d.child(self.suggestions(width, w, cx)))
             .when(!short && !suggestions, |d| {
-                d.child(div().mb_2().child(desktop_scene(None, p, 252_f32.min(width - 24.))))
+                d.child(div().mb(px(8.)).child(desktop_scene(None, p, 252_f32.min(width - 24.))))
             })
             .when(!short && !suggestions, |d| {
                 d.child(
@@ -282,7 +282,7 @@ impl Studio {
                     .when(!short, Styled::mt_2)
                     .flex()
                     .when(width < 320., Styled::flex_col)
-                    .gap_3()
+                    .gap(px(12.))
                     .items_center()
                     .child(self.choose_source(true, w, cx))
                     .child(
@@ -303,7 +303,7 @@ impl Studio {
                 div()
                     .flex()
                     .when(width < 380., Styled::flex_col)
-                    .gap_2()
+                    .gap(px(8.))
                     .items_center()
                     .child(self.import_palette(w, cx))
                     .child(self.check_artwork(w, cx)),
@@ -326,7 +326,7 @@ impl Studio {
         } else {
             1
         };
-        let mut row = div().grid().grid_cols(columns).w_full().gap_2();
+        let mut row = div().grid().grid_cols(columns).w_full().gap(px(8.));
         for (i, study) in Study::ALL.into_iter().enumerate() {
             let selected = draft.study == study;
             let handle = self.controls.handle(Control::Study(study), cx).tab_stop(enabled);
@@ -348,8 +348,8 @@ impl Studio {
                 .flex()
                 .flex_col()
                 .items_center()
-                .py_2()
-                .gap_1()
+                .py(px(8.))
+                .gap(px(4.))
                 .rounded(px(8.))
                 .border_2()
                 .border_color(if focused {
@@ -369,7 +369,7 @@ impl Studio {
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(4.))
                         .text_size(p.interface.px(12.))
                         .when(selected, |d| {
                             d.font_weight(p.interface.emphasis())
@@ -391,7 +391,7 @@ impl Studio {
         let mut modes = div()
             .flex()
             .when(narrow, Styled::flex_col)
-            .gap_1()
+            .gap(px(4.))
             .rounded(px(9.))
             .p(px(3.))
             .bg(rgb(p.surface));
@@ -415,7 +415,7 @@ impl Studio {
                     cx,
                 )
                 .aria_toggled(toggled(active))
-                .px_1()
+                .px(px(4.))
                 .when(!narrow, |d| d.flex_1().min_w_0())
                 .when(active, |b| {
                     b.bg(rgba(p.selection_bg())).text_color(rgb(compact::signal(p)))
@@ -483,8 +483,8 @@ impl Studio {
                 cx,
             )
             .h(px(28.))
-            .px_2()
-            .gap_1()
+            .px(px(8.))
+            .gap(px(4.))
             .key_context("ThemeStudioColors")
             .aria_expanded(custom)
             .aria_description("Choose a starting accent for this study")
@@ -516,7 +516,7 @@ impl Studio {
                 w,
                 cx,
             )
-            .px_1()
+            .px(px(4.))
             .aria_keyshortcuts("Control+E")
             .tooltip(|w, cx| Tooltip::new("Edit colors · Ctrl+E").build(w, cx));
         let naming = self.name.read(cx).focus_handle(cx).is_focused(w);
@@ -543,7 +543,7 @@ impl Studio {
                         .role(Role::Status)
                         .aria_label(format!("{label} {}", crowbar_theme::hex(result)))
                         .flex()
-                        .gap_1()
+                        .gap(px(4.))
                         .items_center()
                         .when(custom && !narrow, |d| d.child("Sample"))
                         .child(compact::color_sample(p, result).size(px(14.)).rounded_full())
@@ -637,7 +637,7 @@ impl Studio {
         let header = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.))
             .when(tiny, Styled::gap_0)
             .child(heading(p, "Wallpapers").when(tiny, |d| d.text_size(p.interface.px(13.))))
             .when(!tiny, |d| {
@@ -670,7 +670,7 @@ impl Studio {
             .id("wallpapers")
             .w_full()
             .flex()
-            .gap_2()
+            .gap(px(8.))
             .overflow_x_scroll()
             .track_scroll(&self.artwork_scroll);
         let short = w.viewport_size().height < px(210.);
@@ -725,7 +725,7 @@ impl Studio {
                 .flex()
                 .when(short, Styled::items_center)
                 .when(!short, Styled::flex_col)
-                .gap_1()
+                .gap(px(4.))
                 .border_2()
                 .when(handle.is_focused(w), Styled::border_dashed)
                 .border_color(if handle.is_focused(w) {
@@ -748,7 +748,7 @@ impl Studio {
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(4.))
                         .min_w_0()
                         .when(short, Styled::flex_1)
                         .when(selected, |d| {
@@ -776,7 +776,7 @@ impl Studio {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(8.))
             .child(header)
             .when(count == 0, |d| {
                 d.child(
@@ -806,7 +806,7 @@ impl Studio {
             w,
             cx,
         )
-        .px_2()
+        .px(px(8.))
         .when(small, |button| button.w(px(32.)).px_0())
         .aria_label("Compare drafts")
         .aria_keyshortcuts("Control+Shift+C")
@@ -834,7 +834,7 @@ impl Studio {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(12.))
             .w(px(scene_width))
             .child(scene)
             .when_some(notice, |d, note| {
@@ -857,17 +857,17 @@ impl Studio {
             )
             .child(self.import_palette(w, cx));
         let controls = self.palette_editor(draft, panel_width, w, cx);
-        div().w_full().flex().flex_col().items_center().py_4().child(
+        div().w_full().flex().flex_col().items_center().py(px(16.)).child(
             div()
                 .w(px(width))
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap(px(12.))
                 .child(
                     div()
                         .flex()
-                        .gap_5()
-                        .when(stacked, |d| d.flex_col().items_center().gap_2())
+                        .gap(px(20.))
+                        .when(stacked, |d| d.flex_col().items_center().gap(px(8.)))
                         .child(sample)
                         .child(controls),
                 )
@@ -913,7 +913,7 @@ impl Studio {
         )
         .aria_label(name)
         .aria_keyshortcuts("F11")
-        .px_2()
+        .px(px(8.))
         .when(tiny, |d| d.px_0().w(px(30.)))
         .h(px(26.))
         .tooltip(move |w, cx| Tooltip::new(format!("{name} · F11")).build(w, cx))
@@ -944,8 +944,8 @@ impl Studio {
             .size_full()
             .flex()
             .items_center()
-            .px_1()
-            .gap_1()
+            .px(px(4.))
+            .gap(px(4.))
             .when(trying || running, |row| {
                 let action = if running {
                     Action::Generation(super::generation::Command::Cancel)
@@ -959,7 +959,7 @@ impl Studio {
                         cx,
                     )
                     .when(trying, |button| button.aria_label("Cancel desktop preview"))
-                    .px_1()
+                    .px(px(4.))
                     .h(px(26.)),
                 )
             })
@@ -1085,7 +1085,7 @@ impl Render for Studio {
             },
             Action::Review,
         );
-        let mut toolbar = div().flex().items_center().gap_1();
+        let mut toolbar = div().flex().items_center().gap(px(4.));
         if !workspace && !reviewing && !sidebar {
             let (icon, title, action) = if back {
                 (Icon::ArrowLeft, "Back to editor", Action::Back)
@@ -1428,7 +1428,7 @@ impl Render for Studio {
                             .items_center()
                             .justify_between()
                             .flex_none()
-                            .px_1()
+                            .px(px(4.))
                             .bg(rgb(p.surface))
                             .when(width >= px(300.), |d| {
                                 if preview_panel {

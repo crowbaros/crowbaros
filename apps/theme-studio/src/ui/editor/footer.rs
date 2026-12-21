@@ -12,8 +12,8 @@ fn confirmation(message: String, p: UiPalette, width: f32, cancel: Stateful<Div>
     div()
         .flex()
         .flex_col()
-        .gap_1()
-        .px_2()
+        .gap(px(4.))
+        .px(px(8.))
         .flex_none()
         .child(
             div()
@@ -27,7 +27,7 @@ fn confirmation(message: String, p: UiPalette, width: f32, cancel: Stateful<Div>
                 .flex()
                 .when(width < 350., Styled::flex_col)
                 .justify_end()
-                .gap_1()
+                .gap(px(4.))
                 .child(cancel)
                 .child(confirm),
         )
@@ -57,7 +57,7 @@ impl Studio {
                 w,
                 cx,
             )
-            .px_2();
+            .px(px(8.));
         let confirm = self
             .control(
                 ControlSpec::new(
@@ -70,7 +70,7 @@ impl Studio {
                 w,
                 cx,
             )
-            .px_2();
+            .px(px(8.));
         let text = div()
             .id("decision-text")
             .min_w_0()
@@ -98,16 +98,16 @@ impl Studio {
                 .aria_label(title)
                 .flex_none()
                 .flex()
-                .gap_1()
-                .px_2()
+                .gap(px(4.))
+                .px(px(8.))
                 .when(narrow, Styled::flex_col)
-                .when(!narrow, |d| d.items_center().gap_3().px_5())
+                .when(!narrow, |d| d.items_center().gap(px(12.)).px(px(20.)))
                 .child(text)
                 .child(
                     div()
                         .flex()
                         .flex_none()
-                        .gap_1()
+                        .gap(px(4.))
                         .justify_end()
                         .child(cancel)
                         .child(confirm),
@@ -170,8 +170,8 @@ impl Studio {
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .gap_1()
-                .px_2()
+                .gap(px(4.))
+                .px(px(8.))
                 .when(self.error, |d| {
                     d.child(
                         div()
@@ -188,18 +188,18 @@ impl Studio {
                 .child(
                     div()
                         .flex()
-                        .gap_1()
+                        .gap(px(4.))
                         .when(narrow, Styled::flex_col)
-                        .when(!narrow, |d| d.items_center().gap_3())
+                        .when(!narrow, |d| d.items_center().gap(px(12.)))
                         .when(!short || !self.error, |d| d.child("New theme name"))
                         .child(name)
                         .child(
                             div()
                                 .flex()
-                                .gap_1()
+                                .gap(px(4.))
                                 .justify_end()
-                                .child(cancel.px_2())
-                                .child(save.px_2()),
+                                .child(cancel.px(px(8.)))
+                                .child(save.px(px(8.))),
                         ),
                 )
         } else if self.decision.is_some() {
@@ -250,8 +250,8 @@ impl Studio {
                 .flex()
                 .items_center()
                 .flex_shrink_0()
-                .when(narrow, |d| d.px_2().gap_1())
-                .when(!narrow, |d| d.px_5().gap_3())
+                .when(narrow, |d| d.px(px(8.)).gap(px(4.)))
+                .when(!narrow, |d| d.px(px(20.)).gap(px(12.)))
                 .when(stacked, Styled::flex_col)
                 .child(
                     div()
@@ -420,7 +420,7 @@ impl Studio {
                             )
                             .aria_label("Apply draft…")
                             .aria_keyshortcuts("Control+Shift+A")
-                            .when(small && !compact_warning, |b| b.px_1().flex_1())
+                            .when(small && !compact_warning, |b| b.px(px(4.)).flex_1())
                             .when(compact_warning, |b| b.px_0().w(px(30.)))
                             .tooltip(move |w, cx| {
                                 Tooltip::new(if taken {
@@ -441,7 +441,7 @@ impl Studio {
                                 w,
                                 cx,
                             )
-                            .when(compact_warning, |b| b.px_1().aria_label("Save draft"))
+                            .when(compact_warning, |b| b.px(px(4.)).aria_label("Save draft"))
                             .tooltip(|w, cx| Tooltip::new("Save without applying · Ctrl+S").build(w, cx)),
                         )
                     }

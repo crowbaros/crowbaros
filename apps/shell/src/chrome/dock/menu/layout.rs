@@ -22,7 +22,7 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) fn fit(menu: &Menu, size: Size<Pixels>, text: TextSize) -> Self {
         let width = f32::from(size.width);
-        let space = f32::from(size.height) - bar_strip(text) - DOCK_HEIGHT;
+        let space = f32::from(size.height) - bar_strip(text, width) - DOCK_HEIGHT;
         let split = menu.actions_start();
         let actions = menu.rows.len() - split;
         let row = menu.row_height(split);

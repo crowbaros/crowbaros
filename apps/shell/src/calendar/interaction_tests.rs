@@ -562,7 +562,7 @@ fn the_calendar_and_timer_grow_to_hold_their_text_at_every_size() {
                 .bounds
                 .unwrap();
             assert!(
-                content.y0 >= f64::from(bar_strip(text)) * scale,
+                content.y0 >= f64::from(bar_strip(text, width)) * scale,
                 "{pixels}: {content:?}"
             );
             let emphasis = Font {

@@ -254,7 +254,8 @@ historical behavior evidence, not a current Fedora workflow.
   of type in the shell, the Agent drawer and open apps at once, for every
   theme and display, and leaves display scale, spacing and icons alone. An
   Agent drawer shorter than 560 px keeps 13 px text, since it has no room
-  for more. A new foot terminal opens at the matching size, and Ghostty
+  for more, and so do the bar and notification cards of a display narrower
+  than 600 px. A new foot terminal opens at the matching size, and Ghostty
   reloads at it. The speaker button mutes output
   without changing the volume. The microphone, Wi-Fi and Bluetooth switches show their current
   state. Brightness appears on displays with a backlight. Studio Settings opens

@@ -385,15 +385,15 @@ impl Monitor {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .py_3()
+            .gap(px(8.))
+            .py(px(12.))
             .border_b_1()
             .border_color(rgb(p.line))
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .gap_3()
+                    .gap(px(12.))
                     .child(label.to_string())
                     .child(div().font(p.mono.font()).text_size(p.mono.px(13.)).child(value)),
             )
@@ -441,10 +441,10 @@ impl Monitor {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_6()
+            .p(px(24.))
             .flex()
             .flex_col()
-            .gap_2();
+            .gap(px(8.));
         let Some(s) = &self.snapshot else {
             return body.child("Reading system metrics…").into_any_element();
         };
@@ -465,7 +465,7 @@ impl Monitor {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_3()
+                    .gap(px(12.))
                     .children(s.cores().map(|(name, value)| {
                         div()
                             .w(px(150.))
@@ -475,7 +475,7 @@ impl Monitor {
         let pair = |left, right| {
             div()
                 .flex()
-                .gap_6()
+                .gap(px(24.))
                 .child(div().flex_1().min_w_0().child(left))
                 .child(div().flex_1().min_w_0().child(right))
         };
@@ -540,6 +540,7 @@ impl Monitor {
     }
     fn processes(&mut self, w: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.palette;
+        let column = process_column(p, w.viewport_size().width.into());
         let headers = [
             ("Name", Sort::Name),
             ("PID", Sort::Pid),
@@ -548,7 +549,7 @@ impl Monitor {
             ("Memory", Sort::Memory),
             ("State", Sort::State),
         ];
-        let mut header = div().flex().gap_1();
+        let mut header = div().flex().gap(px(4.));
         for (i, (name, sort)) in headers.into_iter().enumerate() {
             let (arrow, direction) = if self.descending {
                 (Icon::ArrowDown, "Descending")
@@ -558,15 +559,15 @@ impl Monitor {
             header = header.child(
                 div()
                     .when(i == 0, gpui::Styled::flex_1)
-                    .when(i > 0, |d| d.w(p.grow(100.)))
+                    .when(i > 0, |d| d.w(column))
                     .child(
                         self.control(("sort", i), name, Control::Sort(sort), true, w, cx)
                             .w_full()
-                            .px_1()
+                            .px(px(4.))
                             .when(self.sort == sort, |button| {
                                 button
                                     .aria_description(direction)
-                                    .gap_1()
+                                    .gap(px(4.))
                                     .child(p.icon(arrow, p.text, 14.).flex_none())
                             }),
                     ),
@@ -587,8 +588,8 @@ impl Monitor {
                                 .h(p.grow(36.))
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .px_2()
+                                .gap(px(COLUMN_GAP))
+                                .px(px(ROW_INSET))
                                 .bg(rgb(if selected { p.surface } else { p.canvas }))
                                 .border_b_1()
                                 .border_color(rgb(p.line))
@@ -614,7 +615,7 @@ impl Monitor {
                                     .into_iter()
                                     .map(|v| {
                                         div()
-                                            .w(p.grow(100.))
+                                            .w(column)
                                             .flex_shrink_0()
                                             .truncate()
                                             .font(p.mono.font())
@@ -641,10 +642,10 @@ impl Monitor {
         div()
             .flex_1()
             .min_h_0()
-            .p_6()
+            .p(px(PAGE_INSET))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(12.))
             .child(div().text_size(p.interface.px(28.)).child("Processes"))
             .child(crowbar_ui::component_input(&self.query, w, cx))
             .child(div().text_color(rgb(p.muted)).child(format!(
@@ -658,7 +659,7 @@ impl Monitor {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(px(12.))
                     .child(end_btn)
                     .child(force_btn)
                     .child(
@@ -695,10 +696,10 @@ impl Monitor {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_6()
+            .p(px(24.))
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(px(16.))
             .child(div().text_size(p.interface.px(28.)).child("Services & Storage"))
             .child(
                 div().text_color(rgb(p.muted)).child(
@@ -742,7 +743,7 @@ impl Monitor {
         let p = self.palette;
         let running = service.state == ServiceState::Run;
         let changeable = service_actions::can_change(&service.name);
-        let mut buttons = div().flex().flex_shrink_0().gap_2();
+        let mut buttons = div().flex().flex_shrink_0().gap(px(8.));
         for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart]
             .into_iter()
             .filter(|_| changeable)
@@ -760,7 +761,7 @@ impl Monitor {
         let line = div()
             .flex()
             .items_center()
-            .gap_3()
+            .gap(px(12.))
             .child(
                 div()
                     .size(px(8.))
@@ -793,8 +794,8 @@ impl Monitor {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .py_2()
+            .gap(px(4.))
+            .py(px(8.))
             .border_b_1()
             .border_color(rgb(p.line))
             .child(line)
@@ -894,9 +895,9 @@ impl Render for Monitor {
             .child(
                 div()
                     .flex()
-                    .px_6()
-                    .py_3()
-                    .gap_2()
+                    .px(px(24.))
+                    .py(px(12.))
+                    .gap(px(8.))
                     .border_b_1()
                     .border_color(rgb(p.line))
                     .child(overview_btn)
@@ -929,6 +930,20 @@ impl Render for Monitor {
         root.child(crowbar_ui::status_footer(status, p))
     }
 }
+const MIN_WIDTH: f32 = 840.;
+const PAGE_INSET: f32 = 24.;
+const ROW_INSET: f32 = 8.;
+const COLUMN_GAP: f32 = 4.;
+const NAME_COLUMN: f32 = 160.;
+const DETAIL_COLUMN: f32 = 100.;
+const DETAIL_COLUMNS: f32 = 5.;
+
+fn process_column(p: UiPalette, window: f32) -> gpui::Pixels {
+    let beside = 2. * (PAGE_INSET + ROW_INSET) + DETAIL_COLUMNS * COLUMN_GAP + NAME_COLUMN;
+    let room = ((window - beside) / DETAIL_COLUMNS).max(DETAIL_COLUMN);
+    px(f32::from(p.grow(DETAIL_COLUMN)).min(room))
+}
+
 fn footer_text(error: Option<&str>, confirmation: bool, message: &str, warnings: &[String]) -> String {
     let mut status = if let Some(error) = error {
         format!("{error} Displaying the last sample; retrying automatically.")
@@ -996,7 +1011,7 @@ fn main() -> std::process::ExitCode {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(840.), px(560.))),
+                    window_min_size: Some(size(px(MIN_WIDTH), px(560.))),
                     app_id: Some("com.crowbaros.Monitor".into()),
                     ..Default::default()
                 },
@@ -1012,13 +1027,37 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::footer_text;
+    use super::{
+        COLUMN_GAP, DETAIL_COLUMN, DETAIL_COLUMNS, MIN_WIDTH, NAME_COLUMN, PAGE_INSET, ROW_INSET, footer_text,
+        process_column,
+    };
+    use crowbar_ui::UiPalette;
+    use gpui::px;
     #[test]
     fn pending_confirmation_does_not_repeat_a_completed_signal_notice() {
         let status = footer_text(None, true, "Signal sent. The process list will refresh.", &[]);
         assert!(status.contains("awaiting confirmation"));
         assert!(!status.contains("Signal sent."));
     }
+    #[test]
+    fn process_columns_grow_with_the_text_size_and_leave_the_name_its_width() {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        for size in TextSize::STOPS {
+            let p = UiPalette::default().with_text_size(size);
+            let widest = p.grow(DETAIL_COLUMN);
+            for step in 0_u16..=300 {
+                let window = MIN_WIDTH + 4. * f32::from(step);
+                let column = process_column(p, window);
+                let at = format!("{} px text in {window} px", size.px());
+                assert!(column >= px(DETAIL_COLUMN) && column <= widest, "{at}: {column:?}");
+                let name = window - 2. * (PAGE_INSET + ROW_INSET) - DETAIL_COLUMNS * (f32::from(column) + COLUMN_GAP);
+                assert!(name >= NAME_COLUMN - 0.01, "{at}: {name}");
+            }
+            assert_eq!(process_column(p, 2040.), widest, "{} px", size.px());
+        }
+    }
+
     #[test]
     fn metric_warnings_remain_visible_beside_feedback_and_errors() {
         let warnings = vec!["Network throughput unavailable".into()];

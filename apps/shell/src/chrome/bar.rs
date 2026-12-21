@@ -16,7 +16,7 @@ use crate::{
     quick_settings,
     quick_timer::{Phase, QuickTimer},
     theme::Palette,
-    ui::{bar_palette, bar_strip, icon},
+    ui::{bar_strip, display_palette, icon},
     yolo,
 };
 
@@ -418,8 +418,8 @@ fn status(item: Stateful<Div>, width: f32, compact: bool, p: Palette) -> Statefu
 impl Bar {
     fn reserve(&self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
-        let p = bar_palette(self.model.read(cx).palette(), viewport.width.into());
-        let strip = px(bar_strip(p.text_size()));
+        let p = display_palette(self.model.read(cx).palette(), viewport.width.into());
+        let strip = px(bar_strip(p.text_size(), viewport.width.into()));
         if (viewport.height - strip).abs() < px(1.) {
             return;
         }
@@ -508,7 +508,7 @@ impl Render for Bar {
         self.reserve(window, cx);
         let m = self.model.read(cx);
         let width = f32::from(window.viewport_size().width);
-        let p = bar_palette(m.palette(), width);
+        let p = display_palette(m.palette(), width);
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
         let workspaces = Workspaces::read(m);
         let fit = workspaces.layout(m, width);

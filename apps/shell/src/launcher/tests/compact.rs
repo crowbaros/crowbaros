@@ -32,7 +32,7 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
     assert!(
         panel.left() >= px(4.)
             && panel.right() <= px(width - 4.)
-            && panel.top() >= px(bar_strip(text))
+            && panel.top() >= px(bar_strip(text, width))
             && panel.bottom() <= px(bottom),
         "{panel:?} at {width}×{height} with {text} text"
     );

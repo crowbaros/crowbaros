@@ -408,7 +408,7 @@ impl Viewer {
                 div()
                     .h(px(width + 16.))
                     .flex()
-                    .px_3()
+                    .px(px(12.))
                     .children((start..(start + columns).min(count)).map(|i| {
                         let name = paths[i].file_name().unwrap_or_default().to_string_lossy().into_owned();
                         let viewer = viewer.clone();
@@ -435,7 +435,7 @@ impl Viewer {
                                 .child(label)
                                 .into_any_element()
                         };
-                        div().w(px(width)).h_full().p_1().child(
+                        div().w(px(width)).h_full().p(px(4.)).child(
                             div()
                                 .id(("viewer-tile", i))
                                 .role(Role::ListBoxOption)
@@ -445,11 +445,11 @@ impl Viewer {
                                 .cursor_pointer()
                                 .relative()
                                 .size_full()
-                                .p_2()
+                                .p(px(8.))
                                 .rounded(px(10.))
                                 .flex()
                                 .flex_col()
-                                .gap_1()
+                                .gap(px(4.))
                                 .border_2()
                                 .border_color(rgb(if i == selected { p.focus } else { p.canvas }))
                                 .hover(move |style| style.bg(rgb(p.surface)).underline())
@@ -492,7 +492,7 @@ impl Viewer {
                                     d.child(
                                         div()
                                             .absolute()
-                                            .inset_1()
+                                            .inset(px(4.))
                                             .rounded(px(6.))
                                             .border_1()
                                             .border_dashed()
@@ -571,7 +571,7 @@ impl Viewer {
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(4.))
                         .child(self.button("smaller", "Smaller", ZoomOut, self.grid.size > 0, w))
                         .child(self.button("larger", "Larger", ZoomIn, self.grid.size + 1 < SIZES.len(), w))
                         .child(self.button(
@@ -596,8 +596,8 @@ impl Viewer {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .px_3()
+                    .gap(px(4.))
+                    .px(px(12.))
                     .h(px(40.))
                     .bg(rgb(p.surface))
                     .child(div().flex_1().min_w_0().truncate().child(status))

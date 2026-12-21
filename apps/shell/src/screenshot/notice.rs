@@ -298,7 +298,8 @@ const GAP: f32 = 4.;
 fn fit(display: Size<Pixels>, text: TextSize) -> Size<Pixels> {
     size(
         (display.width - px(2. * EDGE)).clamp(px(1.), px(text.grow(WIDTH))),
-        (display.height - px(bar_strip(text) + DOCK_HEIGHT + 2. * GAP)).clamp(px(1.), px(text.grow(HEIGHT))),
+        (display.height - px(bar_strip(text, display.width.into()) + DOCK_HEIGHT + 2. * GAP))
+            .clamp(px(1.), px(text.grow(HEIGHT))),
     )
 }
 

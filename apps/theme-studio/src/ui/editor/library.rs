@@ -62,7 +62,7 @@ impl Studio {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(swatches(p, &colors, 10., 10.))
                         .child(
                             div()
@@ -74,7 +74,7 @@ impl Studio {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(
                             compact::color_sample(p, summary.result_accent.rgb())
                                 .size(px(10.))
@@ -135,7 +135,7 @@ impl Studio {
             .flex_col()
             .justify_center()
             .gap(px(5.))
-            .px_2()
+            .px(px(8.))
             .h(px(54.))
             .rounded(px(8.))
             .when(current, |d| d.bg(rgba(p.selection_bg())))
@@ -154,7 +154,7 @@ impl Studio {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(4.))
                     .child(
                         div()
                             .flex_1()
@@ -186,7 +186,7 @@ impl Studio {
         let enabled = self.interactive();
         let group = self.library.suggestions(self.library.index);
         let tile_width = ((width - 48.) / group.len().max(1) as f32).min(284.);
-        let mut tiles = div().flex().gap_2().items_center();
+        let mut tiles = div().flex().gap(px(8.)).items_center();
         for (slot, i) in group.enumerate() {
             let row = &self.library.drafts[i];
             let info = &row.info;
@@ -218,8 +218,8 @@ impl Studio {
                 .flex()
                 .flex_col()
                 .items_center()
-                .p_1()
-                .gap_2()
+                .p(px(4.))
+                .gap(px(8.))
                 .rounded(px(10.))
                 .map(|d| compact::choice_frame(d, p, current, focused))
                 .when(enabled, |d| d.cursor_pointer().hover(|h| h.bg(rgb(p.surface))))
@@ -250,7 +250,7 @@ impl Studio {
             .flex()
             .flex_col()
             .items_center()
-            .gap_3()
+            .gap(px(12.))
             .child(
                 div()
                     .text_size(p.interface.px(23.))
@@ -296,7 +296,7 @@ impl Studio {
                 w,
                 cx,
             )
-            .px_1()
+            .px(px(4.))
             .when(small, |d| d.w(px(28.)).px_0())
             .tooltip(|w, cx| Tooltip::new("Duplicate the selected theme · Ctrl+D").build(w, cx));
         let warmer = self
@@ -307,7 +307,7 @@ impl Studio {
             )
             .aria_label("Three warmer versions")
             .aria_keyshortcuts("Control+Shift+D")
-            .px_1()
+            .px(px(4.))
             .tooltip(|w, cx| Tooltip::new("Three warmer drafts · Ctrl+Shift+D").build(w, cx));
         let apply = self
             .control(
@@ -315,13 +315,13 @@ impl Studio {
                 w,
                 cx,
             )
-            .px_1();
+            .px(px(4.));
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .gap_1()
+            .gap(px(4.))
             .child(duplicate)
             .child(apply)
             .child(warmer)
@@ -382,7 +382,7 @@ impl Studio {
         let mut tabs = div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.))
             .when(tight, |d| d.gap(px(1.)))
             .flex_shrink_0();
         if short && self.library.standalone() {
@@ -418,8 +418,8 @@ impl Studio {
                     w,
                     cx,
                 )
-                .px_2()
-                .when(small, |d| d.px_1().text_size(p.interface.px(12.)))
+                .px(px(8.))
+                .when(small, |d| d.px(px(4.)).text_size(p.interface.px(12.)))
                 .when(tight, |d| d.px(px(2.)))
                 .aria_toggled(toggled(selected))
                 .when(selected, |b| {
@@ -478,7 +478,7 @@ impl Studio {
         if self.library.section == Section::Drafts && self.library.drafts.is_empty() {
             list = list.child(
                 div()
-                    .p_2()
+                    .p(px(8.))
                     .text_color(rgb(p.muted))
                     .child("Your saved drafts will appear here."),
             );
@@ -492,8 +492,8 @@ impl Studio {
             .flex()
             .flex_col()
             .bg(rgb(p.surface))
-            .when(short, |d| d.px_1().gap(px(2.)))
-            .when(!short, |d| d.p_3().gap_2())
+            .when(short, |d| d.px(px(4.)).gap(px(2.)))
+            .when(!short, |d| d.p(px(12.)).gap(px(8.)))
             .child(tabs.child(refresh))
             .child(list)
             .when(self.library.section == Section::Themes, |d| {

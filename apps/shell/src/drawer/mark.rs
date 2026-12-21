@@ -16,7 +16,7 @@ pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
 
 /// The height of the mark's chips: grown beside the person's text, inside the bar.
 pub(crate) fn chip_height(p: theme::Palette) -> Pixels {
-    p.grow(18.).min(px(crate::ui::bar_strip(p.text_size()) - 2.))
+    p.grow(18.).min(p.grow(crate::ui::BAR_HEIGHT) - px(2.))
 }
 
 pub(crate) fn activity_mark(
@@ -28,7 +28,7 @@ pub(crate) fn activity_mark(
     let m = model.read(cx);
     let state = m.agent.state();
     let mark = state.mark();
-    let p = bar_width.map_or(m.palette(), |width| crate::ui::bar_palette(m.palette(), width));
+    let p = bar_width.map_or(m.palette(), |width| crate::ui::display_palette(m.palette(), width));
     if m.agent.stopping() {
         return Some(
             div()

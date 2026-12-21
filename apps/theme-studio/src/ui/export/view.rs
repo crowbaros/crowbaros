@@ -120,9 +120,9 @@ impl View<'_> {
             .flex()
             .flex_none()
             .rounded(px(10.))
-            .p_2()
+            .p(px(8.))
             .bg(rgb(p.surface))
-            .when(narrow, |d| d.flex_col().gap_1())
+            .when(narrow, |d| d.flex_col().gap(px(4.)))
             .when(!narrow, Styled::justify_around);
         for tone in Appearance::ALL {
             let first = tone == self.draft.variant;
@@ -134,7 +134,7 @@ impl View<'_> {
             let colors = self.draft.colors_for(tone);
             let row = div()
                 .flex()
-                .gap_1()
+                .gap(px(4.))
                 .items_center()
                 .when(narrow, |d| d.w_full().justify_between())
                 .when(!narrow, Styled::flex_col)
@@ -162,7 +162,7 @@ impl View<'_> {
         let credit = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(4.))
             .w_full()
             .map(|d| {
                 if let Some(Failure::Credit(message)) = page.error {
@@ -186,7 +186,7 @@ impl View<'_> {
                     }))
                     .child(crowbar_ui::component_input(&page.author, w, cx).disabled(self.busy)),
             );
-        let mut terms = div().flex().items_center().gap_1().flex_wrap();
+        let mut terms = div().flex().items_center().gap(px(4.)).flex_wrap();
         for (command, label, active) in [
             (Command::Credit, "CC BY 4.0", !page.zero),
             (Command::Zero, "CC0 1.0", page.zero),
@@ -212,7 +212,7 @@ impl View<'_> {
             .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(12.))
             .map(|d| {
                 if let Some(Failure::Export(reason)) = &page.error {
                     d.child(self.status("export-error", reason.clone()).text_color(rgb(p.danger)))
@@ -223,7 +223,14 @@ impl View<'_> {
             .child(self.title(format!("Export “{}”", self.draft.name)))
             .child(self.tones())
             .child(scroll::target(credit, focused))
-            .child(div().flex().flex_col().gap_1().child(terms).child(self.note(license)));
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(terms)
+                    .child(self.note(license)),
+            );
         if page.generated > 0 {
             let label = if self.narrow {
                 "Generated art"
@@ -297,7 +304,7 @@ impl View<'_> {
             .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(12.))
             .child(
                 div()
                     .id("export-summary")
@@ -313,7 +320,7 @@ impl View<'_> {
                     .role(Role::Group)
                     .aria_label(format!("New folder · {location}"))
                     .flex()
-                    .gap_2()
+                    .gap(px(8.))
                     .items_center()
                     .child(p.icon(Icon::Folder, p.text, 17.).flex_none())
                     .child(div().flex_1().min_w_0().truncate().child(folder.into_owned()))
@@ -357,7 +364,7 @@ impl View<'_> {
                         .role(Role::Status)
                         .aria_label(text)
                         .flex()
-                        .gap_2()
+                        .gap(px(8.))
                         .items_center()
                         .child(image)
                         .child(div().min_w_0().flex_1().child(self.note(label)).child(description)),
@@ -380,7 +387,7 @@ impl View<'_> {
                     .aria_label(format!("Stays private · {}", rows.join(", ")))
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(4.))
                     .child(div().font_weight(p.interface.emphasis()).child("Stays private"))
                     .children(rows.into_iter().map(|text| self.note(text))),
             );

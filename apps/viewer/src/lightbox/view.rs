@@ -114,7 +114,7 @@ impl Lightbox {
             .h(p.grow(CAPTION))
             .min_w_0()
             .flex_1()
-            .px_2()
+            .px(px(8.))
             .flex()
             .items_center()
             .bg(rgb(if selected { p.surface_elevated } else { p.surface }))
@@ -280,7 +280,7 @@ impl Lightbox {
         stage = stage.child(
             rect(0., 0., width, caption)
                 .flex()
-                .gap_2()
+                .gap(px(8.))
                 .children(pair.map(|i| self.caption(i, p, cx))),
         );
         let layer = |index| {
@@ -336,7 +336,7 @@ impl Lightbox {
             };
             crowbar_ui::button(label, None, label, p, w, variant, enabled)
                 .h(p.grow(32.))
-                .px_2()
+                .px(px(8.))
                 .flex_none()
                 .whitespace_nowrap()
                 .aria_keyshortcuts(shortcut)
@@ -347,12 +347,12 @@ impl Lightbox {
         };
         let modes = div()
             .flex()
-            .gap_1()
+            .gap(px(4.))
             .child(button("Side by side", "1", Command::Mode(Mode::Side)))
             .child(button("Swipe", "2", Command::Mode(Mode::Swipe)))
             .child(button("Onion skin", "3", Command::Mode(Mode::Onion)))
             .child(button("Grid", "4", Command::Mode(Mode::Grid)));
-        let row = || div().w_full().flex_none().flex().items_center().gap_1().px_2();
+        let row = || div().w_full().flex_none().flex().items_center().gap(px(4.)).px(px(8.));
         let status = if view.status.is_empty() {
             match self.mode {
                 Mode::Swipe => format!("Divider {:.0}% · Drag the divider or press ↑ / ↓", self.curtain * 100.),

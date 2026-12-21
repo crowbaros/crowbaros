@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{BAR_HEIGHT, DOCK_HEIGHT, Layout, card, follow_agent, resize, show, window};
+use crate::ui::{bar_strip, display_palette, text_sizes};
 use crate::{launcher_client::LauncherClient, tests::test_model};
 use crowbar_protocol::notifications::Urgency;
 use gpui::{FontWeight, TestAppContext, TestDispatcher, TextRun, font, px, size};
@@ -13,26 +14,34 @@ fn even_three_persistent_cards_leave_the_dock_clear_at_high_scale(cx: &mut TestA
         for scale in (120..=360).rev().step_by(30) {
             let (width, height) = (640 * 120 / scale, 400 * 120 / scale);
             resize(width, height, cx);
-            cx.update(|cx| follow_agent(&model, cx));
-            cx.run_until_parked();
-            let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
-            assert!(
-                place.top > BAR_HEIGHT && place.top + place.height + DOCK_HEIGHT < height as f32,
-                "{id} cards at {width}×{height}: {place:?}"
-            );
-            let mut view = window(&model, cx);
-            let mut bottom = px(0.);
-            let selectors = [
-                "notification-source-1",
-                "notification-source-2",
-                "notification-source-3",
-            ];
-            for &selector in selectors[..id as usize].iter().rev() {
-                let app = view.debug_bounds(selector).unwrap();
-                assert!(app.top() > bottom && app.size.height >= px(15.), "{app:?}");
-                bottom = app.bottom();
+            for pixels in text_sizes::WALK {
+                let p = display_palette(text_sizes::set(&model, pixels, cx), width as f32);
+                cx.update(|cx| follow_agent(&model, cx));
+                cx.run_until_parked();
+                let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
+                let at = format!("{id} cards at {width}×{height} and {pixels} px");
+                assert!(
+                    place.top > bar_strip(p.text_size(), width as f32)
+                        && place.top + place.height + DOCK_HEIGHT < height as f32,
+                    "{at}: {place:?}"
+                );
+                let mut view = window(&model, cx);
+                let mut bottom = px(0.);
+                let selectors = [
+                    "notification-source-1",
+                    "notification-source-2",
+                    "notification-source-3",
+                ];
+                for &selector in selectors[..id as usize].iter().rev() {
+                    let app = view.debug_bounds(selector).unwrap();
+                    assert!(
+                        app.top() > bottom && app.size.height >= p.interface.px(16.) - px(1.),
+                        "{at}: {app:?}"
+                    );
+                    bottom = app.bottom();
+                }
+                assert!(bottom < px(place.height), "{at}");
             }
-            assert!(bottom < px(place.height));
         }
     }
 }
@@ -235,7 +244,7 @@ fn a_visible_notification_reflows_when_the_text_size_changes() {
     let large = model.read_with(&cx, |m, _| m.notify_window.unwrap().1);
     assert!(lines(&cx) >= 2);
     assert!(large.height > medium.height + 12., "{medium:?} to {large:?}");
-    let strip = |pixels| crate::ui::bar_strip(TextSize::new(pixels).unwrap());
+    let strip = |pixels| crate::ui::bar_strip(TextSize::new(pixels).unwrap(), 1280.);
     assert_eq!(large.top - small.top, strip(20) - strip(11));
     assert!(strip(20) > BAR_HEIGHT && strip(11) == BAR_HEIGHT);
     apply(11, Weight::Regular, &mut cx);
@@ -244,8 +253,6 @@ fn a_visible_notification_reflows_when_the_text_size_changes() {
 
 #[test]
 fn three_cards_hold_their_lines_between_the_bar_and_dock_at_every_text_size() {
-    use crate::ui::{bar_strip, text_sizes};
-
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
@@ -268,7 +275,8 @@ fn three_cards_hold_their_lines_between_the_bar_and_dock_at_every_text_size() {
             cx.run_until_parked();
             let place = model.read_with(&cx, |m, _| m.notify_window.unwrap().1);
             assert!(
-                place.top > bar_strip(p.text_size()) && place.top + place.height + DOCK_HEIGHT < height as f32,
+                place.top > bar_strip(p.text_size(), width as f32)
+                    && place.top + place.height + DOCK_HEIGHT < height as f32,
                 "{pixels} at {width}×{height}: {place:?}"
             );
             let (rows, pad) = model.read_with(&cx, |m, cx| {

@@ -563,7 +563,7 @@ fn dock_menus_grow_their_rows_and_keep_their_labels_whole_at_every_text_size() {
             text_sizes::assert_apart(&mut win, &report, &[Role::Button, Role::Heading]);
             let panel = win.debug_bounds("Dock menu panel").unwrap();
             assert!(
-                panel.top() >= px(bar_strip(text)) && panel.bottom() <= px(height - DOCK_HEIGHT),
+                panel.top() >= px(bar_strip(text, width)) && panel.bottom() <= px(height - DOCK_HEIGHT),
                 "{pixels} at {width} × {height}: {panel:?}"
             );
             assert!(panel.left() >= px(0.) && panel.right() <= px(width));
