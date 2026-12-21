@@ -815,6 +815,8 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
         };
         let snapshot = Snapshot {
             connected: true,
+            workspace: 4,
+            visiting: Some("t-2".into()),
             active: editor("0x2"),
             clients: vec![
                 editor("0x1"),
@@ -892,12 +894,59 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
                 }
             }
         };
-        if keyboard {
-            win.simulate_keystrokes("ctrl-shift-w");
-        } else {
-            click_drawer_control(&view, win, "agent-workspace");
-        }
+        let desktop = |win: &mut VisualTestContext, update: fn(&mut Snapshot)| {
+            model.update(win, |m, _| update(&mut m.snapshot));
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+        };
+        let change = |win: &mut VisualTestContext| {
+            if keyboard {
+                win.simulate_keystrokes("ctrl-shift-w");
+            } else {
+                click_drawer_control(&view, win, "agent-workspace");
+            }
+        };
+        let visit = "Go to the Agent's workspace";
+        let back = "Return to workspace 4";
+        assert!(has(win, Role::Button, visit));
+        change(win);
         assert_eq!(next(), json!({"op":"show_agent_workspace","thread":"t-1"}));
+        desktop(win, |s| s.visiting = Some("t-1".into()));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        assert!(has(win, Role::Button, back));
+        assert!(!has(win, Role::Button, visit));
+        if !keyboard {
+            let center = control_bounds(&view, win, "agent-workspace").unwrap().center();
+            win.simulate_mouse_move(center, None, Default::default());
+            show_tip(win);
+            assert!(win.debug_bounds("Tip: Return to workspace 4 · Ctrl+Shift+W").is_some());
+            win.simulate_mouse_down(center, gpui::MouseButton::Left, Default::default());
+            desktop(win, |s| s.visiting = None);
+            assert!(has(win, Role::Button, visit));
+            win.simulate_mouse_up(center, gpui::MouseButton::Left, Default::default());
+            win.run_until_parked();
+            desktop(win, |s| s.visiting = Some("t-1".into()));
+        }
+        change(win);
+        assert_eq!(next(), json!({"op":"focus_workspace","id":4}));
+        desktop(win, |s| s.visiting = None);
+        super::focus_button(win, visit);
+        super::press_and_hold(win, if keyboard { "space" } else { "enter" });
+        assert_eq!(next(), json!({"op":"show_agent_workspace","thread":"t-1"}));
+        desktop(win, |s| s.visiting = Some("t-1".into()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(id, node)| *id == tree.focus && node.label() == Some(back))
+        );
+        desktop(win, |s| s.clients.retain(|c| c.thread.as_deref() != Some("t-1")));
+        assert!(has(win, Role::Button, back));
+        super::press_and_hold(win, if keyboard { "enter" } else { "space" });
+        assert_eq!(next(), json!({"op":"focus_workspace","id":4}));
+        desktop(win, |s| s.visiting = None);
+        assert!(control_bounds(&view, win, "agent-workspace").is_none());
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
         if keyboard {
             win.simulate_keystrokes("ctrl-shift-j");
         } else {

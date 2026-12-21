@@ -352,6 +352,12 @@ struct PickerHarness {
     mode_focus: Option<(String, FocusHandle)>,
 }
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum WorkspaceTarget {
+    Agent,
+    Personal(i32),
+}
+
 #[derive(Default)]
 struct ProjectCursor {
     index: usize,
@@ -970,15 +976,27 @@ impl AgentSurface {
         compositor.focus_window(address.into());
     }
 
-    fn return_to_workspace(&self, thread: &str, cx: &App) {
+    fn workspace_target(&self, thread: &str, cx: &App) -> Option<WorkspaceTarget> {
         let m = self.model.read(cx);
-        if !m.snapshot.locked
-            && !m.agent.state().list_view()
-            && m.agent.state().thread() == Some(thread)
-            && crate::agent_workspaces::thread_has_windows(&m.snapshot, thread)
+        let snapshot = &m.snapshot;
+        if !snapshot.connected
+            || snapshot.locked
+            || m.agent.state().list_view()
+            || m.agent.state().thread() != Some(thread)
         {
-            log::info!("SHELL agent workspace show thread={thread}");
-            m.compositor.show_agent_workspace(thread.into());
+            return None;
+        }
+        if snapshot.visiting.as_deref() == Some(thread) {
+            return (snapshot.workspace > 0).then_some(WorkspaceTarget::Personal(snapshot.workspace));
+        }
+        crate::agent_workspaces::thread_has_windows(snapshot, thread).then_some(WorkspaceTarget::Agent)
+    }
+
+    fn switch_workspace(&self, thread: &str, target: WorkspaceTarget, cx: &App) {
+        let compositor = &self.model.read(cx).compositor;
+        match target {
+            WorkspaceTarget::Agent => compositor.show_agent_workspace(thread.into()),
+            WorkspaceTarget::Personal(id) => compositor.focus_workspace(id),
         }
     }
 

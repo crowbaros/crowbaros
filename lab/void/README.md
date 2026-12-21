@@ -318,7 +318,8 @@ them with `results.json`.
 | Quote a PDF in Viewer and selected words in Editor. Choose a new thread each time. | 08a–09b | The PDF belongs to Atlas and refers to page one. The words belong to Beacon. Check both spaces in the Editor filename `field  notes.txt`. Each quote has a destination screen and a separate review before Send. |
 | Select a second line in Beacon's Editor and choose River crossing review. | 10a–10b | Check the existing Atlas thread and its earlier message. The source and destination belong to different projects. |
 | Ask the Agent to open Atlas and move Editor. Click **Show window** on the terminal request. Return with Super+L and choose **Not now**. | 11–13 | The Agent has its own Files window. Check the scope of the request, the Field Maps terminal and the same unanswered request on return. The answer reports a refusal. |
-| Click the thread's workspace button, return to the source, expand Beacon and reopen the saved draft. | 14–16 | Check the Agent's Files window, the same Editor on workspace two and the original Beacon draft with no added quotes. |
+| Type a note. Click the thread's workspace button twice. Press Ctrl+Shift+W twice and keep typing. | 14–14b | Check the Agent's Files window and the number on the return button. Both trips end on the original workspace with the same unsent draft. |
+| Visit the thread's workspace again, return to the source, expand Beacon and reopen the saved draft. | 15–16 | Check the same Editor on workspace two and the original Beacon draft with no added quotes. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the

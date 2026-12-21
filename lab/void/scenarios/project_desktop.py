@@ -303,6 +303,41 @@ def refused(view, terminal, requests):
                     for r in requests for text in [r['prompt'], r['tool_output'] or '', *r['history_tool_outputs']]))
 
 
+def visit_workspace(stub, tid):
+    session = stub.session
+    home = session.snapshot()['workspace']
+    before = turns(stub)
+    note = 'Keep the original path'
+
+    def at_home():
+        snap = session.snapshot()
+        return snap and not snap.get('visiting') and snap['workspace'] == home
+
+    session.type(note)
+    session.wait('the note is an unsent draft', lambda: session.agent_view()['draft'] == note)
+    click(stub, 'agent-workspace')
+    session.wait('the thread opens its own Agent workspace', lambda: session.snapshot().get('visiting') == tid)
+    capture(session, '14-agent-workspace')
+    click(stub, 'agent-workspace')
+    session.wait('the same control returns to the personal workspace', at_home)
+    capture(session, '14a-personal')
+    session.key('ctrl', 'shift', 'w')
+    session.wait('the shortcut opens the same Agent workspace', lambda: session.snapshot().get('visiting') == tid)
+    session.key('ctrl', 'shift', 'w')
+    session.wait('the shortcut returns to the personal workspace', at_home)
+    session.type(' here')
+    view = session.wait('the keyboard still edits the same note',
+                        lambda: (v := session.agent_view()) and v['draft'] == note + ' here' and v)
+    session.check('the round trips kept the draft in the same thread without sending it',
+                  view['drawer_up'] and view['state']['thread'] == tid and turns(stub) == before)
+    capture(session, '14b-continued')
+    session.key('ctrl', 'a')
+    session.key('backspace')
+    session.wait('the draft is empty', lambda: not session.agent_view()['draft'])
+    click(stub, 'agent-workspace')
+    session.wait('the next visit opens the same thread', lambda: session.snapshot().get('visiting') == tid)
+
+
 def arrange(stub, tid, editor, terminal):
     session = stub.session
     for name, args in [('move', {'window': editor, 'workspace': 2}), ('read', {'id': terminal, 'scope': 'visible'})]:
@@ -322,9 +357,7 @@ def arrange(stub, tid, editor, terminal):
     session.check('the Model saw a refusal and no unshared text, file contents or unpublished draft',
                   refused(denied, terminal, stub.stub_requests()))
     capture(session, '13-denied')
-    click(stub, 'agent-workspace')
-    session.wait('the thread opens its own Agent workspace', lambda: session.snapshot().get('visiting') == tid)
-    capture(session, '14-agent-workspace')
+    visit_workspace(stub, tid)
     return_to_source(stub, editor)
     session.check('the drawer returns to the moved editor in workspace two', session.snapshot()['workspace'] == 2)
     capture(session, '15-returned')

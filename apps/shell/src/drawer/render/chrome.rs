@@ -3,6 +3,7 @@ mod projects;
 use super::turn::{failure_card, field_fill, yolo_amber};
 use super::*;
 use crate::agent::controller::review::RecheckState;
+use crate::drawer::WorkspaceTarget;
 pub(super) use projects::project_items;
 use std::fmt::Write as _;
 
@@ -644,6 +645,53 @@ impl AgentSurface {
             })
     }
 
+    fn workspace_button(
+        &self,
+        thread: &str,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let target = self.workspace_target(thread, cx)?;
+        let thread = thread.to_owned();
+        let label = match target {
+            WorkspaceTarget::Agent => "Go to the Agent's workspace".to_owned(),
+            WorkspaceTarget::Personal(id) => format!("Return to workspace {id}"),
+        };
+        let tip = style::Tip::new(format!("{label} · Ctrl+Shift+W"), p).live("workspace-tip", window, cx);
+        let button = style::icon_control(
+            ("agent-workspace", gpui::hash(&(&thread, target))),
+            label.into(),
+            true,
+            p,
+        )
+        .aria_keyshortcuts("Control+Shift+W")
+        .tooltip(move |_, _| tip.clone().into())
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
+        .child(tracked(&self.frame, "agent-workspace".into(), false));
+        let button = match target {
+            WorkspaceTarget::Agent => button.child(icon("display", p.muted, 16.)),
+            WorkspaceTarget::Personal(id) => button
+                .bg(rgb(p.surface))
+                .text_size(p.interface.px(style::SMALL))
+                .text_color(rgb(p.text))
+                .child(icon("chevron-left", p.text, 12.))
+                .child(id.to_string()),
+        };
+        Some(activate_once(
+            button,
+            move |this, _, cx| {
+                if this.workspace_target(&thread, cx) == Some(target) {
+                    this.switch_workspace(&thread, target, cx);
+                }
+            },
+            cx,
+        ))
+    }
+
     /// The bar over the drawer's main part: where the person is, and the
     /// controls of the surface itself.
     pub(super) fn header(
@@ -674,11 +722,10 @@ impl AgentSurface {
         let titled = matches!(view, View::Thread | View::Form);
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
-        let workspace_thread = state
+        let workspace = state
             .thread()
             .filter(|_| view == View::Thread)
-            .filter(|thread| crate::agent_workspaces::thread_has_windows(&self.model.read(cx).snapshot, thread))
-            .map(str::to_string);
+            .and_then(|thread| self.workspace_button(thread, p, window, cx));
         let opening = state.loading()
             && state
                 .open_thread_summary()
@@ -687,8 +734,7 @@ impl AgentSurface {
             .thread()
             .filter(|_| view == View::Thread && (state.thread_options_available() || opening));
         let root = options.filter(|_| state.thread_has_root_allowance());
-        let available =
-            width - if workspace_thread.is_some() { 32. } else { 0. } - if root.is_some() { 56. } else { 0. };
+        let available = width - if workspace.is_some() { 32. } else { 0. } - if root.is_some() { 56. } else { 0. };
         let mut bar = div()
             .flex_none()
             .h(header_height(window, p))
@@ -899,16 +945,18 @@ impl AgentSurface {
                 view == View::List && (width >= 420. || (width >= 340. && state.connected() && !state.no_harness()));
             bar = bar.child(self.new_thread_button(free, labeled, p, cx));
         }
-        if let Some(thread) = workspace_thread {
-            bar = bar.child(
-                style::icon_button("agent-workspace", "display", "Go to the Agent's workspace", true, p)
-                    .aria_keyshortcuts("Control+Shift+W")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(tracked(&self.frame, "agent-workspace".into(), false))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.return_to_workspace(&thread, cx);
-                    })),
-            );
+        let workspace_focus = window
+            .use_keyed_state("agent-workspace-focus", cx, |_, cx| cx.focus_handle().tab_stop(true))
+            .read(cx)
+            .clone();
+        if let Some(button) = workspace {
+            bar = bar.child(button.track_focus(&workspace_focus));
+        } else if workspace_focus.is_focused(window) {
+            cx.defer_in(window, move |this, w, cx| {
+                if workspace_focus.is_focused(w) {
+                    this.focus_composer(w, cx);
+                }
+            });
         }
         let can_project = state.connected() && !state.mode_locked();
         if let Some(thread) = root {
