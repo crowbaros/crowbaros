@@ -56,11 +56,11 @@ fn query(commands: &Receiver<AgentCommand>) -> HistoryQuery {
     let sent: Vec<_> = commands.try_iter().collect();
     no_harness(&sent);
     sent.into_iter()
-        .filter_map(|cmd| match cmd {
+        .rev()
+        .find_map(|cmd| match cmd {
             AgentCommand::SearchHistory(query) => Some(query),
             _ => None,
         })
-        .last()
         .expect("search command")
 }
 
