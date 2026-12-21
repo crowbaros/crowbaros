@@ -299,7 +299,7 @@ impl Popover for Overlay {
                 m.screenshot_editor = None;
             }
         });
-        cx.drop_image(self.preview.clone(), Some(w));
+        let _ = w.drop_image(self.preview.clone());
         w.remove_window();
         log::info!("SHELL screenshot open=false");
     }
@@ -712,7 +712,7 @@ impl Overlay {
     }
 
     fn replace_preview(&mut self, image: Arc<RenderImage>, w: &mut Window, cx: &mut Context<Self>) {
-        cx.drop_image(std::mem::replace(&mut self.preview, image), Some(w));
+        let _ = w.drop_image(std::mem::replace(&mut self.preview, image));
         cx.notify();
     }
 
