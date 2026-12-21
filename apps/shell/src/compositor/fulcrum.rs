@@ -357,6 +357,25 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::Configure(request)).map(drop)
     }
 
+    fn window_placement_config(&self) -> Result<serde_json::Value> {
+        self.request(&ControlRequest::Settings(
+            settings_bridge::Request::WindowPlacementConfig,
+        ))
+        .map(ReplyBody::into_value)
+    }
+
+    fn configure_window_default(&self, request: serde_json::Value) -> Result<()> {
+        self.request(&ControlRequest::Configure(request)).map(drop)
+    }
+
+    fn configure_window_app(&self, request: serde_json::Value) -> Result<()> {
+        self.request(&ControlRequest::Configure(request)).map(drop)
+    }
+
+    fn clear_window_placement(&self, request: serde_json::Value) -> Result<()> {
+        self.request(&ControlRequest::Configure(request)).map(drop)
+    }
+
     fn grant_share(
         &self,
         thread: &str,

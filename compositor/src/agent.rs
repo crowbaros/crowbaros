@@ -201,14 +201,18 @@ mod tests {
     };
 
     #[test]
-    fn the_app_ids_fulcrum_knows_by_name_are_the_two_written_once() {
+    fn the_app_ids_fulcrum_knows_by_name_match_the_contract() {
         let written = parse_object(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/app-ids/app-ids.json"
         )))
         .unwrap();
-        let known = [("agent", AGENT_APP_ID), ("lever-settings", LEVER_SETTINGS_APP_ID)]
-            .map(|(app, app_id)| (app.to_string(), Value::String(app_id.to_string())));
+        let known = [
+            ("agent", AGENT_APP_ID),
+            ("lever-settings", LEVER_SETTINGS_APP_ID),
+            ("placement-guide", crate::model::window_placement::GUIDE_ID),
+        ]
+        .map(|(app, app_id)| (app.to_string(), Value::String(app_id.to_string())));
         assert_eq!(written, BTreeMap::from(known));
     }
 }

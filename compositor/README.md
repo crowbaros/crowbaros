@@ -71,8 +71,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **xdg-shell windows and popups**: the configure handshake, window geometry,
   positioners, `wl_surface.enter` and `leave`, and the protocol's errors. A
   new window opens inside the usable area of the output the pointer is on,
-  offset from the last, opens above, and takes the keyboard, as on any
-  desktop (`com.crowbaros.LeverSettings` opens centred on that output instead
+  at the [first free opening position](#opening-floating-windows). It
+  opens above and takes the keyboard (`com.crowbaros.LeverSettings` opens centred on that output instead
   of staggered). A dialog, a window with a parent, opens on its parent's
   workspace, centred over its parent, inside the usable area, and stays
   above it: raising a window raises its dialogs with it, and raising a
@@ -550,6 +550,32 @@ The compositor Milestone 0 brought here, the baseline, is at commit
 and CrowbarOS has built it in the baseline's place since
 [crowbaros#198](https://github.com/crowbaros/crowbaros/pull/198).
 
+## Opening floating windows
+
+[`window_placement.rs`](src/model/window_placement.rs) resolves the opening
+rectangle on the display under the pointer. The global rule covers ordinary
+floating windows on workspaces 1–9. An app ID can select its own rectangle or
+opt out. The built-in position offsets the content by 48 logical pixels on
+each axis and lets the app choose its size. Child dialogs, Lever Settings,
+maximized and fullscreen launches and Agent workspaces keep their own rules.
+
+Each saved coordinate is a fraction of the usable area in basis points.
+Fulcrum rounds each to the nearest logical pixel. It subtracts the frame
+edges and titlebar, applies the client's size hints and asks for that content
+size in the first configure. A position-only rule leaves both dimensions at
+zero. Mapping takes account of the size the client actually commits and
+reconciles the requested size. If the display changes size or moves before
+the client responds, Fulcrum resolves the opening rule on that display's
+current usable area and keeps the stagger offset. A minimum larger than the
+available space still takes precedence.
+
+A visible floating window on that workspace and display occupies a slot
+when its outer top left is less than 16 logical pixels away on both axes.
+Try the default first, then step 32 pixels right and down. Reverse an axis
+that has no room for a step, or keep it fixed if neither direction fits.
+Use the clamped default again when every reachable slot is occupied.
+A Studio Settings guide opens directly at the target and occupies no slot.
+
 ## The control channel
 
 The shell's control channel is a path socket of its own, at
@@ -625,6 +651,10 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"trial_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951}` | Tries an exact mode without saving it. The reply carries `{"reply":"output_trial","name":"HDMI-A-1","deadline_ns":15000000000}` with the actual deadline on `CLOCK_MONOTONIC` in nanoseconds |
 | `{"op":"confirm_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Saves the placement for this trial if it is still active and the display has switched |
 | `{"op":"revert_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Restores this trial's previous mode. A request for a trial that has ended leaves the display alone |
+| `{"op":"window_placement_config"}` | Returns schema version 1, the global rectangle or `null`, and the overrides by app ID |
+| `{"op":"configure_window_default","x_bp":2000,"y_bp":1000,"width_bp":6000,"height_bp":7500,"apply_size":true}` | Sets the global rule. Send only `"clear":true` with the op to reset it |
+| `{"op":"configure_window_app","app_id":"foot","mode":"app_default"}` | Opts out of the global rule. For a custom rule, send `"mode":"custom"` and the rectangle fields |
+| `{"op":"clear_window_placement","app_id":"foot"}` | Removes one override. Omit the app ID to clear the global rule alone, or send `"all":true` without an app ID to clear all rules |
 | `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), or `"use_display"` (with `"target":"HDMI-A-1"`, pinned to the workspace showing when granted). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/control/shares.rs`) |
 | `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface (`src/control/shares.rs`) |
 | `{"op":"revoke_share","thread":"t-1","kind":"clipboard","token":"..."}` | Revokes a matching Share/Allowance for a thread (all Shares/Allowances for that thread when `"kind"` is omitted, or only the single matching one-shot `"token"` when `"token"` is given) |
@@ -1092,9 +1122,16 @@ A caller that is not the shell has the actions on windows and workspaces:
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`,
 `windows minimize`, `windows unminimize`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 6. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 7. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
+
+Version 7 adds a `window_geometry` event for each window on workspaces
+1–9 with an output. It gives the window state, logical outer frame relative
+to the usable area, that area's dimensions and the four fractions in basis
+points. A snapped window reports the frame the person sees. A minimized
+window reports the minimized state even if it was snapped. An older binding
+receives the same list as before.
 
 Viewer uses version 5's `inhibit_idle` on a separate connection. Fulcrum
 requires an unlocked session and exactly one mapped app window whose

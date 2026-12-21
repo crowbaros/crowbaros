@@ -300,7 +300,8 @@ historical behavior evidence, not a current Fedora workflow.
   activity. **Ask pending**, **Waiting for you**, **Working** and
   **Done** follow the thread. Enter opens it in the Agent's surface.
   Use `:` for Settings pages. For example, `:resolution` finds Displays
-  in Studio Settings and `:harnesses` finds Harnesses in Lever Settings.
+  and `:windows` finds Windows in Studio Settings. Use `:harnesses` for
+  Harnesses in Lever Settings.
   Enter focuses the app's existing window or opens one directly on that
   page. Finish unsaved edits in that window before changing pages.
   Use `#` for windows and workspaces.
@@ -336,7 +337,11 @@ historical behavior evidence, not a current Fedora workflow.
   Escape in search closes the launcher. On small desktops the launcher
   keeps the selected action in view as you move through the list.
 - Choose a window's actions to focus it, close it or move it to the
-  current workspace. For a Settings result, open the page or copy its
+  current workspace. On a floating or snapped window, choose **Set as
+  default opening place & size** for all apps or **Set as default for**
+  the named app. To use the window you were working in when you opened
+  the launcher, search for `>default opening` or `>default for focused app`.
+- For a Settings result, open the page or copy its
   URI to the clipboard. A project's actions open the project or a new
   thread in it, show its primary folder in Files, or open the project's
   page in Lever Settings. Search for a named project action like
@@ -1006,7 +1011,11 @@ historical behavior evidence, not a current Fedora workflow.
   through **Copy Markdown** when the selection has formatting, **Quote**
   and any available Side action. Enter or Space uses the focused action.
   **Ctrl+C** copies the text, **Ctrl+Shift+C** copies the Markdown and
-  **Super+Q** opens the quote. A long comment scrolls inside its field.
+  **Super+Q** opens the quote card, the same card Quote shows for a quote
+  from another app ([Ask Agent](#ask-agent)). Tab and Shift+Tab move
+  between the comment, **Cancel**, **Add** and **Close quote** in the
+  title row. Enter adds the quote. Escape or **Close quote** cancels it.
+  A long comment scrolls inside its field.
   Clicking outside closes an empty comment. Once you type, the comment
   stays open even if you click outside or the linked thread changes name.
   Escape cancels the comment. Escape on a selection clears it and puts
@@ -1784,6 +1793,14 @@ Choose **New thread in** a project for a fresh draft in its primary
 folder. You can also choose **New thread** with **No project**, an
 unsent draft or an existing thread. The active app's folder does not
 decide where the quote goes.
+
+Quote shows the same [quote card](src/quote_card.rs) as a selection in a
+thread, at the pointer and with **From**, **To**, any pictures and
+**Attach visible image** added. Tab and Shift+Tab move through
+**Close quote** in the title row, **To**, **Attach visible image**, each
+picture's remove button, the comment, **Cancel**, **Stage** and
+**Open draft** or **Open thread**. A long comment scrolls inside its
+field, above the actions.
 
 Add an optional comment. **Stage** (Enter) saves the quote at that
 destination. **Open draft** or **Open thread** (Ctrl+Enter) also brings

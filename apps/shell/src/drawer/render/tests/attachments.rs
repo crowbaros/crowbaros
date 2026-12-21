@@ -304,13 +304,15 @@ fn quotes_and_files_leave_the_highlighted_command_in_view(cx: &mut TestAppContex
         view.read(cx).model.clone().update(cx, |m, _| {
             for n in 0..6 {
                 let text = format!("Passage {n}");
-                m.agent.handle_intent(AgentIntent::AddQuote {
-                    preview: text.clone(),
-                    markdown: text,
-                    is_code: false,
-                    code_language: None,
-                    comment: String::new(),
-                });
+                m.agent
+                    .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                        preview: text.clone(),
+                        markdown: text,
+                        is_code: false,
+                        code_language: None,
+                        comment: String::new(),
+                        ..Default::default()
+                    })));
             }
         });
         w.refresh();
@@ -536,13 +538,15 @@ fn passages(view: &Entity<AgentSurface>, win: &mut VisualTestContext, count: usi
         view.read(cx).model.clone().update(cx, |m, _| {
             for n in 1..=count {
                 let text = format!("Passage {n} {}", "with a long excerpt. ".repeat(14));
-                m.agent.handle_intent(AgentIntent::AddQuote {
-                    preview: text.clone(),
-                    markdown: text,
-                    is_code: false,
-                    code_language: None,
-                    comment: String::new(),
-                });
+                m.agent
+                    .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                        preview: text.clone(),
+                        markdown: text,
+                        is_code: false,
+                        code_language: None,
+                        comment: String::new(),
+                        ..Default::default()
+                    })));
             }
         });
         w.refresh();
@@ -784,7 +788,6 @@ fn undo_waits_for_the_keyboard_and_never_redirects_enter_to_send(cx: &mut TestAp
 
 #[gpui::test]
 fn an_open_picture_leaves_room_for_its_comment_and_actions_at_narrow_widths(cx: &mut TestAppContext) {
-    use crate::agent::controller::GlobalQuoteInput;
     for (width, height) in [(320., 320.), (360., 440.), (427., 600.), (760., 480.)] {
         let (view, win) = composer(cx, 0);
         click_drawer_control(&view, win, "dismiss-attachment-notice");
@@ -793,8 +796,8 @@ fn an_open_picture_leaves_room_for_its_comment_and_actions_at_narrow_widths(cx: 
             let id = view.read(cx).model.clone().update(cx, |m, _| {
                 let target = m.agent.default_global_quote_target().0;
                 m.agent
-                    .handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
-                        target,
+                    .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                        at: crate::agent::controller::QuoteAt::Chosen(target),
                         preview: String::new(),
                         markdown: String::new(),
                         is_code: false,

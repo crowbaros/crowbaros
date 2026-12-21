@@ -4,3 +4,4 @@
 
 pub(crate) mod input;
 pub(crate) mod power;
+pub(crate) mod windows;

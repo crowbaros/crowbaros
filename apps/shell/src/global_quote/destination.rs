@@ -1,4 +1,5 @@
-use super::{GlobalQuotePopover, Palette, QuoteChoice, icon};
+use super::{GlobalQuotePopover, Palette, QuoteChoice};
+use crate::tokens;
 use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle};
 use gpui::{prelude::*, *};
 
@@ -54,7 +55,7 @@ impl GlobalQuotePopover {
             let mut field = TextInput::new("Find a project, thread or draft", 256, cx)
                 .with_aria_label("Find a project, thread or draft")
                 .with_style(TextInputStyle::Bare)
-                .with_text_size(14.)
+                .with_text_size(tokens::BODY)
                 .with_line_height(20.)
                 .with_inner_height(24.)
                 .with_inner_padding(4.)
@@ -86,13 +87,18 @@ impl GlobalQuotePopover {
 
     pub(super) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = None;
-        window.focus(&self.comment_input.focus_handle(cx), cx);
+        if std::mem::take(&mut self.chosen_from_destination) {
+            window.focus(&self.card.handle(super::Stop::Destination, cx), cx);
+        } else {
+            self.card.focus_comment(window, cx);
+        }
         cx.notify();
     }
 
     fn choose(&mut self, choice: QuoteChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.destination = choice;
         self.notice = None;
+        self.chosen_from_destination = false;
         self.close_picker(window, cx);
     }
 
@@ -100,22 +106,6 @@ impl GlobalQuotePopover {
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         if mods.alt || mods.platform || mods.function || mods.shift {
-            return;
-        }
-        if mods.control && key == "i" && self.snapshot.is_some() && self.picker.is_none() {
-            cx.stop_propagation();
-            if !event.is_held {
-                self.toggle_snapshot(window, cx);
-            }
-            return;
-        }
-        if mods.control && key == "p" && !event.is_held {
-            cx.stop_propagation();
-            if self.picker.is_some() {
-                self.close_picker(window, cx);
-            } else {
-                self.open_picker(window, cx);
-            }
             return;
         }
         let Some(picker) = &mut self.picker else { return };
@@ -165,73 +155,6 @@ impl GlobalQuotePopover {
         }
     }
 
-    pub(super) fn destination_button(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let choice = &self.destination;
-        div()
-            .id("global-quote-target")
-            .role(Role::Button)
-            .aria_label(format!("Change destination, {}, {}", choice.title, choice.detail))
-            .aria_keyshortcuts("Control+P")
-            .aria_expanded(self.picker.is_some())
-            .w_full()
-            .flex_none()
-            .px(px(9.))
-            .py(px(7.))
-            .rounded(px(6.))
-            .bg(rgb(p.surface))
-            .border_1()
-            .border_color(rgb(p.line))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .cursor_pointer()
-            .hover(move |s| s.border_color(rgb(p.accent)))
-            .on_click(cx.listener(|this, _, w, cx| {
-                if this.picker.is_some() {
-                    this.close_picker(w, cx);
-                } else {
-                    this.open_picker(w, cx);
-                }
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child("To"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                            .child(choice.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(rgb(p.muted))
-                            .child(choice.detail.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.))
-                    .text_color(rgb(p.muted))
-                    .child("Ctrl+P"),
-            )
-            .child(icon("chevron-down", p.muted, 12.))
-    }
-
     pub(super) fn render_picker(&self, picker: &Picker, p: Palette, max_height: f32, cx: &mut Context<Self>) -> Div {
         let mut list = div()
             .id("global-quote-target-list")
@@ -241,8 +164,8 @@ impl GlobalQuotePopover {
             .max_h(px(max_height.clamp(100., 270.)))
             .overflow_y_scroll()
             .track_scroll(&picker.scroll)
-            .rounded(px(6.))
-            .bg(rgb(p.canvas))
+            .rounded(px(tokens::RADIUS_M))
+            .bg(rgb(tokens::field_fill(p)))
             .border_1()
             .border_color(rgb(p.line))
             .p(px(4.))
@@ -253,6 +176,7 @@ impl GlobalQuotePopover {
             list = list.child(
                 div()
                     .p(px(8.))
+                    .text_size(px(tokens::SMALL))
                     .text_color(rgb(p.muted))
                     .child("No matching destinations"),
             );
@@ -271,15 +195,17 @@ impl GlobalQuotePopover {
                     .flex_none()
                     .px(px(8.))
                     .py(px(5.))
-                    .rounded(px(4.))
+                    .rounded(px(tokens::RADIUS_S))
                     .cursor_pointer()
                     .border_1()
                     .border_color(transparent_black())
-                    .when(selected, |el| el.bg(rgb(p.surface)).border_color(rgb(p.focus)))
-                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .when(selected, |el| {
+                        el.bg(rgb(tokens::hover_fill(p))).border_color(rgb(p.focus))
+                    })
+                    .hover(move |s| s.bg(rgb(tokens::hover_fill(p))))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(tokens::UI))
                             .line_height(px(18.))
                             .text_color(rgb(p.text))
                             .text_ellipsis()
@@ -287,7 +213,7 @@ impl GlobalQuotePopover {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(tokens::SMALL))
                             .line_height(px(17.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
@@ -310,13 +236,14 @@ impl GlobalQuotePopover {
                     .py(px(4.))
                     .border_1()
                     .border_color(rgb(p.focus))
-                    .rounded(px(6.))
+                    .rounded(px(tokens::RADIUS_M))
+                    .bg(rgb(tokens::field_fill(p)))
                     .child(picker.search.clone()),
             )
             .child(list)
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(tokens::META))
                     .text_color(rgb(p.muted))
                     .child("↑↓ move · Enter choose · Esc back"),
             )

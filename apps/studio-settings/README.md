@@ -593,7 +593,7 @@ work from a terminal too.
 On pages such as Sound and About, choose **Refresh** or press **F5**
 to read the current settings again. The footer shows progress.
 Pressing F5 from a control inside the page moves focus to **Refresh**,
-except when a [Bluetooth](#bluetooth) device or its action has focus.
+except on [Windows](#windows) or when a [Bluetooth](#bluetooth) device or its action has focus.
 If no Bluetooth or Wi-Fi adapter remains available, focus moves from
 its controls to **Refresh**. The same applies to a Restore button when
 the snapshot list changes. If the window is asking whether to discard
@@ -601,7 +601,7 @@ changes, focus moves to **Keep editing**. In a small window, choose
 **Error details** to read a message and **Back** to return to the page.
 Retrying from **Error details** returns focus to the page selector.
 
-Input and Power show controls once they have read the settings. If the
+Windows, Input and Power show controls once they have read the settings. If the
 first read fails, use **Refresh** to try again. A later read failure
 leaves the last known settings in view.
 
@@ -671,6 +671,39 @@ the status and includes the result of the last display operation.
 | Scale at 300% | Refresh rates for one size | Confirming a resolution |
 | --- | --- | --- |
 | ![Scale stepper and presets at 300% with a 640×480 logical desktop](docs/assets/display-scales.webp) | ![Refresh rate choices distinguish 60, 59.991 and 59.94 Hz](docs/assets/displays-refresh.webp) | ![Revert has keyboard focus during the countdown](docs/assets/displays-revert.webp) |
+
+## Windows
+
+Open **Windows** after **Displays**, search Command Launcher for Windows,
+or use `--page windows` or `crowbar-studio-settings://windows`.
+The miniature desktop shows the opening rectangle and the stagger when
+another window occupies it. The numbers give the position and size as
+percentages of the usable display and in logical pixels.
+
+Choose **Set with guide window…**. Move and resize the guide on the
+display you want to use. **Enter** saves its outer frame and returns to
+Settings. **Escape**, closing the guide or leaving the Windows page
+cancels an unsaved guide. **Use an open window…**
+can take the same measurements from a floating or snapped window.
+Turn off **Apply default size** to keep the position and let each app
+choose its size. Saving another frame keeps that choice.
+**Reset to default** restores CrowbarOS's opening rule.
+
+Choose **Add app override…** for an installed or open app. The picker
+uses the exact Wayland app ID from an open window or saved override.
+For an app it has yet to see, it uses the desktop file name without
+`.desktop`. Save a guide, use one of that app's open windows, or turn on
+**Let app choose its own size & place**. Turning the switch back off on
+the same visit restores that app's custom frame if it had one.
+Otherwise the row stays open
+while you choose a frame. **Remove override** returns the app to the global
+rule. Lever Settings always opens beside the drawer and has no override.
+Tab or use the arrow keys to move through controls, Home and End to reach
+the first or last, Enter or Space to choose and Escape to leave a picker.
+F5 refreshes the placement and available windows.
+
+For exact values see [window placement actions](../../libs/crowbar-actions/README.md#window-placement).
+To review the page, run [the Windows desktop check](../../lab/void/README.md#review-window-placement).
 
 ## Network
 
@@ -995,7 +1028,7 @@ affect wallpaper transitions. Fulcrum has no window animations.
 `crowbar appearance get` for the catalog ID and selected background.
 
 Studio Mode is neutral styling, not display calibration. Every control across
-all ten pages is exposed in GPUI's AccessKit tree with a role, accessible name,
+all eleven pages is exposed in GPUI's AccessKit tree with a role, accessible name,
 state, and bounds (with passphrases keeping their text out of the tree even when revealed),
 and verified by `crowbar_ui::assert_window_tree` (`src/tree_tests.rs`, #542).
 IME, third-party themes, and the production Settings API require separate

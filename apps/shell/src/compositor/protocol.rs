@@ -15,8 +15,18 @@ pub(crate) struct Workspace {
     pub(crate) id: i32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlacementTarget {
+    #[default]
+    Unavailable,
+    Available,
+    Focused,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Client {
+    pub(crate) placement: PlacementTarget,
     pub(crate) address: String,
     pub(crate) class: String,
     pub(crate) title: String,
@@ -1077,6 +1087,22 @@ pub(crate) trait Adapter: Send + Sync {
     fn power_config(&self) -> Result<serde_json::Value>;
     /// Applies idle lock/suspend timeouts live to the compositor.
     fn configure_power(&self, request: serde_json::Value) -> Result<()>;
+    /// Reads the active window opening placement rules.
+    fn window_placement_config(&self) -> Result<serde_json::Value> {
+        Err(anyhow::anyhow!("Window placement is unavailable"))
+    }
+    /// Applies a global opening placement rule.
+    fn configure_window_default(&self, _request: serde_json::Value) -> Result<()> {
+        Err(anyhow::anyhow!("Window placement is unavailable"))
+    }
+    /// Applies one app opening placement rule.
+    fn configure_window_app(&self, _request: serde_json::Value) -> Result<()> {
+        Err(anyhow::anyhow!("Window placement is unavailable"))
+    }
+    /// Clears one or all opening placement rules.
+    fn clear_window_placement(&self, _request: serde_json::Value) -> Result<()> {
+        Err(anyhow::anyhow!("Window placement is unavailable"))
+    }
     /// Grants a human-verified Share (`once` or `allowance`) for a thread in Fulcrum.
     fn grant_share(
         &self,
@@ -1142,6 +1168,8 @@ pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
 
 #[derive(Debug, Deserialize)]
 struct WireWindow {
+    #[serde(default)]
+    placement: PlacementTarget,
     id: String,
     app_id: String,
     title: String,
@@ -1177,6 +1205,7 @@ impl SnapshotPayload {
             .into_iter()
             .map(|w| Client {
                 address: w.id,
+                placement: w.placement,
                 class: w.app_id,
                 title: w.title,
                 workspace: Workspace { id: w.workspace },

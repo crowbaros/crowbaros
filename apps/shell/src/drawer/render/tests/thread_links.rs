@@ -830,7 +830,7 @@ fn question_while_quoting(cx: &mut TestAppContext, before_comment: bool) {
         click_drawer_control(&view, win, "selection-quote");
         win.simulate_input("Check this");
         win.run_until_parked();
-        click_drawer_control(&view, win, "quote-popover-confirm");
+        click_drawer_control(&view, win, "quote-card-confirm");
     } else {
         win.simulate_input(" this");
         win.simulate_keystrokes("enter");
@@ -853,6 +853,58 @@ fn question_while_quoting(cx: &mut TestAppContext, before_comment: bool) {
         let agent = &v.model.read(cx).agent;
         assert!(agent.state().turns()[0].requests[0].sending.is_none());
         assert_eq!(agent.current_draft(), "Keep my note");
+    });
+}
+
+#[gpui::test]
+fn tab_walks_a_thread_quote_from_its_comment_through_cancel_and_add(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (view, win) = selected_link(cx, 342., 800.);
+    start_comment(win);
+    for control in ["quote-card-cancel", "quote-card-confirm"] {
+        assert!(
+            super::projects::control_bounds(&view, win, control).is_some(),
+            "{control}"
+        );
+    }
+    let focused = |win: &mut VisualTestContext, stop: Stop| {
+        win.update(|w, cx| view.read(cx).quote_card().handle(stop, cx).is_focused(w))
+    };
+    assert!(focused(win, Stop::Comment));
+    for stop in [Stop::Cancel, Stop::Confirm, Stop::Close, Stop::Comment] {
+        win.simulate_keystrokes("tab");
+        assert!(focused(win, stop), "Tab reaches {stop:?}");
+    }
+    for stop in [Stop::Close, Stop::Confirm, Stop::Cancel, Stop::Comment, Stop::Close] {
+        win.simulate_keystrokes("shift-tab");
+        assert!(focused(win, stop), "Shift+Tab reaches {stop:?}");
+    }
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(!v.has_quote_popover());
+        assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
+    });
+}
+
+#[gpui::test]
+fn space_on_close_quote_cancels_the_thread_quote_and_leaves_the_selection(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (view, win) = selected_link(cx, 342., 800.);
+    start_comment(win);
+    win.simulate_input("Not this one");
+    win.simulate_keystrokes("shift-tab");
+    assert!(win.update(|w, cx| view.read(cx).quote_card().handle(Stop::Close, cx).is_focused(w)));
+    win.simulate_keystrokes("space");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.has_quote_popover());
+        assert!(v.has_non_empty_selection());
+        assert!(v.focus.is_focused(w));
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_quotes.is_empty());
+        assert_eq!(snap.draft, "Keep this draft");
     });
 }
 
@@ -884,7 +936,7 @@ fn a_click_behind_a_quote_cannot_erase_the_comment_or_send_the_draft(cx: &mut Te
         win.simulate_input("Check the schedule");
         win.simulate_keystrokes("shift-tab");
         win.run_until_parked();
-        assert!(win.debug_bounds("quote-popover-confirm").unwrap().bottom() < send.y);
+        assert!(win.debug_bounds("quote-card-confirm").unwrap().bottom() < send.y);
         win.simulate_mouse_down(send, button, Default::default());
         win.simulate_mouse_up(send, button, Default::default());
         win.run_until_parked();
@@ -1155,6 +1207,14 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
         let tree = crowbar_ui::assert_window_tree(win);
         assert!(tree.find(Role::Button, button).unwrap().disabled);
         assert!(tree.find(Role::Button, "Send message").is_none_or(|send| send.disabled));
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(button) && n.description() == Some("Pasting text…")),
+            "{button}"
+        );
         win.executor().advance_clock(Duration::from_secs(3));
         win.run_until_parked();
         assert!(view.read_with(win, |v, _| v.has_quote_popover()));
@@ -1212,7 +1272,7 @@ fn a_long_link_and_comment_leave_the_quote_actions_inside_the_drawer(cx: &mut Te
                 "{height} {bounds:?}"
             );
         }
-        assert_eq!(super::focus_button(win, action), if action == "Add" { 1 } else { 2 });
+        assert_eq!(super::focus_button(win, action), if action == "Add" { 2 } else { 3 });
         super::press_and_hold(win, "enter");
         if action == "Add" {
             win.simulate_input(" and continue");

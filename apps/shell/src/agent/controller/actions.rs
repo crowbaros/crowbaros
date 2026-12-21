@@ -1332,13 +1332,23 @@ impl AgentController {
     }
 
     fn stage_side_quote(&mut self, quote: SideQuote, effects: &mut Vec<AgentEffect>) {
-        self.composer.add_quote(
+        let target = match self.composer.quote_target_in_view(&self.state) {
+            Some(target) => target,
+            None => self.composer.new_draft_in_view(),
+        };
+        self.composer.add_quote_to_target(
             &self.state,
-            quote.preview,
-            quote.markdown,
-            quote.is_code,
-            quote.code_language,
-            String::new(),
+            super::types::NewStagedQuote {
+                target,
+                preview: quote.preview,
+                markdown: quote.markdown,
+                is_code: quote.is_code,
+                code_language: quote.code_language,
+                comment: String::new(),
+                source: None,
+                images: Vec::new(),
+                set_sticky: false,
+            },
         );
         self.asks.sync_composer_placeholder(&self.state, true, effects);
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);

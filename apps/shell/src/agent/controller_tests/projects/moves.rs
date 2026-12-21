@@ -89,13 +89,14 @@ fn moving_keeps_the_thread_and_draft_and_undo_restores_the_exact_subfolder() {
 fn fresh_stages_only_the_explicit_excerpt_in_an_independent_unsent_draft() {
     for destination in [Some("two"), None] {
         let mut ctrl = conversation();
-        ctrl.handle_intent(AgentIntent::AddQuote {
+        ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
             preview: "Source quote".into(),
             markdown: "Source quote".into(),
             is_code: false,
             code_language: None,
             comment: String::new(),
-        });
+            ..Default::default()
+        })));
         compare(&mut ctrl, destination, None);
         assert!(!has_command(&act(&mut ctrl, ThreadAction::StartFresh), |_| true));
         assert_eq!(ctrl.state().thread(), Some("t-1"));

@@ -77,6 +77,7 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
         workspace: Workspace { id: workspace },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: "Virtual-1".into(),
         thread: thread.map(str::to_string),

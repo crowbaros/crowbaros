@@ -29,6 +29,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
+| [Window placement](#review-window-placement) | `lab/void/desktop_check.py --only windows` | Guide position and size, stacking, launcher, snapped capture, per-app rules, 300% scale, restarts, reboot and a second display |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
@@ -47,7 +48,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 Headless tests can check a control while leaving shell focus, window
 placement and the displayed frame untested. The full desktop run reaches
 many of these paths late, so an unrelated failure can leave no capture.
-The full check visits nine system pages before trying Light. The focused
+The full check visits ten system pages before trying Light. The focused
 Appearance check opens the gallery directly. A new interaction outside
 the scripted path still needs a step in the relevant [scenario](scenarios/)
 and a capture of its result.
@@ -167,6 +168,20 @@ blank draft with Ctrl+N, type a name and drag a picture from Files
 without moving the pointer inside Theme Studio first. The picture should
 appear beside the name you typed. Press Tab and check that keyboard
 focus is visible. Close the draft and discard it.
+
+### Review window placement
+
+Run `lab/void/desktop_check.py --only windows`. Read the numbered
+`windows-*.png` captures in order. The check compares the outer frames from
+`crowbar windows list --json` with the rule in Fulcrum and the saved file.
+
+| Frames | What to look for |
+| --- | --- |
+| 01–05 | Open Windows and drag the guide by its titlebar. Resizing the lower right changes the readout. Enter saves the same numbers, Escape returns to the guide button and Space toggles the size switch. |
+| 06–09 | Files opens one 32-pixel step past Editor. Super+Space targets Files. Tab on the Editor result offers the app override. Minimizing Editor lets Terminal reuse its position. |
+| 10–12 | Snap Terminal left and choose it in the open-window picker. The summary reads 50% × 100%. Reset leaves the Editor override and the opt-out switch takes focus. |
+| 13–16 | At 300% check the default, guide, picker and app controls for readable labels, visible focus and separation from the footer. |
+| 17–18 | After restarting the shell, restarting Fulcrum and rebooting, Editor uses the same fractions on a second display at 100% and 125%. |
 
 ### Review a drawer change
 
@@ -861,7 +876,7 @@ workspaces, the bar's lock button, Ctrl+Alt+Enter neither
 locking nor unlocking, the suspend hook's lock, a restart of the compositor's
 service mid-session that comes back locked behind the lock screen, with an
 app's window behind it hearing none of the keys typed, Settings
-preview/Save/Undo, and relaunch. It visits all nine system pages by keyboard
+preview/Save/Undo, and relaunch. It visits all ten system pages by keyboard
 in Dark before saving Light, then in Light after reboot. Each capture waits
 for that page to load. The Light pass also checks volume and mute in Sound.
 The check verifies that the saved appearance and a file in the person’s home

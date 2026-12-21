@@ -433,13 +433,14 @@ fn retargeting_keeps_the_composer_and_rejects_old_choices_and_delayed_replies() 
     ctrl.handle_event(catalog(first.clone(), AgentEvent::Offer(sample_offer())));
     ctrl.handle_intent(AgentIntent::PickerClosed);
     ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
-    ctrl.handle_intent(AgentIntent::AddQuote {
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "excerpt".into(),
         markdown: "excerpt".into(),
         is_code: false,
         code_language: None,
         comment: "source".into(),
-    });
+        ..Default::default()
+    })));
     let pick = ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
     assert!(has_command(
         &pick,
@@ -991,8 +992,8 @@ fn folder_actions_only_launch_the_inspected_location_and_leave_other_drafts_and_
 }
 
 fn quote_for(target: crate::agent::QuoteTarget) -> AgentIntent {
-    AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
-        target,
+    AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+        at: crate::agent::controller::QuoteAt::Chosen(target),
         preview: "Selected paragraph".into(),
         markdown: "Selected paragraph".into(),
         is_code: false,
@@ -1121,11 +1122,11 @@ fn a_clipboard_quote_does_not_return_to_the_document_that_had_focus() {
         },
         displays: vec![],
     });
-    let AgentIntent::AddGlobalQuote(mut quote) = quote_for(QuoteTarget::Thread("t-1".into())) else {
+    let AgentIntent::AddQuote(mut quote) = quote_for(QuoteTarget::Thread("t-1".into())) else {
         unreachable!()
     };
     quote.source.as_mut().unwrap().from_clipboard = true;
-    no_start(&ctrl.handle_intent(AgentIntent::AddGlobalQuote(quote)));
+    no_start(&ctrl.handle_intent(AgentIntent::AddQuote(quote)));
     let sent = ctrl.handle_intent(AgentIntent::Enter);
     assert!(has_command(
         &sent,
@@ -1658,13 +1659,14 @@ fn an_unavailable_project_choice_keeps_the_text_quotes_and_attachments_for_a_del
     let mut ctrl = project_with_settings();
     act(&mut ctrl, ThreadAction::NewInProject("two".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("Consider this".into()));
-    ctrl.handle_intent(AgentIntent::AddQuote {
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
         preview: "excerpt".into(),
         markdown: "excerpt".into(),
         is_code: false,
         code_language: None,
         comment: "source".into(),
-    });
+        ..Default::default()
+    })));
     let target_key = ctrl.attachment_intake_context().0;
     ctrl.handle_intent(AgentIntent::StageAttachments {
         target_key,

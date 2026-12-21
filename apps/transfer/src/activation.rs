@@ -144,6 +144,7 @@ mod tests {
             display: None,
             focused: false,
             minimized: false,
+            geometry: None,
         }
     }
 

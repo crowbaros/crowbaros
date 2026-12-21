@@ -18,6 +18,7 @@ pub(super) fn icon(name: &str) -> Icon {
     match name {
         "palette" => Icon::Palette,
         "display" => Icon::Display,
+        "columns" => Icon::Columns,
         "wifi" => Icon::Wifi,
         "volume" => Icon::Volume,
         "bluetooth" => Icon::Bluetooth,
@@ -93,6 +94,7 @@ mod tests {
 
         for (query, expected_uri) in [
             ("display", "crowbar-studio-settings://displays"),
+            ("window placement", "crowbar-studio-settings://windows"),
             ("resolution", "crowbar-studio-settings://displays"),
             ("refresh rate", "crowbar-studio-settings://displays"),
             ("wifi", "crowbar-studio-settings://network"),

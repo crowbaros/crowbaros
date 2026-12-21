@@ -3345,13 +3345,15 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
             view.read(cx).model.clone().update(cx, |m, _| {
                 for number in m.agent.render_snapshot().staged_quotes.len()..count {
                     let excerpt = format!("Excerpt {number}");
-                    m.agent.handle_intent(AgentIntent::AddQuote {
-                        preview: excerpt.clone(),
-                        markdown: excerpt,
-                        is_code: false,
-                        code_language: None,
-                        comment: String::new(),
-                    });
+                    m.agent
+                        .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                            preview: excerpt.clone(),
+                            markdown: excerpt,
+                            is_code: false,
+                            code_language: None,
+                            comment: String::new(),
+                            ..Default::default()
+                        })));
                 }
                 m.agent.handle_intent(AgentIntent::DraftChanged("Compare these".into()));
                 assert_eq!(m.agent.render_snapshot().staged_quotes.len(), count);
@@ -4793,13 +4795,15 @@ fn send_identifies_the_material_in_one_message_without_moving_as_quotes_are_adde
                 }
                 for n in staged..count {
                     let text = format!("Excerpt {n}");
-                    m.agent.handle_intent(AgentIntent::AddQuote {
-                        preview: text.clone(),
-                        markdown: text,
-                        is_code: false,
-                        code_language: None,
-                        comment: String::new(),
-                    });
+                    m.agent
+                        .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                            preview: text.clone(),
+                            markdown: text,
+                            is_code: false,
+                            code_language: None,
+                            comment: String::new(),
+                            ..Default::default()
+                        })));
                 }
                 assert_eq!(m.agent.render_snapshot().staged_quotes.len(), count);
             });
@@ -6705,13 +6709,14 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.dispatch_intent(
-                AgentIntent::AddQuote {
+                AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
                     preview: "Excerpt".into(),
                     markdown: "Excerpt".into(),
                     is_code: false,
                     code_language: None,
                     comment: String::new(),
-                },
+                    ..Default::default()
+                })),
                 w,
                 cx,
             );

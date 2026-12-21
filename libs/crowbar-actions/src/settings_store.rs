@@ -137,6 +137,12 @@ pub(crate) fn commit_staged_json<T: Serialize, R>(
         .map_err(|e| write_error(spec, config_dir, e))?;
     let res = (|| -> Result<R, ActionError> {
         let bytes = serde_json::to_vec_pretty(value).map_err(|e| ActionError::internal(e.to_string()))?;
+        if bytes.len() as u64 >= spec.max_bytes {
+            return Err(ActionError::invalid_input(format!(
+                "{} exceed the file size limit.",
+                spec.title
+            )));
+        }
         file.write_all(&bytes)
             .and_then(|()| file.write_all(b"\n"))
             .and_then(|()| file.sync_all())
@@ -216,6 +222,28 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::CorruptState);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_size_limit_includes_the_trailing_newline_and_runs_before_live_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dummy.json");
+        let save = |size| {
+            commit_staged_json(
+                &TEST_SPEC,
+                dir.path(),
+                &target,
+                &"x".repeat(size),
+                || Ok(()),
+                |_, _| panic!("unexpected rename failure"),
+            )
+        };
+        save(125).unwrap();
+        let full = fs::read(&target).unwrap();
+        assert_eq!(full.len() as u64, TEST_SPEC.max_bytes);
+        assert_eq!(save(126).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&target).unwrap(), full);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

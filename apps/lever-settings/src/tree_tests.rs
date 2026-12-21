@@ -890,6 +890,77 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
 }
 
 #[gpui::test]
+fn disable_all_hides_the_listed_models_and_enable_all_brings_them_back(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    let (disable, enable) = ("Disable all listed Models", "Enable all listed Models");
+    let tree = assert_window_tree(window);
+    let toggle = tree.find(Role::Button, disable).unwrap().bounds.unwrap();
+    let preferences = tree
+        .find(Role::Button, "Suggestions and compaction")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let add = tree.find(Role::Button, "Add Model").unwrap().bounds.unwrap();
+    assert!(
+        preferences.x1 <= toggle.x0 && toggle.x1 <= add.x1,
+        "{preferences:?} {toggle:?} {add:?}"
+    );
+    assert!(
+        toggle.y0 >= preferences.y0 && toggle.y1 <= preferences.y1,
+        "{preferences:?} {toggle:?}"
+    );
+    let rows = |window: &mut VisualTestContext| {
+        view.read_with(window, |v, _| {
+            v.state
+                .resolved_models_for("opencode")
+                .into_iter()
+                .map(|row| (row.added, row.hidden))
+                .collect::<Vec<_>>()
+        })
+    };
+    let added = |rows: Vec<(bool, bool)>| rows.into_iter().filter(|row| row.0).collect::<Vec<_>>();
+    let added_before = added(rows(window));
+    assert!(!added_before.is_empty());
+    assert!(rows(window).iter().any(|row| !row.0 && row.1));
+    assert!(rows(window).iter().any(|row| !row.0 && !row.1));
+
+    click(window, Role::Button, disable);
+    assert!(rows(window).iter().filter(|row| !row.0).all(|row| row.1));
+    assert_eq!(added(rows(window)), added_before);
+    assert_eq!(focus_name(window), enable);
+    window.simulate_keystrokes("enter");
+    assert!(rows(window).iter().filter(|row| !row.0).all(|row| !row.1));
+    assert_eq!(added(rows(window)), added_before);
+    assert_eq!(focus_name(window), disable);
+
+    for (connected, error) in [(false, None), (true, Some("Invalid settings")), (true, None)] {
+        view.update(window, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.settings_error = error.map(str::to_owned);
+            v.state.apply_snapshot(snapshot);
+            v.state.connected = connected;
+            cx.notify();
+        });
+        let usable = connected && error.is_none();
+        assert_eq!(
+            assert_window_tree(window).find(Role::Button, disable).unwrap().disabled,
+            !usable
+        );
+    }
+}
+
+#[gpui::test]
+fn disable_all_is_absent_when_the_harness_chooses_its_own_model(cx: &mut TestAppContext) {
+    let (_, window) = open("harness-default", cx);
+    click(window, Role::Tab, "Models");
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, "Disable all listed Models").is_none());
+    assert!(tree.find(Role::Button, "Enable all listed Models").is_none());
+}
+
+#[gpui::test]
 fn empty_project_limits_are_announced_only_when_the_settings_are_known(cx: &mut TestAppContext) {
     let (view, window) = open("project-limits", cx);
     click(window, Role::Button, "Manage");

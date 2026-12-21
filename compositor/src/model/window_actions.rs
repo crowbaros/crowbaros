@@ -2,7 +2,10 @@ use std::time::{Duration, Instant};
 
 use crate::{
     event_loop::TimerId,
-    model::ids::{ClientId, SurfaceId},
+    model::{
+        ids::{ClientId, SurfaceId},
+        window_placement::WindowPlacementConfig,
+    },
 };
 
 /// How long after the person's last key they still count as typing.
@@ -48,6 +51,7 @@ pub(crate) struct WindowActionsState {
     /// Closes not yet answered, by their number.
     closes: Vec<(u64, PendingClose)>,
     next_close: u64,
+    placement: WindowPlacementConfig,
 }
 
 impl Default for WindowActionsState {
@@ -62,11 +66,20 @@ impl Default for WindowActionsState {
             close_wait: CLOSE_WAIT,
             closes: Vec::new(),
             next_close: 0,
+            placement: WindowPlacementConfig::default(),
         }
     }
 }
 
 impl WindowActionsState {
+    pub(crate) fn placement(&self) -> &WindowPlacementConfig {
+        &self.placement
+    }
+
+    pub(crate) fn placement_mut(&mut self) -> &mut WindowPlacementConfig {
+        &mut self.placement
+    }
+
     /// Says where Lever's threads' control groups are.
     pub(crate) fn set_thread_cgroups(&mut self, path: Option<String>) {
         self.thread_cgroups = path;

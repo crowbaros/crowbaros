@@ -296,6 +296,7 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
 fn the_settings_sheet_copies_the_selected_page_uri_without_launching(cx: &mut TestAppContext) {
     for (query, uri) in [
         (":resolution", "crowbar-studio-settings://displays"),
+        (":windows", "crowbar-studio-settings://windows"),
         (":harnesses", "crowbar-lever-settings://harnesses"),
     ] {
         let (model, _, mut win) = opened(cx);

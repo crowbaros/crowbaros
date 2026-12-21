@@ -14,7 +14,10 @@ use fulcrum_wire::protocol::xdg_shell::xdg_toplevel::resize_edge;
 
 use crate::{
     State,
-    model::{frame::Part, grabs::Grab, ids::SurfaceId, modes::Mode},
+    model::{
+        frame::Part, grabs::Grab, ids::SurfaceId, modes::Mode, window_placement::content_origin, windows::ResizeAnchor,
+    },
+    windows::clamp_location,
 };
 
 const MOVE_DRAG_THRESHOLD: f64 = 4.0;
@@ -263,8 +266,35 @@ impl State {
                 window, edges, rect, ..
             }) if window == surface => (edges, rect),
             _ => {
-                let Some((serial, edges, rect)) = self.window_mut(surface).and_then(|w| w.resize_anchor) else {
-                    return;
+                let (serial, edges, rect) = match self.window_mut(surface).and_then(|w| w.resize_anchor) {
+                    None => return,
+                    Some(ResizeAnchor::Opening {
+                        output,
+                        placement,
+                        stagger,
+                    }) => {
+                        let area = self.usable_area(output);
+                        if area.is_empty() {
+                            self.fit_moved_window(surface);
+                            return;
+                        }
+                        let bounds = self.content_bounds(surface, self.placement_bounds(output));
+                        let frame = placement.resolve(area);
+                        let desired = content_origin((frame.x, frame.y), self.bar_height(surface));
+                        let geometry = self.window_geometry(surface);
+                        let size = (geometry.width, geometry.height);
+                        let base = clamp_location(desired, size, bounds);
+                        let slot = (base.0.saturating_add(stagger.0), base.1.saturating_add(stagger.1));
+                        let pending = self.xdg_surface(surface).is_some_and(|xdg| !xdg.sent.is_empty());
+                        if let Some(window) = self.window_mut(surface) {
+                            window.location = clamp_location(slot, size, bounds);
+                            if !pending {
+                                window.resize_anchor = None;
+                            }
+                        }
+                        return;
+                    }
+                    Some(ResizeAnchor::Drag { serial, edges, rect }) => (serial, edges, rect),
                 };
                 if self.xdg_surface(surface).is_some_and(|xdg| !xdg.sent.contains(&serial))
                     && let Some(w) = self.window_mut(surface)
@@ -314,7 +344,7 @@ impl State {
                 && let Some(&serial) = self.xdg_surface(window).and_then(|x| x.sent.last())
                 && let Some(w) = self.window_mut(window)
             {
-                w.resize_anchor = Some((serial, edges, rect));
+                w.resize_anchor = Some(ResizeAnchor::Drag { serial, edges, rect });
             }
         }
         self.refresh_pointer_focus();

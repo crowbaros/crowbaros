@@ -38,6 +38,7 @@ mod trials;
 use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
+use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
@@ -343,6 +344,20 @@ fn dispatch(
             &person.dir,
             person.uid,
             POWER_FILE_NAME,
+        )?)),
+        Request::CaptureWindowPlacement { window, app_id } => {
+            if person.uid != sys::uid() {
+                return Err("Window placement must be saved by the person.".into());
+            }
+            let paths = WindowsPaths::in_dir(crowbar_fs::person_config_dir(&person.dir));
+            placement::capture(&paths, &PlacementCaptureArgs { window, app_id })
+                .map(|_| done())
+                .map_err(|error| error.message)
+        }
+        Request::WindowsPreferences {} => Ok(saved_preferences(person_state::preferences(
+            &person.dir,
+            person.uid,
+            WINDOWS_FILE_NAME,
         )?)),
         Request::DrawerPlace {} => {
             let place = person_state::drawer_place(&person.dir, person.uid)?;
@@ -1300,10 +1315,15 @@ mod tests {
     }
 
     #[test]
-    fn saved_input_and_power_are_available_only_to_the_shell_from_fixed_files() {
+    fn saved_settings_are_available_only_to_the_shell_from_fixed_files() {
         let home = Home::new();
         let person = person(home.path());
         for (op, filename, saved) in [
+            (
+                "windows_preferences",
+                "windows.json",
+                json!({"schema_version":1, "global":null,"apps":{"foot":{"mode":"app_default"}}}),
+            ),
             (
                 "input_preferences",
                 "input.json",
@@ -1334,6 +1354,24 @@ mod tests {
             let (reply, _) = ask(request.as_bytes(), SHELL_UID, &person);
             assert_eq!(reply["ok"], false);
         }
+    }
+
+    #[test]
+    fn placement_capture_requires_the_shell_the_persons_uid_and_a_window_id() {
+        let home = Home::new();
+        let mut person = person(home.path());
+        let request = br#"{"op":"capture_window_placement","window":"invalid"}
+"#;
+        let (other, _) = ask(request, SHELL_UID + 1, &person);
+        assert_eq!(other["ok"], false);
+        let (invalid, launched) = ask(request, SHELL_UID, &person);
+        assert_eq!(invalid["ok"], false);
+        assert!(invalid.to_string().contains("0x"), "{invalid}");
+        assert!(launched.is_empty());
+        person.uid = person.uid.wrapping_add(1);
+        let (wrong_owner, _) = ask(request, SHELL_UID, &person);
+        assert!(wrong_owner.to_string().contains("saved by the person"), "{wrong_owner}");
+        assert!(!home.folder().join("windows.json").exists());
     }
 
     #[test]

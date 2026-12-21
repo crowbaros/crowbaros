@@ -12,6 +12,7 @@ use crate::{
     model::{
         ids::{SurfaceId, parse_window_id, window_id},
         layer::ScreenshotOutput,
+        window_placement::{AppRule, Placement, WindowPlacementConfig},
         workspaces::WORKSPACES,
     },
 };
@@ -274,6 +275,22 @@ impl State {
             "configure_power" => only(&["lock_after_secs", "suspend_after_secs"], &request)
                 .and_then(|()| self.configure_power_request(&request))
                 .map(|()| ok_reply()),
+            "window_placement_config" => only(&[], &request).map(|()| self.window_placement_reply()),
+            "configure_window_default" => only(
+                &["clear", "x_bp", "y_bp", "width_bp", "height_bp", "apply_size"],
+                &request,
+            )
+            .and_then(|()| self.configure_window_default(&request))
+            .map(|()| ok_reply()),
+            "configure_window_app" => only(
+                &["app_id", "mode", "x_bp", "y_bp", "width_bp", "height_bp", "apply_size"],
+                &request,
+            )
+            .and_then(|()| self.configure_window_app(&request))
+            .map(|()| ok_reply()),
+            "clear_window_placement" => only(&["app_id", "all"], &request)
+                .and_then(|()| self.clear_window_placement(&request))
+                .map(|()| ok_reply()),
             _ => Err(format!("no op {op:?}")),
         };
         result.unwrap_or_else(|message| error_reply(&message))
@@ -369,6 +386,9 @@ impl State {
                     .any(|window| window.surface == *root && self.window_is_shown(window.surface))
             })
             .map_or_else(|| "null".to_string(), |root| quote(&window_id(root)));
+        let focus = self
+            .desktop_keyboard_focus()
+            .and_then(|focus| self.window_of_focus(focus));
         let windows: Vec<String> = self.window_stack().iter()
             .map(|window| {
                 let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
@@ -376,8 +396,20 @@ impl State {
                     .display_of_window(window.surface)
                     .and_then(|number| self.outputs.iter().find(|output| output.number == number))
                     .map_or("", |output| output.name.as_str());
+                let placement = if window.minimized
+                    || !matches!(window.mode, crate::model::modes::Mode::Floating | crate::model::modes::Mode::Left | crate::model::modes::Mode::Right)
+                    || !(1..=WORKSPACES).contains(&window.workspace)
+                    || !self.reachable_window(window.surface)
+                    || requests.is_some_and(|r| crate::model::window_placement::is_guide(&r.app_id))
+                {
+                    "unavailable"
+                } else if focus == Some(window.surface) {
+                    "focused"
+                } else {
+                    "available"
+                };
                 format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"output":{},"thread":{}}}"#,
+                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"placement":"{placement}","output":{},"thread":{}}}"#,
                     quote(&window_id(window.surface)),
                     quote(requests.map_or("", |requests| requests.app_id.as_str())),
                     quote(requests.map_or("", |requests| requests.title.as_str())),
@@ -522,6 +554,92 @@ impl State {
         self.configure_power(lock_secs, suspend_secs);
         Ok(())
     }
+
+    fn window_placement_reply(&self) -> String {
+        let placement = |value: Placement| {
+            format!(
+                "{{\"x_bp\":{},\"y_bp\":{},\"width_bp\":{},\"height_bp\":{},\"apply_size\":{}}}",
+                value.x_bp, value.y_bp, value.width_bp, value.height_bp, value.apply_size
+            )
+        };
+        let global = self
+            .window_placement()
+            .global()
+            .map_or_else(|| "null".into(), placement);
+        let apps = self
+            .window_placement()
+            .apps()
+            .iter()
+            .map(|(app_id, rule)| {
+                let value = match rule {
+                    AppRule::Custom(value) => {
+                        format!("{{\"mode\":\"custom\",\"placement\":{}}}", placement(*value))
+                    }
+                    AppRule::AppDefault => "{\"mode\":\"app_default\"}".into(),
+                };
+                format!("{}:{value}", quote(app_id))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"reply\":\"window_placement_config\",\"schema_version\":1,\"global\":{global},\"apps\":{{{apps}}}}}"
+        )
+    }
+
+    fn configure_window_default(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        let placement = match request.get("clear") {
+            Some(Value::Bool(true)) if request.len() == 2 => None,
+            None | Some(Value::Bool(false)) => Some(placement_from_request(request)?),
+            _ => return Err("clear must be a boolean and cannot clear and set at once".into()),
+        };
+        self.window_placement_mut().set_global(placement);
+        Ok(())
+    }
+
+    fn configure_window_app(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        let (Some(Value::String(app)), Some(Value::String(mode))) = (request.get("app_id"), request.get("mode")) else {
+            return Err("configure_window_app requires app_id and mode".into());
+        };
+        let rule = match mode.as_str() {
+            "app_default" if request.len() == 3 => AppRule::AppDefault,
+            "custom" => AppRule::Custom(placement_from_request(request)?),
+            _ => return Err("choose custom with a placement or app_default without one".into()),
+        };
+        self.window_placement_mut().set_app(app, Some(rule))
+    }
+
+    fn clear_window_placement(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        match (request.get("all"), request.get("app_id")) {
+            (Some(Value::Bool(true)), None) => *self.window_placement_mut() = WindowPlacementConfig::default(),
+            (None | Some(Value::Bool(false)), Some(Value::String(app))) => {
+                return self.window_placement_mut().set_app(app, None);
+            }
+            (None | Some(Value::Bool(false)), None) => self.window_placement_mut().set_global(None),
+            _ => return Err("choose either an app_id or all".into()),
+        }
+        Ok(())
+    }
+}
+
+fn placement_from_request(request: &BTreeMap<String, Value>) -> Result<Placement, String> {
+    let number = |name: &str| -> Result<u16, String> {
+        match request.get(name) {
+            Some(Value::Number(value)) if (0..=10_000).contains(value) => Ok(*value as u16),
+            _ => Err(format!("{name} must be an integer from 0 to 10000")),
+        }
+    };
+    let apply_size = match request.get("apply_size") {
+        None => true,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err("apply_size must be a boolean".into()),
+    };
+    Placement::new(
+        number("x_bp")?,
+        number("y_bp")?,
+        number("width_bp")?,
+        number("height_bp")?,
+        apply_size,
+    )
 }
 
 fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
@@ -781,6 +899,43 @@ mod tests {
                     ("op", text("configure_power")),
                     ("lock_after_secs", Value::Number(600)),
                     ("suspend_after_secs", Value::Number(1800)),
+                ],
+            ),
+            (
+                fixture!("window_placement_config.request"),
+                vec![("op", text("window_placement_config"))],
+            ),
+            (
+                fixture!("configure_window_default.request"),
+                vec![
+                    ("op", text("configure_window_default")),
+                    ("clear", Value::Bool(false)),
+                    ("x_bp", Value::Number(2000)),
+                    ("y_bp", Value::Number(1000)),
+                    ("width_bp", Value::Number(6000)),
+                    ("height_bp", Value::Number(7500)),
+                    ("apply_size", Value::Bool(true)),
+                ],
+            ),
+            (
+                fixture!("configure_window_app.request"),
+                vec![
+                    ("op", text("configure_window_app")),
+                    ("app_id", text("org.example.Editor")),
+                    ("mode", text("custom")),
+                    ("x_bp", Value::Number(1200)),
+                    ("y_bp", Value::Number(800)),
+                    ("width_bp", Value::Number(5500)),
+                    ("height_bp", Value::Number(7000)),
+                    ("apply_size", Value::Bool(false)),
+                ],
+            ),
+            (
+                fixture!("clear_window_placement.request"),
+                vec![
+                    ("op", text("clear_window_placement")),
+                    ("app_id", text("org.example.Editor")),
+                    ("all", Value::Bool(false)),
                 ],
             ),
         ] {
@@ -1427,5 +1582,62 @@ mod tests {
 
         assert_eq!(json(&reply), json(fixture!("configure_power.reply")));
         assert_eq!(state.power_timeouts(), (600, 1800));
+    }
+
+    #[test]
+    fn apps_with_dedicated_placement_cannot_acquire_a_rule_through_the_control_channel() {
+        let mut state = State::new().unwrap();
+        let guide = crate::model::window_placement::GUIDE_ID;
+        for id in [crate::LEVER_SETTINGS_APP_ID, guide, &format!("{guide}.foot")] {
+            let request = fixture!("configure_window_app.request").replace("org.example.Editor", id);
+            assert!(state.control_request(0, &request).contains("\"error\""), "{id}");
+            assert!(state.window_placement().apps().is_empty());
+        }
+    }
+
+    #[test]
+    fn window_placement_requests_round_trip_and_validate_the_saved_rules() {
+        let mut state = State::new().unwrap();
+        assert_eq!(
+            json(&state.control_request(0, fixture!("window_placement_config.request"))),
+            json(fixture!("window_placement_config.reply"))
+        );
+        assert_eq!(
+            json(&state.control_request(0, fixture!("configure_window_default.request"))),
+            json(fixture!("configure_window_default.reply"))
+        );
+        assert_eq!(
+            json(&state.control_request(0, fixture!("configure_window_app.request"))),
+            json(fixture!("configure_window_app.reply"))
+        );
+        let reply = state.control_request(0, fixture!("window_placement_config.request"));
+        assert!(reply.contains("\"x_bp\":2000"));
+        assert!(reply.contains("\"org.example.Editor\""));
+        assert_eq!(
+            state.control_request(0, r#"{"op":"clear_window_placement"}"#),
+            super::ok_reply()
+        );
+        let only_app = state.control_request(0, fixture!("window_placement_config.request"));
+        assert!(only_app.contains("\"global\":null"));
+        assert!(only_app.contains("\"org.example.Editor\""));
+        assert_eq!(
+            state.control_request(0, fixture!("configure_window_default.request")),
+            super::ok_reply()
+        );
+        assert_eq!(
+            json(&state.control_request(0, fixture!("clear_window_placement.request"))),
+            json(fixture!("clear_window_placement.reply"))
+        );
+        let result = state.control_request(0, fixture!("window_placement_config.request"));
+        assert!(!result.contains("org.example.Editor"));
+        assert!(result.contains("\"x_bp\":2000"));
+        assert_eq!(
+            state.control_request(0, r#"{"op":"clear_window_placement","all":true}"#),
+            super::ok_reply()
+        );
+        assert_eq!(
+            state.control_request(0, fixture!("window_placement_config.request")),
+            fixture!("window_placement_config.reply").trim()
+        );
     }
 }

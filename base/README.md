@@ -990,6 +990,47 @@ from the firmware's boot menu, and join Wi-Fi from a terminal.
   as it does for Ethernet. `iwctl` answers to root and the `netdev` group; the
   person's account is in `netdev`.
 
+## Developing CrowbarOS on CrowbarOS
+
+`base/crowbar_dev.py` prepares a running CrowbarOS machine to build CrowbarOS
+natively and apply changes live without rebuilding or reflashing an image. It
+reuses `base/host/install-desktop.sh`—the same script `base/host/image.sh`
+calls—so live syncs and fresh disk images stay in lockstep.
+
+```sh
+base/crowbar_dev.py setup                  # install Void build + VM packages, pinned Rust, subuid/subgid, kvm group
+base/crowbar_dev.py apply shell            # build crowbaros-shell natively (release) and restart crowbar-shell
+base/crowbar_dev.py apply --changed        # build and sync everything changed in git since the last sync
+base/crowbar_dev.py apply --all            # full live sync: all binaries, assets, skills, services, system, packages
+base/crowbar_dev.py nested                 # build and launch Fulcrum (--features nested) in a window on this desktop
+base/crowbar_dev.py status                 # show overridden binaries, staged restarts, and service states
+base/crowbar_dev.py revert shell           # restore the image's copy of crowbaros-shell (or --prev / --all)
+base/crowbar_dev.py list                   # list programs, projects, and syncable layers
+```
+
+- **Unprivileged builds, single root Ask.** Cargo runs as the person's account
+  using the pinned Rust toolchain from `config.json`. Only the final install
+  and service restart elevate through Base's root helper
+  (`/run/crowbar-root-helper/socket`), raising one Fulcrum Ask on the desktop
+  (or falling back to `sudo` off-desktop).
+- **Disruptive services stay safe by default.** Applying `compositor` or
+  `launcher` installs the binary and stages the restart so open Wayland apps
+  are not closed unexpectedly; pass `--restart-now` to restart immediately, or
+  test Fulcrum changes non-disruptively first with `crowbar_dev.py nested` or
+  `void_base.py boot --window`.
+- **Turn-aware Lever self-restart.** When `apply lever` is invoked from inside
+  a Lever thread (`/crowbar-lever/threads/<id>`), the new binary is staged and
+  a detached root watchdog outside Lever's control group waits for that
+  thread's active turn to finish (up to `--lever-timeout`, default 60s) before
+  restarting `crowbar-lever`.
+- **Three-layer rollback safety.** Every binary is checked with `ldd` and
+  swapped atomically while keeping image originals (`orig/`) and previous
+  copies (`prev/`) under `/var/lib/crowbar-dev`. Restarted runit services are
+  monitored for crash loops and automatically rolled back to `prev/` on
+  failure. Disruptive or system-wide syncs (`compositor`, `launcher`,
+  `helpers`, `services`, `system`, `packages`) automatically take a Btrfs
+  system snapshot first via `crowbar-root-helper` (`--no-snapshot` skips it).
+
 ## Not yet
 
 - The image has not booted a real machine. Nor has NVIDIA's driver drawn from

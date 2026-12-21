@@ -1259,3 +1259,27 @@ fn another_clients_dialog_goes_back_with_the_threads_window_it_belongs_to() {
         "the picker was left behind: {back}"
     );
 }
+
+#[test]
+fn a_personal_opening_rule_does_not_resize_a_threads_window() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    assert_eq!(
+        reply(
+            &mut control,
+            r#"{"op":"configure_window_default","x_bp":0,"y_bp":0,"width_bp":5000,"height_bp":5000}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let (client, window) = open_threads_window_and_toplevel(&mut harness, "t-placement", "Page");
+    let event = client
+        .events
+        .iter()
+        .find(|event| event.object == window.toplevel && event.name == "configure")
+        .unwrap();
+    assert!(matches!(
+        event.args.as_slice(),
+        [fulcrum_wire::Arg::Int(0), fulcrum_wire::Arg::Int(0), _]
+    ));
+}

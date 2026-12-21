@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::test_support::scripted;
 use super::*;
+use crowbar_actions::windows::placement::{AppRule, WindowUpdate};
 use std::collections::BTreeSet;
 
 macro_rules! contract {
@@ -43,6 +44,7 @@ fn the_desk() -> Snapshot {
         address: PERSONS_WINDOW.into(),
         class: "org.example.Editor".into(),
         title: "notes.md".into(),
+        placement: PlacementTarget::Focused,
         workspace: Workspace { id: 1 },
         output: DISPLAY.into(),
         ..Client::default()
@@ -117,6 +119,8 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "focus_workspace",
         "focus_window",
         "window_icon",
+        "clear_window_placement",
+        "configure_window_app",
         "minimize_window",
         "move_window",
         "close_window",
@@ -162,6 +166,13 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.focus_workspace(2).unwrap();
     compositor.focus_window(PERSONS_WINDOW).unwrap();
     compositor.window_icon(PERSONS_WINDOW, &"123456ff".repeat(256)).unwrap();
+    compositor
+        .clear_window_placement(serde_json::to_value(WindowUpdate::ClearAll.request()).unwrap())
+        .unwrap();
+    let opt_out = WindowUpdate::App("foot".into(), Some(AppRule::AppDefault {}));
+    compositor
+        .configure_window_app(serde_json::to_value(opt_out.request()).unwrap())
+        .unwrap();
     compositor.minimize_window(PERSONS_WINDOW).unwrap();
     compositor.move_window(PERSONS_WINDOW, 3).unwrap();
     compositor.close_window(PERSONS_WINDOW).unwrap();

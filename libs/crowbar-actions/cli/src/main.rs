@@ -23,12 +23,21 @@ use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
 use crowbar_actions::spelling::SpellingPaths;
 use crowbar_actions::windows::SocketWindows;
+use crowbar_actions::windows::placement::WindowsPaths;
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 const MAX_INPUT_BYTES: u64 = 256 * 1024;
+
+fn action_parts(positionals: &[String]) -> (&str, &str) {
+    match positionals {
+        [thing, group, act] if thing == "windows" && group == "placement" => ("windows placement", act),
+        [thing, act] => (thing, act),
+        _ => ("", ""),
+    }
+}
 
 fn read_stdin_json() -> Result<Value, ActionError> {
     let mut buf = Vec::new();
@@ -111,7 +120,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
                 }
                 let is_subcommand_word = !seen_action_flag
                     && ((positionals.is_empty() && arg == "describe")
-                        || (positionals.len() < 2
+                        || ((positionals.len() < 2
+                            || (positionals.len() == 2
+                                && positionals[0] == "windows"
+                                && positionals[1] == "placement"))
                             && !arg.starts_with('-')
                             && positionals.first().map(String::as_str) != Some("describe")));
                 if is_subcommand_word {
@@ -135,9 +147,8 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     }
 
     if want_help {
-        if positionals.len() == 2
-            && let Some(id) = ActionId::from_parts(&positionals[0], &positionals[1])
-        {
+        let (thing, act) = action_parts(&positionals);
+        if let Some(id) = ActionId::from_parts(thing, act) {
             return Ok((action_help(id).trim_end().to_string(), false));
         }
         return Ok((usage().trim_end().to_string(), false));
@@ -165,8 +176,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         ));
     }
 
-    let thing = &positionals[0];
-    let act = &positionals[1];
+    let (thing, act) = action_parts(&positionals);
     let Some(id) = ActionId::from_parts(thing, act) else {
         return Err((
             ActionError::invalid_input(format!(
@@ -242,6 +252,13 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         ActionId::PowerGet | ActionId::PowerSet => Some(PowerPaths::for_user().map_err(|e| (e, json_requested))?),
         _ => None,
     };
+    let windows_paths = match id {
+        ActionId::WindowsPlacementGet
+        | ActionId::WindowsPlacementSet
+        | ActionId::WindowsPlacementCapture
+        | ActionId::WindowsPlacementReset => Some(WindowsPaths::for_user().map_err(|e| (e, json_requested))?),
+        _ => None,
+    };
     let idle_art_paths = match id {
         ActionId::IdleArtGet | ActionId::IdleArtSet | ActionId::IdleArtDisable => {
             Some(IdleArtPaths::for_user().map_err(|e| (e, json_requested))?)
@@ -275,6 +292,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         input_paths: input_paths.as_ref(),
         spelling_paths: spelling_paths.as_ref(),
         power_paths: power_paths.as_ref(),
+        windows_paths: windows_paths.as_ref(),
         idle_art_paths: idle_art_paths.as_ref(),
         fulcrum: &fulcrum,
         windows: &windows,

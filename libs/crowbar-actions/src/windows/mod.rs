@@ -18,6 +18,7 @@
 
 mod client;
 mod door;
+pub mod placement;
 #[cfg(test)]
 mod tests;
 
@@ -106,6 +107,34 @@ pub struct WindowInfo {
     pub display: Option<String>,
     pub focused: bool,
     pub minimized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<WindowGeometry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacementState {
+    Floating,
+    Snapped,
+    Maximized,
+    Fullscreen,
+    Minimized,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowGeometry {
+    pub state: PlacementState,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub usable_width: i32,
+    pub usable_height: i32,
+    pub x_bp: u16,
+    pub y_bp: u16,
+    pub width_bp: u16,
+    pub height_bp: u16,
 }
 
 /// Typed answer returned by `windows list`.
