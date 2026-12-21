@@ -703,6 +703,67 @@ fn waking_by_touchpad_gesture_consumes_the_begin_event() {
 }
 
 #[test]
+fn only_a_manual_start_shows_progress_until_the_first_picture_or_cancellation() {
+    const ARROW: u32 = 0xff10_2030;
+    const PROGRESS: u32 = 0xff40_5060;
+    let log = Arc::new(Mutex::new(PlaneLog::default()));
+    let plane = Arc::clone(&log);
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.add_output("ONE", (320, 240), 60_000);
+        state.set_backend(Headless::with_cursor_plane((128, 128), plane));
+    });
+    let dir = compositor.dir.join("theme");
+    let cursors = dir.join("Test/cursors");
+    std::fs::create_dir_all(&cursors).unwrap();
+    for (name, colour) in [("default", ARROW), ("progress", PROGRESS)] {
+        std::fs::write(
+            cursors.join(name),
+            crowbar_compositor::xcursor_file_for_tests(&[(16, colour)]),
+        )
+        .unwrap();
+    }
+    compositor.with(move |state| state.use_cursor_theme(vec![dir], "Test", 16));
+    compositor.pointer(100, 100);
+    let check = |colour| {
+        compositor.wait_until_still();
+        let sample = compositor.with(|state| {
+            state
+                .render_output_with_cursor(state.outputs()[0].number)
+                .unwrap()
+                .pixel(100, 100)
+        });
+        assert_eq!(sample, Some(colour));
+        let plane = log.lock().unwrap();
+        assert_eq!(plane.showing.values().next().unwrap().image.pixel(8, 8), Some(colour));
+    };
+    check(ARROW);
+    let listener = listen(&compositor);
+    let (auto, _stream) = invitation(&listener);
+    check(ARROW);
+    compositor.pointer(100, 100);
+    ended(auto);
+    let path = compositor.dir.join("idle");
+    compositor.with(move |state| state.offer_idle_art(path, Duration::from_secs(120)));
+    let mut control = Control::connect(&compositor);
+    assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
+    let (cancelled, stream) = manual_invitation(&listener);
+    check(PROGRESS);
+    drop(stream);
+    ended(cancelled);
+    check(ARROW);
+    assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
+    let (permission, stream) = manual_invitation(&listener);
+    check(PROGRESS);
+    let mut player = Client::new(stream).unwrap();
+    display(&mut player, 0, SEA);
+    compositor.wait_until_still();
+    assert!(log.lock().unwrap().showing.is_empty());
+    compositor.chord(&[1]);
+    ended(permission);
+    check(ARROW);
+}
+
+#[test]
 fn a_cursor_plane_hides_when_the_first_picture_maps_and_returns_on_wake() {
     let log = Arc::new(Mutex::new(PlaneLog::default()));
     let plane = Arc::clone(&log);

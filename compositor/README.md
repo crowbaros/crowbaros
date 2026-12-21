@@ -348,7 +348,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   `--idle-art-after SECONDS` (120 by default) or when the shell sends
   [`start_screensaver`](tests/fixtures/shell-control/start_screensaver.request.json).
   A manual request waits up to two seconds for held input to be released.
-  Moving the mouse during a manual start leaves it pending. A new key
+  The pointer shows progress while a manual start loads the first picture.
+  Moving the mouse during startup leaves the request pending. A new key
   press, click, scroll or blocker cancels it before the picture appears. The
   [launcher checks the person's settings and installed world](../base/launcher/README.md#idle-art).
   Only the invited connection can place a fullscreen picture on each

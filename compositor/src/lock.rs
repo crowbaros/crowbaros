@@ -69,6 +69,9 @@ impl State {
     }
 
     pub(crate) fn begin_idle_art(&mut self, visit: crate::model::lock::IdleVisit) {
+        if visit.manual {
+            self.queue_redraw_all();
+        }
         *self.lock.idle_visit_mut() = Some(visit);
         self.arm_idle_timer();
     }
@@ -230,7 +233,7 @@ impl State {
     }
 
     pub(crate) fn pointer_motion_seen(&mut self) -> bool {
-        if self.lock.manual_pending() || (self.lock.manual_visit() && !self.showing_idle_art()) {
+        if self.lock.manual_pending() || self.starting_screensaver() {
             return false;
         }
         self.pointer_input_seen()

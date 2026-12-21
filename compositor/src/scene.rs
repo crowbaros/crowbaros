@@ -940,7 +940,7 @@ impl State {
                 &mut elements,
             );
         }
-        let own_shape = match self.client_cursor() {
+        let own_shape = match self.output_cursor() {
             None => Some(self.own_cursor_shape()),
             Some(Cursor::Shape(shape)) => Some(shape),
             Some(Cursor::Hidden) => None,
