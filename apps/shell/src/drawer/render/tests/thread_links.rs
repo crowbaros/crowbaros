@@ -1215,8 +1215,8 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
         let tree = crowbar_ui::assert_window_tree(win);
         assert!(tree.find(Role::Button, button).unwrap().disabled);
         assert!(tree.find(Role::Button, "Send message").is_none_or(|send| send.disabled));
+        assert!(tree.find(Role::Status, "Pasting text…").is_some(), "{button}");
         if button == "Add" {
-            assert!(tree.find(Role::Status, "Pasting text…").is_some());
             win.simulate_click(gpui::point(px(5.), px(5.)), Default::default());
             win.run_until_parked();
             assert!(view.read_with(win, |v, _| v.has_quote_popover()));
@@ -1249,6 +1249,7 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
         win.simulate_mouse_up(center, MouseButton::Left, Default::default());
         win.run_until_parked();
         assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+        assert!(!super::projects::has(win, Role::Status, "Pasting text…"));
         win.simulate_keystrokes("enter");
         win.run_until_parked();
         view.read_with(win, |v, cx| {
@@ -1385,15 +1386,21 @@ fn a_paste_that_cannot_replace_a_new_selection_leaves_the_comment_for_review(cx:
     view.read_with(win, |v, cx| {
         assert!(v.has_quote_popover());
         let field = v.quote_comment_entity();
-        assert_eq!(field.read(cx).comment_paste_status(), Some("Couldn’t paste here."));
+        assert_eq!(field.read(cx).comment_paste_status(), Some("Paste failed. Try again."));
         assert_eq!(field.read(cx).text(), "See page ");
         assert_eq!(v.model.read(cx).agent.render_snapshot().staged_quotes[0].comment, "See");
     });
+    assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+    assert!(!super::projects::has(win, Role::Status, "Pasting text…"));
+    assert!(super::projects::has(win, Role::Label, "Source, This thread"));
     assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
     win.simulate_keystrokes("tab");
     win.run_until_parked();
     assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
     win.simulate_input("See page three");
+    win.run_until_parked();
+    assert!(!super::projects::has(win, Role::Status, "Paste failed. Try again."));
+    assert!(super::projects::has(win, Role::Label, "Source, This thread"));
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     assert_schedule_saved(&view, win);

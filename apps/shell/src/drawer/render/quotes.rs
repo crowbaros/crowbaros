@@ -909,18 +909,20 @@ impl AgentSurface {
         let place = quote.source.as_ref().and_then(|source| source.thread.as_ref());
         let from = match place {
             Some(place) => self.quote_source_link(place, q_id, p, window, cx),
-            None => div()
-                .min_w_0()
-                .text_ellipsis()
-                .text_size(px(style::SMALL))
-                .text_color(rgb(p.muted))
-                .child(
-                    quote
-                        .source
-                        .as_ref()
-                        .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label),
-                )
-                .into_any_element(),
+            None => {
+                let label = quote
+                    .source
+                    .as_ref()
+                    .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label);
+                div()
+                    .id("staged-quote-source")
+                    .role(Role::Label)
+                    .aria_label(format!("Source, {label}"))
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(label)
+                    .into_any_element()
+            }
         };
         let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
         let beside = height >= 100.
@@ -1057,6 +1059,7 @@ impl AgentSurface {
         };
 
         let report = self.quote_card_report(cx);
+        let paste_status = self.quote_comment_entity().read(cx).comment_paste_status();
         let parts = Parts {
             source: !self.quote_card().pasting(cx)
                 && place
@@ -1088,18 +1091,16 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .when_some(
-                            self.quote_comment_entity().read(cx).comment_paste_status(),
-                            |row, status| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(style::SMALL))
-                                        .text_color(rgb(p.muted))
-                                        .child(format!("{status} ·")),
-                                )
-                            },
-                        )
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .children(paste_status.map(|status| {
+                            div()
+                                .id("staged-quote-paste")
+                                .role(Role::Status)
+                                .aria_label(status)
+                                .flex_none()
+                                .child(format!("{status} ·"))
+                        }))
                         .child(from)
                         .when_some(quote.code_language.clone(), |row, language| {
                             row.child(
