@@ -354,6 +354,13 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
+    pub(super) fn forget_stopped_secrets(&mut self) {
+        self.secrets.forget_stopped(|thread| {
+            self.working_turns.contains_key(thread)
+                || self.working_subagents.values().any(|child| child.thread_id == thread)
+        });
+    }
+
     pub(super) fn secrets(&self) -> &Secrets {
         &self.secrets
     }
@@ -1674,7 +1681,8 @@ impl Service {
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
         if current {
-            self.turns.secrets_mut().clear(Some(thread_id));
+            self.turns.secrets_mut().stop(Some(thread_id));
+            self.turns.forget_stopped_secrets();
             self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
         }
         let cancelled_actions =

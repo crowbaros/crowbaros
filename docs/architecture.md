@@ -651,11 +651,14 @@ comes first. Startup clears stale files. A Fork, Side or delegated thread
 gets no file from its parent. A program can save a credential when the
 person's task calls for it. Lever cannot erase a copy that program keeps.
 
-For the lifetime of a file Lever holds a wipeable copy of values of six
-bytes or more. It replaces exact matches in the thread's text, thoughts
-and act output with `[redacted]` before saving or broadcasting, including
-matches split across chunks. This is a fallback. Short codes, transformed
-values and output sent directly to a harness can still be exposed. Use
+Lever holds a wipeable copy of each masked value of six bytes or more
+while its file exists. After Stop, matching continues while the harness winds down,
+within the same 24-hour limit. Lever replaces exact matches in the
+thread's text, thoughts and act output with `[redacted]` before saving or
+broadcasting, including matches split across chunks. It refuses permission
+requests that would show those values. Visible fields such as login
+names, short codes, transformed values and output sent directly to a
+harness can still be exposed. Use
 standard input and keep credentials out of arguments, traces and output.
 
 ### What is not separated

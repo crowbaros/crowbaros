@@ -169,6 +169,7 @@ impl Service {
             effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
         }
         self.sweep_expired_captures();
+        self.forget_stopped_secrets();
         self.secret_files().expire(super::secrets::boottime());
         effects.broadcasts.extend(self.expire_secret_requests(log));
         let expired_shares = self.expire_waiting_shares();
@@ -505,7 +506,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
-        self.secret_files().clear(None);
+        self.secret_files().stop(None);
         self.pending_actions.shutdown_capabilities();
         self.take_deferred_broadcasts();
         self.pending_actions.shutdown_scripts();

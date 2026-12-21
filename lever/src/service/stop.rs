@@ -14,7 +14,8 @@ const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the 
 
 impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
-        self.secret_files().clear(None);
+        self.secret_files().stop(None);
+        self.forget_stopped_secrets();
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
         self.cancel_launches(None, None);

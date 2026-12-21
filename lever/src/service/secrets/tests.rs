@@ -118,6 +118,23 @@ fn startup_erases_stale_files_without_following_links_or_touching_unrelated_file
 }
 
 #[test]
+fn visible_fields_leave_ordinary_output_intact_and_a_skipped_single_field_has_no_file() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    let mut prompt = prompt();
+    prompt.fields[0].secret = false;
+    prompt.fields[0].optional = true;
+    let original = origin("t-1");
+    let values = BTreeMap::from([("item".into(), SecretValue::new("example-user"))]);
+    let reply = secrets.provide(&original, &prompt, values).unwrap();
+    let path: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert!(path["file"].is_string());
+    assert_eq!(secrets.redact("t-1", "/home/example-user"), "/home/example-user");
+    let skipped = secrets.provide(&origin("t-2"), &prompt, BTreeMap::new()).unwrap();
+    assert_eq!(skipped, "{}");
+}
+
+#[test]
 fn every_utf8_chunk_boundary_preserves_public_text_and_hides_the_longest_active_value() {
     let runtime = Runtime::new();
     let mut secrets = runtime.secrets();

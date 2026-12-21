@@ -1610,7 +1610,10 @@ fn serve_input(
                     continue;
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let meta_session = if is_main_tool(tool_name) {
+                let meta_session = if is_main_tool(tool_name)
+                    || (tool_name == TOOL_REQUEST_SECRET
+                        && extra_meta_session_key.is_some_and(|key| key.starts_with(REVIEW_META_KEY)))
+                {
                     extra_meta_session_key.and_then(|key| {
                         let meta = params.get("_meta")?;
                         let key = if let Some(key) = key.strip_prefix(REVIEW_META_KEY) {
@@ -1832,7 +1835,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_use_id_is_only_caller_evidence_for_a_review() {
+    fn a_tool_use_id_identifies_main_only_calls_and_private_requests() {
         let (_, key) = review_meta_key("vendor/toolUseId");
         let input = [
             ("delegate", json!({"vendor/toolUseId":"one"})),
@@ -1840,6 +1843,7 @@ mod tests {
             ("task_result", json!({"session_id":"owner"})),
             ("review_targets", json!({"vendor/toolUseId":false})),
             ("list_threads", json!({"vendor/toolUseId":"three"})),
+            ("request_secret", json!({"vendor/toolUseId":"four"})),
         ]
         .into_iter()
         .map(|(tool, meta)| {
@@ -1856,7 +1860,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(seen, [Some("one".into()), None, None, None, None]);
+        assert_eq!(seen, [Some("one".into()), None, None, None, None, Some("four".into())]);
     }
 
     #[test]

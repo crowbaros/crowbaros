@@ -98,6 +98,7 @@ impl ClaudeHarness {
                         && let Some(id) = block["tool_use_id"].as_str()
                     {
                         self.caller.finish(id);
+                        self.secret_calls.remove(id);
                     }
                 }
                 self.handle_user_message(&value, events);
@@ -916,6 +917,19 @@ impl ClaudeHarness {
                     }
 
                     let is_new = self.emitted_tool_ids.insert(call_id.clone());
+                    self.secret_calls.remove(&call_id);
+                    if is_new
+                        && crowbar_mcp_tool_name(name) == Some(crate::mcp::TOOL_REQUEST_SECRET)
+                        && let Some(session) = self.thread_to_session.get(&thread_id)
+                        && value["session_id"] == *session
+                        && (child_task.is_some()
+                            || (value.get("parent_tool_use_id") == Some(&Value::Null)
+                                && value.get("agent_id").is_none()
+                                && value.get("agentId").is_none()))
+                    {
+                        let owner = child_task.as_deref().unwrap_or(session).to_owned();
+                        self.secret_calls.insert(call_id.clone(), (owner, input.clone()));
+                    }
                     if let Some(ref task_id) = child_task {
                         self.tool_owner_subagent.insert(call_id.clone(), task_id.clone());
                         events.push(HarnessEvent::SubagentAct {
@@ -1429,6 +1443,7 @@ impl ClaudeHarness {
         self.stopped_subagent_tasks.clear();
         self.subagent_stream_saw_text.clear();
         self.tool_owner_subagent.clear();
+        self.secret_calls.clear();
         self.buffered_child_messages.clear();
         self.session_initialized = false;
     }

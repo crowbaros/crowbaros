@@ -1,4 +1,4 @@
-use super::super::secrets::{Origin, boottime};
+use super::super::secrets::{DeliveryError, Origin, boottime};
 use super::super::turns::RequestTarget;
 use super::super::wire::{ReplyFrame, error_outcome_for_request, ok_reply, unix_now};
 use super::super::{requests, thread_access};
@@ -47,14 +47,20 @@ impl Service {
         &mut self,
         peer: u64,
         thread: String,
-        session: Option<&str>,
-        is_subagent: bool,
         call: &McpCall<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let Some(session) = session else {
+        let Some(harness) = self.thread_harness(&thread) else {
             return immediate(Err(RESTRICTED));
         };
+        if call.meta_session.is_none() && (call.session.is_empty() || harness.bridge_requires_confirmation().is_some())
+        {
+            return immediate(Err(RESTRICTED));
+        }
+        let Some(session) = harness.secret_call_session(&thread, call.meta_session, call.arguments) else {
+            return immediate(Err(RESTRICTED));
+        };
+        let is_subagent = harness.is_subagent_session(session);
         let Some((turn, subagent)) = self.history_caller(&thread, call.auth, call.session, session, is_subagent) else {
             return immediate(Err(RESTRICTED));
         };
@@ -65,6 +71,7 @@ impl Service {
             Ok(prompt) => prompt,
             Err(message) => return immediate(Err(message)),
         };
+        let session = session.to_owned();
         let origin = Origin { thread, turn, subagent };
         self.secret_files().expire(boottime());
         if let Some(prior) = self.secret_files().retry(&origin, &prompt) {
@@ -79,8 +86,7 @@ impl Service {
         {
             return immediate(Err("This request is already waiting."));
         }
-        let scope = call.arguments.to_string();
-        if !requests::can_record_scope(&scope) || self.secret_files().redact(&origin.thread, &scope) != scope {
+        if !requests::public_scope(self.secret_files(), &origin.thread, call.arguments) {
             return immediate(Err("Use public labels and instructions without private data."));
         }
         let request = NewRequest {
@@ -114,7 +120,7 @@ impl Service {
             Confirmation::Secret(Box::new(PendingSecret {
                 id,
                 origin,
-                session: session.to_owned(),
+                session,
                 prompt,
                 deadline,
             })),
@@ -149,9 +155,10 @@ impl Service {
             return Vec::new();
         };
         let (state, answer) = match &result {
-            Ok(_) => (RequestState::Answered, "provided"),
-            Err(TIMED_OUT) => (RequestState::Withdrawn, "timed_out"),
-            Err(_) => (RequestState::Answered, "declined"),
+            Ok(_) => (RequestState::Answered, Some("provided")),
+            Err(TIMED_OUT) => (RequestState::Withdrawn, Some("timed_out")),
+            Err(DECLINED) => (RequestState::Answered, Some("declined")),
+            Err(_) => (RequestState::Withdrawn, None),
         };
         if let Err(message) = &result {
             self.secret_files().refuse(held.origin, held.prompt, message);
@@ -161,7 +168,7 @@ impl Service {
             subscribe: None,
             message: bridge_reply(result),
         });
-        self.record().request_ended(&held.id, state, Some(answer), log)
+        self.record().request_ended(&held.id, state, answer, log)
     }
 
     pub(in crate::service) fn handle_secret_answer(
@@ -210,7 +217,20 @@ impl Service {
             }
             match self.secret_files().provide(&origin, &prompt, values) {
                 Ok(paths) => Ok(paths),
-                Err(message) => return error_outcome_for_request(ErrorCode::InvalidAnswer, message, request),
+                Err(DeliveryError::Invalid) => {
+                    return error_outcome_for_request(
+                        ErrorCode::InvalidAnswer,
+                        "Fill in every required field with one line of at most 8192 bytes.",
+                        request,
+                    );
+                }
+                Err(DeliveryError::Unavailable) => {
+                    let message = "Lever could not create private temporary files in the runtime directory.";
+                    return RequestOutcome {
+                        broadcasts: self.finish_secret(peer, Err(message), log),
+                        ..error_outcome_for_request(ErrorCode::StorageError, message, request)
+                    };
+                }
             }
         } else {
             Err(DECLINED)

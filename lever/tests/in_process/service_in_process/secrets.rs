@@ -223,6 +223,102 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
 }
 
 #[test]
+fn stopping_erases_files_before_the_harness_stops_but_redacts_until_its_last_chunk() {
+    for all in [false, true] {
+        let mut s = Session::new("ask-first");
+        let file = s.supply();
+        let reader = File::open(&file).unwrap();
+        s.send(if all {
+            json!({"op":"stop-all"})
+        } else {
+            json!({"op":"stop","thread":s.thread})
+        });
+        assert_erased(&file, reader);
+        s.handle.push_events([
+            HarnessEvent::TextChunk {
+                thread_id: s.thread.clone(),
+                text: SAMPLE.into(),
+            },
+            HarnessEvent::PromptFinished {
+                thread_id: s.thread.clone(),
+                turn: 1,
+                outcome: TurnOutcome::Done,
+            },
+        ]);
+        for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+            assert_private(&event.message);
+        }
+        assert_private(&s.resume());
+        s.check_storage();
+    }
+}
+
+#[test]
+fn storage_failure_withdraws_the_prompt_instead_of_asking_for_the_same_input_again() {
+    let mut s = Session::new("ask-first");
+    let waiting = s.ask();
+    fs::write(s.runtime.0.join("crowbar-lever"), b"unavailable").unwrap();
+    let out = s.service.handle_request(
+        3,
+        false,
+        false,
+        &json!({"op":"answer-secret","thread":s.thread,"request":waiting["request"],"values":{"secret":SAMPLE}}),
+        &mut s.log,
+    );
+    assert_eq!(out.reply.unwrap()["code"], "storage-error");
+    assert!(out.broadcasts.iter().any(|event| event.message["state"] == "withdrawn"));
+    let reply = s.service.take_peer_replies().pop().unwrap().message;
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("temporary files"));
+    let receipt = &s.resume()["turns"][0]["requests"][0];
+    assert_eq!(receipt["state"], "withdrawn");
+    assert!(receipt.get("secret").is_none() && receipt.get("answer").is_none());
+    s.check_storage();
+}
+
+#[test]
+fn a_permission_cannot_ask_for_approval_with_a_credential_in_its_command() {
+    let mut s = Session::new("ask-first");
+    s.supply();
+    s.handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: s.thread.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 9,
+        harness_call_id: "command".into(),
+        kind: Some("command".into()),
+        title: "Run a command".into(),
+        detail: Some(format!("printf {SAMPLE}")),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+        questions: Vec::new(),
+    });
+    for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+        assert_private(&event.message);
+    }
+    assert_eq!(s.resume()["turns"][0]["requests"].as_array().unwrap().len(), 1);
+    s.check_storage();
+}
+
+#[test]
+fn public_descriptors_are_checked_on_the_decoded_strings() {
+    for sample in ["example-\"quoted", "example-\\slash"] {
+        let mut s = Session::new("ask-first");
+        let event = s.ask();
+        s.answer(&event, json!({"secret":sample}), "provided");
+        s.call["arguments"]["clientRequestId"] = json!("different");
+        for key in ["label", "reason", "placeholder"] {
+            let mut call = s.call.clone();
+            call["arguments"][key] = json!(format!("Use {sample}"));
+            let out = s.service.handle_request(2, false, true, &call, &mut s.log);
+            assert!(out.broadcasts.is_empty());
+            assert_eq!(out.reply.unwrap()["ok"], false);
+        }
+        assert_eq!(s.resume()["turns"][0]["requests"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn private_answers_are_redacted_before_broadcast_and_storage_across_stream_chunks() {
     let mut s = Session::new("ask-first");
     s.supply();

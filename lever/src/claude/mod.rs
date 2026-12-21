@@ -309,6 +309,7 @@ pub(crate) struct ClaudeHarness {
     stopped_subagent_tasks: HashSet<String>,
     subagent_stream_saw_text: HashMap<String, bool>,
     tool_owner_subagent: HashMap<String, String>,
+    secret_calls: HashMap<String, (String, Value)>,
     buffered_child_messages: HashMap<String, Vec<Value>>,
 }
 
@@ -402,6 +403,7 @@ impl ClaudeHarness {
             stopped_subagent_tasks: HashSet::new(),
             subagent_stream_saw_text: HashMap::new(),
             tool_owner_subagent: HashMap::new(),
+            secret_calls: HashMap::new(),
             buffered_child_messages: HashMap::new(),
         };
 
@@ -604,6 +606,16 @@ impl Harness for ClaudeHarness {
 
     fn thread_for_session(&self, session_id: &str) -> Option<&str> {
         self.session_to_thread.get(session_id).map(String::as_str)
+    }
+
+    fn secret_call_session<'a>(
+        &'a self,
+        _thread: &str,
+        evidence: Option<&'a str>,
+        arguments: &Value,
+    ) -> Option<&'a str> {
+        let (session, observed) = self.secret_calls.get(evidence?)?;
+        (self.active_turn.is_some() && !self.stop_requested && arguments == observed).then_some(session)
     }
 
     fn review_calls_ready(&self) -> std::task::Poll<bool> {

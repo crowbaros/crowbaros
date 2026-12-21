@@ -38,7 +38,6 @@ struct PrivateFile {
     directory: Arc<OwnedFd>,
     name: String,
     file: File,
-    pattern: Option<Secret>,
 }
 
 fn erase(directory: BorrowedFd<'_>, name: &str, file: &File) {
@@ -112,10 +111,17 @@ pub(crate) fn sweep_stale_secrets() {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum DeliveryError {
+    Invalid,
+    Unavailable,
+}
+
 struct Delivery {
     origin: Origin,
     expires: Duration,
     files: Vec<PrivateFile>,
+    patterns: Vec<Secret>,
     retry: Option<(Prompt, Result<String, &'static str>)>,
 }
 
@@ -145,11 +151,28 @@ impl Secrets {
             .retain(|entry| thread.is_some_and(|thread| entry.origin.thread != thread));
     }
 
+    pub(super) fn stop(&mut self, thread: Option<&str>) {
+        for entry in &mut self.active {
+            if thread.is_none_or(|thread| entry.origin.thread == thread) {
+                entry.files.clear();
+                entry.retry = None;
+            }
+        }
+    }
+
+    pub(super) fn forget_stopped(&mut self, running: impl Fn(&str) -> bool) {
+        self.active.retain(|entry| {
+            !entry.files.is_empty()
+                || entry.retry.is_some()
+                || (!entry.patterns.is_empty() && running(&entry.origin.thread))
+        });
+    }
+
     pub(super) fn end_turn(&mut self, thread: &str, turn: u64) {
         self.active.retain_mut(|entry| {
             if entry.origin.thread == thread && entry.origin.turn == turn {
                 entry.retry = None;
-                return !entry.files.is_empty();
+                return !entry.files.is_empty() || !entry.patterns.is_empty();
             }
             true
         });
@@ -188,6 +211,7 @@ impl Secrets {
                 origin,
                 expires: boottime().saturating_add(TTL),
                 files: Vec::new(),
+                patterns: Vec::new(),
                 retry: Some((prompt, Err(message))),
             });
         }
@@ -198,21 +222,22 @@ impl Secrets {
         origin: &Origin,
         prompt: &Prompt,
         values: BTreeMap<String, SecretValue>,
-    ) -> Result<String, &'static str> {
+    ) -> Result<String, DeliveryError> {
         if values.keys().any(|name| !prompt.fields.iter().any(|f| &f.name == name))
             || prompt.fields.iter().any(|field| {
                 let value = values.get(&field.name).map_or("", SecretValue::as_str);
                 (!field.optional && value.is_empty()) || !valid_secret_field(value)
             })
         {
-            return Err("Fill in every required field with one line of at most 8192 bytes.");
+            return Err(DeliveryError::Invalid);
         }
-        let unavailable = "Lever could not create private temporary files in the runtime directory.";
-        let runtime = self.runtime().ok_or(unavailable)?;
-        let (directory, base) = private_directory(&runtime, &origin.thread).ok_or(unavailable)?;
+        use DeliveryError::Unavailable;
+        let runtime = self.runtime().ok_or(Unavailable)?;
+        let (directory, base) = private_directory(&runtime, &origin.thread).ok_or(Unavailable)?;
         let directory = Arc::new(directory);
         let mut paths = BTreeMap::new();
         let mut files = Vec::new();
+        let mut patterns = Vec::new();
         for (key, value) in values {
             let bytes = value.as_str().as_bytes();
             if bytes.is_empty() {
@@ -220,25 +245,27 @@ impl Secrets {
             }
             let name = format!("secret-{}", sys::random_hex(16));
             let path = base.join(&name);
-            let path = path.to_str().ok_or(unavailable)?;
-            let file = runtime_dir::open_private_file_at(directory.as_fd(), &name).map_err(|_| unavailable)?;
+            let path = path.to_str().ok_or(Unavailable)?;
+            let file = runtime_dir::open_private_file_at(directory.as_fd(), &name).map_err(|_| Unavailable)?;
             let mut private = PrivateFile {
                 directory: directory.clone(),
                 name,
                 file,
-                pattern: None,
             };
-            private.file.write_all(bytes).map_err(|_| unavailable)?;
-            if bytes.len() >= MIN_REDACT_BYTES {
+            private.file.write_all(bytes).map_err(|_| Unavailable)?;
+            if bytes.len() >= MIN_REDACT_BYTES && prompt.fields.iter().any(|field| field.name == key && field.secret) {
                 let mut pattern = Secret::zeroed(bytes.len());
                 pattern.as_mut_slice().copy_from_slice(bytes);
-                private.pattern = Some(pattern);
+                patterns.push(pattern);
             }
             paths.insert(key, path.to_owned());
             files.push(private);
         }
-        let result = if prompt.fields.len() == 1 && !paths.is_empty() {
-            json!({"file": paths.into_values().next().ok_or(unavailable)?})
+        let result = if prompt.fields.len() == 1 {
+            paths
+                .into_values()
+                .next()
+                .map_or_else(|| json!({}), |path| json!({"file": path}))
         } else {
             json!({"files": paths})
         }
@@ -247,6 +274,7 @@ impl Secrets {
             origin: origin.clone(),
             expires: boottime().saturating_add(TTL),
             files,
+            patterns,
             retry: prompt.key.as_ref().map(|_| (prompt.clone(), Ok(result.clone()))),
         });
         Ok(result)
@@ -256,8 +284,8 @@ impl Secrets {
         self.active
             .iter()
             .filter(move |entry| entry.origin.thread == thread)
-            .flat_map(|entry| entry.files.iter())
-            .filter_map(|file| file.pattern.as_ref().map(Secret::as_bytes))
+            .flat_map(|entry| entry.patterns.iter())
+            .map(Secret::as_bytes)
     }
 
     pub(super) fn redact<'t>(&self, thread: &str, text: &'t str) -> Cow<'t, str> {

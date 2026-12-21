@@ -880,6 +880,15 @@ pub trait Harness {
         None
     }
 
+    fn secret_call_session<'a>(
+        &'a self,
+        thread: &str,
+        evidence: Option<&'a str>,
+        _arguments: &serde_json::Value,
+    ) -> Option<&'a str> {
+        evidence.or_else(|| self.session_for_thread(thread))
+    }
+
     fn review_calls_ready(&self) -> std::task::Poll<bool> {
         std::task::Poll::Ready(true)
     }

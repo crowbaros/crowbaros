@@ -27,7 +27,7 @@ pub(super) fn definition() -> Value {
                 "url": {"type": "string", "description": "Public HTTP or HTTPS sign-in or token creation page, without credentials."},
                 "fields": {
                     "type": "array", "minItems": 1, "maxItems": MAX_SECRET_FIELDS,
-                    "description": format!("One line per field, at most {MAX_SECRET_FIELD_BYTES} bytes each. Omit fields for a single masked input. Empty optional fields return no file."),
+                    "description": format!("One line per field, at most {MAX_SECRET_FIELD_BYTES} bytes each. Omit fields for a single masked input. Empty optional fields return no file. Skipping the only field returns {{}}."),
                     "items": {
                         "type": "object", "additionalProperties": false, "required": ["name", "label"],
                         "properties": {

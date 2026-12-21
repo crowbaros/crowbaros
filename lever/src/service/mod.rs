@@ -1099,6 +1099,10 @@ impl Service {
         self.reply_later_all(cancelled_actions);
     }
 
+    fn forget_stopped_secrets(&mut self) {
+        self.turns.forget_stopped_secrets();
+    }
+
     fn secret_files(&mut self) -> &mut secrets::Secrets {
         self.turns.secrets_mut()
     }

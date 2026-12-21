@@ -390,6 +390,9 @@ impl Service {
             return mcp_error("Missing tool name.");
         }
 
+        if tool == mcp::TOOL_REQUEST_SECRET {
+            return self.request_secret(peer_id, owner_tid, &call, log);
+        }
         if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);
         }
@@ -458,9 +461,6 @@ impl Service {
             if meta_session.is_none() {
                 return mcp_error("Could not identify the calling thread for this tool call.");
             }
-        }
-        if tool == mcp::TOOL_REQUEST_SECRET {
-            return self.request_secret(peer_id, thread_id, caller_session, is_subagent, &call, log);
         }
         if tool == mcp::TOOL_GENERATE_IMAGE {
             return self.agent_generate_image(peer_id, thread_id, caller_session, is_subagent, &call, log);
