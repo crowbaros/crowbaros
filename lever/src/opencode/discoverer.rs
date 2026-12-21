@@ -349,15 +349,16 @@ impl OpenCodeSessionDiscoverer {
                     Err(ExportError::Failed)
                 }
                 _ => {
+                    self.failures().remove(&held.id);
                     work.inconclusive.remove(&held.id);
-                    work.unstamped_quiet.insert(held.id, held.started);
+                    work.record_quiet(held.id, held.started);
                     return None;
                 }
             },
             _ if changed => return None,
             other => other,
         };
-        self.finish_export(unseen.remove(i), export, found, work);
+        self.finish_export(unseen.remove(i), export, held.started, found, work);
         None
     }
 
@@ -365,6 +366,7 @@ impl OpenCodeSessionDiscoverer {
         &self,
         mut session: ExternalSession,
         export: Export,
+        started: Instant,
         found: &mut Classified,
         work: &mut ExportWork,
     ) {
@@ -383,7 +385,7 @@ impl OpenCodeSessionDiscoverer {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
             } else {
-                work.unstamped_quiet.insert(sid, Instant::now());
+                work.record_quiet(sid, started);
             }
         } else {
             session.created = summary.created_secs.or(session.created);
@@ -464,20 +466,14 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let (mut unseen, seen): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|s| known.unseen(s));
         found.sessions = seen.into_iter().filter(|s| !known.is_quiet(s)).collect();
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        work.inconclusive
-            .retain(|id| unseen.iter().any(|s| s.harness_session_id == *id));
+        work.retain_listed(&unseen);
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found);
-        if work.pending.is_some()
-            && let Some(write) = known.last_store_write
-        {
-            work.unstamped_quiet.retain(|_, checked| *checked > write);
-        }
         unseen.retain(|session| {
             if let Some(retry) = self.backing_off(session) {
                 found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
                 return false;
             }
-            true
+            work.needs_export(session, known.last_store_write)
         });
         found.more = work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()));
         for (index, session) in unseen.into_iter().enumerate() {
@@ -488,6 +484,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 break;
             }
             found.changed_after = true;
+            let export_started = Instant::now();
             let export = if full_timeout && self.cli_timeout > EXPORT_FLOOR {
                 let check = confirm
                     .take()
@@ -506,17 +503,12 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 found.more = true;
                 break;
             }
-            self.finish_export(session, export, &mut found, &mut work);
+            self.finish_export(session, export, export_started, &mut found, &mut work);
         }
         found.pending = work.pending.is_some();
         found.more |= !found.pending && !work.interrupted.is_empty();
-        if !found.pending && !found.more {
-            let changed = known
-                .last_store_write
-                .is_some_and(|at| work.unstamped_quiet.values().any(|&checked| checked <= at));
-            found.more = changed && !work.rechecking;
-            work.rechecking = found.more;
-            work.unstamped_quiet.clear();
+        if !found.more {
+            work.foreground_finished();
         }
         found
     }
@@ -526,14 +518,57 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
 struct ExportWork {
     pending: Option<PendingExport>,
     interrupted: HashMap<String, (Option<String>, Instant)>,
-    unstamped_quiet: HashMap<String, Instant>,
+    unstamped_quiet: HashMap<String, QuietExport>,
     inconclusive: HashSet<String>,
-    rechecking: bool,
+}
+
+enum QuietExport {
+    Checked(Instant),
+    Rechecked(Instant),
 }
 
 impl ExportWork {
+    fn retain_listed(&mut self, unseen: &[ExternalSession]) {
+        if self.inconclusive.is_empty() && self.unstamped_quiet.is_empty() {
+            return;
+        }
+        let listed: HashMap<_, _> = unseen.iter().map(|s| (&s.harness_session_id, s)).collect();
+        self.inconclusive.retain(|id| listed.contains_key(id));
+        self.unstamped_quiet
+            .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
+    }
+
+    fn record_quiet(&mut self, id: String, started: Instant) {
+        self.unstamped_quiet
+            .entry(id)
+            .and_modify(|state| *state = QuietExport::Rechecked(started))
+            .or_insert(QuietExport::Checked(started));
+    }
+
+    fn needs_export(&self, session: &ExternalSession, write: Option<Instant>) -> bool {
+        match self.unstamped_quiet.get(&session.harness_session_id) {
+            None => true,
+            Some(QuietExport::Checked(started)) => write.is_some_and(|at| at >= *started),
+            Some(QuietExport::Rechecked(_)) => false,
+        }
+    }
+
+    fn foreground_finished(&mut self) {
+        let Some(held) = &self.pending else {
+            self.unstamped_quiet.clear();
+            return;
+        };
+        let now = Instant::now();
+        for state in self.unstamped_quiet.values_mut() {
+            if let QuietExport::Rechecked(started) = state
+                && *started >= held.started
+            {
+                *state = QuietExport::Checked(now);
+            }
+        }
+    }
+
     fn order(&mut self, unseen: &mut Vec<ExternalSession>, confirm: Option<&str>) -> bool {
-        unseen.retain(|s| s.stamp.is_some() || !self.unstamped_quiet.contains_key(&s.harness_session_id));
         unseen.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.stamp.cmp(&a.stamp)));
         if self.interrupted.is_empty() && confirm.is_none() {
             return false;

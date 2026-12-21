@@ -1434,10 +1434,10 @@ ACP today:
     harness starts, so a change seen while a pass runs brings a follow-up pass,
     and a follow-up brings another only when what it listed differs from the
     pass before it, or when the store may have changed after it listed. A
-    one-shot listing lists twice in the same harness: the harness writes to its
-    store as it starts and not once it has answered, so the second listing,
-    taken once the first has answered, has every write made since in it, and
-    the store is watched from then to the pass's end for any write after it.
+    one-shot listing asks twice in the same harness and uses the second
+    answer. Lever sets aside startup writes when the harness answers
+    `initialize`, then watches the store through both requests and the
+    rest of the pass.
     The harness's own commands, run after listing as classifying a session
     does, run only for sessions not yet classified, so a quiet store goes
     quiet. A follow-up that lists the same, records no session Lever did not
@@ -1497,8 +1497,13 @@ ACP today:
 
     Lever records empty and archived sessions in its database until their
     stamps change. Without a stamp, it remembers them only while working
-    through a listing. A write can bring a recheck even during another
-    export. Writes while an export runs in the background use the same
+    through a listing. A write after an export starts can bring one
+    recheck of that session. An interruption leaves the recheck due.
+    A recheck that runs in the background counts until the remaining
+    exports finish, so two slow exports cannot keep restarting each
+    other. Once the foreground work finishes, a later write can bring
+    a new check of a session rechecked there, even if an older export
+    is still running. Writes during background exports use the same
     debounce and keep the limit on follow-ups that list the same sessions.
 
     An unarchived session becomes a thread only when its export has messages

@@ -428,6 +428,48 @@ fn two_slow_empty_exports_without_update_stamps_settle_until_another_write() {
 }
 
 #[test]
+fn interrupted_unstamped_empty_exports_cannot_keep_rechecking_each_other() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let first = hold_export(&dir.0, "first");
+    let second = hold_export(&dir.0, "second");
+    let sessions = json!([unstamped("first"), unstamped("second")]);
+    write_sessions_file(&db, &sessions);
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    for (n, full, other) in [(1, &first, &second), (3, &second, &first), (5, &first, &second)] {
+        let mut response = wait_for_attempt(full, n);
+        std::thread::sleep(Duration::from_millis(700));
+        fs::write(&wal, b"write").unwrap();
+        let mut short = wait_for_attempt(other, n + 1);
+        wait_until("the interrupted export to stop", || {
+            short
+                .write_all(b" ")
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::BrokenPipe)
+        });
+        response.write_all(EMPTY).unwrap();
+    }
+    let mut response = wait_for_attempt(&second, 7);
+    std::thread::sleep(Duration::from_millis(700));
+    fs::write(&wal, b"write").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    response.write_all(EMPTY).unwrap();
+    drop(response);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 7);
+    assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
+
+    fs::remove_file(&first).unwrap();
+    fs::remove_file(&second).unwrap();
+    fs::write(&first, NONEMPTY).unwrap();
+    fs::write(&second, EMPTY).unwrap();
+    write_sessions_file(&db, &sessions);
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "first", None);
+}
+
+#[test]
 fn an_unstamped_empty_session_can_gain_its_first_message_while_another_export_stalls() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
@@ -457,6 +499,51 @@ fn a_first_message_during_a_foreground_export_is_seen_before_a_stalled_export_en
     write_sessions_file(&db, &sessions);
     other.write_all(ARCHIVED).unwrap();
     drop(other);
+    expect_arrival(&mut watcher, "empty", None);
+}
+
+#[test]
+fn a_store_write_after_a_foreground_recheck_can_reveal_the_first_message() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let older = hold_export(&dir.0, "old");
+    let empty = hold_export(&dir.0, "empty");
+    let sessions = json!([session("old", 1), unstamped("empty")]);
+    write_sessions_file(&db, &sessions);
+    let lever = opencode(&dir.0, &db)
+        .env("STUB_TOUCH", dir.0.join("opencode.db-wal").to_str().unwrap())
+        .start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let _older = wait_for_reader(&older);
+    wait_for_attempt(&empty, 2).write_all(EMPTY).unwrap();
+    let mut recheck = wait_for_attempt(&empty, 3);
+    let listings = dir.0.join("listings");
+    let before = count_lines(&listings);
+    fs::remove_file(&empty).unwrap();
+    fs::write(&empty, NONEMPTY).unwrap();
+    recheck.write_all(EMPTY).unwrap();
+    drop(recheck);
+    wait_until("the listing after the recheck", || count_lines(&listings) > before);
+    write_sessions_file(&db, &sessions);
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "empty", None);
+}
+
+#[test]
+fn a_first_message_during_its_own_export_is_seen_before_a_stalled_export_ends() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "empty");
+    let (_lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
+    let sessions = json!([session("old", 1), unstamped("empty")]);
+    write_sessions_file(&db, &sessions);
+    let mut stale = wait_for_reader(&held);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    write_sessions_file(&db, &sessions);
+    std::thread::sleep(Duration::from_millis(180));
+    stale.write_all(EMPTY).unwrap();
+    drop(stale);
     expect_arrival(&mut watcher, "empty", None);
 }
 
@@ -551,6 +638,11 @@ fn a_second_wal_write_during_confirmation_invalidates_an_unstamped_export() {
 
 #[test]
 fn an_archive_in_the_wal_while_a_listing_answers_invalidates_the_confirmation() {
+    archive_in_the_wal_during_listing(false);
+    archive_in_the_wal_during_listing(true);
+}
+
+fn archive_in_the_wal_during_listing(second: bool) {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let wal = dir.0.join("opencode.db-wal");
@@ -570,11 +662,13 @@ fn an_archive_in_the_wal_while_a_listing_answers_invalidates_the_confirmation() 
     drop(first);
     let mut stale = wait_for_attempt(&held, 2);
     replace_with_fifo(&data);
-    let mut startup = wait_for_reader(&data);
-    replace_with_fifo(&data);
-    serde_json::to_writer(&mut startup, &snapshot).unwrap();
-    drop(startup);
     let mut listing = wait_for_reader(&data);
+    if second {
+        replace_with_fifo(&data);
+        serde_json::to_writer(&mut listing, &snapshot).unwrap();
+        drop(listing);
+        listing = wait_for_reader(&data);
+    }
     fs::remove_file(&held).unwrap();
     fs::write(&held, ARCHIVED).unwrap();
     write_sessions_file(&data, &snapshot);

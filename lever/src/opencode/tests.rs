@@ -753,15 +753,19 @@ impl FakeOpenCode {
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("opencode");
         std::fs::write(
-                &script,
-                "#!/bin/sh\n\
+            &script,
+            "#!/bin/sh\n\
                  d=\"$FAKE_OPENCODE_DIR\"\n\
                  echo \"$2 $4\" >> \"$d/calls\"\n\
                  case \"$2\" in\n\
-                 export) [ -f \"$d/hang-$4\" ] && exec sleep 30; [ -f \"$d/export-$4.json\" ] || exit 1; cat \"$d/export-$4.json\" ;;\n\
+                 export)\n\
+                 [ -f \"$d/hang-$4\" ] && exec sleep 30\n\
+                 [ -f \"$d/slow-$4\" ] && sleep 1\n\
+                 [ -f \"$d/export-$4.json\" ] || exit 1\n\
+                 cat \"$d/export-$4.json\" ;;\n\
                  esac\n",
-            )
-            .unwrap();
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         Self { dir }
     }
@@ -953,6 +957,24 @@ fn listing_now() -> KnownSessions {
         listing_started: Some(Instant::now()),
         ..KnownSessions::default()
     }
+}
+
+#[test]
+fn a_delayed_empty_export_without_a_stamp_clears_past_failures() {
+    let fake = FakeOpenCode::new();
+    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let mut session = fake.session("ses_empty", "");
+    session.stamp = None;
+    let failed = discoverer.classify_sessions(vec![session.clone()], &listing_now());
+    assert!(failed.retry_at.is_some());
+    discoverer.failures().get_mut("ses_empty").unwrap().retry = Instant::now();
+    fake.write("slow-ses_empty", "");
+    fake.write("export-ses_empty.json", r#"{"info":{},"messages":[]}"#);
+    let retry = discoverer.classify_sessions(vec![session.clone()], &listing_now());
+    retry.rescan_when_done.unwrap().join().unwrap();
+    let found = discoverer.classify_sessions(vec![session], &listing_now());
+    assert!(found.sessions.is_empty() && !found.pending && !found.more);
+    assert!(!discoverer.failures().contains_key("ses_empty"));
 }
 
 #[test]

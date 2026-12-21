@@ -168,11 +168,10 @@ impl AcpSessionDiscoverer {
                 watcher = None;
                 return Ok(Vec::new());
             }
-            // Drain startup store writes after the first listing, then re-list so post-startup writes are not missed.
-            rpc.list_all()?;
             if let Some(watcher) = watcher.as_mut() {
                 let _ = watcher.drain_changed();
             }
+            rpc.list_all()?;
             rpc.list_all()
         })();
 
