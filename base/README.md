@@ -558,6 +558,11 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   shell's and the compositor's accounts cannot reach it, as the runtime
   directory is the person's alone. Base's boot check holds that it answers, and
   that it answers again after the session bus is killed.
+- On the desktop, [`/usr/local/bin/xdg-open`](desktop/xdg-open) hands HTTP
+  and HTTPS links to the default browser through `gio open`. The caller can
+  continue as soon as the browser starts, even when it captures output.
+  Files, other schemes and calls without a display go to Void's
+  `/usr/bin/xdg-open`.
 - Base's Chromium, `/usr/local/bin/chromium`, is a wrapper
   ([`desktop/chromium-wrapper`](desktop/chromium-wrapper)) that every
   launcher entry for Chromium runs: native on Wayland, with no first-run

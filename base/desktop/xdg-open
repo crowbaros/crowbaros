@@ -1,0 +1,13 @@
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+  case "$1" in
+    [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*)
+      if /usr/bin/gio open "$1" </dev/null >/dev/null 2>&1; then
+        exit 0
+      fi
+      echo "xdg-open: Could not open the link. Check your default browser in Studio Settings." >&2
+      exit 4
+      ;;
+  esac
+fi
+exec /usr/bin/xdg-open "$@"

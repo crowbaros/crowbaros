@@ -150,6 +150,7 @@ install_assets() {
   ln -sfn /usr/share/alsa/alsa.conf.d/50-pipewire.conf "$R/etc/alsa/conf.d/50-pipewire.conf"
   ln -sfn /usr/share/alsa/alsa.conf.d/99-pipewire-default.conf "$R/etc/alsa/conf.d/99-pipewire-default.conf"
   install -D -m 644 "$DESKTOP/mpv.conf" "$R/etc/mpv/mpv.conf"
+  install_bin 755 "$DESKTOP/xdg-open" "$R/usr/local/bin/xdg-open"
   install_bin 755 "$DESKTOP/chromium-wrapper" "$R/usr/local/bin/chromium"
   install_bin 755 "$DESKTOP/crowbar-quote-native-host" "$R/usr/local/lib/crowbaros/crowbar-quote-native-host"
   python3 "$REPO_ROOT/base/host/pack-crx3.py" --source "$DESKTOP/chromium-quote" --root "$ROOT_ARG"
