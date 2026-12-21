@@ -1179,7 +1179,11 @@ fn placement_uses_the_pointers_logical_display_and_only_its_occupied_slots() {
     );
 }
 
-fn finish_opening_after(change: impl FnOnce(&Compositor)) -> crowbar_compositor::geometry::Rect {
+fn finish_opening_after(
+    minimum: (i32, i32),
+    occupied: usize,
+    change: impl FnOnce(&Compositor),
+) -> crowbar_compositor::geometry::Rect {
     use crowbar_compositor::geometry::Rect;
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
@@ -1188,6 +1192,17 @@ fn finish_opening_after(change: impl FnOnce(&Compositor)) -> crowbar_compositor:
         r#"{"reply":"ok"}"#
     );
     let mut app = client(&compositor);
+    let target = (316.max(minimum.0), 166.max(minimum.1));
+    let hints = || xdg_toplevel::Request::SetMinSize {
+        width: minimum.0,
+        height: minimum.1,
+    };
+    for _ in 0..occupied {
+        app.open_toplevel_then("Earlier", "org.example.Earlier", target, RED, |app, w| {
+            app.request(w.toplevel, hints())
+        })
+        .unwrap();
+    }
     let wm_base = app.bind(xdg_wm_base::NAME, 6).unwrap();
     let surface = app.create_surface().unwrap();
     let xdg = app.new_id(xdg_surface::NAME);
@@ -1202,29 +1217,34 @@ fn finish_opening_after(change: impl FnOnce(&Compositor)) -> crowbar_compositor:
     let toplevel = app.new_id(xdg_toplevel::NAME);
     app.request(xdg.0, xdg_surface::Request::GetToplevel { id: toplevel })
         .unwrap();
+    app.request(toplevel.0, hints()).unwrap();
     app.request(surface, wl_surface::Request::Commit).unwrap();
     app.roundtrip().unwrap();
     let configured = |app: &mut Client| {
         let event = app.take_event(toplevel.0, "configure").unwrap();
         assert!(matches!(
             event.args.as_slice(),
-            [fulcrum_wire::Arg::Int(316), fulcrum_wire::Arg::Int(166), _]
+            [fulcrum_wire::Arg::Int(w), fulcrum_wire::Arg::Int(h), _] if (*w, *h) == target
         ));
     };
     configured(&mut app);
     let initial = app.shm_buffer((780, 380), BLUE).unwrap();
     app.show(surface, Some(&initial)).unwrap();
     app.roundtrip().unwrap();
-    assert_eq!(
-        compositor.with(|state| state.window_rects()),
-        [Rect::new(498, 418, 780, 380)]
-    );
+    let windows = compositor.with(|state| state.window_rects());
+    assert_eq!(windows.len(), occupied + 1);
+    assert_eq!(windows[occupied], Rect::new(498, 418, 780, 380));
     configured(&mut app);
     change(&compositor);
-    let requested = app.shm_buffer((316, 166), BLUE).unwrap();
+    let requested = app.shm_buffer(target, BLUE).unwrap();
     app.show(surface, Some(&requested)).unwrap();
     app.roundtrip().unwrap();
-    let (rect, area) = compositor.with(|state| (state.window_rects()[0], state.usable_area(state.outputs()[0].number)));
+    let (rect, area) = compositor.with(move |state| {
+        (
+            state.window_rects()[occupied],
+            state.usable_area(state.outputs()[0].number),
+        )
+    });
     assert_inside_usable(rect, area);
     rect
 }
@@ -1232,7 +1252,25 @@ fn finish_opening_after(change: impl FnOnce(&Compositor)) -> crowbar_compositor:
 #[test]
 fn a_client_that_commits_a_different_opening_size_stays_inside_the_screen() {
     use crowbar_compositor::geometry::Rect;
-    assert_eq!(finish_opening_after(|_| {}), Rect::new(962, 632, 316, 166));
+    assert_eq!(finish_opening_after((0, 0), 0, |_| {}), Rect::new(962, 632, 316, 166));
+}
+
+#[test]
+fn a_late_opening_commit_staggers_from_the_current_limit_for_the_client_minimum() {
+    use crowbar_compositor::geometry::Rect;
+    for occupied in 0..=2 {
+        for (size, x, y) in [
+            ((1280, 800), 878, 552),
+            ((1440, 960), 1038, 712),
+            ((1920, 1200), 1442, 932),
+        ] {
+            let actual = finish_opening_after((400, 246), occupied, |compositor| {
+                compositor.with(move |state| state.resize_output(state.outputs()[0].number, size));
+            });
+            let step = 32 * occupied as i32;
+            assert_eq!(actual, Rect::new(x - step, y - step, 400, 246));
+        }
+    }
 }
 
 #[test]
@@ -1244,7 +1282,7 @@ fn a_late_opening_commit_uses_the_current_size_and_origin_of_the_opening_display
         ((1280, 800), 180, (200, -50), Rect::new(735, 315, 316, 166)),
         ((1920, 1200), 120, (0, 0), Rect::new(1442, 932, 316, 166)),
     ] {
-        let actual = finish_opening_after(|compositor| {
+        let actual = finish_opening_after((0, 0), 0, |compositor| {
             compositor.with(move |state| {
                 let first = state.outputs()[0].number;
                 state.resize_output(first, size);

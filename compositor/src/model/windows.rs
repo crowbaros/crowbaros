@@ -13,7 +13,7 @@ pub(crate) enum ResizeAnchor {
     Opening {
         output: u64,
         placement: Placement,
-        offset: (i32, i32),
+        stagger: (i32, i32),
     },
 }
 

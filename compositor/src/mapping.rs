@@ -172,10 +172,11 @@ impl State {
                     && let Some(output) = output
                     && target != committed
                 {
+                    let base = clamp_location(content_origin(desired, bar), target, bounds);
                     resize_anchor = Some(ResizeAnchor::Opening {
                         output,
                         placement,
-                        offset: (slot.0 - desired.0, slot.1 - desired.1),
+                        stagger: (content.0 - base.0, content.1 - base.1),
                     });
                     clamp_location(content, committed, bounds)
                 } else {
