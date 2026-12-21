@@ -845,6 +845,10 @@ impl AgentSurface {
         }
     }
 
+    fn private_form_mut(&mut self) -> Option<&mut secret::SecretForm> {
+        self.scroll.decision.as_mut()?.secret.as_mut()
+    }
+
     fn clear_private_inputs(&mut self, cx: &mut App) {
         if let Some(form) = self
             .scroll
@@ -1385,7 +1389,12 @@ impl AgentSurface {
                     log::warn!("SHELL agent-surface dropped Focus({target:?}) without window");
                 }
             }
-            ViewEffect::OpenUrl(url) => self.open_secret_url(url, cx),
+            ViewEffect::OpenUrl(url) => {
+                let launcher = self.model.read(cx).launcher_client.clone();
+                if let Some(form) = self.private_form_mut() {
+                    form.open_url(launcher, url, cx);
+                }
+            }
             ViewEffect::OpenFileReferencePicker => {
                 if let Some(window) = window {
                     self.open_file_picker(true, window, cx);

@@ -15,18 +15,17 @@ pub(super) struct SecretForm {
     _subscriptions: Vec<Subscription>,
 }
 
-impl AgentSurface {
-    fn private_form_mut(&mut self) -> Option<&mut SecretForm> {
-        self.scroll.decision.as_mut()?.secret.as_mut()
-    }
-
-    pub(super) fn open_secret_url(&mut self, url: String, cx: &mut Context<Self>) {
-        let launcher = self.model.read(cx).launcher_client.clone();
-        let Some(form) = self.private_form_mut() else { return };
-        form.link_failed = false;
-        form.last_focus.set(None);
+impl SecretForm {
+    pub(super) fn open_url(
+        &mut self,
+        launcher: crate::launcher_client::LauncherClient,
+        url: String,
+        cx: &mut Context<AgentSurface>,
+    ) {
+        self.link_failed = false;
+        self.last_focus.set(None);
         let launch = cx.background_executor().spawn(async move { launcher.open_url(url) });
-        form.opening = Some(cx.spawn(async move |this, cx| {
+        self.opening = Some(cx.spawn(async move |this, cx| {
             if launch.await.is_err() {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(form) = this.private_form_mut() {
@@ -39,9 +38,7 @@ impl AgentSurface {
         }));
         cx.notify();
     }
-}
 
-impl SecretForm {
     pub(super) fn new(request: &SecretRequest, palette: UiPalette, cx: &mut Context<AgentSurface>) -> Option<Self> {
         if !(1..=MAX_SECRET_FIELDS).contains(&request.fields.len()) {
             return None;

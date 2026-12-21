@@ -92,7 +92,10 @@ struct CommandOutput {
 /// operation in `dispatch()` is testable in-process.
 trait CommandRunner {
     /// Launches a detached command in its own session (`gio launch`).
-    fn launch(&mut self, command: &mut Command) -> Result<(), String>;
+    fn launch(&mut self, command: &mut Command) -> Result<(), String> {
+        self.launch_with_output(command, app::LaunchOutput::AppLog)
+    }
+    fn launch_with_output(&mut self, command: &mut Command, output: app::LaunchOutput) -> Result<(), String>;
     /// Runs a short-lived tool command and returns its captured output.
     fn output(&mut self, command: &mut Command) -> Result<CommandOutput, String>;
     /// Asks Base's root helper for a power act without waiting for the
@@ -103,8 +106,8 @@ trait CommandRunner {
 struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
-    fn launch(&mut self, command: &mut Command) -> Result<(), String> {
-        app::run_launch(command)
+    fn launch_with_output(&mut self, command: &mut Command, output: app::LaunchOutput) -> Result<(), String> {
+        app::run_launch(command, output)
     }
 
     fn output(&mut self, command: &mut Command) -> Result<CommandOutput, String> {
@@ -428,13 +431,12 @@ fn dispatch(
         }
         Request::OpenUrl { url } => {
             crowbar_protocol::launcher::web_url_host(&url).ok_or("Use an HTTP or HTTPS link with a valid host.")?;
-            runner.launch(
-                app::app_command(
-                    "/usr/local/bin/xdg-open",
-                    person,
-                    &app::system_locale(Path::new(app::LOCALE)),
-                )
-                .arg(url),
+            runner.launch_with_output(
+                app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
+                    .arg("open")
+                    .arg("--")
+                    .arg(url),
+                app::LaunchOutput::Discard,
             )?;
             Ok(done())
         }
@@ -1069,6 +1071,7 @@ mod tests {
 
     pub(super) struct FakeRunner {
         launched: Vec<RecordedCommand>,
+        launch_output: Vec<app::LaunchOutput>,
         powered: Vec<PowerAct>,
         outputs_ran: Vec<RecordedCommand>,
         launch_result: Result<(), String>,
@@ -1079,6 +1082,7 @@ mod tests {
         pub(super) fn new() -> Self {
             Self {
                 launched: Vec::new(),
+                launch_output: Vec::new(),
                 powered: Vec::new(),
                 outputs_ran: Vec::new(),
                 launch_result: Ok(()),
@@ -1204,7 +1208,8 @@ mod tests {
     }
 
     impl CommandRunner for FakeRunner {
-        fn launch(&mut self, command: &mut Command) -> Result<(), String> {
+        fn launch_with_output(&mut self, command: &mut Command, output: app::LaunchOutput) -> Result<(), String> {
+            self.launch_output.push(output);
             self.launched.push(RecordedCommand::from_command(command));
             self.launch_result.clone()
         }
@@ -2427,8 +2432,9 @@ mod tests {
             assert_eq!(reply["ok"], valid, "{url:?}");
             assert_eq!(runner.launched.len(), usize::from(valid));
             if let Some(command) = runner.launched.first() {
-                assert_eq!(command.program, "/usr/local/bin/xdg-open");
-                assert_eq!(command.args, [url]);
+                assert_eq!(runner.launch_output, [app::LaunchOutput::Discard]);
+                assert_eq!(command.program, "/usr/bin/gio");
+                assert_eq!(command.args, ["open", "--", url]);
                 assert!(
                     command
                         .env
@@ -3652,7 +3658,7 @@ esac
         }
 
         impl CommandRunner for BlockingStatusRunner {
-            fn launch(&mut self, _command: &mut Command) -> Result<(), String> {
+            fn launch_with_output(&mut self, _command: &mut Command, _output: app::LaunchOutput) -> Result<(), String> {
                 Ok(())
             }
 
@@ -3862,7 +3868,7 @@ esac
         }
 
         impl CommandRunner for SerialCheckRunner {
-            fn launch(&mut self, _command: &mut Command) -> Result<(), String> {
+            fn launch_with_output(&mut self, _command: &mut Command, _output: app::LaunchOutput) -> Result<(), String> {
                 Ok(())
             }
 
