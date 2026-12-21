@@ -50,6 +50,48 @@ fn selected(win: &mut gpui::VisualTestContext) -> crate::capture::PixelRect {
 }
 
 #[gpui::test]
+fn the_painted_guides_cross_on_the_sampled_pixel_before_and_after_nudging(cx: &mut TestAppContext) {
+    for (scale, width, height, pointer, start) in [
+        (120, 800, 600, (103.75, 161.75), (103, 161)),
+        (150, 1000, 750, (103., 163.), (128, 203)),
+    ] {
+        let model = test_model(LauncherClient::default(), cx);
+        let target = Target {
+            output: "Virtual-1".into(),
+            width: 800,
+            height: 600,
+            scale_120: scale,
+            pointer: Some(pointer),
+            windows: vec![],
+        };
+        let frame = Frame::from_pixels(target, pixels(width, height)).unwrap();
+        cx.update(|cx| open(&model, frame, cx).unwrap());
+        let mut win = window(&model, cx);
+        win.simulate_scale_factor_change(scale as f32 / 120.);
+        win.run_until_parked();
+        let check = |win: &mut gpui::VisualTestContext, expected| {
+            let (x, y) = center(win).0;
+            assert_eq!((x, y), expected);
+            win.update(|w, _| {
+                let quads = w.painted_quads();
+                for (l, t, dx, dy) in [(x, 0, 1, height), (0, y, width, 1)] {
+                    let line = gpui::Bounds::new(point(px(l as f32), px(t as f32)), size(px(dx as f32), px(dy as f32)))
+                        .scale(1.);
+                    assert!(quads.iter().any(|q| q.bounds == line), "{scale} {line:?}");
+                }
+            });
+        };
+        check(&mut win, start);
+        win.simulate_keystrokes("right down");
+        check(&mut win, (start.0 + 1, start.1 + 1));
+        win.simulate_mouse_move(point(px(799.9), px(599.9)), None, Default::default());
+        win.run_until_parked();
+        check(&mut win, (width - 1, height - 1));
+        win.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
 fn guides_cover_both_axes_follow_the_ratio_corner_and_hide_in_explicit_modes(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = super::show(&model, cx);

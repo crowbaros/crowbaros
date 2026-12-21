@@ -558,10 +558,7 @@ mod tests {
             reverse_y in any::<bool>(),
             moves in prop::collection::vec((0u32..=80, 0u32..=60), 1..30),
         ) {
-            let mut p = picker();
-            p.target.width = 80;
-            p.target.height = 60;
-            let output = frozen(width, height, p.target.logical_size());
+            let output = frozen(width, height, (80., 60.));
             let (dx, dy) = output.pixel_size();
             let span = |from: u32, length: u32, step: f64, reverse: bool| {
                 let start = f64::from(from) / 4.;
@@ -570,19 +567,34 @@ mod tests {
             };
             let (x1, x2) = span(left, w, dx, reverse_x);
             let (y1, y2) = span(top, h, dy, reverse_y);
-            let expected = (w + u32::from(left % 4 != 0), h + u32::from(top % 4 != 0));
-            p.press((x1, y1));
-            p.move_to((x2, y2));
-            p.space(true, &output);
-            for (x, y) in moves {
-                p.move_to((f64::from(x), f64::from(y)));
-                let rect = output.pixel_rect(p.selection().unwrap()).unwrap();
+            for aspect in [Aspect::Free, Aspect::Square, Aspect::Portrait, Aspect::Wide] {
+                let mut p = picker();
+                p.target.width = 80;
+                p.target.height = 60;
+                p.aspect = aspect;
+                p.press((x1, y1));
+                p.move_to((x2, y2));
+                let original = output.pixel_rect(p.selection().unwrap()).unwrap();
+                let expected = (original.width, original.height);
+                if matches!(aspect, Aspect::Free) {
+                    prop_assert_eq!(expected, (w + u32::from(left % 4 != 0), h + u32::from(top % 4 != 0)));
+                }
+                p.space(true, &output);
+                for &(x, y) in &moves {
+                    p.move_to((f64::from(x), f64::from(y)));
+                    let rect = output.pixel_rect(p.selection().unwrap()).unwrap();
+                    prop_assert_eq!((rect.width, rect.height), expected, "{}", aspect.label());
+                }
+                p.space(false, &output);
+                let selection = p.selection().unwrap();
+                let rect = output.pixel_rect(selection).unwrap();
                 prop_assert_eq!((rect.width, rect.height), expected);
+                let Selection::Region { start, end } = selection else { unreachable!() };
+                let (width, height) = Region { start, end }.size();
+                let large_enough = width.min(height) >= DRAG_THRESHOLD;
+                prop_assert!(large_enough || !matches!(aspect, Aspect::Free));
+                prop_assert_eq!(p.release(p.last_mouse), large_enough.then_some(selection));
             }
-            p.space(false, &output);
-            let selection = p.release(p.last_mouse).unwrap();
-            let rect = output.pixel_rect(selection).unwrap();
-            prop_assert_eq!((rect.width, rect.height), expected);
         }
     }
 

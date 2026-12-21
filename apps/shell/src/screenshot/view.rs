@@ -270,7 +270,11 @@ impl Overlay {
                     false,
                 ))
             })
-            .when(self.sheet.is_none() && aiming, |d| d.child(precision::guides(pointer)))
+            .when(self.sheet.is_none() && aiming, |d| {
+                let unit = frozen.pixel_size();
+                let sample = (f64::from(center.0) * unit.0, f64::from(center.1) * unit.1);
+                d.child(precision::guides(view.screen(sample)))
+            })
             .when(
                 self.sheet.is_none() && picker.loupe.scale().is_none() && (aiming || dimensions.is_some()),
                 |d| {
