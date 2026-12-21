@@ -34,6 +34,9 @@ pub(crate) enum CardEvent {
         open: bool,
     },
     Cancel,
+    /// Enter or Ctrl+Enter while the confirm button can't be pressed, for a
+    /// host that can say why or offer a way on.
+    Blocked,
     /// Remove a staged quote being edited.
     Remove,
     /// Open or close the list of destinations.
@@ -170,8 +173,7 @@ impl Card {
     }
 
     fn parts(&self) -> Parts {
-        let body = self.chooser.is_none();
-        if !body {
+        if self.chooser.is_some() {
             return Parts {
                 destination: self.destination.is_some(),
                 ..Parts::default()
@@ -179,12 +181,8 @@ impl Card {
         }
         Parts {
             destination: self.destination.is_some(),
-            attach: body && self.attach.as_ref().is_some_and(|a| !a.busy),
-            pictures: if body {
-                self.pictures.iter().map(|p| p.id).collect()
-            } else {
-                Vec::new()
-            },
+            attach: self.attach.as_ref().is_some_and(|a| !a.busy),
+            pictures: self.pictures.iter().map(|p| p.id).collect(),
             remove: false,
             open: self.actions.open.is_some(),
             disabled: !self.actions.enabled,
@@ -425,7 +423,10 @@ impl QuoteCard {
                     }
                     "enter" if !mods.shift && !choosing => {
                         cx.stop_propagation();
-                        if !event.is_held && confirm && (open || !mods.control) {
+                        if event.is_held {
+                        } else if !confirm {
+                            report(&CardEvent::Blocked, window, cx);
+                        } else if open || !mods.control {
                             report(&CardEvent::Confirm { open: mods.control }, window, cx);
                         }
                     }
@@ -490,8 +491,9 @@ impl QuoteCard {
             .child(self.comment.clone())
     }
 
-    /// One of the card's buttons, which says `label` and tells `report`
-    /// when it is pressed, clicked or activated with Enter or Space.
+    /// One of the card's buttons, which says `button.label` and tells
+    /// `report` when it is clicked or activated with Enter or Space. A
+    /// disabled button takes no focus and reports nothing.
     pub(crate) fn action(&self, button: Button, p: Palette, report: &Report, cx: &App) -> Stateful<Div> {
         let Button {
             stop,
@@ -686,7 +688,6 @@ impl QuoteCard {
             .aria_label(attach.label)
             .aria_keyshortcuts("Control+I")
             .aria_disabled(attach.busy)
-            .track_focus(&self.handle(Stop::Attach, cx))
             .flex_none()
             .flex()
             .items_center()
@@ -703,13 +704,21 @@ impl QuoteCard {
             .child(attach.label)
             .child(shortcut("Ctrl+I", p));
         if attach.busy {
-            row
+            row.opacity(0.5)
         } else {
-            activate(
-                row.cursor_pointer().hover(move |s| s.bg(rgb(tokens::hover_fill(p)))),
+            let comment = self.comment.focus_handle(cx);
+            let row = activate(
+                row.track_focus(&self.handle(Stop::Attach, cx))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(tokens::hover_fill(p)))),
                 Some(CardEvent::Attach),
                 report,
-            )
+            );
+            row.on_click(move |press: &ClickEvent, w, cx| {
+                if !press.is_keyboard() {
+                    w.focus(&comment, cx);
+                }
+            })
         }
     }
 

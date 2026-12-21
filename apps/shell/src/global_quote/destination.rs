@@ -98,6 +98,7 @@ impl GlobalQuotePopover {
     fn choose(&mut self, choice: QuoteChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.destination = choice;
         self.notice = None;
+        self.chosen_from_destination = false;
         self.close_picker(window, cx);
     }
 

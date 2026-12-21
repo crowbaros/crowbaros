@@ -107,17 +107,21 @@ impl GlobalQuotePopover {
         {
             return;
         }
-        let agent = &self.model.read(cx).agent;
-        if !agent.quote_target_options().contains(&self.destination) {
+        if !self
+            .model
+            .read(cx)
+            .agent
+            .quote_target_options()
+            .contains(&self.destination)
+        {
             self.notice = Some("The destination changed. Choose where to stage this quote.");
             self.open_picker(window, cx);
             return;
         }
-        if !self.images.is_empty() && !agent.accepts_image_quote(&self.destination.target) {
-            self.notice = Some("Choose a destination that accepts images.");
-            self.open_picker(window, cx);
+        if self.offer_image_destinations(window, cx) {
             return;
         }
+        let agent = &self.model.read(cx).agent;
         if open_drawer && !agent.can_open_desktop_target() {
             self.notice = Some("The drawer is busy. Stage the quote or try opening it again.");
             cx.notify();
@@ -168,9 +172,21 @@ impl GlobalQuotePopover {
 }
 
 impl GlobalQuotePopover {
+    fn offer_image_destinations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.images.is_empty() || self.model.read(cx).agent.accepts_image_quote(&self.destination.target) {
+            return false;
+        }
+        self.notice = Some("Choose a destination that accepts images.");
+        self.open_picker(window, cx);
+        true
+    }
+
     fn on_card(&mut self, event: CardEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             CardEvent::Confirm { open } => self.confirm(open, window, cx),
+            CardEvent::Blocked => {
+                self.offer_image_destinations(window, cx);
+            }
             CardEvent::Cancel => self.close(window, cx),
             CardEvent::Destination if self.picker.is_some() => self.close_picker(window, cx),
             CardEvent::Destination => {

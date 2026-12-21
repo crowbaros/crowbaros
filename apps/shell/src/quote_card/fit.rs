@@ -27,8 +27,8 @@ pub(crate) struct Fit {
 }
 
 impl Fit {
-    /// Fits a card with `parts` of optional rows above its comment and an
-    /// excerpt or none into `room`.
+    /// Fits a card with `parts` of optional rows, above its comment or, for
+    /// a hint on its own line, below it, and an excerpt or none into `room`.
     pub(crate) fn new(room: f32, parts: f32, excerpt: bool) -> Self {
         let short = room < SHORT;
         let mut fit = Self {

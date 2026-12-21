@@ -1597,7 +1597,7 @@ impl AgentSurface {
                     self.remove_staged_quotes(AgentIntent::RemoveQuote(id), window, cx);
                 }
             }
-            CardEvent::Destination | CardEvent::Attach | CardEvent::RemovePicture(_) => {}
+            CardEvent::Blocked | CardEvent::Destination | CardEvent::Attach | CardEvent::RemovePicture(_) => {}
         }
     }
 
