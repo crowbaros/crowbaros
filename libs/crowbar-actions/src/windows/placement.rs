@@ -430,11 +430,20 @@ pub fn capture_with(
             "The selected window belongs to a different app.",
         ));
     }
-    set_with(
-        paths,
-        &PlacementSetArgs::custom(args.app_id.clone(), captured(&window)?),
-        bridge,
-    )
+    save_captured_with(paths, args.app_id.clone(), captured(&window)?, bridge)
+}
+
+/// Saves a measured outer frame without changing the target's size switch.
+pub fn save_captured_with(
+    paths: &WindowsPaths,
+    app_id: Option<String>,
+    mut frame: Placement,
+    bridge: &dyn FulcrumBridge,
+) -> Result<PlacementReport, ActionError> {
+    save(paths, bridge, |current| {
+        frame.apply_size = current.placement(app_id.as_deref()).is_none_or(|p| p.apply_size);
+        PlacementSetArgs::custom(app_id, frame).update(current)
+    })
 }
 
 #[cfg(test)]

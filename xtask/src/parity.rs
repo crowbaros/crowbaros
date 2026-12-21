@@ -350,6 +350,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "crowbar_actions::windows::placement::get_with",
                     "crowbar_actions::windows::placement::set_with",
                     "crowbar_actions::windows::placement::capture_with",
+                    "crowbar_actions::windows::placement::save_captured_with",
                     "crowbar_actions::windows::placement::reset_with",
                 ],
             ),

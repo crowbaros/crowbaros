@@ -464,4 +464,18 @@ fn capture_rechecks_identity_and_eligibility_and_uses_fulcrums_frame() {
             apply_size: true,
         })
     );
+    for (app_id, next) in [(None, snapped), (Some("foot".to_string()), geometry)] {
+        let toggle = placement::PlacementSetArgs {
+            app_id: app_id.clone(),
+            apply_size: Some(false),
+            ..Default::default()
+        };
+        placement::set_with(&paths, &toggle, &bridge).unwrap();
+        window.geometry = Some(next);
+        args.app_id = app_id;
+        let saved = capture(&window, &args).unwrap().settings;
+        let updated = saved.placement(args.app_id.as_deref()).unwrap();
+        assert_eq!(updated.width_bp, next.width_bp);
+        assert!(!updated.apply_size);
+    }
 }

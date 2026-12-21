@@ -829,7 +829,8 @@ an app ID requires a matching window. Use a floating or snapped window
 on workspaces 1–9. A guide saves through Studio Settings. A custom
 rectangle takes all four fields together and must have positive dimensions
 and fit within 10,000 basis points on both axes. Size applies by default.
-Changing just `--apply-size` keeps the saved rectangle. The `app_default`
+Changing just `--apply-size` keeps the saved rectangle. Capturing another
+frame keeps the target's saved size switch. The `app_default`
 mode takes only the app ID. Removing that override restores inheritance.
 
 Each answer contains `settings` and `live`. Schema 1 in

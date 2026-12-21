@@ -48,6 +48,7 @@ enum Picker {
 
 enum Change {
     Set(PlacementSetArgs),
+    Guide(Target, placement::Placement),
     Capture(PlacementCaptureArgs),
     Reset(PlacementResetArgs),
 }
@@ -64,6 +65,7 @@ impl Backend {
         let bridge = self.bridge.as_ref();
         match change {
             Change::Set(args) => placement::set_with(&self.paths, &args, bridge),
+            Change::Guide(app, frame) => placement::save_captured_with(&self.paths, app, frame, bridge),
             Change::Capture(args) => placement::capture_with(&self.paths, &args, self.windows.as_ref(), bridge),
             Change::Reset(args) => placement::reset_with(&self.paths, &args, bridge),
         }

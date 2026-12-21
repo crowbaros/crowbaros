@@ -678,7 +678,8 @@ display you want to use. **Enter** saves its outer frame and returns to
 Settings. **Escape** or closing the guide cancels. **Use an open window…**
 can take the same measurements from a floating or snapped window.
 Turn off **Apply default size** to keep the position and let each app
-choose its size. **Reset to default** restores CrowbarOS's opening rule.
+choose its size. Saving another frame keeps that choice.
+**Reset to default** restores CrowbarOS's opening rule.
 
 Choose **Add app override…** for an installed or open app. Save a guide,
 use one of that app's open windows, or turn on **Let app choose its own

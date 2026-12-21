@@ -212,6 +212,15 @@ fn guide_reports_its_frame_and_returns_focus_after_cancel_or_save(cx: &mut TestA
         placement::captured(&window(placement::GUIDE_ID, PlacementState::Floating)).unwrap()
     );
     visible(cx, Role::Label, "Left 200 · Top 80 · 600 × 600 px");
+    click_control(cx, Role::Switch, "Apply default size");
+    click_control(cx, Role::Button, open);
+    let handle = cx.windows().into_iter().find(|w| *w != parent).unwrap();
+    let mut guide = VisualTestContext::from_window(handle, cx);
+    guide.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let updated = placement::load_saved(&storage).unwrap().unwrap();
+    assert!(!updated.global.unwrap().apply_size);
+    focused(cx, Role::Button, open);
 }
 
 #[gpui::test]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Backend, Change, Control, PlacementReport, PlacementSetArgs, Target, WindowsPage, placement, view};
+use super::{Backend, Change, Control, PlacementReport, Target, WindowsPage, placement, view};
 use crate::{Settings, layout::Layout, theme::Palette};
 use crowbar_actions::windows::{WindowGeometry, placement::Placement};
 use crowbar_ui::{
@@ -162,7 +162,7 @@ impl Guide {
         let target = self.target.clone();
         let task = cx.background_executor().spawn(async move {
             let (placement, _) = read(&backend, &target)?;
-            backend.save(Change::Set(PlacementSetArgs::custom(target, placement)))
+            backend.save(Change::Guide(target, placement))
         });
         cx.spawn_in(w, async move |this, cx| {
             let result = task.await;
