@@ -63,8 +63,19 @@ impl Service {
         harness_subagent_id: &str,
         recorded_turn: u64,
     ) -> Option<Instant> {
-        if let Some(launcher) = self.launcher(thread_id, harness_subagent_id) {
-            return launcher.stop_asked;
+        if let Some(launcher_session) = self.launcher_session(thread_id, harness_subagent_id) {
+            if let Some(launcher) = self.recorded().working_subagent_of_session(thread_id, launcher_session) {
+                return launcher.stop_asked;
+            }
+            if self
+                .recorded()
+                .subagent_summary(thread_id, launcher_session)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, state, _)| state == SubagentState::Stopped)
+            {
+                return Some(Instant::now());
+            }
         }
         // Apply held Stops even to subagents started silently after Stop.
         self.recorded().stop_over_new_subagent(thread_id, recorded_turn)
@@ -322,8 +333,12 @@ impl Service {
     /// any non-empty tail and returning `subagent-text` broadcasts for live
     /// subscribers.
     /// The working subagent of a thread that launched a nested one.
+    fn launcher_session(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&str> {
+        self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)
+    }
+
     pub(super) fn launcher(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&WorkingSubagent> {
-        let launcher_sid = self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)?;
+        let launcher_sid = self.launcher_session(thread_id, harness_subagent_id)?;
         self.recorded().working_subagent_of_session(thread_id, launcher_sid)
     }
 

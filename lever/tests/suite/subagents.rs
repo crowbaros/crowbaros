@@ -1698,6 +1698,75 @@ fn a_subagent_the_harness_launches_under_a_held_stop_before_it_says_anything_is_
 }
 
 #[test]
+fn a_nested_child_after_its_stopped_launcher_is_stopped_without_a_request() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns": [{
+                "steps": [
+                    { "kind": "subagent_start", "id": "ses_first", "title": "First", "prompt": "First" },
+                    { "kind": "subagent_start", "id": "ses_slow", "title": "Slow", "prompt": "Slow" }
+                ],
+                "after": [
+                    { "kind": "subagent_end", "subagent": "ses_first", "status": "completed" },
+                    { "kind": "text", "text": "First reported." },
+                    { "kind": "pause_ms", "ms": 300 },
+                    { "kind": "subagent_stall", "subagent": "ses_slow" },
+                    { "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested", "launched_by": "ses_slow" },
+                    { "kind": "subagent_ask", "subagent": "ses_nested", "id": "call_nested", "tool_kind": "read",
+                      "title": "Read /tmp/example", "raw_input": { "path": "/tmp/example" }, "output": "example" },
+                    { "kind": "subagent_stall", "subagent": "ses_nested" }
+                ]
+            }]
+        }),
+    );
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1000", "--wake-quiet-ms", "5000"]);
+    let mut lever = stub.start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first_turn) = send(&mut peer, None, "Go");
+    let newer_turn = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness")["turn"]
+        .as_u64()
+        .unwrap();
+    assert!(newer_turn > first_turn);
+    assert_eq!(
+        ask_lever(&mut peer, json!({ "op": "stop", "thread": thread, "turn": first_turn }))["reply"],
+        "ok"
+    );
+
+    let mut waiting_request_seen = false;
+    loop {
+        let frame = read_frame(&mut peer).unwrap();
+        if frame["event"] == "request" && frame["state"] == "waiting" {
+            waiting_request_seen = true;
+        }
+        if frame["event"] == "subagent" && frame["title"] == "Nested" && frame["state"] == "stopped" {
+            break;
+        }
+    }
+    assert!(!waiting_request_seen, "a stopped nested child raised a request");
+    let mut inspector = handshake(&lever.person);
+    let record = resume(&mut inspector, &thread);
+    let waiting = record["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|turn| turn["requests"].as_array().unwrap())
+        .filter(|request| request["state"] == "waiting")
+        .count();
+    assert_eq!(waiting, 0, "stopped nested child left a waiting request: {record}");
+    assert!(
+        record["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|turn| turn["turn"] == newer_turn)
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn a_nested_subagent_of_an_older_turns_subagent_is_not_stopped_with_a_newer_turn() {
     let dir = TempDir::new();
     let script = write_script(
