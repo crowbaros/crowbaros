@@ -922,6 +922,7 @@ fn disable_all_hides_the_listed_models_and_enable_all_brings_them_back(cx: &mut 
     };
     let added = |rows: Vec<(bool, bool)>| rows.into_iter().filter(|row| row.0).collect::<Vec<_>>();
     let added_before = added(rows(window));
+    assert!(!added_before.is_empty());
     assert!(rows(window).iter().any(|row| !row.0 && row.1));
     assert!(rows(window).iter().any(|row| !row.0 && !row.1));
 

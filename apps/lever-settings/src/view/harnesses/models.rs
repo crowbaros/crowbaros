@@ -492,7 +492,7 @@ fn model_preferences(
             .h(px(28.))
             .min_w_0()
             .px(px(6.))
-            .mx(px(10.))
+            .ml(px(10.))
             .rounded(px(6.))
             .flex()
             .items_center()
@@ -579,24 +579,7 @@ fn toggle_all_models(
     let focus = view.focus_for(&key, cx);
     let instance = id.to_owned();
     Some(attach_activation(
-        div()
-            .id(key)
-            .role(Role::Button)
-            .aria_label(name)
-            .flex_none()
-            .h(px(28.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .text_size(px(TEXT_SUPPORTING))
-            .text_color(rgb(palette.muted))
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
-            })
-            .when(!enabled, |d| d.opacity(0.38))
-            .child(label),
+        toggle_all_button(key, label, name, enabled, palette),
         &focus,
         focus.is_focused(window),
         enabled,
@@ -608,6 +591,32 @@ fn toggle_all_models(
             cx.notify();
         }),
     ))
+}
+
+fn toggle_all_button(
+    key: String,
+    label: &'static str,
+    name: &'static str,
+    enabled: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(key)
+        .role(Role::Button)
+        .aria_label(name)
+        .flex_none()
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .text_size(px(TEXT_SUPPORTING))
+        .text_color(rgb(if enabled { palette.text } else { palette.muted }))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |s| s.bg(rgb(palette.surface_elevated)))
+        })
+        .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+        .child(label)
 }
 
 fn compaction_setting(inst: &HarnessInstanceStatus) -> Option<bool> {
@@ -707,6 +716,24 @@ mod tests {
             let opacity = button.style().opacity.unwrap_or(1.);
             let text = u32::from(rgb(p.canvas).blend(rgb(p.muted).opacity(opacity))) >> 8;
             let ratio = contrast_ratio(text, p.canvas);
+            assert!(ratio >= 4., "{} {ratio}", theme.id);
+        }
+    }
+
+    #[test]
+    fn disable_all_reads_differently_when_unavailable_and_stays_readable() {
+        use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+        for theme in builtin_themes() {
+            let p = UiPalette::from_theme(&theme);
+            let ink = |enabled| {
+                let mut button = toggle_all_button("toggle".into(), "Disable all", "Disable all", enabled, p);
+                let style = button.style();
+                let color = gpui::Rgba::from(style.text.color.unwrap());
+                u32::from(rgb(p.surface).blend(color.opacity(style.opacity.unwrap_or(1.)))) >> 8
+            };
+            let (on, off) = (ink(true), ink(false));
+            assert_ne!(on, off, "{}", theme.id);
+            let ratio = contrast_ratio(off, p.surface);
             assert!(ratio >= 4., "{} {ratio}", theme.id);
         }
     }
