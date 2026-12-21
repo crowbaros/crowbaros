@@ -1818,8 +1818,10 @@ Other drafts stay where you left them.
 In a thread, click its project or press Ctrl+Shift+P to open its folder
 actions. Ask the Agent to open a folder or move a window. Sharing what
 is inside a personal window is a separate decision. Use the workspace
-button (Ctrl+Shift+W) to visit that thread's Agent windows. After sending
-a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
+button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
+visit the button shows your workspace number. Click it or press
+Ctrl+Shift+W again to return with the thread and draft still open.
+After sending a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
 its source while the window and shell session are still open. If the
 app has several windows and the quote does not identify one of them,
 the drawer leaves out **Return to**.
