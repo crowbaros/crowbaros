@@ -172,7 +172,7 @@ impl Tip {
 
     pub(crate) fn element(&self, window: &Window) -> Div {
         let p = self.palette;
-        div().pt(px(6.)).child(
+        div().pt(px(6.)).pb(px(CONTROL)).child(
             div()
                 .debug_selector(|| format!("Tip: {}", self.label))
                 .max_w((window.viewport_size().width - px(16.)).min(px(420.)))

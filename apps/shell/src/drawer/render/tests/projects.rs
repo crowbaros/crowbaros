@@ -3380,6 +3380,14 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
     );
     assert_send_action(win, "Check & send", true, "Check folder and send · Enter");
     assert!(has(win, Role::Alert, message));
+    let button = control_bounds(&view, win, "send").unwrap();
+    for y in [button.top() + px(2.), button.center().y, button.bottom() - px(2.)] {
+        win.simulate_mouse_move(gpui::point(button.center().x, y), None, Default::default());
+        show_tip(win);
+        let hint = win.debug_bounds("Tip: Check folder and send · Enter").unwrap();
+        assert!(hint.bottom() <= button.top(), "{hint:?} over {button:?}");
+        win.simulate_mouse_move(gpui::point(px(5.), px(100.)), None, Default::default());
+    }
     for scale in [Size::Medium, Size::Large] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
