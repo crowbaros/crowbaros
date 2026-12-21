@@ -2312,6 +2312,8 @@ full-resolution PNG at any zoom. A check takes the place of Save once the
 picture is saved. **Ask** opens Quote for review. Click **×**, middle-click
 the picture or press Escape with the card focused to close it.
 
+![A focused pin with Edit, Copy, a check for Saved, Ask and Close above the picture](docs/assets/screenshot-pin.webp)
+
 ## Clipboard history and characters
 
 On Fulcrum, **Super+V** opens clipboard history and **Super+.** opens

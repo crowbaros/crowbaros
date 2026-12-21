@@ -563,7 +563,7 @@ compare these frames over Calculator with their saved regions.
 | Edit a second region, redact its center and press Ctrl+P | `pin-two`, `pin-controls` | The new card sits beside the first. Only the hovered card has controls. |
 | Edit, undo, Escape, then Edit, redo, Enter | `pin-undone`, `pin-redone` | The picture changes in place without creating a file. |
 | Copy, Save, Ask, Escape | `pin-saved`, `pin-quote` | The file matches the full-size clipboard PNG. Quote previews the same edit. |
-| Drag the second card, scroll both ways, double-click | `pin-moved`, `pin-zoom-in`, `pin-zoom-out`, `pin-reset` | The card follows the drag, zooms about the pointer and returns to 100%. |
+| Drag the second card, scroll both ways, double-click | `pin-motion.mp4`, `pin-moved`, `pin-zoom-in`, `pin-zoom-out`, `pin-reset` | The redaction follows the pointer throughout the drag. The card zooms about the pointer and returns to 100%. |
 | Lock, unlock, Shift+Print, middle-click one pin, click the other and press Escape | `pin-focused`, `locked`, `empty-recall`, `pin-unfocused`, `pin-closed` | Both cards disappear on lock and return in place without the focus ring. Recall reports **No recent screenshot**. Each close restores Calculator focus. |
 
 The check compares each saved PNG with the clipboard, checks its dimensions

@@ -6,6 +6,7 @@ import subprocess
 import time
 
 import guest
+from desktop_session import encode_recording
 from scenarios import visual_quote
 
 
@@ -79,6 +80,24 @@ def empty_recall(session, theme):
     session.capture(f'screenshot-{theme}-empty-recall')
     session.check('empty recall opens no editor',
                   'first frame shown: layer crowbaros-capture ' not in session.compositor_log()[before:])
+
+
+def drag_pin(session, name, start, end):
+    frames = session.work / f'{name}-motion'
+    frames.mkdir()
+    samples = []
+    session.qmp.pointer(start[0] / 1280, start[1] / 960)
+    session.button(True)
+    try:
+        for step in range(13):
+            x, y = (round(a + (b - a) * step / 12) for a, b in zip(start, end))
+            session.qmp.pointer(x / 1280, y / 960)
+            samples.append(session.region(f'{frames.name}/frame-{step:03d}', x - 4, y - 4, 8, 8))
+    finally:
+        session.button(False)
+    encode_recording(frames, frames.with_suffix('.mp4'))
+    session.check('the pin keeps its redaction under the pointer throughout the drag',
+                  all(sample == bytes(8 * 8 * 3) for sample in samples))
 
 
 def pinned(session, theme, focused, files, saved):
@@ -156,7 +175,7 @@ def pinned(session, theme, focused, files, saved):
     hover()
     visual_quote.review_capture(session, name + '-quote', lambda: session.click(533, 22))
     session.qmp.pointer(920 / 1280, 510 / 960)
-    drag(session, (568, 160), (820, 570))
+    drag_pin(session, name, (568, 160), (820, 570))
     session.qmp.pointer(1100 / 1280, 660 / 960)
     session.wait('drag moves the pinned picture', lambda: patch('moved', 820, 570))
     session.check('the original position is clear', not patch('vacated', 568, 160))
