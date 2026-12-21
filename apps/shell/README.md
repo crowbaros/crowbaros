@@ -310,10 +310,12 @@ historical behavior evidence, not a current Fedora workflow.
 - Start with `>` for commands or `@` for Agent threads, projects and
   their named actions. Search by thread title, project, harness or
   activity. Threads with the same title in one project have the same
-  numbers as in the Agent's surface. Search for a number with `@#2`.
+  numbers as in the Agent's surface. Their start times help tell them
+  apart. Use `@#2` to find the second one.
   Each result shows the current activity or how the turn ended, such as
   **Waiting for you**, **Stopping**, **Failed** or **Done**. Enter opens
-  the thread in the Agent's surface.
+  the thread in the Agent's surface. If a thread finishes while its Tab
+  menu is open, **Open thread in Agent** still opens that thread.
   Use `:` for Settings pages. For example, `:resolution` finds Displays
   and `:windows` finds Windows in Studio Settings. Use `:harnesses` for
   Harnesses in Lever Settings.

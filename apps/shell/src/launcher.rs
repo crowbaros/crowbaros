@@ -371,7 +371,7 @@ impl Launcher {
         if let Some(items) = items {
             self.items = items;
             if let Some(menu) = &mut self.menu {
-                menu.refresh_window(&self.items);
+                menu.refresh_target(&self.items);
             }
         }
         self.rank(cx);

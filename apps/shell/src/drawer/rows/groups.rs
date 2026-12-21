@@ -269,7 +269,7 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
     groups_for(controller, query, controller.focused_project.as_deref())
 }
 
-pub(crate) fn thread_numbers(controller: &AgentController) -> HashMap<&str, usize> {
+pub(crate) fn thread_hints(controller: &AgentController) -> HashMap<&str, TitleHint> {
     let mut groups = HashMap::<_, Group<'_>>::new();
     for thread in controller.state().listed(false) {
         groups
@@ -282,11 +282,8 @@ pub(crate) fn thread_numbers(controller: &AgentController) -> HashMap<&str, usiz
         let project = draft.project.as_ref().map(|p| p.id.as_str());
         groups.entry(project).or_default().drafts.push(draft);
     }
-    groups
-        .into_values()
-        .flat_map(|group| group.matching_titles())
-        .flat_map(|rows| rows.into_iter().enumerate().map(|(index, (_, id))| (id, index + 1)))
-        .collect()
+    let now = crate::agent::unix_now();
+    groups.into_values().flat_map(|group| group.title_hints(now)).collect()
 }
 
 fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Option<&str>) -> Vec<Group<'a>> {

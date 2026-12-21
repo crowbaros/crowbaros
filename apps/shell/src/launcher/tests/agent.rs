@@ -516,6 +516,9 @@ fn the_launcher_distinguishes_matching_threads_before_and_after_they_change_stat
                 let older = find("crowbaros:thread/b");
                 assert_eq!(newer.title, "Copy notes #2");
                 assert_eq!(older.title, "Copy notes #1");
+                assert_ne!(newer.subtitle, older.subtitle);
+                assert!(newer.subtitle.contains("Started "));
+                assert!(older.subtitle.contains("Started "));
                 assert_eq!(newer.kind.label(), expected);
                 assert_eq!(older.kind.label(), "Stopped");
             })
@@ -590,7 +593,7 @@ fn finishing_the_last_matching_thread_cannot_turn_enter_into_send(cx: &mut TestA
     win.run_until_parked();
     handle
         .read_with(cx, |v, _| {
-            assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a")
+            assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
         })
         .unwrap();
     model.update(cx, |m, _| {
@@ -621,6 +624,64 @@ fn finishing_the_last_matching_thread_cannot_turn_enter_into_send(cx: &mut TestA
     handle
         .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().id, "crowbaros:ask"))
         .unwrap();
+}
+
+#[gpui::test]
+fn a_threads_open_action_follows_that_thread_through_a_rename_and_finish(cx: &mut TestAppContext) {
+    for archived in [false, true] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"a","title":"First draft","state":"working","working":true}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input("@working");
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| assert_eq!(v.menu.as_ref().unwrap().name, "First draft"))
+            .unwrap();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                    {"thread":"b","title":"First draft","state":"working","working":true},
+                    {"thread":"a","title":"Harbor schedule","state":"done","archived":archived}
+                ]}))
+                .unwrap(),
+            );
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert_eq!(
+            tree.find(Role::MenuItem, "Open thread in Agent").unwrap().disabled,
+            archived
+        );
+        handle
+            .read_with(cx, |v, _| {
+                let sheet = v.menu.as_ref().unwrap();
+                assert_eq!(
+                    sheet.name,
+                    if archived {
+                        "Thread unavailable"
+                    } else {
+                        "Harbor schedule"
+                    }
+                );
+            })
+            .unwrap();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.agent.state().thread(), (!archived).then_some("a"));
+            assert!(!m.agent.state().sending());
+        });
+    }
 }
 
 #[gpui::test]

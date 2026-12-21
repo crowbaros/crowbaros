@@ -93,14 +93,7 @@ impl Launcher {
             }
             ItemKind::Ask { send } => self.ask_agent(*send, window, cx),
             ItemKind::ProjectAction(_) => self.show_menu(window, cx),
-            ItemKind::Thread { id, .. } => {
-                if !m.agent.can_open_from_launcher() || !m.agent.state().connected() {
-                    self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
-                    cx.notify();
-                    return;
-                }
-                self.open_agent_action(ThreadAction::Open(id.clone()), window, cx);
-            }
+            ItemKind::Thread { id, .. } => self.open_thread(id.clone(), window, cx),
             ItemKind::Project { id, primary, .. } => {
                 if !m.agent.project().get(id).is_some_and(|p| p.primary == *primary) {
                     self.error = Some("This project changed. Choose it again.".into());
@@ -146,6 +139,19 @@ impl Launcher {
                 }
             }
         }
+    }
+
+    pub(super) fn open_thread(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_choose(cx) {
+            return;
+        }
+        let agent = &self.model.read(cx).agent;
+        if !agent.can_open_from_launcher() || !agent.state().connected() {
+            self.error = Some("Threads are unavailable. Check the Agent’s surface.".into());
+            cx.notify();
+            return;
+        }
+        self.open_agent_action(ThreadAction::Open(id), window, cx);
     }
 
     pub(in crate::launcher) fn satisfied(&self, command: Command) -> Option<&'static str> {

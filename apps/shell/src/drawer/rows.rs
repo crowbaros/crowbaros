@@ -5,7 +5,7 @@
 //! reader are told what the row shows.
 
 mod groups;
-pub(crate) use groups::{Activity, ActivityTarget, Group, TitleHint, groups, thread_numbers};
+pub(crate) use groups::{Activity, ActivityTarget, Group, TitleHint, groups, thread_hints};
 
 pub(super) use crate::agent::types::attached_to;
 use crate::agent::{UnsentThreadDraft, types::ThreadSummary};

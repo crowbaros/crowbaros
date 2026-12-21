@@ -14,6 +14,7 @@ use gpui::{App, Context, KeyDownEvent, Window};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Action {
     Primary(&'static str),
+    OpenThread(String),
     CopyUri(&'static str),
     Draft,
     About(String),
@@ -53,6 +54,7 @@ impl Action {
     pub(super) fn label(&self) -> &str {
         match self {
             Self::Primary(label) => label,
+            Self::OpenThread(_) => "Open thread in Agent",
             Self::CopyUri(_) => "Copy URI",
             Self::Draft => "Draft in Agent…",
             Self::About(label) | Self::ProjectThread(label) | Self::Detail(label) => label,
@@ -167,7 +169,7 @@ impl Action {
             ItemKind::Themes => vec![Self::Primary("Browse themes")],
             ItemKind::Theme(_) | ItemKind::Tone(_) => themes.commands(item).into_iter().map(Self::Theme).collect(),
             ItemKind::Ask { .. } => vec![Self::Primary("Ask Agent"), Self::Draft],
-            ItemKind::Thread { .. } => vec![Self::Primary("Open thread in Agent")],
+            ItemKind::Thread { id, .. } => vec![Self::OpenThread(id.clone())],
             ItemKind::Command(command) => vec![Self::Primary(command.title())],
             ItemKind::DesktopAction { .. } => vec![Self::Primary("Run action")],
         }
@@ -204,8 +206,22 @@ impl Sheet {
         items.iter().find(|item| item.id == self.id && item.kind == self.kind)
     }
 
-    pub(super) fn refresh_window(&mut self, items: &[LauncherItem]) {
-        if matches!(self.kind, ItemKind::Window { .. }) {
+    fn thread<'a>(&self, items: &'a [LauncherItem]) -> Option<&'a LauncherItem> {
+        let ItemKind::Thread { id, .. } = &self.kind else {
+            return None;
+        };
+        items
+            .iter()
+            .find(|item| matches!(&item.kind, ItemKind::Thread { id: other, .. } if id == other))
+    }
+
+    pub(super) fn refresh_target(&mut self, items: &[LauncherItem]) {
+        if matches!(self.kind, ItemKind::Thread { .. }) {
+            self.name = self
+                .thread(items)
+                .map_or("Thread unavailable", |item| item.title.as_str())
+                .to_owned();
+        } else if matches!(self.kind, ItemKind::Window { .. }) {
             let name = self.window(items).map_or("Window closed", |item| item.title.as_str());
             if name != self.name {
                 self.name = name.to_owned();
@@ -343,6 +359,9 @@ impl Sheet {
     }
 
     pub(super) fn target<'a>(&self, launcher: &'a Launcher) -> Option<&'a LauncherItem> {
+        if matches!(self.kind, ItemKind::Thread { .. }) {
+            return self.thread(&launcher.items);
+        }
         let target = if matches!(self.kind, ItemKind::Window { .. }) {
             self.window(&launcher.items)
         } else {
@@ -589,6 +608,7 @@ impl Launcher {
         self.close_menu(w, cx);
         match action {
             Action::Primary(_) => self.open(w, cx),
+            Action::OpenThread(id) => self.open_thread(id, w, cx),
             Action::CopyUri(uri) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(uri.to_owned()));
                 self.close(w, cx);

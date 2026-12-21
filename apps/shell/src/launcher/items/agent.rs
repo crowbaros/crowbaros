@@ -53,7 +53,7 @@ impl Status {
 pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
     let state = m.agent.state();
     let rows = state.threads();
-    let numbers = drawer::rows::thread_numbers(&m.agent);
+    let hints = drawer::rows::thread_hints(&m.agent);
     let by_id: HashMap<_, _> = rows.iter().map(|row| (row.thread.as_str(), row)).collect();
     let mut activity = HashMap::new();
     for (threads, status) in [
@@ -120,10 +120,12 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
             ),
             ItemKind::Thread { id: id.clone(), status },
         );
-        if let Some(number) = numbers.get(id.as_str()) {
-            let suffix = format!(" #{number}");
+        if let Some(hint) = hints.get(id.as_str()) {
+            let suffix = format!(" #{}", hint.number);
             item.title.push_str(&suffix);
             item.aliases.push_str(&suffix);
+            item.subtitle.push_str(" · ");
+            item.subtitle.push_str(&hint.detail);
         }
         items.push(item);
     }
