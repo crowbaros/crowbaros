@@ -1435,18 +1435,27 @@ ACP today:
     discovery for that instance, even with extra watch paths. For threads
     started in Lever it saves a fingerprint of the resolved account folder
     so it can verify the same folder after a restart without recording the
-    private path.
+    private path. An older thread with only a default folder recorded
+    cannot establish which private folder it used. Lever refuses to resume
+    that session even if the private folder has stayed the same.
 
     A [background scan](src/claude/discovery.rs) reads
     `projects/<project>/<uuid>.jsonl` without launching Claude Code.
     It uses the session's folder and timestamps, and prefers the person's
     title over a generated title, summary or first message. A session needs
-    a message from the person. Metadata, sidechains, native helpers and
-    sessions Lever started stay out of the list. The same UUID can belong
-    to different accounts. Two projects in one account claiming the same
-    UUID are ambiguous and Lever skips them both. If Claude Code records
-    a move from the listed folder, an unopened thread with no project or
-    pending project choice can follow that move within the same account.
+    a message from the person. A slash command counts when Claude Code
+    replies to it. Lever shows the command and arguments and omits the
+    skill expansion. Local commands without a reply, metadata, sidechains,
+    native helpers and sessions Lever started stay out of the list.
+    The same UUID can belong to different accounts. Two projects in one
+    account claiming the same UUID are ambiguous and Lever skips them both.
+
+    A transcript from another folder cannot change the listed thread's
+    title or time. If Claude Code records a move from the listed folder,
+    an unopened thread can follow it within the account. Lever matches
+    the new folder to a project again, including when the original folder
+    had several matches. It keeps the thread in place if the person chose
+    a project or the thread belongs to a managed copy.
 
     The [reader](src/claude/transcript.rs) accepts regular files up to
     64 MiB with lines up to 8 MiB. It reads only the length at open and
@@ -1463,13 +1472,23 @@ ACP today:
     helper's prompt, answer and acts under the parent turn. Lever uses the
     result's agent ID or a matching `.meta.json` file to find
     `<uuid>/subagents/agent-<id>.jsonl`. Helper files share a separate
-    64 MiB budget. If a helper file is missing or incomplete, or the
-    subagents folder has more than 1,024 entries, Lever keeps the result
-    available in the parent transcript. It removes private share blocks
-    even when a marker spans several pieces of text. Opening a thread starts
-    no Claude Code session. Sending a follow-up starts Claude Code with
-    `--resume=<uuid>` in that folder on the same account. The
-    [signed-in check](../docs/development/lever-claude-discovery-2026-12-21.md)
+    64 MiB budget. Each helper file must match just one call, and each
+    call just one helper file. If the links conflict, a helper file is
+    missing or incomplete, or the subagents folder has more than 1,024
+    entries, Lever keeps the result available in the parent transcript.
+    Lever removes private share blocks even when a marker spans several
+    pieces of text. It hides known session, tool and helper IDs before
+    placing acts in the reply. Lever can index up to 1 MiB of IDs. If
+    the main transcript exceeds this limit, Lever leaves the thread
+    unopened. If a helper exceeds the remaining space, Lever keeps the
+    parent result.
+
+    Lever reads messages in file order. After a rewind, the thread may
+    include replies Claude Code left behind. Input and output from shell
+    mode can appear as separate messages with their original tags.
+    Opening a thread starts no Claude Code session. Sending a follow-up
+    starts Claude Code with `--resume=<uuid>` in that folder on the same
+    account. The [signed-in check](../docs/development/lever-claude-discovery-2026-12-21.md)
     covers listing and opening one terminal session.
   - **Listing over ACP.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
