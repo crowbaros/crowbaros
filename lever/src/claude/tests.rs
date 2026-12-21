@@ -1866,6 +1866,15 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
         other.id = "other".into();
         assert_ne!(scope, super::claude_continuation_key(&other, &root));
         assert!(super::discoverer(&to_harness_config(&instance), None, instance.sensitive_env.clone()).is_none());
+        instance.watch_paths = vec![root.display().to_string()];
+        assert!(
+            crate::factory::discoverer_for_harness_with_keyring(
+                &to_harness_config(&instance),
+                keys.clone(),
+                instance.sensitive_env.clone(),
+            )
+            .is_none()
+        );
 
         let launch = |saved: Option<String>| {
             let secrets = keys.read_env(&instance.id, &instance.sensitive_env).unwrap();
