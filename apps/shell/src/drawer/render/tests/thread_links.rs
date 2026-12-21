@@ -740,11 +740,11 @@ fn bare_deep_links_strip_status_in_plain_copy_preserve_url_in_markdown_and_respe
         });
     });
 
-    let glued = crate::drawer::render::markdown_view::code_spans("`code`crowbar-thread://t-abc#turn-1");
+    let glued = crate::markdown::code_spans("`code`crowbar-thread://t-abc#turn-1");
     assert!(glued.spans.iter().all(|span| span.look.link.is_none()));
-    let empty_ticks = crate::drawer::render::markdown_view::code_spans("``crowbar-thread://t-abc#turn-1");
+    let empty_ticks = crate::markdown::code_spans("``crowbar-thread://t-abc#turn-1");
     assert!(empty_ticks.spans.iter().all(|span| span.look.link.is_none()));
-    let spaced = crate::drawer::render::markdown_view::code_spans("`code` crowbar-thread://t-abc#turn-1");
+    let spaced = crate::markdown::code_spans("`code` crowbar-thread://t-abc#turn-1");
     assert!(
         spaced
             .spans

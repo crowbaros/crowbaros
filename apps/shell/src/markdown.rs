@@ -115,6 +115,71 @@ pub(crate) fn bare_thread_link_at(source: &str, at: usize, start_boundary: bool)
     .then_some(address)
 }
 
+fn push_plain_with_thread_links(text: &mut String, spans: &mut Vec<Span>, source: &str, start_boundary: bool) {
+    let mut at = 0;
+    let mut plain_from = 0;
+    while at < source.len() {
+        if let Some(address) = bare_thread_link_at(source, at, start_boundary) {
+            text.push_str(&source[plain_from..at]);
+            let start = text.len();
+            text.push_str(address);
+            spans.push(Span {
+                range: start..text.len(),
+                look: Look {
+                    link: Some(address.to_string()),
+                    ..Default::default()
+                },
+            });
+            at += address.len();
+            plain_from = at;
+            continue;
+        }
+        at += source[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    text.push_str(&source[plain_from..]);
+}
+
+/// A line of what the person typed, with what they put between backticks
+/// as code and bare local thread links preserved as links. Nothing else
+/// they typed is taken for markup.
+pub(crate) fn code_spans(source: &str) -> Line {
+    let mut out = Line::default();
+    message_inline(source, &mut out);
+    out
+}
+
+fn message_inline(source: &str, out: &mut Line) {
+    let Line { text, spans } = out;
+    let mut rest = source;
+    let mut start_boundary = true;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        match after.find('`') {
+            None => break,
+            Some(0) => {
+                push_plain_with_thread_links(text, spans, &rest[..open + 2], start_boundary);
+                rest = &after[1..];
+                start_boundary = false;
+            }
+            Some(close) => {
+                push_plain_with_thread_links(text, spans, &rest[..open], start_boundary);
+                let start = text.len();
+                text.push_str(&after[..close]);
+                spans.push(Span {
+                    range: start..text.len(),
+                    look: Look {
+                        code: true,
+                        ..Default::default()
+                    },
+                });
+                rest = &after[close + 1..];
+                start_boundary = false;
+            }
+        }
+    }
+    push_plain_with_thread_links(text, spans, rest, start_boundary);
+}
+
 /// Reads one line's worth of words: `**strong**`, `*emphasis*`, `~~struck~~`,
 /// `` `code` ``, `[a link](where)`, and a bare `https://` address.
 pub(crate) fn line(source: &str) -> Line {
@@ -457,7 +522,11 @@ pub(crate) fn quoted_line(source: &str, before: &str, from_message: bool) -> Lin
                 at += 1;
             }
             selected_table(&rows[first..at], &mut prose);
-        } else if from_message || mid_line {
+        } else if from_message {
+            inline(&prose, &Look::default(), &mut out);
+            prose.clear();
+            message_inline(row, &mut out);
+        } else if mid_line {
             prose.push_str(row);
         } else if let Some((level, _)) = heading(row)
             && let Some(body) = row.get(usize::from(level) + 1..)

@@ -560,72 +560,6 @@ fn styled_segment(
     ))
 }
 
-fn push_plain_with_thread_links(
-    text: &mut String,
-    spans: &mut Vec<markdown::Span>,
-    source: &str,
-    start_boundary: bool,
-) {
-    let mut at = 0;
-    let mut plain_from = 0;
-    while at < source.len() {
-        if let Some(address) = markdown::bare_thread_link_at(source, at, start_boundary) {
-            text.push_str(&source[plain_from..at]);
-            let start = text.len();
-            text.push_str(address);
-            spans.push(markdown::Span {
-                range: start..text.len(),
-                look: markdown::Look {
-                    link: Some(address.to_string()),
-                    ..Default::default()
-                },
-            });
-            at += address.len();
-            plain_from = at;
-            continue;
-        }
-        at += source[at..].chars().next().map_or(1, char::len_utf8);
-    }
-    text.push_str(&source[plain_from..]);
-}
-
-/// A line of what the person typed, with what they put between backticks
-/// as code and bare local thread links preserved as links. Nothing else
-/// they typed is taken for markup.
-pub(crate) fn code_spans(source: &str) -> markdown::Line {
-    let mut text = String::new();
-    let mut spans = Vec::new();
-    let mut rest = source;
-    let mut start_boundary = true;
-    while let Some(open) = rest.find('`') {
-        let after = &rest[open + 1..];
-        match after.find('`') {
-            None => break,
-            Some(0) => {
-                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open + 2], start_boundary);
-                rest = &after[1..];
-                start_boundary = false;
-            }
-            Some(close) => {
-                push_plain_with_thread_links(&mut text, &mut spans, &rest[..open], start_boundary);
-                let start = text.len();
-                text.push_str(&after[..close]);
-                spans.push(markdown::Span {
-                    range: start..text.len(),
-                    look: markdown::Look {
-                        code: true,
-                        ..Default::default()
-                    },
-                });
-                rest = &after[close + 1..];
-                start_boundary = false;
-            }
-        }
-    }
-    push_plain_with_thread_links(&mut text, &mut spans, rest, start_boundary);
-    markdown::Line { text, spans }
-}
-
 fn colored_code_styled_text(language: Option<&str>, text: &str, p: Palette) -> (StyledText, String) {
     let mono = literal_font(p.mono);
     let coloured = code::lines(language, text);
@@ -1097,7 +1031,7 @@ pub(super) fn message_bubble_with(
                         col = col.child(styled_selectable_with_padding(
                             StyledLineSpec {
                                 scope,
-                                line: &code_spans(line),
+                                line: &markdown::code_spans(line),
                                 palette: within,
                                 weight: FontWeight::NORMAL,
                                 block_kind: BlockKind::Plain,

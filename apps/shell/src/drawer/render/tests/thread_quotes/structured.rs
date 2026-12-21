@@ -151,6 +151,41 @@ fn taking_words_from_a_persons_message_keeps_its_literal_bullets_and_hashes(cx: 
 }
 
 #[gpui::test]
+fn quoting_a_note_keeps_its_literal_punctuation_and_inline_code(cx: &mut TestAppContext) {
+    let written = "Try **first** in `this` file.\nThen [text](here) or ~~later~~.";
+    let words = "Try **first** in this file.\nThen [text](here) or ~~later~~.";
+    let first = json!({"turn":1,"message":written,"state":"done","answer":"Ok."});
+    let (view, win) = drawer_with(cx, json!([first]));
+    select_between(
+        &view,
+        win,
+        "turn-user-1",
+        (0, 0),
+        (1, words.lines().last().unwrap().len()),
+    );
+    let quote = quote_now(&view, win);
+    assert_eq!(quote.extracted.plain, words);
+    let sent = sent_for(&quote);
+    assert_eq!(
+        sent,
+        format!(
+            "{}\n> {}",
+            quote.place.unwrap().header().unwrap(),
+            written.replace('\n', "\n> ")
+        )
+    );
+    resume(
+        &view,
+        win,
+        json!([first,{"turn":2,"message":sent,"state":"done","answer":"Thanks."}]),
+    );
+    assert_eq!(segment_text(&view, win, "turn-user-2", 1), words);
+    select_in(&view, win, "turn-user-2", words);
+    let next = quote_now(&view, win);
+    assert_eq!(next.extracted.plain, words);
+}
+
+#[gpui::test]
 fn a_partial_table_quote_leaves_out_the_padding_for_unselected_cells(cx: &mut TestAppContext) {
     let first = json!({"turn":1,"message":"Options?","state":"done","answer":"| Day | Ferry |\n| --- | --- |\n| Tuesday | East |"});
     let (view, win) = drawer_with(cx, json!([first]));

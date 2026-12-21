@@ -72,9 +72,7 @@ use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, 
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
-use markdown_view::{
-    BubbleBlock, bubble_quotes, code_spans, link_place, parse_bubble_blocks, quote_pictures, quote_source_line,
-};
+use markdown_view::{BubbleBlock, bubble_quotes, link_place, parse_bubble_blocks, quote_pictures, quote_source_line};
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]
 use picker::{

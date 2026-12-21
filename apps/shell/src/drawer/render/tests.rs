@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, bar_offers_new_thread, code_spans, failure_summary, instance_trouble, model_matches,
-    offers_send_again, title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line,
-    wait_title,
+    View, WaitTone, bar_offers_new_thread, failure_summary, instance_trouble, model_matches, offers_send_again,
+    title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
+use crate::markdown::code_spans;
 use crate::markdown::table_cells;
 
 mod asks;
