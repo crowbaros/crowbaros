@@ -196,6 +196,10 @@ pub enum FieldKind {
     Boolean,
 }
 
+/// The app ID of the Agent's surface when it is a window of its own. Fulcrum
+/// takes a window with it for the Agent's surface only from the shell.
+pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";
+
 pub fn valid_app_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255

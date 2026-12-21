@@ -102,9 +102,7 @@ impl VisualShareMode {
     }
 }
 
-/// The app ID of the Agent's surface as a window. Fulcrum takes a window
-/// with it for the Agent's surface only from the shell.
-pub(crate) const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
+pub(crate) use crowbar_protocol::settings_bridge::AGENT_APP_ID as WINDOW_APP_ID;
 
 /// One live non-Agent window available for visual sharing.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppRule, Control, Picker, Target, WindowsPage};
+use super::{AppRule, Control, Picker, Target, WindowsPage, can_capture_open_window};
 use crate::{
     Settings,
     layout::Layout,
@@ -226,7 +226,9 @@ impl View<'_> {
             .items_center()
             .gap_2()
             .child(self.button(Control::Guide(target.clone()), guide, global))
-            .child(self.button(Control::Pick(target.clone()), pick, false))
+            .when(can_capture_open_window(&target), |row| {
+                row.child(self.button(Control::Pick(target.clone()), pick, false))
+            })
     }
 
     fn defaults(&self, rect: Option<Placement>) -> Div {

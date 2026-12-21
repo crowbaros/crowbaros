@@ -576,10 +576,11 @@ and CrowbarOS has built it in the baseline's place since
 
 [`window_placement.rs`](src/model/window_placement.rs) resolves the opening
 rectangle on the display under the pointer. The global rule covers ordinary
-floating windows on workspaces 1–9. An app ID can select its own rectangle or
-opt out. The built-in position offsets the content by 48 logical pixels on
-each axis and lets the app choose its size. Child dialogs, Lever Settings,
-maximized and fullscreen launches and Agent workspaces keep their own rules.
+floating windows on workspaces 1–9, the Agent's surface popped out into a
+window among them. An app ID can select its own rectangle or opt out. The
+built-in position offsets the content by 48 logical pixels on each axis and
+lets the app choose its size. Child dialogs, Lever Settings, maximized and
+fullscreen launches and Agent workspaces keep their own rules.
 
 Each saved coordinate is a fraction of the usable area in basis points.
 Fulcrum rounds each to the nearest logical pixel. It subtracts the frame

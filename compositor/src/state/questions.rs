@@ -408,17 +408,20 @@ impl State {
     /// Whether a window is the Agent's surface: the shell's own, with the
     /// Agent's app ID. An app cannot make one, whatever it calls its window.
     pub(crate) fn is_agent_window(&self, surface: SurfaceId) -> bool {
-        let from_shell = self
-            .surfaces
-            .get(&surface)
-            .and_then(|surface| self.clients.get(&surface.client))
-            .is_some_and(|client| matches!(client.identity, Identity::Shell));
-        from_shell
-            && self
-                .xdg
-                .get(&surface)
-                .is_some_and(|xdg| xdg.mapped && xdg.toplevel.app_id == AGENT_APP_ID)
+        self.is_agent_toplevel(surface)
+            && self.xdg.get(&surface).is_some_and(|xdg| xdg.mapped)
             && self.windows.iter().any(|window| window.surface == surface)
+    }
+
+    pub(crate) fn is_agent_toplevel(&self, surface: SurfaceId) -> bool {
+        self.xdg.get(&surface).is_some_and(|xdg| {
+            matches!(xdg.role, XdgRole::Toplevel { .. })
+                && xdg.toplevel.app_id == AGENT_APP_ID
+                && self
+                    .clients
+                    .get(&xdg.client)
+                    .is_some_and(|client| client.identity.is_shell())
+        })
     }
 
     /// The Agent's surface, while it is shown: the drawer, or the window it
