@@ -101,7 +101,13 @@ impl Settings {
     ) -> Self {
         window.set_window_title("Studio Settings");
         cx.observe_window_bounds(window, Self::fit_display).detach();
-        cx.observe_window_display(window, Self::fit_display).detach();
+        cx.observe_window_display(window, |this, window, cx| {
+            this.fit_display(window, cx);
+            if this.page == PageId::Windows && this.pages.windows.can_refresh() {
+                this.pages.windows.refresh(cx);
+            }
+        })
+        .detach();
         let handle = window.window_handle();
         cx.observe_keystrokes(move |this, event, w, _| {
             if event.action.is_some() && w.window_handle() == handle {

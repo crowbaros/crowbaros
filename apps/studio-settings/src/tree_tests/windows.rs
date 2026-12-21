@@ -23,6 +23,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(super) struct Desktop {
     windows: Vec<WindowInfo>,
     guide_maximized: AtomicBool,
+    no_shell_bands: AtomicBool,
 }
 
 fn window(app_id: &str, state: PlacementState) -> WindowInfo {
@@ -79,7 +80,11 @@ impl DesktopSource for Desktop {
         } else {
             PlacementState::Floating
         };
-        Ok(Some(window(app_id, state)))
+        let mut info = window(app_id, state);
+        if self.no_shell_bands.load(Ordering::Relaxed) {
+            info.geometry.as_mut().unwrap().usable_height = 900;
+        }
+        Ok(Some(info))
     }
 }
 
@@ -152,6 +157,30 @@ fn windows_has_a_keyboard_path_to_capture_toggle_and_reset_on_a_compact_display(
     keypress(cx, "escape");
     keypress(cx, "f5");
     visible(cx, Role::Button, "Refresh");
+}
+
+#[gpui::test]
+fn a_display_change_refreshes_the_usable_area_even_at_the_same_resolution(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let desktop = Arc::new(Desktop::default());
+    backends.windows = desktop.clone();
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    let rect = placement::captured(&window("org.example.Writer", PlacementState::Floating)).unwrap();
+    placement::set_with(
+        &storage,
+        &PlacementSetArgs::custom(None, rect),
+        &SocketFulcrumBridge::disabled(),
+    )
+    .unwrap();
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    visible(cx, Role::Label, "Left 200 · Top 80 · 600 × 600 px");
+    desktop.no_shell_bands.store(true, Ordering::Relaxed);
+    let id = cx.update(|window, cx| window.display(cx).unwrap().id());
+    cx.simulate_display_refresh_interval_change(id, Some(std::time::Duration::from_millis(8)));
+    cx.run_until_parked();
+    visible(cx, Role::Label, "Left 200 · Top 90 · 600 × 675 px");
 }
 
 #[gpui::test]
