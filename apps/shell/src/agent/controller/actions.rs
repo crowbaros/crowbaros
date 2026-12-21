@@ -340,6 +340,12 @@ impl AgentController {
             ThreadAction::SetDestination(id) if matches!(self.project.panel, ProjectPanel::Move { .. }) => {
                 self.project.review_move(&self.state, id.as_deref(), effects);
             }
+            ThreadAction::LaunchIn(project) => self.launch_in(project, effects),
+            ThreadAction::RetryLaunch(key) => {
+                if self.state.connected() {
+                    self.in_hand.launch.retry(&key, effects);
+                }
+            }
             ThreadAction::SetMoveExcerpt(text) => self.project.move_excerpt(text),
             ThreadAction::MoveConversation => self.project.confirm_move(&self.state, false, effects),
             ThreadAction::UndoMove => self.project.confirm_move(&self.state, true, effects),
@@ -1255,7 +1261,7 @@ impl AgentController {
                     self.stop_work(thread, None, effects);
                 }
             }
-            ThreadAction::StopWaitingTurn => return false,
+            ThreadAction::StopWaitingTurn | ThreadAction::DismissLaunch(_) => return false,
             ThreadAction::HeaderMenu => {
                 self.unfolded.header_menu = !was_header_menu && self.state.thread_options_available();
                 if self.unfolded.header_menu {
@@ -1304,6 +1310,70 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    pub(super) fn choose_launch_destination(&mut self, message: String, effects: &mut Vec<AgentEffect>) {
+        if !self.can_open_project_panel() || self.project_form_open() || !self.state.configured() {
+            return;
+        }
+        self.shares.close_share_menu();
+        self.fetches.picker_put_away();
+        self.state.clear_error();
+        self.project.open(
+            ProjectPanel::Launch {
+                message: (!message.is_empty()).then(|| message.into()),
+            },
+            effects,
+        );
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    fn launch_in(
+        &mut self,
+        project: Option<Box<crowbar_protocol::lever::ProjectSummary>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let ProjectPanel::Launch { message } = &self.project.panel else {
+            return;
+        };
+        if !self.can_open_project_panel() || self.in_hand.launch.blocker().is_some() {
+            return;
+        }
+        if let Some(selected) = project.as_deref()
+            && self
+                .project
+                .destination(selected)
+                .is_none_or(|current| current.name != selected.name || current.start != selected.start)
+        {
+            self.project.error = Some("The project changed. Choose the destination again.".into());
+            return;
+        }
+        let Some(key) = self.composer.operation_key() else {
+            self.project.error = Some("Could not save a launch key. Check local storage and try again.".into());
+            return;
+        };
+        let choices = if self.state.thread().is_none() {
+            self.state.draft_picks()
+        } else {
+            Default::default()
+        };
+        let request = Box::new(crowbar_protocol::lever::LaunchThread {
+            project: project.as_ref().map(|p| p.id.clone()),
+            plain_talk: project.is_none(),
+            instance: choices.instance,
+            model: choices.model,
+            effort: choices.effort,
+            mode: choices.mode,
+            message: message.as_deref().map(str::to_owned),
+            request_id: Some(key),
+            ..Default::default()
+        });
+        self.project.close();
+        self.set_composer_text("", effects);
+        self.in_hand
+            .launch
+            .start(request, project, self.current_draft_key(), effects);
+        effects.push(AgentEffect::Focus(FocusTarget::Composer));
     }
 
     fn new_draft(

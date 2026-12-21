@@ -52,6 +52,17 @@ impl Window {
             _ => None,
         }
     }
+
+    /// Moves the window, and the places kept for it, by this much.
+    pub(crate) fn shift(&mut self, dx: i32, dy: i32) {
+        let shift = |rect: Rect| Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height);
+        self.location = (self.location.0 + dx, self.location.1 + dy);
+        self.floating = self.floating.map(shift);
+        self.fitted = self.fitted.map(shift);
+        if let Some(ResizeAnchor::Drag { rect, .. }) = &mut self.resize_anchor {
+            *rect = shift(*rect);
+        }
+    }
 }
 
 /// The colour behind everything, until the shell's wallpaper covers it:

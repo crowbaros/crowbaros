@@ -656,9 +656,6 @@ impl<'a> Recorded<'a> {
         self.turns.nothing_works_for(thread_id)
     }
 
-    /// When a subagent first heard of in `turn` belongs to work the person
-    /// asked to stop: a Stop of its thread holds, the turn works and was
-    /// asked to stop, or the turn ended stopped and is the thread's newest.
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
         if self.turns.stop_held(thread_id) {
             return Some(Instant::now());
@@ -670,6 +667,30 @@ impl<'a> Recorded<'a> {
             Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
             _ => None,
         }
+    }
+
+    pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {
+        if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
+            return launcher.stop_asked;
+        }
+        if self.turns.may_resume_subagent(thread_id, child) {
+            return self.stop_over_new_subagent(thread_id, turn);
+        }
+        if self.turns.stop_held(thread_id) {
+            return Some(Instant::now());
+        }
+        if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
+            return stopped.then(Instant::now);
+        }
+        if let Ok(Some((_, SubagentState::Stopped, _))) = self.subagent_summary(thread_id, session) {
+            return Some(Instant::now());
+        }
+        if let Ok(Some(original)) = self.subagent_turn(thread_id, session) {
+            return (self.stop_caught(thread_id, original)
+                || self.turn_state(thread_id, original).ok().flatten() == Some(TurnState::Stopped))
+            .then(Instant::now);
+        }
+        self.stop_over_new_subagent(thread_id, turn)
     }
 
     /// What the store holds of the subagent in a harness session: its
@@ -917,6 +938,13 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.store.latest_turn(thread_id)
+    }
+
+    fn turn_state(&self, thread_id: &str, turn: u64) -> Result<Option<TurnState>, String> {
+        if let Some(state) = self.journal.turn_ending(thread_id, turn) {
+            return Ok(Some(state.clone()));
+        }
+        self.store.turn_state(thread_id, turn)
     }
 
     /// A thread's title, and who gave it when someone did.
@@ -2549,10 +2577,24 @@ impl<'a> Recorder<'a> {
     /// Ends the tracking of a thread's subagent that no longer works, and
     /// says whether it worked. The quiet a turn the harness began waits
     /// for counts from now.
-    pub(super) fn subagent_stopped_working(&mut self, thread_id: &str, subagent_id: &str) -> bool {
-        let was_working = self.turns.take_working_subagent(subagent_id).is_some();
+    pub(super) fn subagent_stopped_working(
+        &mut self,
+        patch: &SubagentPatch<'_>,
+        turn: u64,
+        record: &SubagentRecord,
+        stop_asked: bool,
+        launcher: Option<&str>,
+    ) -> bool {
+        let was_working = self.turns.take_working_subagent(&record.id).is_some();
+        self.turns.note_subagent_end(
+            patch.thread_id,
+            patch.harness_session_id,
+            turn,
+            record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
+            launcher,
+        );
         if was_working {
-            self.turns.heard_from(thread_id);
+            self.turns.heard_from(patch.thread_id);
         }
         was_working
     }

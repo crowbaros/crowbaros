@@ -1214,7 +1214,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "cancel-project-copy"
                     | "read-changes"
                     | "set-project-start"
-                    | "launch-thread"
                     | "list-projects"
                     | "update-project"
                     | "run-project-script"
@@ -1262,6 +1261,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_archived = find_reply("archived");
     let reply_deleted = find_reply("deleted");
     let reply_project_made = find_reply("project-made");
+    let reply_launched = find_reply("thread-launched");
     let reply_list = find_reply("list");
     let reply_sent = find_reply("sent");
     let reply_resumed = find_reply("resumed");
@@ -1300,7 +1300,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..35 {
+        for turn_case in 0..36 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1436,7 +1436,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     assert_eq!(req, resolve);
                     write_framed(&mut stream, &reply_home);
                 }
-                (34, "tasks") => {
+                (35, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":recovery["thread"]}));
                     write_framed(
                         &mut stream,
@@ -1465,6 +1465,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     assert_eq!(confirmed, promotion);
                     ops_ref.lock().unwrap().insert("promote".into());
                     write_framed(&mut stream, &reply_ok);
+                }
+                (34, "launch-thread") => {
+                    assert_eq!(
+                        req,
+                        json!({"op":"launch-thread","project":"Book","title":"Proof","request_id":"proof-1"})
+                    );
+                    write_framed(&mut stream, &reply_launched);
                 }
                 (31, "research") => {
                     assert_eq!(
@@ -1752,6 +1759,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let home = lab.run(&["home", "resolve", "--harness", "one", "--project", "p-a"], "");
     assert_eq!(home.status, 0, "{home:?}");
     assert!(home.out.contains("No personal definitions match"));
+    let launch = lab.run(&["launch", "Book", "--title", "Proof", "--key", "proof-1"], "");
+    assert_eq!(launch.status, 0, "{launch:?}");
+    assert_eq!(launch.out, "[Proof](crowbar-thread://t-abc)\n");
+    assert!(launch.err.contains("--resume t-abc"), "{launch:?}");
     let returned = lab.run(&["recover", "t-01a2b3c4d5e6", "--return", "group-a"], "");
     assert_eq!(returned.status, 0, "{returned:?}");
     assert!(returned.out.contains("Report requested."), "{returned:?}");
@@ -2014,6 +2025,143 @@ fn terminal_starts_use_home_or_the_exact_folder_inside_a_project() {
     let result = Ran::of(run(command, ""));
     assert_eq!(result.status, 0, "{result:?}");
     assert!(result.out.contains("high"));
+}
+
+#[test]
+fn terminal_launches_use_the_chosen_project_once_and_leave_ambiguous_names_for_the_person() {
+    let mut lab = Lab::empty();
+    let home = lab.directory.join("home");
+    let book = home.join("My book");
+    let first = home.join("one/Notes");
+    let second = home.join("two/Notes");
+    for path in [&book, &first, &second] {
+        fs::create_dir_all(path).unwrap();
+    }
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"reader","name":"Reader"},{"id":"writer","name":"Writer","efforts":["high"]}],
+            "default_model":"reader",
+            "modes":true,
+            "turns":[{"steps":[{"kind":"text","text":"{cwd} {model} {effort}"}]}]
+        })),
+    );
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    let mut query = |request: Value| {
+        write_framed(&mut person, &request);
+        read_framed(&mut person)
+    };
+    assert_eq!(query(json!({"version":1}))["version"], 1);
+    let [project, a, b] = [&book, &first, &second].map(|path| {
+        let reply = query(json!({"op":"open-project","path":path}));
+        assert_eq!(reply["reply"], "project-saved", "{reply}");
+        reply["project"].as_str().unwrap().to_owned()
+    });
+    let ambiguous = lab.run(&["launch", "Notes", "Do not guess"], "");
+    assert_eq!(ambiguous.status, 1, "{ambiguous:?}");
+    assert!(ambiguous.err.contains("crowbar-agent projects"), "{ambiguous:?}");
+    let choices = lab.run(&["projects"], "");
+    assert_eq!(choices.status, 0, "{choices:?}");
+    let scopes = lab.run(&["home", "projects"], "");
+    assert_eq!(scopes.status, 0, "{scopes:?}");
+    for (id, path) in [(&a, &first), (&b, &second)] {
+        assert!(
+            scopes.out.lines().any(|line| line == format!("{id}  Notes")),
+            "{scopes:?}"
+        );
+        assert!(
+            choices
+                .out
+                .lines()
+                .any(|line| line.contains(id) && line.contains(path.to_str().unwrap())),
+            "{choices:?}"
+        );
+    }
+    assert!(query(json!({"op":"list"}))["threads"].as_array().unwrap().is_empty());
+    assert!(lab.rpc_messages().is_empty());
+    for request in [
+        json!({"op":"models","cwd":book}),
+        json!({"op":"efforts","cwd":book,"model":"writer"}),
+        json!({"op":"set-project-start","project":project,"expected":{},"start":{"instance":"opencode","model":"writer","effort":"high"}}),
+    ] {
+        let reply = query(request);
+        assert_ne!(reply["reply"], "error", "{reply}");
+    }
+    let args = ["launch", "My book", "--title", "Check [draft]", "Read this"];
+    let relay = Lab::empty();
+    let socket = relay.directory.join("runtime/crowbar-lever");
+    fs::create_dir(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let client = relay.agent(&args).spawn().unwrap();
+    let (mut connection, _) = listener.accept().unwrap();
+    assert_eq!(read_framed(&mut connection), json!({"version":1}));
+    write_framed(&mut connection, &json!({"version":1}));
+    let request = read_framed(&mut connection);
+    assert_eq!(request["project"], "My book");
+    let receipt = query(request.clone());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    drop(connection);
+    let lost = Ran::of(client.wait_with_output().unwrap());
+    assert_ne!(lost.status, 0, "{lost:?}");
+    assert!(lost.out.is_empty(), "{lost:?}");
+    let id = only_thread(&lab);
+    let key = lost
+        .err
+        .split_once("--key ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap();
+    assert_eq!(request["request_id"], key);
+    let repeat = |message| {
+        lab.run(
+            &["launch", "My book", "--key", key, "--title", "Check [draft]", message],
+            "",
+        )
+    };
+    let retried = repeat("Read this");
+    assert_eq!(retried.status, 0, "{retried:?}");
+    assert_eq!(retried.out, format!("[Check \\[draft\\]](crowbar-thread://{id})\n"));
+    assert_eq!(retried.out.trim(), receipt["link"]);
+    assert!(retried.err.contains(&format!("--resume {id}")), "{retried:?}");
+    assert_eq!(repeat("Another prompt").status, 1);
+    assert_eq!(only_thread(&lab), id);
+    wait_for("the named launch to finish", || {
+        !lab.run(&["--list"], "").out.contains("(working)")
+    });
+    let record = query(json!({"op":"resume","thread":id}));
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+    assert_eq!(record["turns"][0]["answer"], format!("{} writer high", book.display()));
+    assert!(record.get("parent").is_none());
+    let explicit = lab.run(
+        &[
+            "launch",
+            "My book",
+            "--harness",
+            "opencode",
+            "--model",
+            "reader",
+            "--mode",
+            "ask-first",
+        ],
+        "",
+    );
+    assert_eq!(explicit.status, 0, "{explicit:?}");
+    assert!(
+        explicit.err.contains("reader") && !explicit.err.contains("high"),
+        "{explicit:?}"
+    );
+    for (id, folder) in [(&a, &first), (&b, &second)] {
+        let result = lab.run(&["launch", id], "");
+        assert_eq!(result.status, 0, "{result:?}");
+        assert!(result.err.contains(folder.to_str().unwrap()), "{result:?}");
+    }
+    let plain = lab.run(&["launch", "--no-project"], "");
+    assert_eq!(plain.status, 0, "{plain:?}");
+    assert!(plain.err.contains(home.to_str().unwrap()), "{plain:?}");
+    assert_eq!(lab.run(&["launch", "My book", "--model", "unavailable"], "").status, 1);
+    assert_eq!(lab.run(&["--list"], "").out.lines().count(), 5);
 }
 
 #[test]

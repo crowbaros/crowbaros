@@ -27,6 +27,7 @@ use fulcrum_wire::protocol::{
     wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_manager_v1,
     wlr_screencopy_unstable_v1::zwlr_screencopy_manager_v1,
     wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1,
+    xdg_activation_v1::xdg_activation_v1,
     xdg_foreign_unstable_v2::{zxdg_exporter_v2, zxdg_importer_v2},
     xdg_output_unstable_v1::zxdg_output_manager_v1,
 };
@@ -122,6 +123,11 @@ impl State {
             &zxdg_importer_v2::INFO,
             crate::xdg_foreign::XDG_FOREIGN_VERSION,
             GlobalKind::Importer,
+        );
+        self.add_global(
+            &xdg_activation_v1::INFO,
+            crate::activation::XDG_ACTIVATION_VERSION,
+            GlobalKind::Activation,
         );
         self.add_global(
             &crowbar_agent_manager_v1::INFO,

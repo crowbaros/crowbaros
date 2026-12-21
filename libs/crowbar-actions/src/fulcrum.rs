@@ -2,9 +2,9 @@
 //! Bounded IPC client and port for Fulcrum's settings bridge
 //! (`CROWBAR_DISPLAY_SOCKET`).
 //!
-//! Used by `input` and `power` actions (and later display actions) to query and
-//! apply live settings on a running CrowbarOS desktop without giving callers
-//! access to the shell's private control channel.
+//! Used by the `input`, `power` and `displays` actions to query and apply live
+//! settings on a running CrowbarOS desktop without giving callers access to the
+//! shell's private control channel.
 
 use crate::error::ActionError;
 use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
@@ -26,6 +26,8 @@ pub use crowbar_ipc::settings_bridge::{DEFAULT_SOCKET_PATH, SOCKET_ENV};
 const READ_TIMEOUT: Duration = Duration::from_secs(4);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_BRIDGE_REPLY: usize = 64 * 1024;
+const MAX_DISPLAYS_REPLY: usize = 1024 * 1024;
+pub(crate) const DISPLAYS_UNAVAILABLE: &str = "Display controls are currently unavailable on this session.";
 
 /// Error returned while speaking to Fulcrum's settings bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +69,7 @@ impl FulcrumError {
     }
 }
 
-/// Fulcrum’s settings bridge for input, power and desktop capabilities.
+/// Fulcrum’s settings bridge for displays, input, power and desktop capabilities.
 pub trait FulcrumBridge: Send + Sync {
     fn supports_cursor(&self) -> Result<bool, FulcrumError> {
         Err(FulcrumError::NotConfigured("Cursor support is unknown.".into()))
@@ -76,6 +78,10 @@ pub trait FulcrumBridge: Send + Sync {
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError>;
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError>;
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError>;
+    /// Sends one display request and returns Fulcrum's reply to it.
+    fn exchange_displays(&self, _request: &Value) -> Result<Value, FulcrumError> {
+        Err(FulcrumError::NotConfigured(DISPLAYS_UNAVAILABLE.into()))
+    }
     fn load_window_placement(&self) -> Result<WindowsSettings, FulcrumError> {
         Err(FulcrumError::NotConfigured(
             "Fulcrum window placement is unavailable.".into(),
@@ -154,14 +160,23 @@ impl SocketFulcrumBridge {
     }
 
     fn exchange(&self, request: &Value, default_reject_msg: &str) -> Result<Value, FulcrumError> {
-        let (path, implicit_default) = self.resolve_path()?;
-        match exchange_at(
-            &path,
+        self.exchange_within(
             request,
             MAX_BRIDGE_REPLY,
             "Fulcrum settings bridge is not available in this session.",
             default_reject_msg,
-        ) {
+        )
+    }
+
+    fn exchange_within(
+        &self,
+        request: &Value,
+        max_reply: usize,
+        unavailable_msg: &str,
+        default_reject_msg: &str,
+    ) -> Result<Value, FulcrumError> {
+        let (path, implicit_default) = self.resolve_path()?;
+        match exchange_at(&path, request, max_reply, unavailable_msg, default_reject_msg) {
             // Treat a stale/unreachable implicit default socket as offline rather than unavailable.
             Err(FulcrumError::Unavailable(msg)) if implicit_default => Err(FulcrumError::NotConfigured(msg)),
             other => other,
@@ -170,7 +185,7 @@ impl SocketFulcrumBridge {
 }
 
 /// Sends one bounded JSON-line request to Fulcrum's settings bridge at `path`.
-pub fn exchange_at(
+fn exchange_at(
     path: &Path,
     request: &Value,
     max_reply: usize,
@@ -335,6 +350,15 @@ impl FulcrumBridge for SocketFulcrumBridge {
             ));
         }
         Ok(())
+    }
+
+    fn exchange_displays(&self, request: &Value) -> Result<Value, FulcrumError> {
+        self.exchange_within(
+            request,
+            MAX_DISPLAYS_REPLY,
+            DISPLAYS_UNAVAILABLE,
+            "Display request was refused.",
+        )
     }
 
     fn load_window_placement(&self) -> Result<WindowsSettings, FulcrumError> {

@@ -101,6 +101,12 @@ impl ProjectCursor {
         if items.is_empty() {
             return None;
         }
+        if matches!(items[0].action(), Some(ThreadAction::LaunchIn(_)))
+            && !self.navigated
+            && (items.len() > 1 || query.trim().is_empty())
+        {
+            return None;
+        }
         if !items
             .get(self.index)
             .is_some_and(|item| item.action() == self.action.as_deref())
@@ -109,7 +115,7 @@ impl ProjectCursor {
             let found = action.and_then(|target| items.iter().position(|item| item.matches(target)));
             let index = match (found, action) {
                 (Some(index), _) => index,
-                (None, Some(ThreadAction::ChooseProject(Some(_)))) => return None,
+                (None, Some(ThreadAction::ChooseProject(Some(_)) | ThreadAction::LaunchIn(_))) => return None,
                 (None, Some(ThreadAction::SetDestination(Some(_)))) => {
                     if !query.trim().is_empty() {
                         return None;
@@ -132,6 +138,7 @@ impl ProjectCursor {
             None if up => items.len().saturating_sub(1),
             None => 0,
         };
+        self.navigated = true;
         self.show(items, index);
     }
 }
@@ -153,7 +160,14 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
     };
     match &proj.panel {
         ProjectPanel::Closed | ProjectPanel::Clone(_) => Vec::new(),
-        ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } => {
+        ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. } => {
+            let destination = |project: Option<&ProjectSummary>| {
+                if matches!(proj.panel, ProjectPanel::Launch { .. }) {
+                    ThreadAction::LaunchIn(project.cloned().map(Box::new))
+                } else {
+                    ThreadAction::SetDestination(project.map(|p| p.id.clone()))
+                }
+            };
             let query = query.trim().to_lowercase();
             let mut items = proj
                 .saved
@@ -167,7 +181,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                                     .contains(&query)
                         })
                 })
-                .map(|p| entry(p, ThreadAction::SetDestination(Some(p.id.clone()))))
+                .map(|p| entry(p, destination(Some(p))))
                 .collect::<Vec<_>>();
             if "no project".contains(&query) || "~".contains(&query) {
                 items.push(ProjectItem {
@@ -175,7 +189,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     name: "No project".into(),
                     detail: "Start in your home folder".into(),
                     folder_key: None,
-                    pick: Pick::Action(ThreadAction::SetDestination(None)),
+                    pick: Pick::Action(destination(None)),
                 });
             }
             items
@@ -661,6 +675,7 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: true }) => "New thread in…".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: false }) => "Change destination".into(),
+            (ProjectStep::Sources, ProjectPanel::Launch { .. }) => "Start in background…".into(),
             (ProjectStep::Sources, ProjectPanel::Hidden) => "Recover projects".into(),
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
                 .recoverable(id)
@@ -818,12 +833,27 @@ impl AgentSurface {
                         Some("search"),
                     )));
                 }
+                if let ProjectPanel::Launch { message } = &proj.panel {
+                    source_keys = &["↑↓ move", "Enter start", "Esc close"];
+                    let hint = if message.is_some() {
+                        "Only the text after /launch goes to the new thread."
+                    } else {
+                        "Start an empty thread and stay here."
+                    };
+                    card = card.child(div().px(px(14.)).py(px(4.)).text_color(rgb(p.muted)).child(hint));
+                }
                 let items = project_items(proj, &query);
                 let on = self.project_row.highlighted(&items, &query);
                 if (proj.picking_destination() || matches!(proj.panel, ProjectPanel::Choose { .. })) && on.is_none() {
                     let notice = if items.is_empty() {
                         source_keys = &["Esc close"];
                         "No matching project. Try a name or folder path."
+                    } else if matches!(proj.panel, ProjectPanel::Launch { .. })
+                        && !self.project_row.navigated
+                        && (items.len() > 1 || query.trim().is_empty())
+                    {
+                        source_keys = &["↑↓ move", "Esc close"];
+                        "Choose a destination or narrow the search."
                     } else {
                         source_keys = &["↑↓ move", "Esc close"];
                         "The selected project is no longer listed. Choose another."
@@ -840,7 +870,9 @@ impl AgentSurface {
                     );
                 }
                 let pointer_moved = self.project_row.pointer_moved;
-                let enabled = !busy && (state.connected() || proj.picking_destination());
+                let enabled = !busy
+                    && (state.connected()
+                        || proj.picking_destination() && !matches!(proj.panel, ProjectPanel::Launch { .. }));
                 let mut rows = div()
                     .id("project-options")
                     .role(Role::List)
@@ -864,6 +896,7 @@ impl AgentSurface {
                         item.pick,
                         Pick::Action(
                             ThreadAction::ChooseProject(_)
+                                | ThreadAction::LaunchIn(_)
                                 | ThreadAction::SetDestination(_)
                                 | ThreadAction::NewInProject(_)
                                 | ThreadAction::OpenProjectFolder { .. }

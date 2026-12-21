@@ -160,6 +160,9 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::FindDestination { new_thread: true } => "new-thread-in".into(),
         ThreadAction::FindDestination { new_thread: false } => "draft-destination".into(),
         ThreadAction::SetDestination(id) => format!("destination:{}", id.as_deref().unwrap_or("none")),
+        ThreadAction::LaunchIn(project) => format!("launch-in:{}", project.as_ref().map_or("none", |p| &p.id)),
+        ThreadAction::RetryLaunch(_) => "retry-launch".into(),
+        ThreadAction::DismissLaunch(_) => "dismiss-launch".into(),
         ThreadAction::List => "threads".into(),
         ThreadAction::Open(thread) | ThreadAction::VisitActivity(thread) => format!("thread:{thread}"),
         ThreadAction::OpenRequest(link) => thread_list::request_control(link),
@@ -804,6 +807,8 @@ impl AgentSurface {
                 action,
                 ThreadAction::FocusProject(_)
                     | ThreadAction::CheckDelivery(_)
+                    | ThreadAction::RetryLaunch(_)
+                    | ThreadAction::DismissLaunch(_)
                     | ThreadAction::AddProject
                     | ThreadAction::HiddenProjects
                     | ThreadAction::ChangeView

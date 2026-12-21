@@ -12,8 +12,13 @@ use super::{
     data_device::{DRAG_MIME, data_device, set_selection, source},
 };
 use crate::common::{
-    self, Compositor, OUTPUT_SIZE, agent_ops::LeverOpsHarness, capture::ThreadWayland, contract::Contract,
-    control::Control, json::Json, own_uid,
+    self, Compositor, OUTPUT_SIZE,
+    agent_ops::LeverOpsHarness,
+    capture::ThreadWayland,
+    contract::Contract,
+    control::{Control, launch_token},
+    json::Json,
+    own_uid,
 };
 
 const OK: &str = r#"{"reply":"ok"}"#;
@@ -200,7 +205,12 @@ fn windows_and_workspaces(contract: &mut Contract) {
     desk.compositor.wait_until_still();
     assert_eq!(desk.compositor.screen(0).pixel(0, 0), Some(0xff11_161c));
 
-    answered(contract, &mut control, "launching");
+    let launching = reply(&mut control, &contract.request("launching"));
+    let written = Json::read(&contract.file("launching.reply.json"));
+    contract.assert_reply(
+        "launching",
+        &launching.replace(launch_token(&launching), written.field("token").text()),
+    );
 
     control.send(&contract.request("lock"));
     contract.assert_event("locked", &event(&mut control, "locked"));

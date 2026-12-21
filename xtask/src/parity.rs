@@ -169,7 +169,7 @@ impl std::fmt::Display for Bypass {
 
 /// Single source of truth listing every page or app covered by OS actions.
 ///
-/// Each later settings or app slice (#580 displays, #581 default apps,
+/// Each later settings or app slice (#581 default apps,
 /// #582 sound, #583 network, #584 Bluetooth, #585-#589 apps/windows/services/
 /// software) appends its entry here.
 const COVERED_SURFACES: &[ParityRule] = &[
@@ -412,6 +412,36 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_files: &["apps/studio-settings/src/input_config.rs"],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Studio Settings — Displays",
+        actions: &["DisplaysList", "DisplaysConfigure", "DisplaysKeep", "DisplaysRevert"],
+        required_calls: &[(
+            "apps/studio-settings/src/fulcrum.rs",
+            &[
+                "crowbar_actions::displays::fetch_outputs",
+                "crowbar_actions::displays::apply_outputs",
+                "crowbar_actions::displays::trial_output",
+                "crowbar_actions::displays::decide_output",
+            ],
+        )],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/studio-settings/src"]),
+            &[
+                "\"outputs\"",
+                "\"configure_output\"",
+                "\"trial_output\"",
+                "\"confirm_output\"",
+                "\"revert_output\"",
+                "ConfigureOutput",
+                "TrialOutput",
+                "ConfirmOutput",
+                "RevertOutput",
+                "exchange_displays",
+            ],
+        )],
+        forbidden_files: &[],
         only_options: &[],
     },
     ParityRule {

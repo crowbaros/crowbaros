@@ -166,6 +166,9 @@ Confirm the source draft, pending requests, shares and root allowance
 stay with the source. Check that neither action changes files or Git
 branches and that selecting a separate copy still works once 5a lands.
 
+For **4c**, see the [drawer walkthrough](lever-project-launch-2026-12-21.md)
+and [terminal launch and replay checks](lever-project-launch-timing-2026-12-21.md).
+
 ## 5. Concurrent work
 
 [P21, P32–33, P51](lever-projects.md#working-on-the-same-files)

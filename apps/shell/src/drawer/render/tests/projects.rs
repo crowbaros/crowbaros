@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod clone;
+mod launch;
 mod mark;
 mod menu;
 mod moves;

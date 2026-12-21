@@ -23,6 +23,10 @@ returns the new folder. Leave credentials out of the address. Ctrl+C
 cancels a running clone. Use **Add project** in the drawer to open a
 checkout as a project.
 
+[Display commands](../README.md#displays) list the connected displays and set
+a mode, place or scale. A new mode lasts 15 seconds unless you run the
+`crowbar displays keep` command it prints.
+
 [Viewer commands](../README.md#viewer) read images, PDFs and media without
 a display, save pages or frames to new PNGs, open or compare files and
 jump to a cited page or time.

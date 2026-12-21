@@ -49,6 +49,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) const VERSION: &str = r#"{"version":1}"#;
+    pub(crate) const LAUNCHING: &str = r#"{"reply":"launching","token":"0123456789abcdef"}"#;
 
     pub(crate) fn exchange_versions(stream: &mut UnixStream) {
         assert_eq!(read_frame(stream), VERSION);
