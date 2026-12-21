@@ -756,10 +756,52 @@ fn thread_source(
         .into_any_element()
 }
 
-fn source_words(message: &str) -> String {
+fn quoted_message_words(place: &QuotePlace, sel: &SelectionRenderCtx<'_>) -> Option<String> {
+    use crowbar_protocol::lever::ForkMessage;
+
+    let mut pending = vec![place.clone()];
+    let mut sources = std::collections::BTreeMap::new();
+    while let Some(source) = pending.pop() {
+        let Some(point) = source.point else {
+            continue;
+        };
+        let order = (
+            point.turn,
+            match point.message {
+                ForkMessage::Message => None,
+                ForkMessage::Steer(index) => Some(index),
+                ForkMessage::Reply => continue,
+            },
+        );
+        if sources.contains_key(&order) {
+            continue;
+        }
+        let Some(text) = sel.quoted_message(&source).filter(|text| text.contains("> ")) else {
+            continue;
+        };
+        let blocks = parse_bubble_blocks(text);
+        for block in &blocks {
+            if let BubbleBlock::Thread(earlier) = block
+                && earlier.thread == place.thread
+                && earlier.quotes_person()
+            {
+                pending.push(*earlier.clone());
+            }
+        }
+        sources.insert(order, (source.link()?, blocks));
+    }
+    let mut prior = std::collections::HashMap::new();
+    for (link, blocks) in sources.into_values() {
+        let words = source_words(blocks, &prior);
+        prior.insert(link, words);
+    }
+    prior.remove(&place.link()?)
+}
+
+fn source_words(blocks: Vec<BubbleBlock>, prior: &std::collections::HashMap<String, String>) -> String {
     let mut previous = None;
     let mut words = Vec::new();
-    for block in parse_bubble_blocks(message) {
+    for block in blocks {
         match block {
             BubbleBlock::Text(text) => words.push(
                 text.split('\n')
@@ -770,7 +812,10 @@ fn source_words(message: &str) -> String {
             BubbleBlock::Code { text, .. } => words.push(text),
             BubbleBlock::Quote(text) => words.push(match previous.take() {
                 Some(BubbleBlock::Thread(source)) => {
-                    markdown::quoted_line(&text, &source.before, source.quotes_person()).text
+                    excerpt_line(&source, &text, || {
+                        prior.get(&source.link()?).map(|s| Cow::Borrowed(s.as_str()))
+                    })
+                    .text
                 }
                 Some(BubbleBlock::Source { .. }) => text,
                 _ => markdown::line(&text).text,
@@ -785,15 +830,16 @@ fn source_words(message: &str) -> String {
     words.join("\n\n")
 }
 
-fn excerpt_line(place: &QuotePlace, quoted: &str, sel: &SelectionRenderCtx<'_>) -> markdown::Line {
+fn excerpt_line<'a>(
+    place: &QuotePlace,
+    quoted: &str,
+    original: impl FnOnce() -> Option<Cow<'a, str>>,
+) -> markdown::Line {
     let personal = place.quotes_person();
     let shown = markdown::quoted_line(quoted, &place.before, personal);
     if !personal {
         return shown;
     }
-    let Some(message) = sel.quoted_message(place).filter(|text| text.contains("> ")) else {
-        return shown;
-    };
     let nested = quoted.starts_with("> ") && (place.before.is_empty() || place.before.ends_with('\n'));
     let other = if nested {
         let Some(rows) = quoted
@@ -807,11 +853,13 @@ fn excerpt_line(place: &QuotePlace, quoted: &str, sel: &SelectionRenderCtx<'_>) 
     } else {
         markdown::line(quoted)
     };
-    if other.text != shown.text && !other.text.is_empty() {
-        let original = source_words(message);
-        if place.marks_words(&original, &other.text) && !place.marks_words(&original, &shown.text) {
-            return other;
-        }
+    if other.text != shown.text
+        && !other.text.is_empty()
+        && let Some(original) = original()
+        && place.marks_words(&original, &other.text)
+        && !place.marks_words(&original, &shown.text)
+    {
+        return other;
     }
     shown
 }
@@ -824,7 +872,7 @@ fn thread_excerpt(
     p: Palette,
     sel: &SelectionRenderCtx<'_>,
 ) -> AnyElement {
-    let words = excerpt_line(place, quoted, sel);
+    let words = excerpt_line(place, quoted, || quoted_message_words(place, sel).map(Cow::Owned));
     let before = place.shown_before();
     let after = place.shown_after();
     let line = markdown::Line {

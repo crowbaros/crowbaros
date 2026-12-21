@@ -151,6 +151,44 @@ fn taking_words_from_a_persons_message_keeps_its_literal_bullets_and_hashes(cx: 
 }
 
 #[gpui::test]
+fn repeated_quotes_keep_the_same_punctuation_as_the_first_selection(cx: &mut TestAppContext) {
+    for (message, answer, start, words) in [
+        ("**first**", "Ok.", "turn-user-1", "**first**"),
+        ("[text](here)", "Ok.", "turn-user-1", "[text](here)"),
+        ("What next?", "Try **first** here.", "md-1", "first"),
+        ("What next?", "Here is `- one`", "md-1", "- one"),
+    ] {
+        let mut turns = vec![json!({"turn":1,"message":message,"state":"done","answer":answer})];
+        let (view, win) = drawer_with(cx, json!(turns));
+        select_in(&view, win, start, words);
+        for turn in [2, 3, 4, 5, 6, 32] {
+            let q = quote_now(&view, win);
+            assert_eq!(q.extracted.plain, words);
+            let sent = sent_for(&q);
+            while turns.len() + 1 < turn {
+                turns.push(json!({"turn":turns.len()+1,"message":"Other","state":"done","answer":"Other."}));
+            }
+            turns.push(json!({"turn":turn,"message":sent,"state":"done","answer":"OK."}));
+            let scope = format!("turn-user-{turn}");
+            if turn == 32 {
+                let (again, last) = drawer_with(cx, json!(turns));
+                let excerpt = segment_text(&again, last, &scope, 1);
+                assert_eq!(excerpt, words, "{sent}");
+                break;
+            }
+            resume(&view, win, json!(turns));
+            let excerpt = segment_text(&view, win, &scope, 1);
+            let place = q.place.as_ref().unwrap();
+            assert_eq!(
+                excerpt,
+                format!("{}{words}{}", place.shown_before(), place.shown_after()),
+                "{sent}"
+            );
+            select_in(&view, win, &scope, words);
+        }
+    }
+}
+#[gpui::test]
 fn quoting_a_note_keeps_its_literal_punctuation_and_inline_code(cx: &mut TestAppContext) {
     let written = "Try **first** in `this` file.\nThen [text](here) or ~~later~~.";
     let words = "Try **first** in this file.\nThen [text](here) or ~~later~~.";
