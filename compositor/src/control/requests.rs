@@ -360,8 +360,9 @@ impl State {
             .filter(|r| !r.is_empty())
             .map(|r| format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height))
             .collect();
-        let x = self.pointer.0 - f64::from(bounds.x);
-        let y = self.pointer.1 - f64::from(bounds.y);
+        let pointer = self.pointer_at();
+        let x = pointer.0 - f64::from(bounds.x);
+        let y = pointer.1 - f64::from(bounds.y);
         self.screenshot_output = Some(ScreenshotOutput::Capture(number, Instant::now()));
         Ok(format!(
             r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"pointer":[{x},{y}],"windows":[{}]}}"#,
