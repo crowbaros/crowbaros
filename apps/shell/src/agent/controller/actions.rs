@@ -596,7 +596,7 @@ impl AgentController {
                 };
                 self.shares.close_share_menu();
                 self.fetches.picker_put_away();
-                self.state.clear_error();
+                self.state.clear_draft_notice();
                 self.project.open(panel, effects);
             }
             ThreadAction::OpenProjectFolder {

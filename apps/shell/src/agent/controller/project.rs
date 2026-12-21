@@ -333,7 +333,7 @@ impl ProjectFormState {
         self.name.clone_from(&name);
         if changed {
             self.error = None;
-            state.clear_error();
+            state.clear_draft_notice();
         }
         if let Some(place) = self.place.clone() {
             let offered = join_project_place(&place, &name);
@@ -357,7 +357,7 @@ impl ProjectFormState {
         if changed {
             self.clone_notice = None;
             self.error = None;
-            state.clear_error();
+            state.clear_draft_notice();
         }
         if let Some(place) = self.place.as_deref() {
             let offered = join_project_place(place, &self.name);

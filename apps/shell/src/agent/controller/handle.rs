@@ -1464,7 +1464,7 @@ impl AgentController {
             }
             AgentIntent::RestoreQuotes => {
                 if self.composer.restore_removed_quotes(&self.state) {
-                    self.state.clear_error();
+                    self.state.clear_draft_notice();
                     self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::RefreshWindows);
@@ -1494,7 +1494,7 @@ impl AgentController {
                     .composer
                     .stage_attachments(&self.state, &target_key, images, documents, notice)
                 {
-                    self.state.clear_error();
+                    self.state.clear_draft_notice();
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::RefreshWindows);
                     if self.drawer_up {
@@ -1518,7 +1518,7 @@ impl AgentController {
             }
             AgentIntent::RemoveStagedDelegate => {
                 if self.composer.remove_staged_delegate(&self.state) {
-                    self.state.clear_error();
+                    self.state.clear_draft_notice();
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::RefreshWindows);
                     effects.push(AgentEffect::NotifyDrawer);
@@ -1644,7 +1644,7 @@ impl AgentController {
             },
         );
         if !chosen {
-            self.state.clear_error();
+            self.state.clear_draft_notice();
         }
         self.show_quoted_draft(&key, effects);
         effects.push(AgentEffect::SyncAgentView);

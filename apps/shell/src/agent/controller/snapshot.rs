@@ -105,6 +105,14 @@ impl AgentRenderSnapshot {
         }
     }
 
+    pub(crate) fn project_panel_error(&self) -> Option<&str> {
+        self.project.error.as_deref().or_else(|| {
+            self.state
+                .error()
+                .filter(|message| !self.state.showing_project_error() && self.destination_warning() != Some(*message))
+        })
+    }
+
     pub(crate) fn send_blocker(&self) -> Option<&'static str> {
         let state = &self.state;
         if !state.configured() || !state.connected() {

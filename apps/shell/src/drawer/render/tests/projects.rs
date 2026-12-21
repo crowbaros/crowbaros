@@ -3381,6 +3381,7 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
         });
         click_drawer_control(&view, win, "choose-draft-destination");
         assert!(control_bounds(&view, win, &format!("destination:{target}")).is_some());
+        assert!(!has(win, Role::Alert, warning));
         win.simulate_keystrokes("escape");
         assert!(has(win, Role::Alert, warning));
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
