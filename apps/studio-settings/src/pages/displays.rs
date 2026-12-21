@@ -978,7 +978,20 @@ fn run_apply_with_fresh_outputs(
     cached_live: &[OutputInfo],
     build_drafts: impl FnOnce(&[OutputInfo]) -> Option<Vec<OutputDraft>>,
 ) -> ApplyOutcome {
-    let live = fulcrum.fetch_outputs().unwrap_or_else(|_| cached_live.to_vec());
+    let live = match fulcrum.fetch_outputs() {
+        Ok(live) => live,
+        Err(error) => {
+            return ApplyOutcome {
+                live: cached_live.to_vec(),
+                attempted: Vec::new(),
+                result: Err(ApplyFailure::Apply {
+                    applied: Vec::new(),
+                    error,
+                    outputs: Some(cached_live.to_vec()),
+                }),
+            };
+        }
+    };
     let Some(attempted) = build_drafts(&live) else {
         return ApplyOutcome {
             result: Ok((Vec::new(), live.clone())),
@@ -1881,6 +1894,43 @@ mod tests {
         assert_eq!(refused, Err("DP-3 would overlap DP-2.".into()));
         assert_eq!(state.footer_status(), "Display changes not applied.");
         assert_eq!(state.async_state.value().unwrap().outputs, row);
+    }
+
+    struct UnreadThenWritable;
+
+    impl FulcrumControl for UnreadThenWritable {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            Err(DisplayError::Failed("read timed out".into()))
+        }
+
+        fn apply_outputs(&self, _: &[OutputInfo], _: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+            panic!("a change was sent for displays that were not read")
+        }
+    }
+
+    #[test]
+    fn a_change_is_not_sent_when_the_displays_cannot_be_read_first() {
+        let shown = vec![output("DP-1", 120), at(output("DP-2", 120), 1920)];
+        for position in [true, false] {
+            let mut state = DisplaysState::new();
+            state.finish_refresh(Ok(shown.clone()), Some("DP-2"));
+            let outcome = if position {
+                let request = state.begin_apply_position(RelativeSide::Below).unwrap();
+                run_apply_with_fresh_outputs(&UnreadThenWritable, &request.cached_live, |_| unreachable!())
+            } else {
+                state.begin_apply_scale(1, 180).unwrap().apply(&UnreadThenWritable)
+            };
+            let result = state.finish_immediate_apply(
+                outcome.result,
+                Some(&outcome.live),
+                &outcome.attempted,
+                Some("DP-2"),
+                "",
+            );
+            assert_eq!(result, Err("read timed out".into()));
+            assert_eq!(state.footer_status(), "Display changes not applied.");
+            assert_eq!(state.async_state.value().unwrap().outputs, shown);
+        }
     }
 
     #[test]

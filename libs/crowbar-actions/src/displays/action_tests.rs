@@ -359,7 +359,7 @@ fn a_mode_the_monitor_no_longer_offers_is_refused_even_while_it_shows() {
 }
 
 #[test]
-fn a_place_named_with_a_larger_scale_is_refused_when_the_display_grows_over_another() {
+fn a_place_named_with_a_scale_is_refused_when_the_display_grows_over_another() {
     let fulcrum = FakeFulcrum::two_screens();
     {
         let mut desk = fulcrum.0.lock().unwrap();
@@ -439,5 +439,21 @@ proptest! {
         }));
         send_drafts(&fulcrum, &live, &drafts).unwrap();
         prop_assert_eq!(layout::settled(&live, &drafts), layout::settled(&fulcrum.outputs(), &[]));
+    }
+}
+
+#[test]
+fn values_no_display_could_take_are_refused_even_with_no_fulcrum() {
+    for args in [
+        json!({"name":"DP-1","width":0}),
+        json!({"name":"DP-1","height":-1}),
+        json!({"name":"DP-1","refresh":-1}),
+        json!({"name":"DP-1","x":PLACE_LIMIT + 1}),
+        json!({"name":"DP-1","y":-PLACE_LIMIT - 1}),
+        json!({"name":"DP-1","scale_percent":101}),
+    ] {
+        let parsed = serde_json::from_value(args.clone()).unwrap();
+        let error = configure_with(&parsed, &SocketFulcrumBridge::disabled()).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput, "{args}");
     }
 }

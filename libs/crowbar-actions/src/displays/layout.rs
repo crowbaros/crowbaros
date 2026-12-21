@@ -60,9 +60,13 @@ impl Area {
             && other.y < self.y + self.height
     }
 
-    fn in_range(self) -> bool {
+    fn past_limit(self) -> i64 {
         let limit = i64::from(PLACE_LIMIT);
-        self.x >= -limit && self.y >= -limit && self.x + self.width <= limit && self.y + self.height <= limit
+        let farthest = (-self.x)
+            .max(-self.y)
+            .max(self.x + self.width)
+            .max(self.y + self.height);
+        (farthest - limit).max(0)
     }
 
     fn seen_from(self, other: Self) -> Self {
@@ -104,7 +108,7 @@ pub(super) fn check_places(live: &[OutputInfo], drafts: &[OutputDraft], placed: 
     let before = settled(live, &[]);
     let after = settled(live, drafts);
     for ((output, before), after) in live.iter().zip(&before).zip(&after) {
-        if before.in_range() && !after.in_range() {
+        if after.past_limit() > before.past_limit() {
             return Err(format!(
                 "{} would reach more than {PLACE_LIMIT} pixels from the desktop's origin.",
                 output.name
@@ -217,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn a_place_kept_under_a_larger_scale_is_judged_when_it_was_asked_for() {
+    fn a_place_kept_while_the_display_grows_is_judged_when_it_was_asked_for() {
         let live = [output(0, (1920, 1080, 0, 0, 40)), output(1, (1920, 1080, 0, 540, 20))];
         let mut drafts = live.each_ref().map(OutputDraft::from_output);
         drafts[0].scale = MIN_SCALE;
@@ -229,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn no_change_carries_a_display_past_the_limit_but_one_already_there_can_come_back() {
+    fn no_change_carries_a_display_past_the_limit_but_one_already_there_can_stay_or_come_back() {
         let edge = PLACE_LIMIT - 1920;
         let live = [output(0, (1920, 1080, 0, 0, 40)), output(1, (1920, 1080, edge, 0, 20))];
         let drafts = live.each_ref().map(OutputDraft::from_output);
@@ -254,5 +258,18 @@ mod tests {
             ..OutputDraft::from_output(&stray[0])
         };
         assert_eq!(check_places(&stray, &[home], None), Ok(()));
+
+        let outside = [
+            live[0].clone(),
+            OutputInfo {
+                x: PLACE_LIMIT,
+                ..live[1].clone()
+            },
+        ];
+        for (scale, taken) in [(40, true), (60, true), (20, false)] {
+            let mut drafts = outside.each_ref().map(OutputDraft::from_output);
+            drafts[0].scale = scale * SCALE_STEP;
+            assert_eq!(check_places(&outside, &drafts, None).is_ok(), taken, "{scale}");
+        }
     }
 }

@@ -96,7 +96,9 @@ pub(super) fn trial_flags(id: ActionId, flags: &[String]) -> Result<Value, Actio
         ))
     };
     match flags {
-        [name, trial_id] => Ok(json!({"name": name, "trial_id": trial_id})),
+        [name, trial_id] if !name.starts_with('-') && !trial_id.starts_with('-') => {
+            Ok(json!({"name": name, "trial_id": trial_id}))
+        }
         _ => Err(usage()),
     }
 }

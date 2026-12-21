@@ -710,6 +710,7 @@ fn displays_are_listed_tried_and_kept_through_fulcrums_settings_bridge() {
         vec!["displays", "configure", "DP-1", "--place", "5"],
         vec!["displays", "configure", "DP-1", "--colour", "blue"],
         vec!["displays", "keep", "DP-1"],
+        vec!["displays", "revert", "--unknown", "123"],
     ] {
         assert_eq!(home.run_with_env(&args, None, &env).status.code(), Some(2), "{args:?}");
     }

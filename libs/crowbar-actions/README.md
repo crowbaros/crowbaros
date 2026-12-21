@@ -537,9 +537,9 @@ atomically under `input.lock` / `power.lock`).
 
 ## Displays
 
-Fulcrum owns the layout of displays and keeps it by monitor, so these
-actions ([`src/displays.rs`](src/displays.rs)) read and write no file. They
-speak to it over the same settings bridge as [input and
+Fulcrum owns the layout of displays and keeps it by monitor, so these actions
+([`src/displays.rs`](src/displays.rs)) read and write no file. They speak to it
+over the same settings bridge as [input and
 power](#input-and-power-files-and-fulcrums-settings-bridge) and fail
 `unavailable` without it.
 
@@ -551,40 +551,43 @@ crowbar displays configure DP-1 --mode 1920x1080@59.951
 crowbar displays keep DP-1 TRIAL_ID
 ```
 
-`displays list` gives each display's connector and monitor, its mode, place
-and scale, the desktop it covers at that scale and the modes it has.
-`refresh` is in millihertz. `scale_percent` runs from 100 to 300 in steps
-of 5. Places and the desktop a display covers are in logical pixels.
+`displays list` gives each display's connector and monitor, its mode, place and
+scale, the desktop it covers at that scale and the modes it has. `refresh` is
+in millihertz. `scale_percent` runs from 100 to 300 in steps of 5. Places and
+the desktop a display covers are in logical pixels.
 
 `displays configure` changes the fields it is given and leaves the rest. It
-reads the displays first. A display that is not connected, a mode the
-display does not have, a scale between steps or a place that would overlap
-another display is `invalid-input` and Fulcrum hears no change. So is a
-place that carries a display more than 1,000,000 pixels from the origin. If Fulcrum
-itself refuses, as when the display has just been unplugged or a trial is
-running, the error is `conflict`. A place or a scale is saved at once.
-`changed` is false when the display already had the mode and place asked
-for. A named scale is always saved, since Fulcrum otherwise picks a scale of
-its own when the mode changes.
+reads the displays first. A display that is not connected, a mode the display
+does not have, a scale between steps or a place that would overlap another
+display is `invalid-input` and Fulcrum hears no change. So is a place that
+carries a display more than 1,000,000 pixels from the origin. If Fulcrum itself
+refuses, as when the display has just been unplugged or a trial is running, the
+error is `conflict`. A place or a scale is saved at once. `changed` is false
+when the display already had the mode and place asked for. A named scale is
+always saved, since Fulcrum otherwise picks a scale of its own when the mode
+changes.
 
-The check covers a place that was asked for. A larger scale or a new mode
-moves the displays to the right along and can still cover one below. Two
-callers that change displays at the same moment are each judged against the
-layout they read.
+The check covers a place that was asked for. A scale or mode change moves the
+displays to the right along and can still make two overlap. Two callers that
+change displays at the same moment are each judged against the layout they
+read.
 
-A new size or rate starts Fulcrum's 15-second trial and saves nothing. A
-new size without a rate takes its highest one. Send a mode on its own, since
-a trial restores only the mode. Until it ends, `displays list` gives the
-mode on trial as the current one and asking for it again changes nothing.
-The answer's `trial` has the `trial_id` that `displays keep` and `displays revert` take with the display's name.
-Without a keep in time, Fulcrum restores the old mode, even if the caller
-has gone. A trial that ran out or lost its display cannot be kept.
+A new size or rate starts Fulcrum's 15-second trial and saves nothing. A new
+size without a rate takes its highest one. Send a mode on its own, since a
+trial restores only the mode. Until it ends, `displays list` gives the mode on
+trial as the current one and asking for it again changes nothing. The answer's
+`trial` has the `trial_id` that `displays keep` and `displays revert` take with
+the display's name. Without a keep in time, Fulcrum restores the old mode, even
+if the caller has gone. A trial that ran out or lost its display cannot be
+kept. A keep sent before the display has switched is a `conflict` too, and can
+be sent again until the trial ends. In a thread that asks first, the time the
+person takes to allow the keep counts against the trial.
 
 Studio Settings' Displays page calls the same functions, so it refuses an
 overlap in the same words. It can move several displays at once, and
-`apply_outputs` judges where they all end up before it sends the first.
-Fulcrum accepts any place, so the overlap rule holds for callers of this
-library. The shell's own scale controls set no place.
+`apply_outputs` judges where they all end up before it sends the first. Fulcrum
+accepts any place, so the overlap rule holds for callers of this library. The
+shell's own scale controls set no place.
 
 ## Services
 
@@ -978,8 +981,9 @@ when a variant has no rule in `COVERED_SURFACES` or a rule names an action
 that is no variant. `xtask` links no crate of the desktop, so the rules read
 this crate and never build it.
 
-When a later slice moves another page or app onto `crowbar-actions` (default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
-or software):
+When a later slice moves another page or app onto `crowbar-actions` (default
+apps, sound, network, Bluetooth, apps, windows/workspaces, services, or
+software):
 
 1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,
    and their flags and help to `cli/src/`.

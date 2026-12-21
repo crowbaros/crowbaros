@@ -179,7 +179,7 @@ pub fn configure_with(
             ));
         }
         let trial = trial_output(fulcrum, &args.name, mode).map_err(refused)?;
-        let left = trial_remaining(&trial).as_millis().div_ceil(1000);
+        let left = trial_remaining(&trial).as_nanos().div_ceil(1_000_000_000);
         return Ok(configured(
             true,
             Some(DisplayTrial {
@@ -216,7 +216,11 @@ fn decide(
     decision: OutputDecision,
     fulcrum: &dyn FulcrumBridge,
 ) -> Result<DisplayDecided, ActionError> {
-    let deadline_ns = args.trial_id.parse().ok().filter(|deadline: &i64| *deadline > 0);
+    let deadline_ns = args
+        .trial_id
+        .parse()
+        .ok()
+        .filter(|deadline: &i64| *deadline > 0 && deadline.to_string() == args.trial_id);
     let (false, Some(deadline_ns)) = (args.name.is_empty(), deadline_ns) else {
         return Err(ActionError::invalid_input(
             "Give the display's name and the trial_id displays configure answered.",
