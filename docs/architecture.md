@@ -637,7 +637,7 @@ The tool asks for external credentials only. Local acts as root still use
 Lever keeps the reason, link and field descriptions in memory while the
 turn waits. The person answers through `answer-secret` on the surface or
 person socket. The first submission or decline settles the request for
-every attached client. The bridge waits three minutes by default and at
+every attached client. The bridge waits 180 seconds by default and at
 most 200 seconds, within the turn. History keeps the request label,
 attribution and outcome. The answer values stay out of the thread record,
 broadcasts and logs. The bridge gets only paths.
@@ -652,7 +652,8 @@ gets no file from its parent. A program can save a credential when the
 person's task calls for it. Lever cannot erase a copy that program keeps.
 
 Lever holds a wipeable copy of each masked value of six bytes or more
-while its file exists. After Stop, matching continues while the harness winds down,
+while its file exists. If Stop, Move or a Model change clears the files
+during a turn, matching continues until the turn and its subagents finish,
 within the same 24-hour limit. Lever replaces exact matches in the
 thread's text, thoughts and act output with `[redacted]` before saving or
 broadcasting, including matches split across chunks. It refuses permission

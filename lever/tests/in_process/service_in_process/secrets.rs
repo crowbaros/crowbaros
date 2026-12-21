@@ -529,6 +529,32 @@ fn a_fork_has_no_private_files_and_does_not_shorten_the_parents_lifetime() {
 }
 
 #[test]
+fn a_model_change_during_output_retires_files_and_keeps_redacting_the_turn() {
+    let mut s = Session::new("ask-first");
+    let path = s.supply();
+    let reader = File::open(&path).unwrap();
+    s.handle.push_events([
+        HarnessEvent::ModelSet {
+            thread_id: s.thread.clone(),
+            turn: None,
+            model: "example/second".into(),
+            catalog: None,
+        },
+        HarnessEvent::TextChunk {
+            thread_id: s.thread.clone(),
+            text: SAMPLE.into(),
+        },
+    ]);
+    for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+        assert_private(&event.message);
+    }
+    assert_erased(&path, reader);
+    s.finish();
+    assert_eq!(s.resume()["turns"][0]["answer"], "[redacted]ok-1");
+    s.check_storage();
+}
+
+#[test]
 fn changing_model_and_deleting_the_thread_retire_its_files() {
     for action in ["model", "delete"] {
         let mut s = Session::new("ask-first");

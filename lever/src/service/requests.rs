@@ -30,7 +30,9 @@ pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, valu
     match value {
         Value::String(text) => can_record_scope(text) && secrets.redact(thread, text) == text.as_str(),
         Value::Array(items) => items.iter().all(|item| public_scope(secrets, thread, item)),
-        Value::Object(items) => items.values().all(|item| public_scope(secrets, thread, item)),
+        Value::Object(items) => items
+            .iter()
+            .all(|(key, item)| secrets.redact(thread, key) == key.as_str() && public_scope(secrets, thread, item)),
         _ => true,
     }
 }

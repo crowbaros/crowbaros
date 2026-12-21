@@ -490,6 +490,9 @@ impl Service {
                         Ok(caller) => caller,
                         Err(msg) => return mcp_error(&msg),
                     };
+                if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
+                    return mcp_error("The action cannot be shown for confirmation.");
+                }
                 let (title, detail) = match review_ask {
                     reviews::ReviewAsk::Substitution { requested, proposed } => (
                         "Replace requested delegate",

@@ -2089,7 +2089,7 @@ impl<'a> Recorder<'a> {
         update: &PendingMoveUpdate<'_>,
     ) -> Result<(), String> {
         self.store.set_pending_move_target(thread_id, update, unix_now())?;
-        self.turns.secrets_mut().clear(Some(thread_id));
+        self.turns.retire_secret_files(thread_id);
         Ok(())
     }
 
@@ -2114,7 +2114,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<(), String> {
         self.store
             .set_thread_target_same_session(thread_id, target, unix_now())?;
-        self.turns.secrets_mut().clear(Some(thread_id));
+        self.turns.retire_secret_files(thread_id);
         Ok(())
     }
 
@@ -2134,7 +2134,7 @@ impl<'a> Recorder<'a> {
         let moved = self
             .store
             .commit_move_with_access(thread_id, commit, configured, unix_now())?;
-        self.turns.secrets_mut().clear(Some(thread_id));
+        self.turns.retire_secret_files(thread_id);
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
         Ok(moved)
@@ -2296,6 +2296,7 @@ impl<'a> Recorder<'a> {
             }
         }
         self.turns.secrets_mut().end_turn(thread_id, turn);
+        self.turns.forget_stopped_secrets();
         let released = self.turns.release_caller_queue(thread_id, turn);
         self.withdraw_queued(released, log)
     }
@@ -2613,6 +2614,14 @@ impl<'a> Recorder<'a> {
         target: super::turns::RequestTarget,
         log: &mut Log,
     ) -> Option<Broadcast> {
+        if matches!(target, super::turns::RequestTarget::Bridge(_))
+            && [Some(request.title), request.detail, request.path]
+                .into_iter()
+                .flatten()
+                .any(|text| self.turns.secrets().redact(request.thread_id, text) != text)
+        {
+            return None;
+        }
         self.hold_request(request, target, None, log).map(|(_, event)| event)
     }
 
