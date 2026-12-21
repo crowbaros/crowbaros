@@ -4,14 +4,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{Frame, OutputStatus, Saved, open, quote};
 use crate::{
     model::{Model, close_active_popover},
-    ui::{CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, bar_strip, layer, with_margin},
+    theme::Palette,
+    ui::{CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, bar_strip, display_palette, layer, with_margin},
 };
 
 pub(super) const IDLE: Duration = Duration::from_secs(5);
@@ -216,7 +216,10 @@ impl Notice {
 
 impl Render for Notice {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.model.read(cx).palette();
+        let m = self.model.read(cx);
+        let p = w
+            .display(cx)
+            .map_or(m.palette(), |display| fitted(m, display.bounds().size));
         let frame = w.viewport_size();
         let small = frame.width < p.grow(300.) || frame.height < p.grow(HEIGHT);
         let row = p.grow(if small { 22. } else { 26. });
@@ -355,11 +358,15 @@ const HEIGHT: f32 = 72.;
 const EDGE: f32 = 8.;
 const GAP: f32 = 4.;
 
-fn fit(display: Size<Pixels>, text: TextSize) -> Size<Pixels> {
+fn fitted(model: &Model, display: Size<Pixels>) -> Palette {
+    display_palette(model.palette(), display.width.into())
+}
+
+fn fit(display: Size<Pixels>, p: Palette) -> Size<Pixels> {
+    let bar = bar_strip(p.text_size(), display.width.into());
     size(
-        (display.width - px(EDGE)).clamp(px(1.), px(text.grow(WIDTH))),
-        (display.height - px(bar_strip(text, display.width.into()) + DOCK_HEIGHT + 2. * GAP))
-            .clamp(px(1.), px(text.grow(HEIGHT))),
+        (display.width - px(EDGE)).clamp(px(1.), p.grow(WIDTH)),
+        (display.height - px(bar + DOCK_HEIGHT + 2. * GAP)).clamp(px(1.), p.grow(HEIGHT)),
     )
 }
 
@@ -385,13 +392,14 @@ fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static st
         return;
     }
     let owner = model.clone();
-    let text = model.read(cx).palette().text_size();
+    let shown = model.clone();
+    let p = model.read(cx).palette();
     let initial = cx
         .displays()
         .into_iter()
         .next()
-        .map_or(size(px(text.grow(WIDTH)), px(text.grow(HEIGHT))), |d| {
-            fit(d.bounds().size, text)
+        .map_or(size(p.grow(WIDTH), p.grow(HEIGHT)), |d| {
+            fit(d.bounds().size, fitted(model.read(cx), d.bounds().size))
         });
     if let Ok(view) = cx.open_window(
         with_margin(
@@ -413,7 +421,8 @@ fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static st
         move |w, cx| {
             w.observe_window_display(move |w, cx| {
                 if let Some(display) = w.display(cx) {
-                    let wanted = fit(display.bounds().size, text);
+                    let display = display.bounds().size;
+                    let wanted = fit(display, fitted(shown.read(cx), display));
                     if w.bounds().size != wanted {
                         w.resize(wanted);
                     }

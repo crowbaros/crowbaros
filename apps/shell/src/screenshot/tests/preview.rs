@@ -188,14 +188,19 @@ fn the_smallest_preview_keeps_the_thumbnail_and_each_result_legible() {
     display(&cx, 213, 133);
     let model = test_model(LauncherClient::default(), &mut cx);
     let picture = Saved::encode(super::editor().document, (0, 0)).unwrap();
-    for (file, copied, message) in [
+    let results = [
         (false, None, "Unsaved draft"),
         (false, Some(true), "Screenshot copied"),
         (false, Some(false), "Copy failed"),
         (true, None, "Screenshot saved"),
         (true, Some(true), "Saved and copied"),
         (true, Some(false), "Saved · Copy failed"),
-    ] {
+    ];
+    for (pixels, (file, copied, message)) in crate::ui::text_sizes::WALK
+        .into_iter()
+        .flat_map(|pixels| results.map(|result| (pixels, result)))
+    {
+        let p = crate::ui::display_palette(crate::ui::text_sizes::set(&model, pixels, &mut cx), 213.);
         let mut saved = picture.clone();
         saved.name = file.then(|| "screenshot-20261204-120000.png".into());
         saved.copied = copied;
@@ -217,12 +222,12 @@ fn the_smallest_preview_keeps_the_thumbnail_and_each_result_legible() {
                 ..Default::default()
             };
             w.text_system()
-                .shape_line(message.into(), px(12.), &[run], None)
+                .shape_line(message.into(), p.interface.px(12.), &[run], None)
                 .width()
         });
         assert!(
             f64::from(f32::from(width)) <= b.x1 - b.x0,
-            "{message} needs {width:?}, got {b:?}"
+            "{pixels}: {message} needs {width:?}, got {b:?}"
         );
         assert!(b.x0 >= f64::from(f32::from(thumbnail.right())));
     }
