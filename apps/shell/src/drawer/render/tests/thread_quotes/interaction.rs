@@ -6,7 +6,7 @@ use super::*;
 fn a_comment_leaves_every_line_of_a_wrapped_selection_visible_when_there_is_room(cx: &mut TestAppContext) {
     cx.update(crowbar_ui::load_fonts);
     let words = "Settings → Default Apps → Web Browser and choose Google Chrome";
-    for (width, intro) in [(320., 0), (360., 8), (427., 0)] {
+    for (width, resized, intro) in [(320., 427., 0), (360., 320., 8), (427., 320., 0)] {
         let answer = format!(
             "{}Yes. Open {words}. Other accounts keep their own settings.",
             "More about the settings.\n\n".repeat(intro)
@@ -34,7 +34,7 @@ fn a_comment_leaves_every_line_of_a_wrapped_selection_visible_when_there_is_room
         win.update(|w, cx| view.update(cx, |v, cx| assert!(v.open_quote_popover_from_selection(w, cx))));
         for lines in [0, 6] {
             if lines > 0 {
-                win.simulate_resize(size(px(if width == 320. { 427. } else { 320. }), px(960.)));
+                win.simulate_resize(size(px(resized), px(960.)));
                 win.simulate_input(&"Keep this line.\n".repeat(lines));
             }
             win.run_until_parked();

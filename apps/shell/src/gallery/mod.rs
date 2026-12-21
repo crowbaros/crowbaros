@@ -491,7 +491,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                         cx.on_next_frame(window, move |view, window, cx| {
                             if view.quotes.last_frame.borrow().segments.is_empty() {
                                 cx.on_next_frame(window, move |view, window, cx| {
-                                    comment_quote(words, view, window, cx)
+                                    comment_quote(words, view, window, cx);
                                 });
                             } else {
                                 comment_quote(words, view, window, cx);
