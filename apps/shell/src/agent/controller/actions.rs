@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::RequestLink;
+use crowbar_protocol::lever::{RequestLink, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, request_view};
 use super::*;
@@ -1566,7 +1566,7 @@ impl AgentController {
             .iter()
             .chain(record.turns().iter().flat_map(|turn| &turn.tasks))
             .filter(|task| task.group == group);
-        if members.clone().any(|task| task.group_stopped) || !members.clone().any(|task| task.can_stop_group()) {
+        if members.clone().any(|task| task.group_stopped) || !members.clone().any(TaskSummary::can_stop_group) {
             return;
         }
         for child in members

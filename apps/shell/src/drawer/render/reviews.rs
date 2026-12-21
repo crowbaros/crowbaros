@@ -732,11 +732,12 @@ impl AgentSurface {
         let preview = task_preview(task, child, state.connected());
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
-            Activity::Working | Activity::Waiting | Activity::Independent => {
+            Activity::Independent => format!("Independent · {elapsed}"),
+            Activity::Working | Activity::Waiting => {
                 if task.ended.is_some() {
                     "Working".into()
                 } else {
-                    elapsed.clone()
+                    elapsed
                 }
             }
             Activity::Done => task

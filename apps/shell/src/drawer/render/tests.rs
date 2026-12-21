@@ -5364,8 +5364,9 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     let mut done = json!({"id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"done","instance":"work","model":"example","started":1,"ended":5,
         "child":{"thread":"child","turn":1},"excerpt":"Finding"});
+    let started = crate::agent::unix_now() - 3_661;
     let mut promoted = json!({"id":"promoted","group":"check","group_purpose":"Reviewing the change","turn":1,"position":1,
-        "state":"working","instance":"work","model":"example","started":1,"independent":true,"return_pending":true,
+        "state":"working","instance":"work","model":"example","started":started,"independent":true,"return_pending":true,
         "child":{"thread":"promoted","turn":1}});
     let active = json!({"id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"working","instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}});
@@ -5392,6 +5393,37 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
         })
     };
     let stop = control(win, "stop-group:check").unwrap();
+    let check_review = |win: &mut gpui::VisualTestContext, finished: bool| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let find = |role, prefix: &str| {
+            tree.nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.role() == role && node.label().is_some_and(|s| s.starts_with(prefix)))
+                .unwrap()
+        };
+        let review = find(gpui::Role::Button, "Review 2 · ");
+        let label = review.label().unwrap();
+        if finished {
+            assert!(
+                label.starts_with("Review 2 · Done · Second finding") && !label.contains("Independent"),
+                "{label}"
+            );
+            return;
+        }
+        assert!(
+            label.contains("Working") && label.matches("Independent").count() == 1,
+            "{label}"
+        );
+        let status = find(gpui::Role::Label, "Independent · ").bounds().unwrap();
+        let row = review.bounds().unwrap();
+        let completed = find(gpui::Role::Button, "Review 1 · Done · Finding").bounds().unwrap();
+        assert!(
+            status.width() > 0. && status.x1 <= row.x1 && row.height() <= completed.height(),
+            "{status:?} {row:?} {completed:?}"
+        );
+    };
+    check_review(win, false);
     let status = win.debug_bounds("task-group-status").unwrap();
     assert!(
         status.size.height <= stop.size.height && status.right() <= stop.left(),
@@ -5416,6 +5448,17 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     assert!(control(win, "stop-group:check").is_none());
     assert!(control(win, "stop-group:second").is_some());
     assert!(control(win, "task:promoted").is_some());
+    check_review(win, false);
+    promoted["state"] = json!("done");
+    promoted["ended"] = json!(crate::agent::unix_now());
+    promoted["excerpt"] = json!("Second finding");
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":promoted})).unwrap());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    check_review(win, true);
     let result = control(win, "task:test").unwrap();
     win.simulate_click(result.center(), Default::default());
     win.run_until_parked();

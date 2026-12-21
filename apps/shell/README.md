@@ -1215,9 +1215,10 @@ historical behavior evidence, not a current Fedora workflow.
   group's automatic return. **Return pending** appears when the report
   waits for independent threads to finish or for the parent to take it.
   In either case **Stop group** cancels just the report.
-  It works beside a child too. The heading shows **Stopping group** until
-  the attached work ends, then **Group stopped**. Completed results stay
-  readable and independent threads and other groups continue.
+  The same control works beside a child. The heading shows **Stopping group**
+  until the attached work ends, then **Group stopped**. Completed results stay
+  readable. Other groups and threads marked **Independent** beside the timer
+  keep working.
   Each assignment renders inline at its chronological place as a row
   (`task:<id>`) showing the harness mark (with a tooltip naming the Model and assigned turn),
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
