@@ -55,6 +55,20 @@ pub(crate) fn visual_share_scroll_child_index(active_window_count: usize, row: u
     }
 }
 
+pub(super) fn requested_window<'a>(
+    controller: &'a AgentRenderSnapshot,
+    req: &agent::ShareRequest,
+) -> Option<&'a agent::controller::ShareableWindow> {
+    if !matches!(req.kind.as_str(), SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW) {
+        return None;
+    }
+    let id = normalize_window_id(req.target.as_deref()?);
+    controller
+        .shareable_windows
+        .iter()
+        .find(|w| !id.is_empty() && normalize_window_id(&w.id) == id)
+}
+
 /// Resolves a trusted target label for an inline visual Share card from the
 /// shell's own Fulcrum control snapshot, falling back to `None` (which lets
 /// `ShareRequest::prompt_copy_with_label` fall back to Lever's label).
@@ -68,14 +82,12 @@ pub(super) fn trusted_share_request_label(
     }
     match req.kind.as_str() {
         SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
-            let norm = normalize_window_id(target);
-            let w = controller
-                .shareable_windows
-                .iter()
-                .find(|w| normalize_window_id(&w.id) == norm)?;
+            let w = requested_window(controller, req)?;
             let short = w.short_label();
             if let Some(detail) = w.detail_label() {
                 Some(format!("{short} — {detail}"))
+            } else if w.personal && w.workspace > 0 {
+                Some(format!("{short} — Workspace {}", w.workspace))
             } else {
                 Some(short)
             }

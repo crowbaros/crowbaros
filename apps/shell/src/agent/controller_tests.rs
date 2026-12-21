@@ -2917,7 +2917,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         "The Agent wants to use Terminal — ~/Code/crowbaros."
     );
     assert_eq!(card.answer_label_for("once"), "Use for this turn");
-    assert_eq!(card.answer_label_for("allowance"), "Allowed to use");
+    assert_eq!(card.answer_label_for("allowance"), "Allowed for this thread");
 
     let ans_effects = ctrl.handle_intent(AgentIntent::AnswerShare {
         request: "sh-use-card".into(),

@@ -198,13 +198,8 @@ impl ShareRequest {
     }
 
     pub(crate) fn answer_label_for(&self, answer: &str) -> &'static str {
-        if self.is_use() {
-            match answer {
-                "once" => "Use for this turn",
-                "allowance" => "Allowed to use",
-                "no" => "Not shared",
-                _ => "Answered",
-            }
+        if self.is_use() && answer == "once" {
+            "Use for this turn"
         } else {
             Self::answer_label(answer)
         }

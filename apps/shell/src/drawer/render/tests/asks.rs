@@ -2389,6 +2389,108 @@ fn a_harness_warning_leaves_the_requested_command_and_all_answers_reachable() {
     }
 }
 
+#[gpui::test]
+fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_lasts(cx: &mut TestAppContext) {
+    use crate::compositor::{Client, Snapshot, Workspace};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (kind, personal) in [("window", true), ("use_window", true), ("use_window", false)] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            let terminal = |address: &str| Client {
+                class: "foot".into(),
+                title: "foot".into(),
+                address: address.into(),
+                workspace: Workspace { id: 2 },
+                ..Default::default()
+            };
+            let requested = Client {
+                thread: (!personal).then(|| "other".into()),
+                ..terminal("0xab")
+            };
+            let snapshot = Snapshot {
+                connected: true,
+                workspace: 2,
+                active: terminal("0x1"),
+                clients: vec![terminal("0x1"), requested],
+                ..Default::default()
+            };
+            m.snapshot = snapshot.clone();
+            m.agent.handle_intent(AgentIntent::DesktopSnapshot {
+                snapshot,
+                displays: vec![],
+            });
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,"turns":[{
+                        "turn":1,"state":"working","message":"Read the map terminal",
+                        "share_requests":[{"request":"read","kind":kind,"target":"0X00AB",
+                            "label":"Another window","state":"waiting"}]
+                    }]
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        for (width, height) in [(340., 320.), (360., 480.), (427., 936.)] {
+            win.simulate_resize(size(px(width), px(height)));
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let names: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+            assert_eq!(names.contains(&"Show window"), personal, "{names:?}");
+            assert!(names.contains(&"Allow in thread"), "{names:?}");
+            if !personal {
+                continue;
+            }
+            assert!(
+                names
+                    .iter()
+                    .any(|s| s.contains("Terminal") && s.contains("Workspace 2")),
+                "{names:?}"
+            );
+            if kind == "use_window" {
+                assert!(
+                    names.contains(&"The Agent can read this terminal and run commands."),
+                    "{names:?}"
+                );
+            }
+            view.read_with(win, |v, _| {
+                let frame = v.frame.borrow();
+                let bounds = |key: &str| frame.controls.iter().find(|(id, _, _)| id == key).unwrap().1;
+                let show = bounds("show-window:read");
+                assert!(
+                    show.left() >= px(0.) && show.right() <= px(width) && show.size.height >= px(24.),
+                    "{show:?}"
+                );
+                for action in ["once", "allowance", "no"] {
+                    let button = bounds(&format!("share-answer:read:{action}"));
+                    assert!(
+                        button.top() >= show.bottom() && button.bottom() <= px(height),
+                        "{show:?}, {button:?}"
+                    );
+                }
+            });
+        }
+        if personal {
+            let pending = model.read_with(win, |m, _| m.agent.pending_ask().unwrap());
+            model.update(win, |m, _| m.snapshot.locked = true);
+            super::click_drawer_control(&view, win, "show-window:read");
+            assert!(model.read_with(win, |m, _| m.agent.pending_ask().is_some() && m.agent.drawer_up()));
+            model.update(win, |m, _| m.snapshot.locked = false);
+            super::focus_button(win, "Show window");
+            win.simulate_keystrokes("enter");
+            model.read_with(win, |m, _| {
+                assert!(!m.agent.drawer_up());
+                assert_eq!(m.agent.pending_ask(), Some(pending));
+                assert!(m.agent.active_use_allowances().is_empty());
+                assert!(m.agent.active_visual_allowances().is_empty());
+                assert!(m.agent.active_live_turn_uses().is_empty());
+            });
+        }
+    }
+}
+
 #[test]
 fn a_short_share_prompt_identifies_the_window_before_consent() {
     let (mut cx, model) = super::large_text_drawer(review_drawer);

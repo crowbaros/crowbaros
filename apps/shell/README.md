@@ -660,8 +660,12 @@ historical behavior evidence, not a current Fedora workflow.
   `read_clipboard`, `read_selection`, `capture_window`, `capture_display`, or an
   input tool (`click`, `type`, `key`, etc.) without an active Share, a Share ask
   docks in the panel above the composer (**Share once** / **Allow in thread** / **Not now**,
-  or **Use this turn** / **Allow use** / **Not now** for window/display use, also
-  keyboard-accessible with Tab/Enter and `Alt+1/2/3`). The shell grants to Fulcrum
+  or **Use this turn** / **Allow in thread** / **Not now** for window/display use, also
+  keyboard-accessible with Tab/Enter and `Alt+1/2/3`). On a request for one of your
+  windows, **Show window** puts the drawer away and brings that window to you.
+  Press Super+L to return to the request. Looking at the window shares nothing.
+  A use share lets the Agent see, click and type in the window. In a terminal
+  that includes running commands. The shell grants to Fulcrum
   over its trusted control channel before answering Lever (using atomic `grant_shares`
   when multiple shares are granted together on one press). An allowance given
   on a card Lever answers holds, even when the act it let through failed; a

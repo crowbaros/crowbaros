@@ -178,6 +178,32 @@ class ProjectDesktop(unittest.TestCase):
         self.session.key.assert_not_called()
         self.assertEqual(actions.mock_calls, [call.pause(5), call.click('send', click=self.session.click)])
 
+    def test_show_window_must_reach_the_target_and_leave_the_exact_request_waiting(self):
+        ask = dict(request='read', kind='use_window', target='map', state='waiting')
+        turn = dict(share_requests=[ask])
+        state = dict(thread='one', turns=[turn])
+        self.stub.control.side_effect = projects.StubModelSession.control
+
+        def inspect(window, **changes):
+            self.session.snapshot.return_value = dict(active=dict(address=window))
+            self.session.agent_view.side_effect = [dict(drawer_up=False),
+                                                   dict(drawer_up=True, controls=[dict(id='share-answer:read:no')],
+                                                        state={**state, **changes})]
+            with patch.object(projects, 'capture'):
+                projects.inspect_window(self.stub, 'one', ask)
+
+        inspect('map')
+        self.stub.click_control.assert_called_once_with('show-window:read', click=self.session.click)
+        self.session.key.assert_called_once_with(*projects.AGENT_SUMMON)
+        with self.assertRaisesRegex(AssertionError, 'requested terminal'):
+            inspect('other')
+        for change in [dict(thread='two'), dict(active_allowances=['a']), dict(active_uses=['a']),
+                       dict(turns=[dict(turn, shares=['delivered'])]),
+                       dict(turns=[dict(share_requests=[dict(ask, target='other')])]),
+                       dict(turns=[dict(share_requests=[dict(ask, state='answered')])])]:
+            with self.assertRaisesRegex(AssertionError, 'unanswered'):
+                inspect('map', **change)
+
     def test_refusal_needs_a_real_denial_and_no_private_data_in_any_request(self):
         share = dict(state='answered', kind='use_window', target='terminal', answer='no')
         turn = dict(share_requests=[share])

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::shares::trusted_share_request_label;
+use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 use std::sync::Arc;
@@ -166,21 +166,18 @@ fn share_request_heading(req: &agent::ShareRequest) -> String {
 }
 
 fn share_request_choices(req: &agent::ShareRequest) -> [(&'static str, &'static str); 3] {
-    if req.is_use() {
-        [("once", "Use this turn"), ("allowance", "Allow use"), ("no", "Not now")]
-    } else {
-        [
-            ("once", "Share once"),
-            ("allowance", "Allow in thread"),
-            ("no", "Not now"),
-        ]
-    }
+    let once = if req.is_use() { "Use this turn" } else { "Share once" };
+    [("once", once), ("allowance", "Allow in thread"), ("no", "Not now")]
 }
 
-fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::ShareRequest, p: Palette) -> Stateful<Div> {
-    let trusted_label = trusted_share_request_label(controller, req);
-    let display_label = trusted_label.as_deref().or(req.label.as_deref());
-    let prompt = req.prompt_copy_with_label(trusted_label.as_deref());
+fn render_share_prompt_body(
+    req: &agent::ShareRequest,
+    trusted_label: Option<&str>,
+    compact: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    let display_label = trusted_label.or(req.label.as_deref());
+    let prompt = req.prompt_copy_with_label(trusted_label);
     let body = if matches!(
         req.kind.as_str(),
         SHARE_KIND_WINDOW | SHARE_KIND_DISPLAY | SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY
@@ -208,9 +205,10 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
                     .text_size(p.interface.px(style::UI))
                     .line_height(p.interface.px(20.))
                     .text_color(rgb(p.muted))
-                    .child(verb)
+                    .when(!compact, |d| d.child(verb))
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(name.to_string()),
@@ -879,6 +877,57 @@ impl AgentSurface {
         controls::scroll_panel(body.role(Role::Group).aria_label("Request details"), scroll, px(20.), p)
     }
 
+    fn show_window_button(
+        &self,
+        ask: &Arc<agent::PendingAskSnapshot>,
+        target: &agent::controller::ShareableWindow,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = format!("show-window:{}", ask.link.request);
+        let hint = "Show this window without sharing it. Press Super+L to return.";
+        let button = div()
+            .id(SharedString::from(id.clone()))
+            .relative()
+            .role(Role::Button)
+            .aria_label("Show window")
+            .aria_description(hint)
+            .tab_index(0)
+            .flex_none()
+            .flex()
+            .items_center()
+            .min_h(px(style::CONTROL))
+            .px(px(7.))
+            .border_1()
+            .border_color(transparent_black())
+            .rounded(px(style::RADIUS_S))
+            .focus(style::button_focus(p))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            .text_size(p.interface.px(style::SMALL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(style::accent_ink(p)))
+            .child("Show window")
+            .child(tracked(&self.frame, id, false))
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into());
+        let shown = Arc::clone(ask);
+        let address = target.id.clone();
+        let app_id = target.app_id.clone();
+        activate_once(
+            button,
+            move |this, w, cx| {
+                if this.reachable
+                    && this
+                        .answering_ask(&shown.link.thread, cx)
+                        .is_some_and(|current| !current.collapsed && shown.same_request(&current))
+                {
+                    this.show_personal_window(&address, &app_id, w, cx);
+                }
+            },
+            cx,
+        )
+    }
+
     pub(super) fn pending_ask_panel(
         &self,
         controller: &AgentRenderSnapshot,
@@ -1192,6 +1241,9 @@ impl AgentSurface {
                     return panel;
                 }
 
+                let target = requested_window(controller, request);
+                let show = target.filter(|w| interactive && w.personal);
+                let prompt = render_share_prompt_body(request, trusted_label.as_deref(), show.is_some(), p);
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
@@ -1201,8 +1253,39 @@ impl AgentSurface {
                     .pb(px(if tight { 0. } else { 8. }))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .child(render_share_prompt_body(controller, request, p));
+                    .gap(px(detail_gap))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_none()
+                            .flex()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(prompt.flex_1().min_w_0())
+                            .when_some(show, |row, w| row.child(self.show_window_button(ask, w, p, cx))),
+                    );
+
+                if request.is_use() {
+                    let scope = if request.kind == SHARE_KIND_USE_DISPLAY {
+                        "The Agent can see, click and type in every window on this display."
+                    } else if target.is_some_and(|w| w.is_terminal()) {
+                        "The Agent can read this terminal and run commands."
+                    } else {
+                        "The Agent can see, click and type in this window."
+                    };
+                    body = body.child(
+                        div()
+                            .id("share-use-scope")
+                            .w_full()
+                            .flex_none()
+                            .role(Role::Label)
+                            .aria_label(scope)
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.px(18.))
+                            .text_color(rgb(p.muted))
+                            .child(scope),
+                    );
+                }
 
                 if let Some(err) = request.error.as_deref() {
                     body = body.child(
@@ -1234,9 +1317,7 @@ impl AgentSurface {
                             p,
                             cx,
                         )
-                        .when(tight && !request.is_use() && *answer_key == "allowance", |b| {
-                            b.flex_basis(px(30.))
-                        }),
+                        .when(tight && *answer_key == "allowance", |b| b.flex_basis(px(30.))),
                     );
                 }
                 panel = panel.child(tray(choices_col));
@@ -1638,7 +1719,7 @@ impl AgentSurface {
                         .child(status),
                 )
             });
-        let body = render_share_prompt_body(controller, req, p);
+        let body = render_share_prompt_body(req, trusted_share_request_label(controller, req).as_deref(), false, p);
         card = card.child(header).child(body);
         if let Some(err) = req.error.as_deref() {
             card = card.child(

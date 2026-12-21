@@ -116,7 +116,14 @@ pub(crate) struct ShareableWindow {
 }
 
 impl ShareableWindow {
+    pub(crate) fn is_terminal(&self) -> bool {
+        matches!(self.app_id.trim(), "foot" | "footclient")
+    }
+
     pub(crate) fn short_label(&self) -> String {
+        if self.is_terminal() {
+            return "Terminal".into();
+        }
         let app = human_app_name(&self.app_id);
         if !app.is_empty() {
             app
@@ -130,7 +137,7 @@ impl ShareableWindow {
     pub(crate) fn detail_label(&self) -> Option<String> {
         let title = self.title.trim();
         let short = self.short_label();
-        (!title.is_empty() && title != short).then(|| title.to_string())
+        (!title.is_empty() && title != short && title != self.app_id.trim()).then(|| title.to_string())
     }
 }
 

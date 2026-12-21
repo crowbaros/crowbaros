@@ -922,17 +922,28 @@ impl AgentSurface {
     }
 
     fn return_to_source(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let m = self.model.read(cx);
-        let Some(source) = m.agent.quote_window().filter(|source| source.id == address) else {
+        let Some(source) = self
+            .model
+            .read(cx)
+            .agent
+            .quote_window()
+            .filter(|source| source.id == address)
+        else {
             return;
         };
+        let app_id = source.app_id.clone();
+        self.show_personal_window(address, &app_id, window, cx);
+    }
+
+    fn show_personal_window(&mut self, address: &str, app_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
         if !m.snapshot.connected
             || m.snapshot.locked
             || !m
                 .snapshot
                 .clients
                 .iter()
-                .any(|client| client.address == address && client.class == source.app_id && client.thread.is_none())
+                .any(|client| client.address == address && client.class == app_id && client.thread.is_none())
         {
             return;
         }

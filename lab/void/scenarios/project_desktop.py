@@ -228,6 +228,25 @@ def return_to_source(stub, source, *, keyboard=False):
                  and not snap.get('visiting') and snap['active']['address'] == source)
 
 
+def inspect_window(stub, tid, ask):
+    session = stub.session
+    click(stub, f"show-window:{ask['request']}")
+    session.wait('Show window opens the requested terminal for the person',
+                 lambda: not session.agent_view()['drawer_up'] and (snap := session.snapshot())
+                 and not snap.get('visiting') and snap['active']['address'] == ask['target'])
+    capture(session, '12a-window')
+    session.key(*AGENT_SUMMON)
+    view = session.wait('the drawer returns to the request',
+                        lambda: (v := session.agent_view()) and v['drawer_up']
+                        and stub.control(v, f"share-answer:{ask['request']}:no") and v)
+    state = view['state']
+    turn = state['turns'][-1]
+    session.check('showing the window left the same request unanswered and shared nothing',
+                  state['thread'] == tid and turn.get('share_requests') == [ask] and ask['state'] == 'waiting'
+                  and not turn.get('shares') and not state.get('active_allowances') and not state.get('active_uses'))
+    capture(session, '12b-returned')
+
+
 def act(stub, tid, message, *, refuse=None):
     session = stub.session
     initial = session.agent_view()
@@ -256,10 +275,11 @@ def act(stub, tid, message, *, refuse=None):
                 click(stub, f"answer:{ask['request']}:once")
         for ask in last.get('share_requests', []):
             if ask['state'] == 'waiting' and ask['request'] not in answered:
-                session.check('the share request names the personal map terminal',
+                session.check('the share request targets the personal map terminal',
                               bool(refuse) and ask['kind'] == 'use_window' and ask.get('target') == refuse)
                 answered.add(ask['request'])
                 capture(session, '12-share')
+                inspect_window(stub, tid, ask)
                 click(stub, f"share-answer:{ask['request']}:no")
         return view if completed(view, tid, count) else None
 
