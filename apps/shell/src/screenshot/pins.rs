@@ -11,7 +11,7 @@ use gpui::{
     *,
 };
 
-use super::{Document, Frame, OutputStatus, Saved, Source, close_notice, open_with_pin, overlay, quote};
+use super::{Document, Frame, OutputStatus, Saved, Source, open_with_pin, overlay, quote};
 use crate::{
     model::Model,
     quote_intake::PreparedQuote,
@@ -95,9 +95,7 @@ impl Card {
             source: Source::Preview(Box::new(self.saved.clone())),
             preview: self.image.clone(),
         };
-        open_with_pin(model, frame, Some(pin), cx)?;
-        close_notice(model, cx);
-        Ok(())
+        open_with_pin(model, frame, Some(pin), cx)
     }
 
     fn bounds(&self) -> Bounds<Pixels> {

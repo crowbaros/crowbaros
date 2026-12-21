@@ -225,6 +225,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
 fn open_with_pin(model: &Entity<Model>, frame: Frame, pin: Option<pins::Reference>, cx: &mut App) -> Result<()> {
     let owner = model.clone();
     let editing = matches!(frame.source, Source::Preview(_));
+    let editing_pin = pin.is_some();
     let view = cx.open_window(
         layer(
             CAPTURE_LAYER,
@@ -280,6 +281,9 @@ fn open_with_pin(model: &Entity<Model>, frame: Frame, pin: Option<pins::Referenc
         }
     });
     log::info!("SHELL screenshot open=true");
+    if editing_pin {
+        close_notice(model, cx);
+    }
     if editing {
         log::info!("SHELL screenshot edit=true");
     }
