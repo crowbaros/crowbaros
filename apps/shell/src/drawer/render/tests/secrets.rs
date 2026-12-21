@@ -225,6 +225,36 @@ fn private_buttons_use_the_drawers_disabled_primary_and_focus_fills(cx: &mut Tes
 }
 
 #[gpui::test]
+fn escape_cancels_a_column_drag_before_declining_a_private_request(cx: &mut TestAppContext) {
+    use super::projects::control_bounds;
+    use gpui::{MouseButton, point};
+
+    let (view, win) = single(cx);
+    win.simulate_resize(size(px(1160.), px(780.)));
+    frame(win);
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    win.simulate_input("unfinished-fixture");
+    let divider = |win: &mut VisualTestContext| control_bounds(&view, win, "resize-threads").unwrap().center();
+    let start = divider(win);
+    let end = point(start.x + px(36.), start.y);
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    frame(win);
+    assert_eq!(divider(win), end);
+    assert_focus(win, "Passphrase");
+    win.simulate_keystrokes("escape");
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    frame(win);
+    assert_sending(&view, win, None);
+    assert_eq!(divider(win), start);
+    assert_focus(win, "Passphrase");
+    assert_disabled(win, false);
+    win.simulate_keystrokes("escape");
+    frame(win);
+    assert_sending(&view, win, Some("declined"));
+}
+
+#[gpui::test]
 fn escape_in_the_composer_cannot_decline_a_private_request(cx: &mut TestAppContext) {
     let (view, win) = single(cx);
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
@@ -611,6 +641,56 @@ fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestApp
             frame(win);
             assert_sending(&view, win, Some("provided"));
             assert_cleared(win, &fields);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_failed_sign_in_stays_visible_with_the_keyboard_on_retry(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for native in [false, true] {
+        for (width, height) in [(420., 960.), (213., 448.), (320., 400.), (240., 300.), (213., 133.)] {
+            let (view, win) = request_form(cx, json!([{"name":"secret","label":"Passphrase"}]), true, native);
+            let model = view.read_with(win, |v, _| v.model.clone());
+            model.update(win, |m, _| {
+                m.launcher_client = crate::launcher_client::LauncherClient::with_socket(dir.path().join("absent.sock"));
+            });
+            if native {
+                click_drawer_control(&view, win, "subagent:helper");
+                frame(win);
+            }
+            win.simulate_resize(size(px(width), px(height)));
+            frame(win);
+            let heading = view.read_with(win, |v, _| v.decision_focus().unwrap().heading.clone());
+            win.update(|w, cx| w.focus(&heading, cx));
+            win.simulate_keystrokes("tab");
+            frame(win);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            if tree
+                .nodes
+                .iter()
+                .any(|(id, n)| *id == tree.focus && n.label() == Some("Request details"))
+            {
+                win.simulate_keystrokes("tab");
+            }
+            assert_focus(win, "Open example.org");
+            win.simulate_keystrokes("enter");
+            frame(win);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let bounds = |label| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .and_then(|(_, n)| n.bounds())
+            };
+            let clip = bounds("Request details").unwrap();
+            let alert = bounds("Could not open the link in your browser.");
+            assert!(
+                alert.is_some_and(|a| a.y0 >= clip.y0 && a.y1 <= clip.y1),
+                "{width} × {height}, native {native}, {alert:?} in {clip:?}"
+            );
+            assert_focus(win, "Retry example.org");
+            assert_sending(&view, win, None);
         }
     }
 }

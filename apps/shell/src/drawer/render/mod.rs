@@ -1211,11 +1211,10 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     return;
                 }
-                if this.request_key(key, w, cx) || this.private_key(event, w, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if key == "escape" && this.cancel_column_drag(cx) {
+                if this.request_key(key, w, cx)
+                    || (key == "escape" && this.cancel_column_drag(cx))
+                    || this.private_key(event, w, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }

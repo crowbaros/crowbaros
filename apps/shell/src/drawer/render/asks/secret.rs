@@ -141,15 +141,30 @@ impl AgentSurface {
                 .child(secret.reason.clone()),
         );
         if let Some(host) = secret.url.as_deref().and_then(web_url_host) {
-            let label = format!("Open {host}");
+            let message = "Could not open the link in your browser.";
+            let (action, glyph) = if form.link_failed {
+                let ink = crowbar_theme::ensure_contrast(p.danger(), style::block_fill(p), 4.5);
+                ("Retry", icon("alert", ink, 14.))
+            } else {
+                ("Open", icon("link", p.text, 14.))
+            };
+            let label = format!("{action} {host}");
             let request = ask.link.request.clone();
             let id = format!("secret-open:{request}");
             let open = button(id.clone(), &label, false, true, p)
                 .max_w_full()
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
+                .when(form.link_failed, |d| d.aria_description(message))
+                .tooltip({
+                    let tip = if form.link_failed {
+                        format!("{message} {label}")
+                    } else {
+                        label
+                    };
+                    move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()
+                })
                 .child(self.control(id, false))
-                .child(icon("link", p.text, 14.).flex_none())
-                .child(div().flex_none().child("Open"))
+                .child(glyph.flex_none())
+                .child(div().flex_none().child(action))
                 .child(
                     div()
                         .min_w_0()
@@ -158,28 +173,18 @@ impl AgentSurface {
                         .child(host.to_owned()),
                 );
             let open = reveal_on_focus(open, &[&scroll], window, cx);
-            body = body.child(div().flex().flex_none().child(activate_once(
+            let row = div()
+                .id("secret-link-row")
+                .flex()
+                .flex_none()
+                .when(form.link_failed, |d| d.role(Role::Alert).aria_label(message));
+            body = body.child(row.child(activate_once(
                 open,
                 move |this, w, cx| {
                     this.dispatch_intent(AgentIntent::OpenSecretUrl(request.clone()), w, cx);
                 },
                 cx,
             )));
-            if form.link_failed {
-                let message = "Could not open the link in your browser.";
-                body = body.child(
-                    div()
-                        .id("secret-link-error")
-                        .role(Role::Alert)
-                        .aria_label(message)
-                        .w_full()
-                        .flex_none()
-                        .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.line(18.))
-                        .text_color(rgb(p.danger()))
-                        .child(message),
-                );
-            }
         }
         let reveal = form.field_to_reveal(window, cx);
         for (index, (field, input)) in secret.fields.iter().zip(&form.inputs).enumerate() {
