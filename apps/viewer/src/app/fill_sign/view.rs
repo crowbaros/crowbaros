@@ -244,7 +244,7 @@ impl Viewer {
             label,
             focus.as_ref(),
             label,
-            self.fill_palette(),
+            self.palette,
             w,
             variant,
             enabled,
@@ -258,17 +258,8 @@ impl Viewer {
         .flex_shrink_0()
     }
 
-    fn fill_palette(&self) -> UiPalette {
-        if self.viewport.width < px(ROOMY_TOOLBAR) {
-            self.palette
-                .cramped(crowbar_ui::crowbar_theme::typography::TextSize::DEFAULT)
-        } else {
-            self.palette
-        }
-    }
-
     pub(crate) fn fill_toolbar(&mut self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.fill_palette();
+        let p = self.palette;
         let mut bar = div()
             .flex()
             .items_center()

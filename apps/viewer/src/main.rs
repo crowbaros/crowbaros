@@ -550,13 +550,19 @@ mod tests {
         for (width, height) in [(1000_f32, 720_f32), (640., 480.)] {
             win.simulate_resize(gpui::size(px(width), px(height)));
             for text in [11, 13, 20, 13] {
-                let size = TextSize::new(text).unwrap();
-                let palette = crowbar_ui::UiPalette::default().with_text_size(size);
+                let chosen = crowbar_ui::UiPalette::default().with_text_size(TextSize::new(text).unwrap());
                 view.update(win, |viewer, cx| {
-                    crowbar_ui::sync_component_theme(palette, cx);
-                    viewer.set_palette(palette, cx);
+                    crowbar_ui::sync_component_theme(chosen, cx);
+                    viewer.set_palette(chosen, cx);
                 });
                 win.run_until_parked();
+                let palette = app::fitted_palette(chosen, px(width));
+                let size = palette.text_size();
+                assert_eq!(
+                    size.px() == text,
+                    width >= app::ROOMY_WINDOW || text <= 13,
+                    "{width} at {text}px"
+                );
                 let at = format!("{width}x{height} at {text}px");
                 let tree = crowbar_ui::assert_window_tree(win);
                 let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
@@ -578,6 +584,7 @@ mod tests {
                     bars,
                     px(size.grow(crowbar_ui::TITLEBAR_HEIGHT) + size.grow(app::FOOTER_HEIGHT))
                 );
+                win.update(|_, cx| assert_eq!(view.read(cx).palette, palette, "{at}"));
                 win.update(|_, cx| {
                     let viewer = view.read(cx);
                     let pane = viewer.image_scroll.bounds();

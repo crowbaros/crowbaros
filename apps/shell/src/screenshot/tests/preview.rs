@@ -337,6 +337,26 @@ fn an_action_dispatched_before_the_saving_message_cannot_copy_or_close(cx: &mut 
     assert_eq!(png, clipboard(cx));
 }
 
+#[gpui::test]
+fn a_fractional_display_scale_gives_the_preview_room_by_its_true_width(cx: &mut TestAppContext) {
+    cx.simulate_display_geometry_change(
+        DisplayId::new(1),
+        Bounds::new(point(px(0.), px(0.)), size(px(512.), px(384.))),
+        Some(size(DevicePixels(1024), DevicePixels(768))),
+    );
+    cx.run_until_parked();
+    let model = test_model(LauncherClient::default(), cx);
+    let p = crate::ui::text_sizes::set(&model, 20, cx);
+    let mut view = draft(&model, cx);
+    view.simulate_scale_factor_change(1.25);
+    view.run_until_parked();
+    let asked = view.update(|w, _| w.bounds().size);
+    view.simulate_resize(asked);
+    view.run_until_parked();
+    assert_eq!(view.update(|w, _| w.viewport_size()), size(p.grow(384.), p.grow(72.)));
+    assert_eq!(view.debug_bounds("Save").unwrap().size.height, p.grow(26.));
+}
+
 #[test]
 fn a_draft_preview_grows_with_text_size_and_keeps_its_result_and_actions_whole() {
     use crate::ui::{bar_strip, text_sizes};

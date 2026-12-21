@@ -11,7 +11,10 @@ use super::{Frame, OutputStatus, Saved, open, quote};
 use crate::{
     model::{Model, close_active_popover},
     theme::Palette,
-    ui::{CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, bar_strip, display_palette, layer, with_margin},
+    ui::{
+        CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, bar_strip, display_palette, layer, layer_display_size,
+        with_margin,
+    },
 };
 
 pub(super) const IDLE: Duration = Duration::from_secs(5);
@@ -217,10 +220,14 @@ impl Notice {
 impl Render for Notice {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let p = w
-            .display(cx)
-            .map_or(m.palette(), |display| fitted(m, display.bounds().size));
+        let display = layer_display_size(w, cx);
+        let p = display.map_or(m.palette(), |display| fitted(m, display));
         let frame = w.viewport_size();
+        if let Some(wanted) = display.map(|display| fit(display, p))
+            && ((frame.width - wanted.width).abs() >= px(1.) || (frame.height - wanted.height).abs() >= px(1.))
+        {
+            cx.defer_in(w, move |_, w, _| w.resize(wanted));
+        }
         let small = frame.width < p.grow(300.) || frame.height < p.grow(HEIGHT);
         let row = p.grow(if small { 22. } else { 26. });
         let narrow = frame.width < p.grow(244.);
@@ -420,8 +427,7 @@ fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static st
         ),
         move |w, cx| {
             w.observe_window_display(move |w, cx| {
-                if let Some(display) = w.display(cx) {
-                    let display = display.bounds().size;
+                if let Some(display) = layer_display_size(w, cx) {
                     let wanted = fit(display, fitted(shown.read(cx), display));
                     if w.bounds().size != wanted {
                         w.resize(wanted);

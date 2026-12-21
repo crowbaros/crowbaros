@@ -355,9 +355,9 @@ fn the_toolbar_keeps_every_action_in_the_window_at_every_text_size(cx: &mut gpui
     win.simulate_keystrokes("ctrl-shift-s");
     win.run_until_parked();
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
-    for width in [720., ROOMY_TOOLBAR - 1., ROOMY_TOOLBAR, 1280.] {
+    for width in [720., crate::app::ROOMY_WINDOW - 1., crate::app::ROOMY_WINDOW, 1280.] {
         win.simulate_resize(size(px(width), px(600.)));
-        let mut heights = Vec::new();
+        let mut widths = Vec::new();
         for text in TextSize::STOPS {
             let palette = UiPalette::default().with_text_size(text);
             view.update(win, |viewer, cx| {
@@ -389,10 +389,10 @@ fn the_toolbar_keeps_every_action_in_the_window_at_every_text_size(cx: &mut gpui
                 );
                 right = b.x1;
             }
-            heights.push(tree.find(gpui::Role::Button, "Done").unwrap().bounds.unwrap().width());
+            widths.push(tree.find(gpui::Role::Button, "Done").unwrap().bounds.unwrap().width());
         }
-        let grows = heights.last() > heights.get(2);
-        assert_eq!(grows, width >= ROOMY_TOOLBAR, "{width}: {heights:?}");
+        let grows = widths.last() > widths.get(2);
+        assert_eq!(grows, width >= crate::app::ROOMY_WINDOW, "{width}: {widths:?}");
     }
 }
 
