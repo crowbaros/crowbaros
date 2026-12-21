@@ -177,6 +177,9 @@ impl Guide {
         if self.busy {
             return;
         }
+        let Some(handle) = w.window_handle().downcast::<Self>() else {
+            return;
+        };
         let started = self.parent.update(cx, |settings, _, cx| {
             let started = settings.pages.windows.state.begin_mutation("Saving window placement…");
             cx.notify();
@@ -194,9 +197,9 @@ impl Guide {
             let (placement, _) = read(&backend, &target)?;
             backend.save(Change::Guide(target, placement))
         });
-        cx.spawn_in(w, async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |guide, w, cx| {
+            let _ = handle.update(cx, |guide, w, cx| {
                 guide.busy = false;
                 match result {
                     Ok(report) => {

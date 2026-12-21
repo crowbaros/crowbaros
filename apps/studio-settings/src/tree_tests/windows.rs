@@ -331,6 +331,26 @@ fn a_guide_resumes_measuring_after_a_refused_save(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn saving_closes_only_the_guide_when_settings_redraws_during_the_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    let parent = cx.windows()[0];
+    let open = "Set with guide window…";
+    click_control(cx, Role::Button, open);
+    let guide = cx.windows().into_iter().find(|w| *w != parent).unwrap();
+    cx.dispatch_keystroke(guide, gpui::Keystroke::parse("enter").unwrap());
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), vec![parent]);
+    assert!(placement::load_saved(&storage).unwrap().unwrap().global.is_some());
+    focused(cx, Role::Button, open);
+}
+
+#[gpui::test]
 fn leaving_windows_or_closing_settings_cancels_an_idle_guide(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
