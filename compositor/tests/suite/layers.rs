@@ -1012,6 +1012,7 @@ pub(super) fn pin_layer() -> LayerRequest<'static> {
 #[test]
 fn screenshot_pins_share_the_desktop_without_taking_input_outside_the_cards() {
     use fulcrum_wire::protocol::wayland::{wl_compositor, wl_region};
+    use rustix::event::{EventfdFlags, eventfd};
     let compositor = Compositor::start();
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
@@ -1086,6 +1087,21 @@ fn screenshot_pins_share_the_desktop_without_taking_input_outside_the_cards() {
     assert_eq!(common::keys_heard(&mut app), [30, 30]);
     assert!(common::keys_heard(&mut shell).is_empty());
     compositor.click(80, 80);
+    tap();
+    assert_eq!(common::keys_heard(&mut shell), [30, 30]);
+    let fence = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+    let trigger = fence.try_clone().unwrap();
+    assert!(compositor.with(move |state| state.hold_focused_commit_for_test(fence)));
+    set_card(&mut shell, None);
+    set_card(&mut shell, Some(190));
+    tap();
+    assert_eq!(common::keys_heard(&mut app), [30, 30]);
+    assert!(common::keys_heard(&mut shell).is_empty());
+    rustix::io::write(&trigger, &1u64.to_ne_bytes()).unwrap();
+    compositor.wait_until_still();
+    tap();
+    assert_eq!(common::keys_heard(&mut app), [30, 30]);
+    compositor.click(210, 80);
     tap();
     assert_eq!(common::keys_heard(&mut shell), [30, 30]);
     shell

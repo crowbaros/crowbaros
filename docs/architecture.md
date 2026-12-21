@@ -210,8 +210,9 @@ there, limiting the Wayland input region to the pictures and visible
 controls. Fulcrum keeps this layer above windows on every workspace and
 below the other overlays. It takes keyboard focus on demand. Closing a
 card clears the input region before restoring the other cards’ targets.
-Clearing that region or closing the layer gives the keyboard back to the
-previous visible window. The region has room for 255 cards and one strip
+Committing an empty region or closing the layer gives the keyboard back
+to the previous visible window, even when a pending frame has to wait
+for the GPU. The region has room for 255 cards and one strip
 of controls within Fulcrum’s limit of 256 rectangles. Pins are part
 of an ordinary screenshot. The shell unmaps them on lock and maps them
 again on unlock. The [layer names](../compositor/tests/fixtures/shell-layers/README.md)

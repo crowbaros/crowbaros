@@ -20,7 +20,7 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, z
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    geometry::{Rect, Region},
+    geometry::Rect,
     model::{
         ids::{ClientId, SurfaceId},
         layer::{CAPTURE_NAMESPACE, CAPTURE_PINS_NAMESPACE, LayerSurface, Placement, ScreenshotOutput},
@@ -228,6 +228,16 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn layer_input_cleared(&mut self, surface: SurfaceId) {
+        if self.desktop_keyboard_focus() == Some(surface)
+            && self
+                .layer_of(surface)
+                .is_some_and(|layer| layer.mapped && layer.namespace == CAPTURE_PINS_NAMESPACE)
+        {
+            self.drop_window_focus_from(surface);
+        }
+    }
+
     /// After a commit on a layer surface: the placement becomes current,
     /// the output is arranged again, and the initial commit after setup or unmapping gets a configure.
     pub(crate) fn layer_committed(&mut self, surface: SurfaceId, detached: bool) -> Result<(), ProtocolError> {
@@ -316,11 +326,6 @@ impl State {
         if !has_buffer {
             self.drop_layer_focus(surface, pins);
             self.shares_agent_surface_check();
-        } else if pins
-            && self.desktop_keyboard_focus() == Some(surface)
-            && self.surfaces[&surface].current.input == Some(Region::default())
-        {
-            self.drop_window_focus_from(surface);
         } else if focus_changed {
             if !takes_keys && self.desktop_keyboard_focus() == Some(surface) {
                 self.forget_desktop_keyboard_focus();
