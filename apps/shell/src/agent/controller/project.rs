@@ -39,6 +39,7 @@ pub(crate) enum ProjectPanel {
     Recover {
         request: Box<RecoverProjectFolder>,
         locate: bool,
+        from_draft: bool,
     },
     Add,
     Clone(CloneStep),
@@ -101,15 +102,20 @@ impl ProjectFormState {
             .filter(|project| same_destination(Some(saved), Some(project)))
     }
 
-    pub(super) fn draft_blocker(&self, state: &AgentState) -> Option<&'static str> {
-        let project = state.draft_project()?;
+    fn pending_folder_check(&self) -> Option<&'static str> {
         if !self.received_projects {
             Some("Loading projects…")
         } else if self.browse_loading || self.saving {
             Some("Wait for the folder check to finish, then send again.")
         } else {
-            self.destination(project).is_none().then_some(DESTINATION_CHANGED)
+            None
         }
+    }
+
+    pub(super) fn draft_blocker(&self, state: &AgentState) -> Option<&'static str> {
+        let project = state.draft_project()?;
+        self.pending_folder_check()
+            .or_else(|| self.destination(project).is_none().then_some(DESTINATION_CHANGED))
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -291,7 +297,12 @@ impl ProjectFormState {
         }));
     }
 
-    pub(super) fn finish_save(&mut self, project: Option<String>, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn finish_save(
+        &mut self,
+        project: Option<String>,
+        state: &mut AgentState,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         if !std::mem::take(&mut self.saving) || !self.is_open() {
             return;
         }
@@ -299,7 +310,17 @@ impl ProjectFormState {
             && request.to.project == project
         {
             self.open(ProjectPanel::Moved(request.clone()), effects);
-        } else if matches!(self.panel, ProjectPanel::Choose { .. } | ProjectPanel::Moved(_)) {
+        } else if matches!(
+            self.panel,
+            ProjectPanel::Choose { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { from_draft: true, .. }
+        ) {
+            if let ProjectPanel::Recover { request, .. } = &self.panel
+                && project.as_ref() == Some(&request.project)
+                && state.showing_project_error()
+            {
+                state.forget_folder_catalog();
+                state.clear_error();
+            }
             self.close();
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         } else if let Some(id) = project {

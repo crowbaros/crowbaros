@@ -108,7 +108,10 @@ impl AgentState {
     }
 
     pub(crate) fn set_modes_error_for_test(&mut self, error: Option<String>) {
-        self.modes_error = error;
+        self.modes_error = error.map(|message| super::CatalogError {
+            message,
+            project: false,
+        });
     }
 
     pub(crate) fn set_pending_effort_for_test(&mut self, effort: Option<String>) {

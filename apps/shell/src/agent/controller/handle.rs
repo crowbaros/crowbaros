@@ -403,7 +403,7 @@ impl AgentController {
                 if let Some(id) = &project {
                     self.in_hand.history.visit(id);
                 }
-                self.project.finish_save(project, &mut effects);
+                self.project.finish_save(project, &mut self.state, &mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
             }

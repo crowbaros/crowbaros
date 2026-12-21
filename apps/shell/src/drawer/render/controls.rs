@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::controller::DraftRecovery;
 
 const LOG_LINE: f32 = 17.;
 const LOG_INSET: f32 = 6.;
@@ -188,6 +189,8 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::StartFresh => "start-fresh".into(),
         ThreadAction::UndoMove => "undo-move".into(),
         ThreadAction::RecoverFolder(path) => format!("recover-folder:{path}"),
+        ThreadAction::RecoverDraft(DraftRecovery::Folder(_)) => "recover-draft-folder".into(),
+        ThreadAction::RecoverDraft(DraftRecovery::ChooseDestination(_)) => "choose-draft-destination".into(),
         ThreadAction::BrowseRecovery { locate: true } => "locate-folder".into(),
         ThreadAction::BrowseRecovery { locate: false } => "change-folder".into(),
         ThreadAction::ConfirmRecovery => "confirm-recovery".into(),
@@ -323,6 +326,17 @@ pub(crate) fn danger_colors(p: Palette) -> ButtonColors {
         focus_border: p.text,
         hover_bg: Some(style::mix(p.canvas, p.danger(), 0.14)),
         hover_opacity: None,
+    }
+}
+
+pub(super) fn recovery_colors(p: Palette) -> ButtonColors {
+    let fill = crowbar_theme::color::selection_background(style::block_fill(p), p.inks.selection);
+    ButtonColors {
+        text: crowbar_theme::ensure_contrast(style::accent_ink(p), fill, 4.5),
+        focus_border: crowbar_theme::ensure_contrast(p.focus, fill, 3.),
+        focus_bg: Some(fill),
+        hover_bg: Some(fill),
+        ..button_colors(p, false)
     }
 }
 
@@ -644,6 +658,35 @@ impl AgentSurface {
         )
     }
 
+    pub(super) fn recovery_button(&self, recovery: DraftRecovery, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (id, label) = match &recovery {
+            DraftRecovery::Folder(request) => {
+                let key = gpui::hash(&(&request.project, &request.path, &request.identity.0, &request.shared));
+                (("recover-draft-folder", key), "Recover folder")
+            }
+            DraftRecovery::ChooseDestination(project) => {
+                (("choose-draft-destination", gpui::hash(project)), "Choose destination")
+            }
+        };
+        let colors = recovery_colors(p);
+        self.button_with(
+            ButtonSpec {
+                id: id.into(),
+                label: label.into(),
+                action: ThreadAction::RecoverDraft(recovery),
+                enabled: true,
+                colors,
+                strong: true,
+            },
+            p,
+            cx,
+        )
+        .ml(px(-8.))
+        .px(px(8.))
+        .gap(px(4.))
+        .child(disclosure_icon(false, colors.text))
+    }
+
     pub(super) fn primary_button(
         &self,
         id: impl Into<ElementId>,
@@ -716,6 +759,7 @@ impl AgentSurface {
                     | ThreadAction::OpenClone
                     | ThreadAction::FindDestination { .. }
                     | ThreadAction::InspectProject(_)
+                    | ThreadAction::RecoverDraft(_)
                     | ThreadAction::AskMove(_)
                     | ThreadAction::AskChooseProject
                     | ThreadAction::ConfirmMakeProject

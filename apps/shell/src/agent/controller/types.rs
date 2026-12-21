@@ -172,6 +172,12 @@ pub(crate) enum FolderAction {
     Close,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DraftRecovery {
+    Folder(Box<crowbar_protocol::lever::RecoverProjectFolder>),
+    ChooseDestination(String),
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -251,6 +257,7 @@ pub(crate) enum ThreadAction {
     StartFresh,
     UndoMove,
     RecoverFolder(String),
+    RecoverDraft(DraftRecovery),
     BrowseRecovery {
         locate: bool,
     },

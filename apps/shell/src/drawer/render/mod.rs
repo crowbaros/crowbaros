@@ -1024,21 +1024,32 @@ impl Render for AgentSurface {
                             )))
                             .child(
                                 div()
-                                    .id("agent-thread-error")
-                                    .role(Role::Alert)
-                                    .aria_label(err.clone())
                                     .flex_1()
                                     .min_w_0()
-                                    .max_h(p.grow(if controller.pending_question.is_some() {
-                                        36.
-                                    } else {
-                                        90.
-                                    }))
-                                    .overflow_y_scroll()
-                                    .text_size(p.interface.px(style::SMALL))
-                                    .line_height(p.interface.line(18.))
-                                    .text_color(rgb(p.text))
-                                    .child(err),
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id("agent-thread-error")
+                                            .role(Role::Alert)
+                                            .aria_label(err.clone())
+                                            .w_full()
+                                            .max_h(p.grow(if controller.pending_question.is_some() {
+                                                36.
+                                            } else {
+                                                90.
+                                            }))
+                                            .overflow_y_scroll()
+                                            .text_size(p.interface.px(style::SMALL))
+                                            .line_height(p.interface.line(18.))
+                                            .text_color(rgb(p.text))
+                                            .child(err),
+                                    )
+                                    .when_some(controller.draft_recovery.clone(), |body, recovery| {
+                                        body.child(self.recovery_button(recovery, p, cx))
+                                    }),
                             ),
                     ),
                 )
@@ -1297,13 +1308,15 @@ impl Render for AgentSurface {
                     let state = this.model.read(cx).agent.state();
                     let action = if modifiers.shift && state.thread().is_none() && !state.list_view() {
                         ThreadAction::FindDestination { new_thread: false }
+                    } else if modifiers.shift
+                        && let Some(project) = state.open_thread_project()
+                    {
+                        ThreadAction::InspectProject(project.to_owned())
                     } else if modifiers.shift {
                         let Some(thread) = state.open_thread_summary() else {
                             return;
                         };
-                        if let Some(project) = &thread.project {
-                            ThreadAction::InspectProject(project.clone())
-                        } else if !thread.archived && !thread.project_choices.is_empty() {
+                        if !thread.archived && !thread.project_choices.is_empty() {
                             ThreadAction::AskChooseProject
                         } else if state.movable_thread().is_some() {
                             ThreadAction::AskMove(None)
@@ -1322,10 +1335,10 @@ impl Render for AgentSurface {
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
-                            let items =
-                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            let query = this.project_search.read(cx).text();
+                            let items = project_items(this.model.read(cx).agent.project(), query);
                             if !items.is_empty() {
-                                this.project_row.step_project(&items, key == "up");
+                                this.project_row.step_project(&items, query, key == "up");
                                 cx.notify();
                             }
                         }
@@ -1356,10 +1369,10 @@ impl Render for AgentSurface {
                             }
                         }
                         (ProjectStep::Sources, "enter") if plain => {
-                            let items =
-                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
-                            if let Some(item) = items.get(this.project_row.highlighted(&items)) {
-                                item.activate(this, w, cx);
+                            let query = this.project_search.read(cx).text();
+                            let items = project_items(this.model.read(cx).agent.project(), query);
+                            if let Some(index) = this.project_row.highlighted(&items, query) {
+                                items[index].activate(this, w, cx);
                             }
                         }
                         (ProjectStep::Clone, "enter") if !event.is_held => {

@@ -1,7 +1,7 @@
 use super::{
     AgentCommand, AgentEffect, AgentState, MoveToProject, ProjectFormState, ProjectPanel, RecoverProjectFolder,
 };
-use crate::agent::controller::types::{NewStagedQuote, QuoteTarget};
+use crate::agent::controller::types::{DraftRecovery, NewStagedQuote, QuoteTarget};
 use crowbar_protocol::lever::{FolderRecovery, ThreadLocation};
 
 impl ProjectFormState {
@@ -149,16 +149,44 @@ impl ProjectFormState {
         })
     }
 
+    pub(in super::super) fn draft_recovery(&self, state: &AgentState) -> Option<DraftRecovery> {
+        if self.is_open() || self.pending_folder_check().is_some() {
+            return None;
+        }
+        let project = state.draft_project()?;
+        if self.destination(project).is_none() {
+            return Some(DraftRecovery::ChooseDestination(project.id.clone()));
+        }
+        if !state.showing_project_error() {
+            return None;
+        }
+        let request = self.recovery(&project.id, &project.primary)?;
+        Some(DraftRecovery::Folder(Box::new(request)))
+    }
+
     pub(in super::super) fn recover_folder(&mut self, path: &str, effects: &mut Vec<AgentEffect>) {
-        let ProjectPanel::Inspect(id) = &self.panel else { return };
-        let Some(request) = self.recovery(id, path) else {
-            self.error = Some("The project folder changed. Open the project again.".into());
-            return;
+        let (request, from_draft) = match &self.panel {
+            ProjectPanel::Inspect(id) => {
+                let Some(request) = self.recovery(id, path) else {
+                    self.error = Some("The project folder changed. Open the project again.".into());
+                    return;
+                };
+                (Box::new(request), false)
+            }
+            ProjectPanel::Recover {
+                request, from_draft, ..
+            } if request.path == path => {
+                let mut request = request.clone();
+                request.action = FolderRecovery::TryAgain;
+                (request, *from_draft)
+            }
+            _ => return,
         };
         self.open(
             ProjectPanel::Recover {
-                request: Box::new(request),
+                request,
                 locate: false,
+                from_draft,
             },
             effects,
         );
@@ -178,7 +206,12 @@ impl ProjectFormState {
     }
 
     pub(in super::super) fn review_folder(&mut self, path: String, effects: &mut Vec<AgentEffect>) {
-        let ProjectPanel::Recover { request, locate } = &self.panel else {
+        let ProjectPanel::Recover {
+            request,
+            locate,
+            from_draft,
+        } = &self.panel
+        else {
             return;
         };
         let Some(identity) = self.browse_identity.clone() else {
@@ -200,21 +233,31 @@ impl ProjectFormState {
             ProjectPanel::Recover {
                 request,
                 locate: *locate,
+                from_draft: *from_draft,
             },
             effects,
         );
     }
 
     pub(in super::super) fn confirm_recovery(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
-        let ProjectPanel::Recover { request, .. } = &self.panel else {
+        let ProjectPanel::Recover {
+            request, from_draft, ..
+        } = &self.panel
+        else {
             return;
         };
         if !state.connected() || self.browse_open || self.browse_loading || self.saving {
             return;
         }
-        if !self
-            .recovery(&request.project, &request.path)
-            .is_some_and(|saved| saved.identity == request.identity && saved.shared == request.shared)
+        let changed = *from_draft
+            && !state
+                .draft_project()
+                .and_then(|project| self.destination(project))
+                .is_some_and(|project| project.id == request.project && project.primary == request.path);
+        if changed
+            || !self
+                .recovery(&request.project, &request.path)
+                .is_some_and(|saved| saved.identity == request.identity && saved.shared == request.shared)
         {
             self.error = Some("The project or its folders changed. Check them again.".into());
             return;

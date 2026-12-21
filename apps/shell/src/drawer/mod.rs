@@ -563,9 +563,12 @@ impl AgentSurface {
                 .with_submit_cancel_keys(false);
             PROJECT_SEARCH_FIELD.fit(field, ui_palette)
         });
-        let project_search_sub = cx.subscribe(&project_search, |this, _, event, cx| {
+        let project_search_sub = cx.subscribe(&project_search, |this, search, event, cx| {
             if *event == crowbar_ui::TextInputEvent::Changed {
                 this.project_row.reset();
+                if search.read(cx).is_empty() {
+                    this.project_row.action = this.model.read(cx).agent.recovery_destination().map(Box::new);
+                }
                 cx.notify();
             }
         });
@@ -1453,14 +1456,17 @@ impl AgentSurface {
                     self.action(ThreadAction::AskMove(excerpt.clone()), window, cx);
                     return;
                 }
-                ProjectPanel::Recover { request, .. } => {
-                    let id = request.project.clone();
-                    let path = request.path.clone();
-                    let review = !matches!(request.action, crowbar_protocol::lever::FolderRecovery::TryAgain);
-                    self.action(ThreadAction::InspectProject(id), window, cx);
-                    if review {
-                        self.action(ThreadAction::RecoverFolder(path), window, cx);
-                    }
+                ProjectPanel::Recover {
+                    request, from_draft, ..
+                } => {
+                    let action = if !matches!(request.action, crowbar_protocol::lever::FolderRecovery::TryAgain) {
+                        ThreadAction::RecoverFolder(request.path.clone())
+                    } else if *from_draft {
+                        ThreadAction::CancelMakeProject
+                    } else {
+                        ThreadAction::InspectProject(request.project.clone())
+                    };
+                    self.action(action, window, cx);
                     return;
                 }
                 _ => {}

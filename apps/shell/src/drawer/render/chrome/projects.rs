@@ -97,26 +97,40 @@ impl ProjectCursor {
         self.scroll.scroll_to_item(index);
     }
 
-    pub(in crate::drawer::render) fn highlighted(&mut self, items: &[ProjectItem]) -> usize {
+    pub(in crate::drawer::render) fn highlighted(&mut self, items: &[ProjectItem], query: &str) -> Option<usize> {
         if items.is_empty() {
-            self.reset();
-        } else if !items
+            return None;
+        }
+        if !items
             .get(self.index)
             .is_some_and(|item| item.action() == self.action.as_deref())
         {
-            let index = self
-                .action
-                .as_deref()
-                .and_then(|action| items.iter().position(|item| item.matches(action)))
-                .unwrap_or_else(|| self.index.min(items.len() - 1));
+            let action = self.action.as_deref();
+            let found = action.and_then(|target| items.iter().position(|item| item.matches(target)));
+            let index = match (found, action) {
+                (Some(index), _) => index,
+                (None, Some(ThreadAction::SetDestination(Some(_)))) => {
+                    if !query.trim().is_empty() {
+                        return None;
+                    }
+                    items
+                        .iter()
+                        .position(|item| item.matches(&ThreadAction::SetDestination(None)))?
+                }
+                _ => self.index.min(items.len() - 1),
+            };
             self.show(items, index);
         }
-        self.index
+        Some(self.index)
     }
 
-    pub(in crate::drawer::render) fn step_project(&mut self, items: &[ProjectItem], up: bool) {
+    pub(in crate::drawer::render) fn step_project(&mut self, items: &[ProjectItem], query: &str, up: bool) {
         self.pointer_moved = false;
-        let index = stepped_row(self.highlighted(items), items.len(), up);
+        let index = match self.highlighted(items, query) {
+            Some(row) => stepped_row(row, items.len(), up),
+            None if up => items.len().saturating_sub(1),
+            None => 0,
+        };
         self.show(items, index);
     }
 }
@@ -363,6 +377,7 @@ impl AgentSurface {
         let proj = &controller.project;
         let enabled = state.connected() && !state.is_busy() && !proj.saving;
         let thread = state.open_thread_summary();
+        let project_id = state.open_thread_project();
         let project_tip = |project: &crowbar_protocol::lever::ProjectSummary, action: &str| {
             let folder = display_folder_path(&project.primary, proj.browse_home.as_deref());
             format!("{}\n{folder}\n{action} (Ctrl+Shift+P)", project.name)
@@ -441,7 +456,7 @@ impl AgentSurface {
                     .tooltip(move |_, _| tip.clone().into()),
                 )
                 .children(self.draft_folder_activity(controller, p, window, cx));
-        } else if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
+        } else if let Some(project) = project_id.and_then(|id| proj.get(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());
             let name = rows::project_name(project, &proj.saved);
             let label = format!("Project {}, {}", project.name, project.primary);
@@ -486,8 +501,8 @@ impl AgentSurface {
                 .text_color(rgb(style::accent_ink(p)))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Choose project (Ctrl+Shift+P)", p)).into()),
             );
-        } else if let Some(thread) = thread {
-            let (name, ink) = if thread.project.is_some() {
+        } else if thread.is_some() || state.awaiting_thread_summary() {
+            let (name, ink) = if project_id.is_some() {
                 ("Project unavailable", p.muted)
             } else {
                 ("No project", p.text)
@@ -708,6 +723,7 @@ impl AgentSurface {
             }))
             .child(bar);
 
+        let mut source_keys: &[&str] = &["↑↓ move", "Enter pick", "Esc close"];
         match step {
             ProjectStep::Sources => {
                 let mut multiple_folders = false;
@@ -771,15 +787,26 @@ impl AgentSurface {
                     )));
                 }
                 let items = project_items(proj, &query);
-                if proj.picking_destination() && items.is_empty() {
+                let on = self.project_row.highlighted(&items, &query);
+                if proj.picking_destination() && on.is_none() {
+                    let notice = if items.is_empty() {
+                        source_keys = &["Esc close"];
+                        "No matching project. Try a name or folder path."
+                    } else {
+                        source_keys = &["↑↓ move", "Esc close"];
+                        "The selected project is no longer listed. Choose another."
+                    };
                     card = card.child(
                         div()
-                            .p(px(14.))
+                            .id("destination-status")
+                            .role(Role::Status)
+                            .aria_label(notice)
+                            .px(px(14.))
+                            .py(px(8.))
                             .text_color(rgb(p.muted))
-                            .child("No matching project. Try a name or folder path."),
+                            .child(notice),
                     );
                 }
-                let on = self.project_row.highlighted(&items);
                 let pointer_moved = self.project_row.pointer_moved;
                 let enabled = !busy && (state.connected() || proj.picking_destination());
                 let mut rows = div()
@@ -800,7 +827,7 @@ impl AgentSurface {
                     let id = item.id();
                     let key = gpui::hash(&(&id, item.folder_key, enabled));
                     let title = format!("{}, {}", item.name, item.detail);
-                    let selected = at == on;
+                    let selected = Some(at) == on;
                     let direct = matches!(
                         item.pick,
                         Pick::Action(
@@ -1179,8 +1206,9 @@ impl AgentSurface {
             }
         }
         if step != ProjectStep::Clone
-            && let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string))
+            && let Some(err) = controller.project_panel_error()
         {
+            let err = err.to_owned();
             card = card.child(
                 div()
                     .id("project-error")
@@ -1206,7 +1234,7 @@ impl AgentSurface {
                 &["↑↓ move", "Enter pick", "PgUp/Dn review", "Esc back"]
             }
             ProjectStep::Sources if back => &["↑↓ move", "Enter pick", "Esc back"],
-            ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
+            ProjectStep::Sources => source_keys,
             ProjectStep::Clone => match &proj.panel {
                 ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],
                 ProjectPanel::Clone(CloneStep::Review(_)) if proj.clone_available(state) => {

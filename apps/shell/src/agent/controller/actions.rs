@@ -5,6 +5,14 @@ use super::super::types::{AgentCommand, RequestView, request_view};
 use super::*;
 
 impl AgentController {
+    pub(super) fn draft_recovery(&self) -> Option<DraftRecovery> {
+        if self.can_change_destination() && self.can_open_project_panel() && !self.fetches.checking_start() {
+            self.project.draft_recovery(&self.state)
+        } else {
+            None
+        }
+    }
+
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
     /// drawer notification, or `false` if it returned early without doing so.
     pub(super) fn apply_action(&mut self, action: ThreadAction, effects: &mut Vec<AgentEffect>) -> bool {
@@ -336,6 +344,22 @@ impl AgentController {
                 if self.can_open_project_panel() {
                     self.project.recover_folder(&path, effects);
                 }
+            }
+            ThreadAction::RecoverDraft(recovery) => {
+                if self.draft_recovery().as_ref() != Some(&recovery) {
+                    return false;
+                }
+                let panel = match recovery {
+                    DraftRecovery::ChooseDestination(_) => ProjectPanel::Destination { new_thread: false },
+                    DraftRecovery::Folder(request) => ProjectPanel::Recover {
+                        request,
+                        locate: false,
+                        from_draft: true,
+                    },
+                };
+                self.shares.close_share_menu();
+                self.fetches.picker_put_away();
+                self.project.open(panel, effects);
             }
             ThreadAction::BrowseRecovery { locate } => {
                 if self.can_open_project_panel() {

@@ -146,6 +146,14 @@ impl Serialize for Outgoing {
 
 pub(crate) use super::types::ReviewTargetsKey;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct CatalogError {
+    message: String,
+    #[serde(skip)]
+    project: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ReviewTargetsCache {
     key: ReviewTargetsKey,
@@ -277,12 +285,20 @@ impl ThreadInstanceState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum FolderChoice {
+    #[default]
+    Unset,
+    Draft,
+    Sent(Option<String>),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct WorkingFolder {
     #[serde(rename = "cwd", skip_serializing_if = "Option::is_none")]
     path: Option<String>,
     #[serde(skip)]
-    chosen: bool,
+    choice: FolderChoice,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -378,7 +394,7 @@ pub(crate) struct AgentState {
     /// them or of the Models.
     modes: Vec<ModeInfo>,
     modes_loading: bool,
-    modes_error: Option<String>,
+    modes_error: Option<CatalogError>,
     /// The thread's effort, as Lever has it.
     effort: Option<String>,
     /// The Model and effort picked for the drawer's new thread, sent with
@@ -706,7 +722,7 @@ impl AgentState {
     /// Lever is connected with a harness, no Model source has been chosen yet,
     /// and there are no existing threads to read.
     pub(crate) fn needs_model_choice(&self) -> bool {
-        !self.cwd.chosen
+        !self.destination_chosen()
             && self.connected
             && !self.no_harness
             && !self.models_chosen
@@ -717,7 +733,7 @@ impl AgentState {
     /// First-run card: either no harness is ready (`needs_model_choice`) or no
     /// harness instance is switched on (`no_harness`) with no threads yet.
     pub(crate) fn needs_first_run_card(&self) -> bool {
-        !self.cwd.chosen && self.turns.is_empty() && self.new_thread_needs_setup()
+        !self.destination_chosen() && self.turns.is_empty() && self.new_thread_needs_setup()
     }
 
     pub(crate) fn new_thread_needs_setup(&self) -> bool {
@@ -772,7 +788,7 @@ impl AgentState {
             });
         }
         if (self.thread.is_some()
-            || self.cwd.chosen
+            || self.destination_chosen()
                 && (self.pending_instance.is_some()
                     || self.draft_project().is_some_and(|p| p.start.instance.is_some())))
             && self.instances.known()
@@ -1409,6 +1425,20 @@ impl AgentState {
         })
     }
 
+    pub(crate) fn open_thread_project(&self) -> Option<&str> {
+        if self.list_view() {
+            return None;
+        }
+        match &self.cwd.choice {
+            FolderChoice::Sent(project) => project.as_deref(),
+            _ => self.open_thread_summary()?.project.as_deref(),
+        }
+    }
+
+    pub(crate) fn awaiting_thread_summary(&self) -> bool {
+        matches!(self.cwd.choice, FolderChoice::Sent(_))
+    }
+
     pub(crate) fn list_revision(&self) -> u64 {
         self.list_received
     }
@@ -1482,7 +1512,7 @@ impl AgentState {
     }
 
     pub(crate) fn destination_chosen(&self) -> bool {
-        self.cwd.chosen
+        self.cwd.choice == FolderChoice::Draft
     }
 
     pub(crate) fn choose_destination(&mut self, project: Option<ProjectSummary>) {
@@ -1491,7 +1521,7 @@ impl AgentState {
             self.forget_folder_catalog();
         }
         self.set_cwd(cwd);
-        self.cwd.chosen = true;
+        self.cwd.choice = FolderChoice::Draft;
         self.new_thread.project = project;
         self.on_instance_switch();
         self.error = None;
@@ -1656,7 +1686,7 @@ impl AgentState {
 
     pub(crate) fn begin_side(&mut self, source: &crowbar_protocol::lever::SideSource) {
         self.set_cwd(Some(source.cwd.clone()));
-        self.cwd.chosen = true;
+        self.cwd.choice = FolderChoice::Draft;
         self.restore_new_thread_pick(
             Some(&source.instance),
             false,
@@ -1750,7 +1780,22 @@ impl AgentState {
     }
 
     pub(crate) fn modes_error(&self) -> Option<&str> {
-        self.modes_error.as_deref()
+        self.modes_error.as_ref().map(|error| error.message.as_str())
+    }
+
+    fn draft_folder_error(&self) -> Option<&str> {
+        if self.thread().is_some() || self.draft_project().is_none() {
+            return None;
+        }
+        self.modes_error
+            .as_ref()
+            .filter(|error| error.project)
+            .map(|error| error.message.as_str())
+    }
+
+    pub(crate) fn showing_project_error(&self) -> bool {
+        self.draft_folder_error()
+            .is_some_and(|message| self.error() == Some(message))
     }
 
     pub(crate) fn models(&self) -> &[ModelInfo] {
@@ -1812,7 +1857,7 @@ impl AgentState {
     }
 
     pub(crate) fn clear_error(&mut self) {
-        self.error = None;
+        self.error = self.draft_folder_error().map(str::to_owned);
     }
 
     pub(crate) fn show_error(&mut self, message: impl Into<String>) {

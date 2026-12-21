@@ -297,6 +297,18 @@ impl AgentController {
         self.composer.ignored.entry(key).or_default().clone()
     }
 
+    pub(crate) fn recovery_destination(&self) -> Option<ThreadAction> {
+        if !matches!(self.project.panel, ProjectPanel::Destination { new_thread: false }) {
+            return None;
+        }
+        let draft = self.state.draft_project()?;
+        if self.project.destination(draft).is_some() {
+            return None;
+        }
+        let saved = self.project.get(&draft.id);
+        Some(ThreadAction::SetDestination(saved.map(|project| project.id.clone())))
+    }
+
     fn can_change_destination(&self) -> bool {
         self.state.thread().is_none()
             && !self.state.in_side()

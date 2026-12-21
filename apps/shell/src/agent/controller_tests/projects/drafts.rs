@@ -337,6 +337,66 @@ fn active(ctrl: &AgentController) -> String {
     ctrl.render_snapshot().active_unsent.unwrap()
 }
 
+#[test]
+fn changing_draft_material_keeps_the_folder_warning_until_a_fresh_check() {
+    use crowbar_protocol::lever::DirectoryIdentity;
+
+    let mut ctrl = restored();
+    let mut project = saved("one", "/work/Books");
+    project
+        .folder_identities
+        .insert(project.primary.clone(), DirectoryIdentity("1:2".into()));
+    ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep this note".into()));
+    let id = active(&ctrl);
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    let warning = "The project folder is missing.";
+    no_replay(&ctrl.handle_event(catalog(
+        ctrl.state().catalog_scope(),
+        AgentEvent::Error {
+            code: "project-error".into(),
+            message: warning.into(),
+            request: None,
+        },
+    )));
+    let recovery = ctrl.render_snapshot().draft_recovery.unwrap();
+    for change in [
+        attachment(id.clone(), "Chapter.pdf"),
+        quote(id.clone(), "Keep this excerpt"),
+        AgentIntent::ClearQuotes,
+        AgentIntent::RestoreQuotes,
+    ] {
+        no_replay(&ctrl.handle_intent(change));
+        assert_eq!(ctrl.state().error(), Some(warning));
+        assert_eq!(ctrl.render_snapshot().draft_recovery.as_ref(), Some(&recovery));
+    }
+    no_replay(&act(&mut ctrl, ThreadAction::ToggleShareMenu));
+    assert!(ctrl.render_snapshot().share_menu.is_some());
+    assert_eq!(ctrl.state().error(), Some(warning));
+    no_replay(&act(
+        &mut ctrl,
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Once),
+    ));
+    assert!(ctrl.render_snapshot().share_menu.is_none());
+    assert_eq!(ctrl.state().error(), Some(warning));
+    no_replay(&act(&mut ctrl, ThreadAction::ClearClipboardShare));
+    assert_eq!(ctrl.render_snapshot().draft_recovery.as_ref(), Some(&recovery));
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::CloneProject);
+    ctrl.handle_intent(AgentIntent::ProjectFolderChanged("/other/Edition".into()));
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    let draft = ctrl.render_snapshot();
+    assert_eq!(draft.draft_recovery, Some(recovery));
+    assert_eq!(draft.draft, "Keep this note");
+    assert_eq!(draft.staged_documents.len(), 1);
+    assert_eq!(draft.staged_quotes.len(), 1);
+    act(&mut ctrl, ThreadAction::FindDestination { new_thread: false });
+    no_replay(&act(&mut ctrl, ThreadAction::SetDestination(None)));
+    assert!(!ctrl.state().showing_project_error());
+    assert!(ctrl.render_snapshot().draft_recovery.is_none());
+}
+
 fn no_replay(effects: &[AgentEffect]) {
     no_start(effects);
     assert!(!effects.iter().any(|effect| matches!(
@@ -483,6 +543,44 @@ fn start(ctrl: &mut AgentController, shared: bool) -> DraftArchive {
     assert_eq!(record.pending.as_ref().unwrap().text, "Original");
     assert_eq!(record.key().unwrap().len(), 32);
     record
+}
+
+#[test]
+fn a_first_attachment_keeps_its_project_only_until_lever_reports_the_destination() {
+    for summary_first in [false, true] {
+        for project in [None, Some("one"), Some("two")] {
+            let mut ctrl = restored();
+            act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+            ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+            let id = active(&ctrl);
+            ctrl.handle_intent(attachment(id, "Plan.pdf"));
+            let drafts = archive(&ctrl.handle_intent(AgentIntent::Enter));
+            ctrl.handle_event(saved_event(&drafts, true));
+            assert!(ctrl.state().sending());
+            let mut row = listed_thread("first", "Plan", "/work/Books");
+            row.project = project.map(str::to_owned);
+            let summary = AgentEvent::Threads {
+                threads: vec![row],
+                finished: false,
+            };
+            let sent = AgentEvent::Sent {
+                thread: "first".into(),
+                turn: 1,
+            };
+            if summary_first {
+                ctrl.handle_event(summary);
+                ctrl.handle_event(sent);
+            } else {
+                ctrl.handle_event(sent);
+                assert_eq!(ctrl.state().open_thread_project(), Some("one"));
+                assert!(ctrl.state().awaiting_thread_summary());
+                ctrl.handle_event(summary);
+            }
+            assert_eq!(ctrl.state().open_thread_project(), project);
+            assert!(!ctrl.state().awaiting_thread_summary());
+            assert!(ctrl.state().draft_project().is_none());
+        }
+    }
 }
 
 #[test]

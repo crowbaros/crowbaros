@@ -3351,6 +3351,7 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
         deliver(&view, win, list.clone());
         assert_send(win, true, "Send message · Enter");
         assert!(!has(win, Role::Alert, warning));
+        assert!(!has(win, Role::Button, "Choose destination"));
         let (target, folder) = match change {
             "removed" => {
                 list["projects"].as_array_mut().unwrap().pop();
@@ -3368,6 +3369,8 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
         deliver(&view, win, list);
         assert_send(win, false, warning);
         assert!(has(win, Role::Alert, warning));
+        assert!(has(win, Role::Button, "Choose destination"));
+        assert!(!has(win, Role::Button, "Recover folder"));
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
         win.simulate_keystrokes("enter");
         model.read_with(win, |m, _| {
@@ -3376,10 +3379,34 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
             assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
             assert_eq!(m.agent.current_draft(), "Keep this draft");
         });
-        win.simulate_keystrokes("ctrl-shift-p");
-        click_drawer_control(&view, win, &format!("destination:{target}"));
+        click_drawer_control(&view, win, "choose-draft-destination");
+        assert!(control_bounds(&view, win, &format!("destination:{target}")).is_some());
+        assert!(!has(win, Role::Alert, warning));
+        let expected = (change != "removed").then(|| target.to_owned());
+        view.read_with(win, |v, _| {
+            assert_eq!(
+                v.project_row.action.as_deref(),
+                Some(&crate::agent::ThreadAction::SetDestination(expected)),
+                "{change}"
+            );
+        });
+        win.simulate_keystrokes("escape");
+        assert!(has(win, Role::Alert, warning));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        if change == "replaced" {
+            assert_eq!(super::focus_button(win, "Choose destination"), 1);
+            win.simulate_keystrokes("enter");
+        } else {
+            win.simulate_keystrokes("ctrl-shift-p");
+        }
+        if change == "removed" {
+            click_drawer_control(&view, win, &format!("destination:{target}"));
+        } else {
+            win.simulate_keystrokes("enter");
+        }
         deliver(&view, win, models);
         assert!(!has(win, Role::Alert, warning));
+        assert!(!has(win, Role::Button, "Choose destination"));
         assert_send(win, true, "Send message · Enter");
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
         model.read_with(win, |m, _| {
@@ -3387,6 +3414,263 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
             assert_eq!(m.agent.current_draft(), "Keep this draft");
         });
     }
+}
+
+fn deliver_catalog(view: &Entity<AgentSurface>, win: &mut VisualTestContext, reply: AgentEvent) {
+    let scope = view.read_with(win, |v, cx| v.model.read(cx).agent.state().catalog_scope());
+    deliver_event(
+        view,
+        win,
+        AgentEvent::Catalog {
+            scope,
+            instance: Some("opencode".into()),
+            reply: Box::new(reply),
+        },
+    );
+}
+
+fn catalog_error(code: &str, message: &str) -> AgentEvent {
+    AgentEvent::Error {
+        code: code.into(),
+        message: message.into(),
+        request: None,
+    }
+}
+
+#[test]
+fn recover_folder_stands_out_on_the_warning_in_every_theme() {
+    for theme in crowbar_theme::builtin_themes() {
+        let p = crate::theme::Palette::from_colors(&theme.colors);
+        let colors = super::super::controls::recovery_colors(p);
+        let ground = style::block_fill(p);
+        assert_eq!(colors.bg, None, "{}", theme.id);
+        for fill in [colors.hover_bg.unwrap(), colors.focus_bg.unwrap()] {
+            assert_ne!(fill, ground, "{}", theme.id);
+            assert!(crowbar_theme::contrast_ratio(colors.text, fill) >= 4.5, "{}", theme.id);
+            assert!(
+                crowbar_theme::contrast_ratio(colors.focus_border, fill) >= 3.,
+                "{}",
+                theme.id
+            );
+        }
+        assert!(
+            crowbar_theme::contrast_ratio(colors.text, ground) >= 4.5,
+            "{}",
+            theme.id
+        );
+    }
+}
+
+#[gpui::test]
+fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mut TestAppContext) {
+    bind(cx);
+    cx.update(crowbar_ui::load_fonts);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(560.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let mut list = projects();
+    list["projects"][1]["folder_identities"] = json!({"/other/Books":"original"});
+    deliver(&view, win, list.clone());
+    win.simulate_keystrokes("ctrl-l down down ctrl-shift-n");
+    win.simulate_input("Keep this draft");
+    win.simulate_keystrokes("enter");
+    let message = "The project folder was replaced or redirected. Choose Recover folder to review it.";
+    for code in ["harness-error", "project-error"] {
+        deliver_catalog(&view, win, catalog_error(code, message));
+        assert!(has(win, Role::Alert, message));
+        assert_eq!(has(win, Role::Button, "Recover folder"), code == "project-error");
+    }
+    for scale in [11, 13, 20] {
+        model.update(win, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            catalog.active.text_size = super::text_size(scale);
+            m.themes = Some(catalog);
+        });
+        for (width, height) in [(320., 320.), (360., 480.), (320., 560.), (360., 640.), (580., 560.)] {
+            win.simulate_resize(size(px(width), px(height)));
+            win.run_until_parked();
+            let action = control_bounds(&view, win, "recover-draft-folder").unwrap();
+            let area = win.debug_bounds("composer-surround").unwrap();
+            assert!(
+                action.left() > px(0.)
+                    && action.right() < px(width)
+                    && action.top() > px(0.)
+                    && action.bottom() <= area.top()
+                    && area.bottom() <= px(height),
+                "{width} × {height} {scale:?}: {action:?}, {area:?}"
+            );
+        }
+    }
+    win.simulate_input(" as written");
+    assert!(has(win, Role::Button, "Recover folder"));
+    for pointer in [false, true] {
+        if pointer {
+            click_drawer_control(&view, win, "recover-draft-folder");
+        } else {
+            assert_eq!(super::focus_button(win, "Recover folder"), 1);
+            win.simulate_keystrokes("shift-tab tab enter");
+        }
+        assert!(has(win, Role::Dialog, "Recover project folder"));
+        assert!(!has(win, Role::Alert, message));
+        model.read_with(win, |m, _| {
+            let ProjectPanel::Recover { request, .. } = &m.agent.project().panel else {
+                panic!("missing folder review");
+            };
+            assert_eq!(request.project, "two");
+            assert_eq!(request.path, "/other/Books");
+            assert!(!m.agent.project().saving);
+        });
+        win.simulate_keystrokes("escape");
+        assert!(has(win, Role::Alert, message));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        model.read_with(win, |m, _| {
+            assert!(!m.agent.state().sending());
+            assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+            assert_eq!(m.agent.current_draft(), "Keep this draft as written");
+        });
+    }
+    list["projects"][1]["folder_identities"] = json!({"/other/Books":"different"});
+    deliver(&view, win, list);
+    assert!(!has(win, Role::Button, "Recover folder"));
+    assert_send(
+        win,
+        false,
+        "The project folder changed. Choose a destination with Ctrl+Shift+P.",
+    );
+}
+
+#[gpui::test]
+fn the_first_turn_keeps_its_destination_until_the_thread_summary_arrives(cx: &mut TestAppContext) {
+    bind(cx);
+    for project in [Some("one"), None] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+        win.simulate_resize(size(px(428.), px(840.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        win.simulate_keystrokes("ctrl-shift-p");
+        click_drawer_control(&view, win, &format!("destination:{}", project.unwrap_or("none")));
+        win.simulate_input("North sails at dawn. East sails at noon. Which ferry sails at noon?");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"acme/small","name":"Small"}],"default":"acme/small"}),
+        );
+        win.simulate_keystrokes("enter");
+        assert!(model.read_with(win, |m, _| m.agent.state().sending()));
+        let before = win.debug_bounds("thread-project-name").unwrap();
+        deliver(&view, win, json!({"reply":"sent","thread":"first","turn":1}));
+        for update in [false, true] {
+            if update {
+                deliver(
+                    &view,
+                    win,
+                    json!({"event":"thread-changes","removed":[],"threads":[{"thread":"another"}]}),
+                );
+            }
+            assert!(!has(win, Role::Label, "/work/Books"));
+            let name = win.debug_bounds("thread-project-name").unwrap();
+            assert_eq!(name.origin.y, before.origin.y);
+            if project.is_some() {
+                assert!(has(win, Role::Button, "Project Books, /work/Books"));
+            } else {
+                assert!(has(win, Role::Label, "No project"));
+            }
+            assert!(!has(
+                win,
+                Role::Button,
+                "Move conversation or start fresh from an excerpt"
+            ));
+            model.read_with(win, |m, _| {
+                assert!(m.agent.state().draft_project().is_none());
+                assert!(!m.agent.state().destination_chosen());
+                assert!(m.agent.state().open_thread_summary().is_none());
+            });
+        }
+        if project.is_some() {
+            win.simulate_keystrokes("ctrl-shift-p");
+            assert!(model.read_with(win, |m, _| m.agent.project().panel
+                == ProjectPanel::Inspect("one".into())));
+            win.simulate_keystrokes("escape");
+        }
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"first","title":"Ferry times","cwd":"/other/Books","working":true,"project":"two"}
+            ]}),
+        );
+        assert!(has(win, Role::Button, "Project Books, /other/Books"));
+        assert!(!has(win, Role::Button, "Project Books, /work/Books"));
+        deliver(
+            &view,
+            win,
+            json!({"event":"thread-changes","removed":["first"],"threads":[]}),
+        );
+        assert!(!has(win, Role::Button, "Project Books, /work/Books"));
+        assert!(!has(win, Role::Label, "No project"));
+    }
+}
+
+#[gpui::test]
+fn a_restored_project_shows_the_check_and_refuses_an_unavailable_pick(cx: &mut TestAppContext) {
+    use crate::agent::slash::Run;
+
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let mut list = projects();
+    list["projects"][1]["folder_identities"] = json!({"/other/Books":"original"});
+    deliver(&view, win, list);
+    model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Pick(Run::PickModel("zen/big-pickle".into())));
+    });
+    win.simulate_input("Keep the draft");
+    win.simulate_keystrokes("ctrl-shift-p");
+    click_drawer_control(&view, win, "destination:two");
+    win.simulate_keystrokes("enter");
+    deliver_catalog(&view, win, catalog_error("project-error", "The folder is missing."));
+    click_drawer_control(&view, win, "recover-draft-folder");
+    click_drawer_control(&view, win, "confirm-recovery");
+    deliver_event(&view, win, AgentEvent::ProjectSaved(Some("two".into())));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.state().error().is_none());
+        assert!(!m.agent.state().sending());
+        assert_eq!(m.agent.state().pending_model(), Some("zen/big-pickle"));
+        assert_eq!(m.agent.current_draft(), "Keep the draft");
+    });
+    assert_send_action(win, "Check & send", true, "Check folder and send · Enter");
+    win.simulate_keystrokes("enter");
+    assert_send(win, false, "Checking choices for this folder…");
+    deliver_catalog(
+        &view,
+        win,
+        parse_agent_event(&json!({"reply":"models","instance":"opencode","supported":true,
+                "models":[{"id":"acme/small","name":"Small"}],"default":"acme/small"}))
+        .unwrap(),
+    );
+    assert_send(win, false, "Check the choices for this folder");
+    model.read_with(win, |m, _| {
+        assert!(
+            m.agent
+                .state()
+                .error()
+                .is_some_and(|message| message.contains("zen/big-pickle"))
+        );
+        assert!(!m.agent.state().sending());
+        assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+        assert_eq!(m.agent.current_draft(), "Keep the draft");
+    });
 }
 
 #[gpui::test]
@@ -3404,22 +3688,10 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
     win.simulate_keystrokes("enter");
     assert_send(win, false, "Checking choices for this folder…");
     let message = "The project folder is missing. Check its location.";
-    let scope = model.read_with(win, |m, _| m.agent.state().catalog_scope());
-    deliver_event(
-        &view,
-        win,
-        AgentEvent::Catalog {
-            scope,
-            instance: Some("opencode".into()),
-            reply: Box::new(AgentEvent::Error {
-                code: "project-error".into(),
-                message: message.into(),
-                request: None,
-            }),
-        },
-    );
+    deliver_catalog(&view, win, catalog_error("project-error", message));
     assert_send_action(win, "Check & send", true, "Check folder and send · Enter");
     assert!(has(win, Role::Alert, message));
+    assert!(!has(win, Role::Button, "Recover folder"));
     let button = control_bounds(&view, win, "send").unwrap();
     for y in [button.top() + px(2.), button.center().y, button.bottom() - px(2.)] {
         win.simulate_mouse_move(gpui::point(button.center().x, y), None, Default::default());

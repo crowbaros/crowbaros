@@ -815,14 +815,7 @@ impl AgentSurface {
             let folder = cwd
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
-                .filter(|_| {
-                    state.draft_project().is_none()
-                        && state
-                            .thread()
-                            .and_then(|id| state.threads().iter().find(|thread| thread.thread == id))
-                            .and_then(|thread| thread.project.as_deref())
-                            .is_none()
-                })
+                .filter(|_| state.draft_project().is_none() && state.open_thread_project().is_none())
                 .filter(|folder| folder != "~");
             let origin = state.attached_parent().filter(|_| view == View::Thread);
             let title = SharedString::from(title);
@@ -2336,11 +2329,14 @@ impl AgentSurface {
             self.stop_button(label, tip, AgentIntent::StopTurn, p, cx)
         });
         let ordinary_message = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
-        let retry_folder = can_send && ordinary_message && state.error().is_some() && checks_folder_on_send(controller);
-        let retry_label = retry_folder.then_some("Check & send");
+        let check_folder = can_send
+            && ordinary_message
+            && checks_folder_on_send(controller)
+            && (state.draft_project().is_some() || state.error().is_some());
+        let check_label = check_folder.then_some("Check & send");
         let show_quote_pill = can_send && ordinary_message && !controller.staged_quotes.is_empty() && column >= 520.;
         let quote_label = if state.queues_follow_up() { "Queue" } else { "Send" };
-        let send_label = retry_label.or(show_quote_pill.then_some(quote_label));
+        let send_label = check_label.or(show_quote_pill.then_some(quote_label));
         let stop_room = match (stop_control.is_some(), with_children) {
             (true, true) => 84.,
             (true, false) => 36.,
@@ -2384,7 +2380,7 @@ impl AgentSurface {
             let send_btn = div()
                 .id("send-agent-message")
                 .role(Role::Button)
-                .aria_label(retry_label.unwrap_or("Send message"))
+                .aria_label(check_label.unwrap_or("Send message"))
                 .aria_description(tip)
                 .when(enter_sends, |b| b.aria_keyshortcuts("Enter"))
                 .tooltip(move |_, _| tip_view.clone().into())
@@ -2393,13 +2389,13 @@ impl AgentSurface {
                 .border_color(transparent_black())
                 .relative()
                 .flex_none()
-                .h(if retry_folder || send_label.is_some() {
+                .h(if check_folder || send_label.is_some() {
                     p.grow(style::CONTROL)
                 } else {
                     px(style::CONTROL)
                 })
-                .when(retry_folder, |btn| btn.px(px(if column < 340. { 6. } else { 12. })))
-                .when(!retry_folder && send_label.is_some(), |btn| {
+                .when(check_folder, |btn| btn.px(px(if column < 340. { 6. } else { 12. })))
+                .when(!check_folder && send_label.is_some(), |btn| {
                     btn.pl(px(12.)).pr(px(10.)).gap(px(5.))
                 })
                 .when(send_label.is_none(), |btn| btn.w(px(style::CONTROL)))
@@ -2420,7 +2416,7 @@ impl AgentSurface {
                                 .text_color(rgb(p.on_accent))
                                 .child(div().debug_selector(|| format!("send-label:{label}")).child(label))
                         })
-                        .when(!retry_folder, |btn| {
+                        .when(!check_folder, |btn| {
                             btn.child(icon(
                                 "arrow-up",
                                 p.on_accent,
@@ -2460,7 +2456,7 @@ impl AgentSurface {
         let compact = tight || short_display(window, p);
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
-        let stacked = retry_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
+        let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let inline_actions = tight && stacked && !review && !state.in_side();
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
