@@ -698,10 +698,11 @@ impl TurnTracker {
         subagent_id: String,
         subagent: WorkingSubagent,
     ) -> Option<WorkingSubagent> {
-        if let Some(run) = self
-            .harness_children
-            .get_mut(&subagent.thread_id)
-            .and_then(|sessions| sessions.get_mut(&subagent.harness_session_id))
+        if !self.working_subagents.contains_key(&subagent_id)
+            && let Some(run) = self
+                .harness_children
+                .get_mut(&subagent.thread_id)
+                .and_then(|sessions| sessions.get_mut(&subagent.harness_session_id))
         {
             *run = Some(SubagentRun {
                 turn: subagent.turn,
