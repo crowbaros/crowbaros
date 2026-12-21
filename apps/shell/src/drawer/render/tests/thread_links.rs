@@ -1319,7 +1319,11 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
         assert!(tree.find(Role::Button, button).unwrap().disabled);
         assert!(tree.find(Role::Button, "Send message").is_none_or(|send| send.disabled));
         assert!(tree.find(Role::Status, "Pasting text…").is_some(), "{button}");
-        if button == "Add" {
+        if button == "Save" {
+            view.read_with(win, |v, cx| {
+                assert_eq!(v.model.read(cx).agent.composer_placeholder(), "Add an optional message");
+            });
+        } else {
             win.simulate_click(gpui::point(px(5.), px(5.)), Default::default());
             win.run_until_parked();
             assert!(view.read_with(win, |v, _| v.has_quote_popover()));
