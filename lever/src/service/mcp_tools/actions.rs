@@ -408,7 +408,7 @@ impl Action {
                 RequestTarget::Bridge(peer),
                 log,
             )
-            .ok_or_else(|| invalid("Could not record the Request."))
+            .map_err(|(code, message)| error_outcome(code, message))
     }
 }
 

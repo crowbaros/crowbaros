@@ -215,24 +215,14 @@ impl Service {
     }
 
     pub(in crate::service) fn image_mode(&self, thread: &str, turn: u64) -> Option<String> {
-        let recorded = self.recorded();
-        let meta = recorded.meta(thread).ok()??;
-        if recorded.read_only_thread(thread).ok()?.is_some()
-            || recorded.being_deleted(thread)
-            || self.session_change_pending(thread)
-            || meta.working_turn != Some(turn)
-            || recorded.working_mode(thread, turn)? != meta.mode
-            || !thread_access::live_mode(self, thread, &meta)
-        {
-            return None;
-        }
-        if !needs_approval(&meta.mode)? {
+        let mode = thread_access::writable_turn(self, thread, turn)?;
+        if !needs_approval(&mode)? {
             let confirmation = self.thread_harness(thread)?.bridge_requires_confirmation();
-            if confirmation == Some(true) || (meta.mode == "unrestricted" && confirmation != Some(false)) {
+            if confirmation == Some(true) || (mode == "unrestricted" && confirmation != Some(false)) {
                 return None;
             }
         }
-        Some(meta.mode)
+        Some(mode)
     }
 
     pub(super) fn agent_generate_image(
@@ -441,8 +431,9 @@ impl Service {
             answers: &answers,
             questions: &[],
         };
-        let Some(event) = self.record().request_waits(&request, RequestTarget::Bridge(peer), log) else {
-            return refused("Could not record the image generation request.");
+        let event = match self.record().request_waits(&request, RequestTarget::Bridge(peer), log) {
+            Ok(event) => event,
+            Err((_, message)) => return refused(message),
         };
         self.mcp
             .confirmations

@@ -11,6 +11,6 @@ mod tests;
 pub use codec::{
     DEFAULT_MAX_FRAME, FrameDecoder, FrameError, FrameTooLong, LARGE_MAX_FRAME, PART_MARK, VERSION_1, encode_frame,
     read_frame, read_frame_bytes, state_version, states_version, try_encode_frame, try_encode_frame_parts,
-    version_frame, write_frame,
+    version_frame, write_frame, write_private_frame,
 };
 pub use stream::FramedStream;

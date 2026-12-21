@@ -21,6 +21,7 @@ pub const TOOL_PREFIX: &str = concat!(server_name!(), "_");
 /// `mcp__crowbar__zoom`.
 pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", server_name!(), "__");
 
+pub const TOOL_REQUEST_SECRET: &str = "request_secret";
 pub const TOOL_LIST_PROJECTS: &str = "list_projects";
 pub const TOOL_UPDATE_PROJECT: &str = "update_project";
 pub const TOOL_RUN_PROJECT_SCRIPT: &str = "run_project_script";

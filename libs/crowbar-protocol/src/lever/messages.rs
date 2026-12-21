@@ -292,6 +292,11 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         responses: Option<BTreeMap<String, String>>,
     },
+    AnswerSecret {
+        thread: String,
+        request: String,
+        values: Option<BTreeMap<String, SecretValue>>,
+    },
     AnswerShare {
         thread: String,
         request: String,
@@ -568,6 +573,17 @@ pub enum ClientRequest {
         #[serde(default)]
         arguments: Value,
     },
+}
+
+impl ClientRequest {
+    /// Writes the request as one frame, wiping the encoded private answer after use.
+    pub fn write_to(&self, stream: &mut impl std::io::Write) -> std::io::Result<()> {
+        if matches!(self, Self::AnswerSecret { .. }) {
+            crowbar_ipc::frames::write_private_frame(stream, self, 512 * 1024)
+        } else {
+            crowbar_ipc::frames::write_frame(stream, self)
+        }
+    }
 }
 
 /// Every Lever-to-client reply frame (`{"reply": ...}`).

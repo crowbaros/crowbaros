@@ -9,6 +9,7 @@ mod launch;
 mod make_project;
 mod project_actions;
 mod reviews;
+mod secrets;
 
 use super::decode::McpCall;
 use super::instances::ProjectCaller;
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 enum Confirmation {
+    Secret(Box<secrets::PendingSecret>),
     Action(ConfirmedAction),
     Image(Box<images::PendingImage>),
     Launch(Box<launch::PendingLaunch>),
@@ -388,6 +390,9 @@ impl Service {
             return mcp_error("Missing tool name.");
         }
 
+        if tool == mcp::TOOL_REQUEST_SECRET {
+            return self.request_secret(peer_id, owner_tid, &call, log);
+        }
         if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);
         }
@@ -485,6 +490,9 @@ impl Service {
                         Ok(caller) => caller,
                         Err(msg) => return mcp_error(&msg),
                     };
+                if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
+                    return mcp_error("The action cannot be shown for confirmation.");
+                }
                 let (title, detail) = match review_ask {
                     reviews::ReviewAsk::Substitution { requested, proposed } => (
                         "Replace requested delegate",
@@ -516,12 +524,14 @@ impl Service {
                     answers: &answers,
                     questions: &[],
                 };
-                let Some(event) =
-                    self.record()
+                let event =
+                    match self
+                        .record()
                         .request_waits(&request, super::turns::RequestTarget::Bridge(peer_id), log)
-                else {
-                    return mcp_error("Could not record the request.");
-                };
+                    {
+                        Ok(event) => event,
+                        Err((_, message)) => return mcp_error(message),
+                    };
                 self.mcp.confirmations.insert(
                     peer_id,
                     Confirmation::Action(ConfirmedAction {

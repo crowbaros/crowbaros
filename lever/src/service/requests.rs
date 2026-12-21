@@ -5,6 +5,7 @@ use super::wire::{Effects, RequestOutcome, error_outcome, error_reply, ok_reply}
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
 use crowbar_protocol::lever::{ErrorCode, RequestQuestion, RequestState, SubagentState};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub(super) struct RecordedRequest<'a> {
@@ -23,6 +24,17 @@ pub(super) struct RecordedRequest<'a> {
 
 pub(super) fn can_record_scope(text: &str) -> bool {
     !crate::store::contains_base64_png_payload(text) && crate::fulcrum::strip_share_fences(text) == text
+}
+
+pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
+    match value {
+        Value::String(text) => can_record_scope(text) && secrets.redact(thread, text) == text.as_str(),
+        Value::Array(items) => items.iter().all(|item| public_scope(secrets, thread, item)),
+        Value::Object(items) => items
+            .iter()
+            .all(|(key, item)| secrets.redact(thread, key) == key.as_str() && public_scope(secrets, thread, item)),
+        _ => true,
+    }
 }
 
 impl Service {
@@ -51,6 +63,12 @@ impl Service {
             return error_outcome(
                 ErrorCode::Unauthorized,
                 "Only the person can answer a request in a child.",
+            );
+        }
+        if waiting.record.secret.is_some() {
+            return error_outcome(
+                ErrorCode::InvalidAnswer,
+                "Use the private input fields or decline the request.",
             );
         }
         let handle = match waiting.target {
@@ -204,10 +222,11 @@ impl Service {
                 && (harness_subagent_id.is_some()
                     || answers.is_empty()
                     || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024)))
-            || !can_record_scope(title)
-            || detail.is_some_and(|s| !can_record_scope(s))
-            || path.is_some_and(|s| !can_record_scope(s))
-            || !can_record_scope(&serde_json::json!([questions, answers]).to_string())
+            || !public_scope(
+                self.secret_files(),
+                thread_id,
+                &serde_json::json!([title, detail, path, questions, answers]),
+            )
         {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
@@ -298,8 +317,8 @@ impl Service {
             .record()
             .request_waits(&request, super::turns::RequestTarget::Harness(handle), log)
         {
-            Some(event) => effects.broadcasts.push(event),
-            None => {
+            Ok(event) => effects.broadcasts.push(event),
+            Err(_) => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }

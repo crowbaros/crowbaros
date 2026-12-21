@@ -6,6 +6,7 @@
 use crate::log::{Event, Log};
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, FrameDecoder};
+use crowbar_ipc::secret::wipe;
 use crowbar_protocol::lever as wire;
 use serde::Serialize;
 use serde_json::Value;
@@ -242,7 +243,7 @@ impl Peer {
             process,
             stream,
             channel,
-            reader: FrameDecoder::new(SURFACE_MAX_FRAME),
+            reader: FrameDecoder::new_private(SURFACE_MAX_FRAME),
             write_buf: Vec::new(),
             events_waiting: 0,
             longest_events: VecDeque::new(),
@@ -425,7 +426,7 @@ impl Peer {
         self.queue(&Sequenced { event: last, seq });
         self.closing = true;
         self.write_buf.shrink_to_fit();
-        self.reader = FrameDecoder::new(SURFACE_MAX_FRAME);
+        self.reader = FrameDecoder::new_private(SURFACE_MAX_FRAME);
         self.on_writable()
     }
 
@@ -468,9 +469,10 @@ impl Peer {
         let mut reads = 0;
         while !self.closing {
             match self.reader.next_frame() {
-                Ok(Some(frame)) => {
+                Ok(Some(mut frame)) => {
                     let kept = self.write_buf.len();
                     self.handle_frame(&frame, service, log, &mut broadcasts);
+                    wipe(&mut frame);
                     self.discard_from(kept);
                     continue;
                 }
@@ -486,7 +488,10 @@ impl Peer {
             reads += 1;
             match self.stream.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => self.reader.push(&buf[..n]),
+                Ok(n) => {
+                    self.reader.push(&buf[..n]);
+                    wipe(&mut buf[..n]);
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
@@ -551,6 +556,7 @@ impl Peer {
         }
 
         self.reader.push(&buf[..n]);
+        wipe(&mut buf[..n]);
         let broadcasts = self.dispatch(service, log);
         (self.on_writable(), broadcasts)
     }
@@ -574,8 +580,9 @@ impl Peer {
                 break;
             }
             match self.reader.next_frame() {
-                Ok(Some(frame)) => {
+                Ok(Some(mut frame)) => {
                     self.handle_frame(&frame, service, log, &mut broadcasts);
+                    wipe(&mut frame);
                     if self.waiting_reply {
                         break;
                     }
@@ -733,13 +740,22 @@ impl Peer {
             return;
         }
 
-        let Ok(value) = serde_json::from_slice::<Value>(frame) else {
+        let Ok(mut value) = serde_json::from_slice::<Value>(frame) else {
             let peer = self.channel.peer;
             self.close_with_reason(&format!("{peer} sent invalid JSON"), log);
             return;
         };
 
         let outcome = service.dispatch_request(self.id, self.channel, self.process, &value, log);
+        if value.get("op").and_then(Value::as_str) == Some("answer-secret")
+            && let Some(fields) = value.get_mut("values").and_then(Value::as_object_mut)
+        {
+            for field in fields.values_mut() {
+                if let Value::String(text) = field.take() {
+                    drop(wire::SecretValue::new(text));
+                }
+            }
+        }
         match outcome.reply {
             Some(reply) => {
                 if self.queue(&reply).is_some()

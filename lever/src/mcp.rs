@@ -11,6 +11,7 @@
 
 mod bridge;
 mod project_actions;
+pub(crate) mod secret;
 
 pub(crate) use project_actions::{
     RUN_PROJECT_SCRIPT_TITLE, UPDATE_PROJECT_TITLE, project_request_detail, run_project_script_tool,
@@ -33,9 +34,9 @@ pub use crowbar_protocol::lever::{
     TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_GENERATE_IMAGE, TOOL_KEY,
     TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
     TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
-    TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
-    TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT,
-    TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_REQUEST_SECRET, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT,
+    TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT,
+    TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 
 /// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
@@ -43,6 +44,7 @@ pub use crowbar_protocol::lever::{
 /// overridden by the person's own rules.
 pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_DESKTOP_CONTEXT,
+    TOOL_REQUEST_SECRET,
     TOOL_READ_CLIPBOARD,
     TOOL_READ_SELECTION,
     TOOL_CAPTURE_WINDOW,
@@ -170,6 +172,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_SET_WAIT
             | TOOL_END_WAIT
             | TOOL_MAKE_PROJECT
+            | TOOL_REQUEST_SECRET
             | TOOL_LAUNCH_THREAD
             | TOOL_UPDATE_PROJECT
             | TOOL_RUN_PROJECT_SCRIPT
@@ -605,14 +608,18 @@ pub fn is_builtin_tool(name: &str) -> bool {
 }
 
 pub(crate) fn image_tool_title(title: &str) -> bool {
+    tool_title(title, TOOL_GENERATE_IMAGE)
+}
+
+fn tool_title(title: &str, tool: &str) -> bool {
     let name = title.trim().to_ascii_lowercase();
-    name == TOOL_GENERATE_IMAGE
+    name == tool
         || std::iter::once(name.as_str())
             .chain(
                 name.match_indices(char::is_whitespace)
                     .map(|(at, space)| &name[at + space.len()..]),
             )
-            .any(|suffix| crowbar_protocol::lever::names_tool(suffix, TOOL_GENERATE_IMAGE))
+            .any(|suffix| crowbar_protocol::lever::names_tool(suffix, tool))
 }
 
 pub(crate) fn is_placeholder_act_title(title: &str) -> bool {
@@ -636,7 +643,9 @@ pub(crate) fn image_tool_act(kind: &str, title: &str) -> bool {
 }
 
 pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
-    crowbar_protocol::lever::is_personal_word_action(title)
+    kind == TOOL_REQUEST_SECRET
+        || tool_title(title, TOOL_REQUEST_SECRET)
+        || crowbar_protocol::lever::is_personal_word_action(title)
         || (can_be_image_tool(kind)
             && (image_tool_title(title)
                 || title
@@ -1381,7 +1390,8 @@ pub fn tool_definitions() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
-        }
+        },
+        secret::definition()
     ])
 }
 
@@ -1600,7 +1610,10 @@ fn serve_input(
                     continue;
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let meta_session = if is_main_tool(tool_name) {
+                let meta_session = if is_main_tool(tool_name)
+                    || (tool_name == TOOL_REQUEST_SECRET
+                        && extra_meta_session_key.is_some_and(|key| key.starts_with(REVIEW_META_KEY)))
+                {
                     extra_meta_session_key.and_then(|key| {
                         let meta = params.get("_meta")?;
                         let key = if let Some(key) = key.strip_prefix(REVIEW_META_KEY) {
@@ -1822,7 +1835,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_use_id_is_only_caller_evidence_for_a_review() {
+    fn a_tool_use_id_identifies_main_only_calls_and_private_requests() {
         let (_, key) = review_meta_key("vendor/toolUseId");
         let input = [
             ("delegate", json!({"vendor/toolUseId":"one"})),
@@ -1830,6 +1843,7 @@ mod tests {
             ("task_result", json!({"session_id":"owner"})),
             ("review_targets", json!({"vendor/toolUseId":false})),
             ("list_threads", json!({"vendor/toolUseId":"three"})),
+            ("request_secret", json!({"vendor/toolUseId":"four"})),
         ]
         .into_iter()
         .map(|(tool, meta)| {
@@ -1846,7 +1860,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(seen, [Some("one".into()), None, None, None, None]);
+        assert_eq!(seen, [Some("one".into()), None, None, None, None, Some("four".into())]);
     }
 
     #[test]

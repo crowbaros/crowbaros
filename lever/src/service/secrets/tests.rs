@@ -1,0 +1,189 @@
+use super::*;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{DirBuilderExt, symlink};
+
+struct Runtime(PathBuf);
+
+impl Runtime {
+    fn new() -> Self {
+        let path = Path::new("/dev/shm").join(format!("lever-test-{}", sys::random_hex(16)));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+
+    fn secrets(&self) -> Secrets {
+        let mut secrets = Secrets::default();
+        secrets.set_runtime(self.0.clone());
+        secrets
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn origin(thread: &str) -> Origin {
+    Origin {
+        thread: thread.into(),
+        turn: 1,
+        subagent: None,
+    }
+}
+
+fn prompt() -> Prompt {
+    Prompt::parse(&json!({"label":"Example","reason":"Sign in","clientRequestId":"one",
+        "fields":[{"name":"item","label":"Code"}]}))
+    .unwrap()
+}
+
+fn provide(secrets: &mut Secrets, thread: &str, text: &str) -> PathBuf {
+    let path = secrets
+        .provide(
+            &origin(thread),
+            &prompt(),
+            BTreeMap::from([("item".into(), SecretValue::new(text))]),
+        )
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&path).unwrap();
+    PathBuf::from(reply["file"].as_str().unwrap())
+}
+
+fn erased(path: &Path, mut reader: File, len: usize) {
+    assert!(!path.exists());
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert!(bytes == vec![0; len]);
+}
+
+#[test]
+fn expiry_clears_the_file_and_retry_without_inheriting_across_threads_or_turns() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    let path = provide(&mut secrets, "t-first", "example-value");
+    let reader = File::open(&path).unwrap();
+    let deadline = secrets.active[0].expires;
+    assert!(deadline.saturating_sub(boottime()) <= Duration::from_secs(86400));
+    secrets.expire(deadline.checked_sub(Duration::from_nanos(1)).unwrap());
+    assert!(path.is_file());
+    assert!(secrets.retry(&origin("t-first"), &prompt()).unwrap().is_ok());
+    assert!(secrets.retry(&origin("t-fork"), &prompt()).is_none());
+    assert!(
+        secrets
+            .retry(
+                &Origin {
+                    turn: 2,
+                    ..origin("t-first")
+                },
+                &prompt()
+            )
+            .is_none()
+    );
+    assert_eq!(secrets.redact("t-first", "example-value"), "[redacted]");
+    assert_eq!(secrets.redact("t-side", "example-value"), "example-value");
+    secrets.expire(deadline);
+    erased(&path, reader, 13);
+    assert!(secrets.next_expiry().is_none());
+    assert!(secrets.retry(&origin("t-first"), &prompt()).is_none());
+    assert_eq!(secrets.redact("t-first", "example-value"), "example-value");
+}
+
+#[test]
+fn startup_erases_stale_files_without_following_links_or_touching_unrelated_files() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    let path = provide(&mut secrets, "t-1", "example-value");
+    let reader = File::open(&path).unwrap();
+    let folder = path.parent().unwrap();
+    let other = runtime.0.join("untouched");
+    fs::write(&other, b"leave alone").unwrap();
+    let link = folder.join(format!("secret-{}", sys::random_hex(16)));
+    symlink(&other, &link).unwrap();
+    let hard_link = folder.join(format!("secret-{}", sys::random_hex(16)));
+    fs::hard_link(&other, &hard_link).unwrap();
+    let other_dir = runtime.0.join("elsewhere");
+    fs::create_dir(&other_dir).unwrap();
+    symlink(&other_dir, folder.parent().unwrap().join("t-2")).unwrap();
+    let outside = other_dir.join(format!("secret-{}", sys::random_hex(16)));
+    fs::write(&outside, b"leave alone").unwrap();
+    assert!(private_directory(&runtime.0, "t-2").is_none());
+    assert!(private_directory(&runtime.0, "../elsewhere").is_none());
+    sweep(&runtime.0);
+    erased(&path, reader, 13);
+    for file in [other, link, hard_link, outside] {
+        assert_eq!(fs::read(file).unwrap(), b"leave alone");
+    }
+}
+
+#[test]
+fn visible_fields_leave_ordinary_output_intact_and_a_skipped_single_field_has_no_file() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    let mut prompt = prompt();
+    prompt.fields[0].secret = false;
+    prompt.fields[0].optional = true;
+    let original = origin("t-1");
+    let values = BTreeMap::from([("item".into(), SecretValue::new("example-user"))]);
+    let reply = secrets.provide(&original, &prompt, values).unwrap();
+    let path: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert!(path["file"].is_string());
+    assert_eq!(secrets.redact("t-1", "/home/example-user"), "/home/example-user");
+    let skipped = secrets.provide(&origin("t-2"), &prompt, BTreeMap::new()).unwrap();
+    assert_eq!(skipped, "{}");
+}
+
+#[test]
+fn a_buffered_match_stays_private_when_a_shorter_value_expires_first() {
+    let runtime = Runtime::new();
+    for (first, longer, held, tail, expected) in [
+        ("repeat", "repeated", "repeat", "", "[redacted]"),
+        ("repeat", "repeated", "repeat", " now", "[redacted] now"),
+        ("repeat", "repeated", "repeat", "ed", "[redacted]"),
+        ("repeat", "repeated", "repeate", "!", "[redacted]e!"),
+        ("αβγ", "aαβγ-plus", "aαβγ", " later", "a[redacted] later"),
+        ("repeat", "repeated", "re", "turn", "return"),
+    ] {
+        let mut secrets = runtime.secrets();
+        provide(&mut secrets, "t-1", first);
+        provide(&mut secrets, "t-1", longer);
+        let expiry = secrets.active[0].expires;
+        secrets.active[1].expires = expiry + Duration::from_secs(1);
+        let mut stream = OutputRedactor::default();
+        assert!(stream.push(&secrets, "t-1", held).is_empty());
+        secrets.expire(expiry);
+        assert_eq!(secrets.redact("t-1", first), first);
+        let mut result = String::new();
+        for ch in tail.chars() {
+            result.push_str(&stream.push(&secrets, "t-1", &ch.to_string()));
+        }
+        result.push_str(&stream.flush(&secrets, "t-1"));
+        assert_eq!(result, expected);
+    }
+}
+
+#[test]
+fn every_utf8_chunk_boundary_preserves_public_text_and_hides_the_longest_active_value() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    for sample in ["12345", "αβγ", "αβγ-plus", "repeated", "repeat"] {
+        provide(&mut secrets, "t-1", sample);
+    }
+    let text = "12345 before αβγ-plusαβγ repeated repeat αβ";
+    for (first, _) in text.char_indices() {
+        for (second, _) in text.char_indices().filter(|(i, _)| *i >= first) {
+            let mut redactor = OutputRedactor::default();
+            let mut result = String::new();
+            for chunk in [&text[..first], &text[first..second], &text[second..]] {
+                result.push_str(&redactor.push(&secrets, "t-1", chunk));
+            }
+            result.push_str(&redactor.flush(&secrets, "t-1"));
+            assert_eq!(result, "12345 before [redacted][redacted] [redacted] [redacted] αβ");
+        }
+    }
+    let mut stream = OutputRedactor::default();
+    assert!(stream.push(&secrets, "t-1", "repeat").is_empty());
+    secrets.clear(Some("t-1"));
+    assert_eq!(stream.flush(&secrets, "t-1"), "[redacted]");
+}

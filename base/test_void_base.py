@@ -1155,7 +1155,9 @@ class Desktop(BuildFixture):
         self.assertEqual({'SKILL.md', *(path.name for path in topics.values())}, set(boot_checks.CROWBAROS_GUIDES))
         self.assertIn('crowbar describe', topics['System'].read_text())
         github = topics['GitHub'].read_text()
-        for term in ('gh auth status', 'CROWBAR_THREAD_ID', 'gh auth login'):
+        for guide_text in (entry, topics['System'].read_text(), github):
+            self.assertIn('request_secret', guide_text)
+        for term in ('gh auth status', 'CROWBAR_THREAD_ID', 'gh auth login --with-token < "$file"'):
             self.assertIn(term, github)
         software = topics['Software'].read_text()
         delegation = topics['Delegation'].read_text()

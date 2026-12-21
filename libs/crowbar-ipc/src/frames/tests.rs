@@ -52,6 +52,32 @@ fn temp_sock(label: &str) -> PathBuf {
 }
 
 #[test]
+fn private_frames_keep_the_wire_format_and_hide_unconsumed_input() {
+    let data = json!({"example":"sample text \"in quotes\""});
+    let mut single = Vec::new();
+    write_private_frame(&mut single, &data, 128).unwrap();
+    assert_eq!(single, encode_frame(&data));
+    let mut short = Vec::new();
+    assert!(write_private_frame(&mut short, &data, 8).is_err());
+    assert!(short.is_empty());
+    let parts = try_encode_frame_parts(&data, 8).unwrap();
+    let bytes = [single, parts].concat();
+    for width in 1..=bytes.len() {
+        let mut decoder = FrameDecoder::new_private(128);
+        let mut decoded = Vec::new();
+        for block in bytes.chunks(width) {
+            decoder.push(block);
+            assert!(!format!("{decoder:?}").contains("sample"));
+            while let Some(frame) = decoder.next_frame().unwrap() {
+                decoded.push(serde_json::from_slice::<Value>(&frame).unwrap());
+            }
+        }
+        assert!(decoder.is_empty());
+        assert_eq!(decoded, [data.clone(), data.clone()]);
+    }
+}
+
+#[test]
 fn decoder_reassembles_byte_by_byte_and_enforces_limit_immediately() {
     let mut dec = FrameDecoder::new(64);
     let f1 = encode_frame(&json!({ "reply": "ok" }));

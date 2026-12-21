@@ -21,7 +21,7 @@ use crate::store::{
     SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
-use crowbar_protocol::lever::{ActState, TOOL_GENERATE_IMAGE};
+use crowbar_protocol::lever::{ActState, ErrorCode, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
@@ -1683,6 +1683,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn archive(&mut self, thread_id: &str, archived: bool, children: &[String]) -> Result<(), String> {
         self.store.archive_thread(thread_id, archived)?;
         if archived {
+            self.turns.retire_secret_files(thread_id);
             self.forget_branch_returns(Some(thread_id), None, children);
         }
         Ok(())
@@ -1705,6 +1706,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
         let assignments = self.store.assignments_for_child(thread_id)?;
         self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.secrets_mut().clear(Some(thread_id));
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
         self.turns.remember_side(thread_id, None);
@@ -1732,10 +1734,7 @@ impl<'a> Recorder<'a> {
     /// None while all of it may yet be part of a picture.
     pub(super) fn answer_text(&mut self, thread_id: &str, turn: u64, text: &str, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = self.break_thought(thread_id, turn, log);
-        let safe_text = self
-            .turns
-            .text_redactor((thread_id.to_string(), String::new()))
-            .push(text);
+        let safe_text = self.turns.redact_text(thread_id, String::new(), text);
         if safe_text.is_empty() {
             return broadcasts;
         }
@@ -1754,13 +1753,8 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn break_thought(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        let _ = self.turns.break_thought(thread_id, turn);
         let mut broadcasts = Vec::new();
-        for (key, mut redactor) in self.turns.drain_thought_redactors(thread_id) {
-            let tail = redactor.flush();
-            if tail.is_empty() {
-                continue;
-            }
+        for (key, tail) in self.turns.flush_thoughts(thread_id, Some(turn)) {
             match self
                 .store
                 .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
@@ -1784,7 +1778,7 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let key = self.turns.thought_key(thread_id, turn, harness_thought_id);
-        let safe_text = self.turns.thought_redactor(thread_id, &key).push(text);
+        let safe_text = self.turns.redact_thought(thread_id, &key, text);
         if safe_text.is_empty() {
             return Vec::new();
         }
@@ -1839,7 +1833,7 @@ impl<'a> Recorder<'a> {
         let redactor_tail = self
             .turns
             .take_act_output_redactor(thread_id, &act_id)
-            .map(|mut r| r.flush())
+            .map(|mut r| r.flush(self.turns.secrets(), thread_id))
             .filter(|s| !s.is_empty());
         let mut fence_stripper = self
             .turns
@@ -1887,7 +1881,7 @@ impl<'a> Recorder<'a> {
             let _ = self.turns.take_live_act_output(thread_id, &act_id);
             return None;
         }
-        let safe_text = self.turns.act_output_redactor(thread_id, &act_id).push(text);
+        let safe_text = self.turns.redact_output(thread_id, &act_id, text);
         if safe_text.is_empty() {
             return None;
         }
@@ -2050,10 +2044,7 @@ impl<'a> Recorder<'a> {
         text: &str,
         log: &mut Log,
     ) -> Option<Broadcast> {
-        let safe_text = self
-            .turns
-            .text_redactor((thread_id.to_string(), format!("{subagent_id}:{role}")))
-            .push(text);
+        let safe_text = self.turns.redact_text(thread_id, format!("{subagent_id}:{role}"), text);
         if safe_text.is_empty() {
             return None;
         }
@@ -2092,7 +2083,9 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         update: &PendingMoveUpdate<'_>,
     ) -> Result<(), String> {
-        self.store.set_pending_move_target(thread_id, update, unix_now())
+        self.store.set_pending_move_target(thread_id, update, unix_now())?;
+        self.turns.retire_secret_files(thread_id);
+        Ok(())
     }
 
     /// Cancels a pending cross-harness move and returns the resulting mode.
@@ -2114,7 +2107,10 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         target: &SameSessionTarget<'_>,
     ) -> Result<(), String> {
-        self.store.set_thread_target_same_session(thread_id, target, unix_now())
+        self.store
+            .set_thread_target_same_session(thread_id, target, unix_now())?;
+        self.turns.retire_secret_files(thread_id);
+        Ok(())
     }
 
     /// Atomically commits a cross-harness move on turn start.
@@ -2133,6 +2129,7 @@ impl<'a> Recorder<'a> {
         let moved = self
             .store
             .commit_move_with_access(thread_id, commit, configured, unix_now())?;
+        self.turns.retire_secret_files(thread_id);
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
         Ok(moved)
@@ -2220,7 +2217,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn flush_turn_text(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         if let Some(mut redactor) = self.turns.take_text_redactor(&(thread_id.to_string(), String::new())) {
-            let tail = redactor.flush();
+            let tail = redactor.flush(self.turns.secrets(), thread_id);
             if !tail.is_empty() {
                 match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
                     Err(err) => store_failed(log, &err),
@@ -2231,19 +2228,16 @@ impl<'a> Recorder<'a> {
                 }
             }
         }
-        for (key, mut redactor) in self.turns.drain_thought_redactors(thread_id) {
-            let tail = redactor.flush();
-            if !tail.is_empty() {
-                match self
-                    .store
-                    .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
-                {
-                    Err(err) => store_failed(log, &err),
-                    Ok((id, at, seq, _)) => broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: thought_event(thread_id, turn, &id, tail, at, seq),
-                    }),
-                }
+        for (key, tail) in self.turns.flush_thoughts(thread_id, None) {
+            match self
+                .store
+                .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
+            {
+                Err(err) => store_failed(log, &err),
+                Ok((id, at, seq, _)) => broadcasts.push(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: thought_event(thread_id, turn, &id, tail, at, seq),
+                }),
             }
         }
         // Flush redactors for non-working subagents so finished entries do not linger in memory.
@@ -2293,6 +2287,8 @@ impl<'a> Recorder<'a> {
                 self.journal.keep_task_ending(thread_id.into(), turn, true);
             }
         }
+        self.turns.secrets_mut().end_turn(thread_id, turn);
+        self.turns.forget_stopped_secrets();
         let released = self.turns.release_caller_queue(thread_id, turn);
         self.withdraw_queued(released, log)
     }
@@ -2323,7 +2319,7 @@ impl<'a> Recorder<'a> {
         let mut broadcasts = Vec::new();
         for key in keys {
             if let Some(mut redactor) = self.turns.take_text_redactor(&key) {
-                let tail = redactor.flush();
+                let tail = redactor.flush(self.turns.secrets(), thread_id);
                 let role = key.1.strip_prefix(&prefix).unwrap_or("answer");
                 if !tail.is_empty() {
                     match self
@@ -2539,7 +2535,18 @@ impl<'a> Recorder<'a> {
         if patch.kind == Some(crowbar_protocol::viewer::INSPECT) {
             return None;
         }
-        match self.store.upsert_act(patch, unix_now()) {
+        let title = patch
+            .title
+            .map(|value| self.turns.secrets().redact(patch.thread_id, value));
+        let detail = patch
+            .detail
+            .map(|value| self.turns.secrets().redact(patch.thread_id, value));
+        let patch = ActPatch {
+            title: title.as_deref(),
+            detail: detail.as_deref(),
+            ..*patch
+        };
+        match self.store.upsert_act(&patch, unix_now()) {
             Ok((turn, act)) => {
                 if crate::mcp::private_tool_detail(&act.kind, &act.title) {
                     self.discard_live_act_output_for_call(patch.thread_id, turn, patch.harness_call_id);
@@ -2567,7 +2574,18 @@ impl<'a> Recorder<'a> {
         turn: u64,
         log: &mut Log,
     ) -> Option<(String, Broadcast)> {
-        match self.store.upsert_subagent_act(patch, unix_now()) {
+        let title = patch
+            .title
+            .map(|value| self.turns.secrets().redact(patch.thread_id, value));
+        let detail = patch
+            .detail
+            .map(|value| self.turns.secrets().redact(patch.thread_id, value));
+        let patch = SubagentActPatch {
+            title: title.as_deref(),
+            detail: detail.as_deref(),
+            ..*patch
+        };
+        match self.store.upsert_subagent_act(&patch, unix_now()) {
             Ok(act) => {
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
@@ -2587,9 +2605,31 @@ impl<'a> Recorder<'a> {
         request: &NewRequest<'_>,
         target: super::turns::RequestTarget,
         log: &mut Log,
-    ) -> Option<Broadcast> {
+    ) -> Result<Broadcast, (ErrorCode, &'static str)> {
+        if matches!(target, super::turns::RequestTarget::Bridge(_))
+            && [Some(request.title), request.detail, request.path]
+                .into_iter()
+                .flatten()
+                .any(|text| self.turns.secrets().redact(request.thread_id, text) != text)
+        {
+            return Err((ErrorCode::Refused, "The action cannot be shown for confirmation."));
+        }
+        self.hold_request(request, target, None, log)
+            .map(|(_, event)| event)
+            .ok_or((ErrorCode::StorageError, "Could not record the request."))
+    }
+
+    pub(super) fn hold_request(
+        &mut self,
+        request: &NewRequest<'_>,
+        target: super::turns::RequestTarget,
+        secret: Option<crowbar_protocol::lever::SecretRequest>,
+        log: &mut Log,
+    ) -> Option<(String, Broadcast)> {
         match self.store.insert_request(request, unix_now()) {
-            Ok(record) => {
+            Ok(mut record) => {
+                record.secret = secret;
+                let id = record.id.clone();
                 let event = Broadcast {
                     thread_id: request.thread_id.to_string(),
                     message: request_event(request.thread_id, request.turn_number, &record),
@@ -2603,7 +2643,7 @@ impl<'a> Recorder<'a> {
                         record,
                     },
                 );
-                Some(event)
+                Some((id, event))
             }
             Err(err) => {
                 self.could_not_save(request.thread_id, &err, log);
@@ -2634,6 +2674,7 @@ impl<'a> Recorder<'a> {
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
                 let mut record = waiting.record;
+                record.secret = None;
                 if crate::mcp::private_tool_detail(&record.kind, &record.title) {
                     record.detail = None;
                 }

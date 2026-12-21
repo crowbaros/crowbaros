@@ -1627,6 +1627,30 @@ fn review_discovery_only_waits_while_a_session_is_opening() {
 }
 
 #[test]
+fn private_call_evidence_expires_even_when_the_tool_result_never_arrives() {
+    use super::ClaudeHarness;
+    use crate::harness::{Harness, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        ..Default::default()
+    };
+    let mut h = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    h.thread_to_session.insert("parent".into(), "session".into());
+    let mut events = Vec::new();
+    let input = json!({"label":"Code","reason":"Pair the tablet"});
+    h.send_prompt("parent", 1, "session", None, Default::default(), "Pair");
+    h.handle_message(
+        json!({"type":"assistant","session_id":"session","parent_tool_use_id":null,
+            "message":{"role":"assistant","content":[{"type":"tool_use","id":"first","name":"mcp__crowbar__request_secret","input":input}]}}),
+        &mut events,
+    );
+    assert_eq!(h.secret_call_session("parent", Some("first"), &input), Some("session"));
+    h.handle_message(json!({"type":"result","subtype":"error","is_error":true}), &mut events);
+    h.send_prompt("parent", 2, "session", None, Default::default(), "Try again");
+    assert_eq!(h.secret_call_session("parent", Some("first"), &input), None);
+}
+
+#[test]
 fn a_resumed_native_task_notification_does_not_finish_the_queued_parent_command() {
     use super::ClaudeHarness;
     use crate::harness::{HarnessEvent, HarnessLaunchOptions};

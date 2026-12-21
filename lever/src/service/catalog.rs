@@ -1195,7 +1195,11 @@ impl Service {
     /// store took it.
     pub(super) fn save_model(&mut self, thread_id: &str, model: &str) -> (Option<Broadcast>, Result<(), String>) {
         let changes = self.model_changes(thread_id, model);
-        (changes, self.store.set_thread_model(thread_id, model, unix_now()))
+        let saved = self.store.set_thread_model(thread_id, model, unix_now());
+        if changes.is_some() && saved.is_ok() {
+            self.retire_secret_files(thread_id);
+        }
+        (changes, saved)
     }
 
     /// Saves a thread's effort where the record has another, and tells who

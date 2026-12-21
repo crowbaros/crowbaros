@@ -213,10 +213,12 @@ impl Service {
 
     fn refuse_thread_history(&self, request: &ClientRequest) -> Option<wire::RequestOutcome> {
         match request {
-            ClientRequest::Answer { .. } | ClientRequest::AnswerShare { .. } => Some(error_outcome(
-                ErrorCode::Unauthorized,
-                "Only the person can answer a request.",
-            )),
+            ClientRequest::Answer { .. } | ClientRequest::AnswerSecret { .. } | ClientRequest::AnswerShare { .. } => {
+                Some(error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the person can answer a request.",
+                ))
+            }
             ClientRequest::Send {
                 thread: Some(target), ..
             } if matches!(self.peers.request_sender(), Some(RequestSender::Thread(owner)) if owner == target)
@@ -388,6 +390,11 @@ impl Service {
                 answer,
                 responses,
             } => self.handle_answer(&thread, &request, &answer, responses, log),
+            ClientRequest::AnswerSecret {
+                thread,
+                request,
+                values,
+            } => self.handle_secret_answer(&thread, &request, values, log),
             ClientRequest::AnswerShare {
                 thread,
                 request,

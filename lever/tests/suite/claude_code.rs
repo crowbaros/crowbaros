@@ -2329,6 +2329,40 @@ fn delegation(id: &str) -> Value {
 }
 
 #[test]
+fn claude_private_requests_distinguish_the_native_helper_and_parent_with_the_same_retry_key() {
+    let dir = TempDir::new();
+    let prompt = |id: &str| {
+        json!({
+            "step":"call_mcp","id":id,"server":"crowbar","tool":"request_secret",
+            "arguments":{"label":"Service login","reason":"Connect to the service","clientRequestId":"same"}
+        })
+    };
+    let rules = json!([{"contains":"Sign in twice","steps":[
+        {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+            prompt("worker-call"),{"step":"text","text":"Native reply"}
+        ]},
+        prompt("main-call"),{"step":"text","text":"Parent reply"}
+    ]}]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut person = handshake(&lever.person);
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Sign in twice", &dir.0.join("work"));
+    for native in [true, false] {
+        let event = read_until(&mut peer, |v| {
+            (v["event"] == "request" && v["state"] == "waiting")
+                || matches!(v["event"].as_str(), Some("failed" | "done"))
+        });
+        assert_eq!(event["kind"], "request_secret", "{event}");
+        assert_eq!(event["subagent"].is_string(), native, "{event}");
+        let declined = call(
+            &mut person,
+            json!({"op":"answer-secret","thread":parent,"request":event["request"],"values":null}),
+        );
+        assert_eq!(declined["reply"], "ok", "{declined}");
+    }
+    assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+}
+
+#[test]
 fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_call() {
     let dir = TempDir::new();
     let launch = |id: &str| {

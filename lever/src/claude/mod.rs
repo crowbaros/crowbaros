@@ -606,6 +606,18 @@ impl Harness for ClaudeHarness {
         self.session_to_thread.get(session_id).map(String::as_str)
     }
 
+    fn secret_call_session<'a>(
+        &'a self,
+        thread: &str,
+        evidence: Option<&'a str>,
+        arguments: &Value,
+    ) -> Option<&'a str> {
+        if self.stop_requested || self.active_turn.as_ref()?.1 != thread {
+            return None;
+        }
+        self.caller.secret_session(evidence?, arguments)
+    }
+
     fn review_calls_ready(&self) -> std::task::Poll<bool> {
         if self.pending_session.is_some()
             && self.pending_controls.values().any(|control| {
@@ -827,6 +839,7 @@ impl Harness for ClaudeHarness {
         };
         if self.task_to_thread.contains_key(session_id) {
             self.stopped_subagent_tasks.insert(session_id.to_string());
+            self.caller.retire_subagent(session_id);
             let req_id = transport.next_request_id();
             transport.send_json(&stop_task_request(&req_id, session_id));
             self.pending_controls.insert(req_id, PendingControl::StopTask);

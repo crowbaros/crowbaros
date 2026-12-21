@@ -40,6 +40,7 @@ pub(super) struct ParentCalls {
     seen_prompts: Option<HashSet<String>>,
     turn_digests: Vec<String>,
     calls: HashMap<String, Call>,
+    secret_calls: HashMap<String, (String, Value)>,
 }
 
 fn main_only(value: &Value) -> bool {
@@ -250,13 +251,44 @@ impl ParentCalls {
         self.session.as_deref() == Some(session) && matches!(self.calls.get(id), Some(Call::Claimed))
     }
 
+    pub(super) fn observe_secret(
+        &mut self,
+        message: &Value,
+        id: &str,
+        session: &str,
+        child: Option<&str>,
+        input: &Value,
+    ) {
+        if message["session_id"] == session
+            && message["message"]["role"] == "assistant"
+            && input.is_object()
+            && message.get("isReplay").is_none()
+            && message.get("is_replay").is_none()
+            && (child.is_some() || (message.get("parent_tool_use_id") == Some(&Value::Null) && main_only(message)))
+        {
+            self.secret_calls
+                .insert(id.to_owned(), (child.unwrap_or(session).to_owned(), input.clone()));
+        }
+    }
+
+    pub(super) fn secret_session(&self, id: &str, arguments: &Value) -> Option<&str> {
+        let (owner, observed) = self.secret_calls.get(id)?;
+        (arguments == observed).then_some(owner)
+    }
+
+    pub(super) fn retire_subagent(&mut self, task: &str) {
+        self.secret_calls.retain(|_, (owner, _)| owner != task);
+    }
+
     pub(super) fn finish(&mut self, id: &str) {
         self.calls.remove(id);
+        self.secret_calls.remove(id);
     }
 
     pub(super) fn end(&mut self) {
         self.prompt = Prompt::Idle;
         self.calls.clear();
+        self.secret_calls.clear();
     }
 }
 
@@ -572,6 +604,29 @@ mod tests {
                 _ => calls.answer_permission("one", 1, action == "approved"),
             }
             assert_eq!(claim(&mut calls), action == "approved", "{action}");
+        }
+    }
+
+    #[test]
+    fn secret_calls_end_with_their_owner_and_ignore_replayed_messages() {
+        let mut calls = parent();
+        let input = json!({"label":"Code","reason":"Pair the tablet"});
+        let message = json!({"session_id":"owner","message":{"role":"assistant"},"parent_tool_use_id":null});
+        calls.observe_secret(&message, "first", "owner", None, &input);
+        calls.observe_secret(&message, "second", "owner", Some("child"), &input);
+        assert_eq!(calls.secret_session("second", &input), Some("child"));
+        calls.retire_subagent("child");
+        assert_eq!(calls.secret_session("second", &input), None);
+        assert_eq!(calls.secret_session("first", &input), Some("owner"));
+        calls.close();
+        assert_eq!(calls.secret_session("first", &input), None);
+        for flag in ["isReplay", "is_replay"] {
+            let mut replay = message.clone();
+            replay[flag] = json!(true);
+            for child in [None, Some("child")] {
+                calls.observe_secret(&replay, "late", "owner", child, &input);
+                assert_eq!(calls.secret_session("late", &input), None);
+            }
         }
     }
 

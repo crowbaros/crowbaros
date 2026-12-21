@@ -58,13 +58,14 @@ fn settings_with_comments_and_trailing_commas_are_read() {
 
 #[test]
 fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
-    let with_image = |mut rules: Value| {
+    let with_builtin_rules = |mut rules: Value| {
+        rules["crowbar_request_secret"] = rules["crowbar_desktop_context"].clone();
         rules["crowbar_generate_image"] = rules["crowbar_delegate"].clone();
         rules
     };
     assert_eq!(
         ask_first_permission(&[]),
-        with_image(json!({
+        with_builtin_rules(json!({
             "bash": { "*": "ask" },
             "edit": { "*": "ask" },
             "crowbar_*": { "*": "ask" },
@@ -118,7 +119,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     let permission = ask_first_permission(&[theirs]);
     assert_eq!(
         permission,
-        with_image(json!({
+        with_builtin_rules(json!({
             "bash": { "*": "ask", "git status": "allow", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },
@@ -212,7 +213,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     let every = json!({ "permission": { "*": "deny", "read": "allow", "bash": { "git status": "allow" } } });
     assert_eq!(
         ask_first_permission(&[every]),
-        with_image(json!({
+        with_builtin_rules(json!({
             "bash": { "*": "deny", "git status": "allow" },
             "edit": { "*": "deny" },
             "crowbar_*": { "*": "deny" },
@@ -261,7 +262,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
         ] });
     assert_eq!(
         ask_first_permission(&[listed]),
-        with_image(json!({
+        with_builtin_rules(json!({
             "bash": { "*": "ask", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },
@@ -402,7 +403,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     });
     assert_eq!(
         ask_first_permission(&[patterned]),
-        with_image(json!({
+        with_builtin_rules(json!({
             "bash": { "*": "ask", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },
@@ -449,7 +450,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     });
     assert_eq!(
         ask_first_permission(&[older]),
-        with_image(json!({
+        with_builtin_rules(json!({
             "bash": { "*": "ask", "rm *": "deny" },
             "edit": { "*": "ask", "secret/**": "deny" },
             "crowbar_*": { "*": "ask" },

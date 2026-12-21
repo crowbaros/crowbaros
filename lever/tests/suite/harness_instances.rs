@@ -2860,6 +2860,44 @@ fn antigravity_reconfirms_the_mode_after_a_model_reply_omits_it() {
 }
 
 #[test]
+fn antigravity_ask_first_goes_directly_to_one_private_request() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes":true, "mode_values":["default","plan"],
+            "models":[{"id":"one","name":"One"}],
+            "turns":[{"steps":[{"kind":"mcp_call","id":"login","tool":"request_secret",
+                "arguments":{"label":"Device code","reason":"Pair the tablet"}}]}]
+        }),
+    );
+    let lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let mut person = handshake(&lever.person);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","mode":"ask-first","text":"Pair"}),
+    );
+    assert_eq!(sent["reply"], "sent");
+    let thread = sent["thread"].as_str().unwrap();
+    let request = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "done" | "failed" | "interrupted"))
+    });
+    assert_eq!(request["kind"], "request_secret");
+    assert_eq!(request["secret"]["reason"], "Pair the tablet");
+    let reply = ask_lever(
+        &mut person,
+        json!({"op":"answer-secret","thread":thread,"request":request["request"],"values":null}),
+    );
+    assert_eq!(reply["reply"], "ok");
+    assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "done");
+    let history = resume(&mut peer, thread);
+    let requests = history["turns"][0]["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["answer"], "declined");
+}
+
+#[test]
 fn antigravity_uses_ask_first_when_the_global_default_is_full_access() {
     let dir = TempDir::new();
     let script = write_script(

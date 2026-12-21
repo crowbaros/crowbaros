@@ -10,6 +10,7 @@ mod drafts;
 mod forks;
 mod history;
 mod review_returns;
+mod secrets;
 mod thread_actions;
 mod wait_thread;
 

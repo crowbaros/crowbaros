@@ -905,6 +905,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
     }
     for tool in [
         "crowbar_desktop_context",
+        "crowbar_request_secret",
         "crowbar_read_clipboard",
         "crowbar_read_selection",
         "crowbar_capture_window",

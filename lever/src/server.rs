@@ -695,6 +695,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     };
 
     service::sweep_stale_captures_dir();
+    service::sweep_stale_secrets();
     for sweep in ALL_HARNESS_SPECS.iter().filter_map(|spec| spec.sweep_at_start) {
         sweep();
     }

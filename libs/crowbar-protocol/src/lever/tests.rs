@@ -318,6 +318,34 @@ fn steer_offset_and_mode_name_helpers() {
 }
 
 #[test]
+fn a_private_answer_has_room_for_all_eight_fully_escaped_fields_and_redacts_debug_output() {
+    for values in [
+        None,
+        Some(
+            (0..MAX_SECRET_FIELDS)
+                .map(|n| {
+                    let field = format!("sample{}", "\u{1}".repeat(MAX_SECRET_FIELD_BYTES - 6));
+                    assert!(valid_secret_field(&field));
+                    assert!(!valid_secret_field(&format!("{field}x")));
+                    (format!("field{n}"), SecretValue::new(field))
+                })
+                .collect(),
+        ),
+    ] {
+        let request = ClientRequest::AnswerSecret {
+            thread: "t-one".into(),
+            request: "r-one".into(),
+            values,
+        };
+        let mut frame = Vec::new();
+        request.write_to(&mut frame).unwrap();
+        let received: ClientRequest = crowbar_ipc::frames::read_frame(&mut frame.as_slice(), 512 * 1024).unwrap();
+        assert_eq!(received, request);
+        assert!(!format!("{received:?}").contains("sample"));
+    }
+}
+
+#[test]
 fn request_questions_and_answer_responses_roundtrip() {
     let req = Event::Request {
         thread: "t-1".into(),
@@ -334,6 +362,7 @@ fn request_questions_and_answer_responses_roundtrip() {
                 answer: "no".into(),
                 name: "Refuse".into(),
             }],
+            secret: None,
             questions: vec![RequestQuestion {
                 id: "q-1".into(),
                 header: Some("Framework".into()),

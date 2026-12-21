@@ -153,6 +153,35 @@ pub const MAX_LAUNCH_ARGS: usize = 64;
 /// The longest file or link argument of a launch request, in bytes.
 pub const MAX_LAUNCH_ARG_BYTES: usize = 4096;
 
+/// Returns the host a person will open, without credentials or a port.
+pub fn web_url_host(url: &str) -> Option<&str> {
+    if url.len() > MAX_LAUNCH_ARG_BYTES
+        || url.contains('\\')
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    if url.split('%').skip(1).any(|escape| {
+        !escape
+            .as_bytes()
+            .first_chunk::<2>()
+            .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return None;
+    }
+    let (_, rest) = url.split_once("://")?;
+    let suffix = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
+    let authority = &url[..url.len() - suffix.len()];
+    let parsed = crate::lever::check_base_url(authority).ok()?;
+    let last = parsed.host.rsplit('.').next()?;
+    if let Some(digits) = last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"))
+        && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(parsed.host)
+}
+
 /// How long the launcher service lets an app take to start before it
 /// refuses the launch. A client waits longer than this for the reply.
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
@@ -1790,6 +1819,32 @@ mod tests {
         let file = r#"{"fraction":0.38,"popped":true}"#;
         assert_eq!(DrawerPlace::from_slice_lenient(file.as_bytes()), Some(wide));
         assert_eq!(serde_json::from_str::<DrawerPlace>(file).unwrap(), wide);
+    }
+
+    #[test]
+    fn web_links_have_an_unambiguous_host_and_no_embedded_credentials() {
+        for (url, host) in [
+            ("https://example.org/login?next=account#token", "example.org"),
+            ("HTTP://[::1]:8080/a%20b", "[::1]"),
+            ("http://localhost?next=/login", "localhost"),
+        ] {
+            assert_eq!(web_url_host(url), Some(host));
+        }
+        for url in [
+            "file:///tmp/x",
+            "javascript:alert(1)",
+            "https:///invalid",
+            "http://",
+            "https://name@example.org/",
+            "https://example.org:65536/",
+            "https://example.org\\@other.org",
+            "http://0x7f000001",
+            "http://127.1",
+            "https://example.org/%xy",
+            "https://example.org/a\nb",
+        ] {
+            assert_eq!(web_url_host(url), None, "{url}");
+        }
     }
 
     #[test]

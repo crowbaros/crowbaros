@@ -246,6 +246,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Stop { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
+        | ClientRequest::AnswerSecret { .. }
         | ClientRequest::AnswerShare { .. }
         | ClientRequest::Unqueue { .. }
         | ClientRequest::Archive { .. }
@@ -728,6 +729,34 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             },
         },
         "answer" => answer(value)?,
+        "answer-secret" => {
+            let thread = thread(value)?;
+            let Some(request) = non_empty(value, "request") else {
+                return refused("Expected a non-empty string request field.");
+            };
+            let values = match value.get("values") {
+                Some(Value::Null) => None,
+                Some(Value::Object(fields)) if fields.len() <= crowbar_protocol::lever::MAX_SECRET_FIELDS => {
+                    let mut values = BTreeMap::new();
+                    for (key, field) in fields {
+                        let Some(text) = field
+                            .as_str()
+                            .filter(|v| crowbar_protocol::lever::valid_secret_field(v))
+                        else {
+                            return refused("Use one line of at most 8192 bytes per field.");
+                        };
+                        values.insert(key.clone(), SecretValue::new(text));
+                    }
+                    Some(values)
+                }
+                _ => return refused("Provide the fields or decline the request."),
+            };
+            ClientRequest::AnswerSecret {
+                thread,
+                request: request.to_owned(),
+                values,
+            }
+        }
         "answer-share" => {
             let thread = thread(value)?;
             let Some(request) = non_empty(value, "request") else {
@@ -1683,6 +1712,16 @@ mod tests {
                 request: "r-1".into(),
                 answer: String::new(),
                 responses: None,
+            },
+            ClientRequest::AnswerSecret {
+                thread: thread(),
+                request: "r-1".into(),
+                values: Some(BTreeMap::from([("secret".into(), SecretValue::new("example-only"))])),
+            },
+            ClientRequest::AnswerSecret {
+                thread: thread(),
+                request: "r-1".into(),
+                values: None,
             },
             ClientRequest::AnswerShare {
                 thread: thread(),

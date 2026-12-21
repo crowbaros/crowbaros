@@ -916,6 +916,18 @@ impl ClaudeHarness {
                     }
 
                     let is_new = self.emitted_tool_ids.insert(call_id.clone());
+                    if is_new
+                        && self.active_turn.is_some()
+                        && !self.stop_requested
+                        && crowbar_mcp_tool_name(name) == Some(crate::mcp::TOOL_REQUEST_SECRET)
+                        && let Some(session) = self.thread_to_session.get(&thread_id)
+                        && !child_task
+                            .as_ref()
+                            .is_some_and(|task| self.stopped_subagent_tasks.contains(task))
+                    {
+                        self.caller
+                            .observe_secret(value, &call_id, session, child_task.as_deref(), &input);
+                    }
                     if let Some(ref task_id) = child_task {
                         self.tool_owner_subagent.insert(call_id.clone(), task_id.clone());
                         events.push(HarnessEvent::SubagentAct {
@@ -1215,6 +1227,7 @@ impl ClaudeHarness {
                 {
                     return;
                 }
+                self.caller.retire_subagent(task_id);
                 let raw_status = value.get("status").and_then(Value::as_str).unwrap_or("completed");
                 let state = if self.stopped_subagent_tasks.remove(task_id) || raw_status == "stopped" {
                     "stopped"

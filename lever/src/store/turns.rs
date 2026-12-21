@@ -1582,6 +1582,7 @@ impl Store {
             path: request.path.map(str::to_string),
             answers: request.answers.to_vec(),
             questions: sanitized_questions,
+            secret: None,
             state: RequestState::Waiting,
             answer: None,
         })
@@ -1659,6 +1660,7 @@ impl Store {
                         detail: r.get(6)?,
                         path: r.get(7)?,
                         answers: serde_json::from_str(&answers).unwrap_or_default(),
+                        secret: None,
                         questions: questions
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),

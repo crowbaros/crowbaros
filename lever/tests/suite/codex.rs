@@ -290,6 +290,62 @@ fn thread_controls_use_native_settings_and_compaction_keeps_the_record() {
 }
 
 #[test]
+fn bridge_confirmations_do_not_record_an_active_private_value_in_the_arguments() {
+    use std::os::unix::fs::DirBuilderExt;
+    let unique = TempDir::new();
+    let path = Path::new("/dev/shm").join(unique.0.file_name().unwrap());
+    std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let dir = TempDir(path);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir.0.join("lever-runtime"))
+        .unwrap();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let mut person = handshake(&lever.person);
+    let sample = "example-\"pairing";
+    std::fs::write(
+        dir.0.join("tool-calls"),
+        json!([
+            {"name":"request_secret","arguments":{"label":"Code","reason":"Pair the tablet"}},
+            {"name":"make_project","arguments":{"name":sample}},
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"fixture","mode":"workspace-write",
+                       "cwd":"/tmp","text":"Use the review tools"}),
+    );
+    assert_eq!(sent["reply"], "sent");
+    let parent = sent["thread"].as_str().unwrap();
+    let waiting = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "done" | "failed"))
+    });
+    assert_eq!(waiting["kind"], "request_secret");
+    let answer = call(
+        &mut person,
+        json!({"op":"answer-secret","thread":parent,
+        "request":waiting["request"],"values":{"secret":sample}}),
+    );
+    assert_eq!(answer["reply"], "ok");
+    let end = read_until(&mut peer, |v| {
+        (v["event"] == "request" && v["request"] != waiting["request"])
+            || matches!(v["event"].as_str(), Some("done" | "failed" | "interrupted"))
+    });
+    assert_eq!(end["event"], "done");
+    let history = resume(&mut peer, parent);
+    let turn = &history["turns"][0];
+    assert_eq!(turn["requests"].as_array().unwrap().len(), 1);
+    let result: Value = serde_json::from_str(turn["answer"].as_str().unwrap()).unwrap();
+    assert!(result["replies"][0]["file"].is_string());
+    assert!(result["replies"][1]["error"].is_string());
+    assert!(!lever.log_text().contains("example-"));
+}
+
+#[test]
 fn bridge_confirmation_is_required_on_both_start_and_resume() {
     let dir = TempDir::new();
     let mut tid = None;

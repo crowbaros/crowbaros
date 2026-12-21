@@ -16,6 +16,10 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
 
 enum Asking {
+    Private {
+        request: String,
+        input: Box<crate::connection::PrivateInput>,
+    },
     Choice {
         request: String,
         answers: Vec<String>,
@@ -32,7 +36,9 @@ enum Asking {
 impl Asking {
     fn request_id(&self) -> &str {
         match self {
-            Asking::Choice { request, .. } | Asking::Questions { request, .. } => request,
+            Asking::Choice { request, .. } | Asking::Questions { request, .. } | Asking::Private { request, .. } => {
+                request
+            }
         }
     }
 }
@@ -387,7 +393,7 @@ fn watch(
     let WatchStart {
         mut turn,
         mut answer,
-        typing,
+        mut typing,
         waiting,
     } = start;
     let prompted = std::io::stdin().is_terminal();
@@ -396,6 +402,7 @@ fn watch(
     let mut stopping = false;
     let mut thread_stopped = false;
     let mut asking: Option<Asking> = None;
+    let mut discarding: Option<Box<crate::connection::PrivateInput>> = None;
     // In-flight request awaiting Lever's Reply so refused answers re-queue and prompts serialize.
     let mut taken: Option<(u64, RequestWire)> = None;
     let mut open: Vec<String> = Vec::new();
@@ -413,6 +420,10 @@ fn watch(
         if prompted {
             queued.push_back((req_turn, request));
         } else {
+            if request.secret.is_some() {
+                lever.end_piped_input();
+                typing = Typing::Waits;
+            }
             let sub_title = activity.title_for_request(&request);
             show_request(&mut answer, &request, thread, false, sub_title)?;
         }
@@ -422,11 +433,16 @@ fn watch(
     let own = turn;
     let mut own_end: Option<Ended> = None;
     loop {
-        if (turn.is_none() || ended.is_some()) && (!prompted || open.is_empty()) && !activity.working_on(thread) {
+        if discarding.is_none()
+            && (turn.is_none() || ended.is_some())
+            && (!prompted || open.is_empty())
+            && !activity.working_on(thread)
+        {
             answer.end()?;
             return Ok(Some(stopped_or(stopping, own_end.or(ended).unwrap_or(*last))));
         }
         if asking.is_none()
+            && discarding.is_none()
             && taken.is_none()
             && !stopping
             && let Some((req_turn, request)) = queued.pop_front()
@@ -435,7 +451,21 @@ fn watch(
             show_request(&mut answer, &request, thread, true, sub_title)?;
             let req_id = plain(&request.id).into_owned();
             let answers = answers_of(&request);
-            if request.kind == "question" && !request.questions.is_empty() {
+            if let Some(secret) = &request.secret {
+                if let Some(entry) = crate::connection::PrivateInput::open(&secret.fields) {
+                    asking = Some(Asking::Private {
+                        request: req_id,
+                        input: Box::new(entry),
+                    });
+                } else {
+                    eprintln!("  Could not secure terminal input. Declining.");
+                    lever.send(&ClientRequest::AnswerSecret {
+                        thread: thread.to_owned(),
+                        request: req_id,
+                        values: None,
+                    })?;
+                }
+            } else if request.kind == "question" && !request.questions.is_empty() {
                 asking = Some(Asking::Questions {
                     request: req_id,
                     questions: request.questions.clone(),
@@ -454,12 +484,16 @@ fn watch(
         debug_assert!(asking.is_none() || taken.is_some());
         let now = if stopping {
             Typing::Waits
-        } else if asking.is_some() {
+        } else if asking.is_some() || discarding.is_some() {
             Typing::Wanted
         } else {
             typing
         };
-        let msg = match lever.next(now).inspect_err(|_| {
+        let private = match asking.as_mut() {
+            Some(Asking::Private { input, .. }) => Some(input.as_mut()),
+            _ => discarding.as_deref_mut(),
+        };
+        let msg = match lever.next_with_private_input(now, private).inspect_err(|_| {
             let _ = activity.leave(&mut answer);
             if asking.is_some() {
                 eprintln!();
@@ -471,6 +505,7 @@ fn watch(
                 return Ok(Some(Ended::Stopped));
             }
             Happening::Interrupt => {
+                discarding = None;
                 let was_asking = asking.take().is_some();
                 if was_asking {
                     eprintln!();
@@ -524,7 +559,19 @@ fn watch(
                 return Ok(None);
             }
             Happening::Line(line) => {
+                if discarding.take().is_some() {
+                    eprintln!();
+                    continue;
+                }
                 match asking.take() {
+                    Some(Asking::Private { request, mut input }) => {
+                        if let Some(message) = input.accept(thread, &request, line) {
+                            drop(input);
+                            lever.send(&message)?;
+                        } else {
+                            asking = Some(Asking::Private { request, input });
+                        }
+                    }
                     Some(Asking::Choice { request, answers }) => {
                         let chosen = line.trim();
                         if answers.iter().any(|a| a == chosen) {
@@ -598,6 +645,7 @@ fn watch(
             Err(reply) => {
                 if let Some(code) = refused(&reply)
                     && *code != ErrorCode::NoRequest
+                    && !(code == &ErrorCode::StorageError && taken.as_ref().is_some_and(|(_, r)| r.secret.is_some()))
                     && asking.is_none()
                     && let Some((req_turn, request)) = taken.take()
                     && open.iter().any(|r| r == &plain(&request.id))
@@ -638,6 +686,10 @@ fn watch(
                 if prompted && !stopping {
                     queued.push_back((req_turn, request));
                 } else {
+                    if !prompted && request.secret.is_some() {
+                        lever.end_piped_input();
+                        typing = Typing::Waits;
+                    }
                     show_request(&mut answer, &request, thread, false, sub_title)?;
                 }
                 continue;
@@ -648,10 +700,17 @@ fn watch(
                 taken = None;
             }
             if asking.as_ref().is_some_and(|a| a.request_id() == id) {
-                asking = None;
+                if let Some(Asking::Private { mut input, .. }) = asking.take()
+                    && input.discard_pending()
+                {
+                    discarding = Some(input);
+                }
                 eprintln!();
             }
             show_request(&mut answer, &request, thread, false, sub_title)?;
+            if discarding.is_some() {
+                eprintln!("  Input discarded. Press Enter to continue.");
+            }
             continue;
         }
         // Follow a newly started turn when only watching requests or when the harness wakes a follow-up turn after ours ended.
@@ -744,7 +803,7 @@ fn watch(
             })?;
             thread_stopped = true;
         }
-        if (stopping || !prompted || open.is_empty()) && !activity.working_on(thread) {
+        if discarding.is_none() && (stopping || !prompted || open.is_empty()) && !activity.working_on(thread) {
             return Ok(Some(stopped_or(stopping, own_end.unwrap_or(end))));
         }
         ended = Some(end);
@@ -1245,6 +1304,9 @@ pub(crate) fn repl(
                                 thread: tid, request, ..
                             } => {
                                 let sub_title = activity.title_for_request(&request);
+                                if !prompted && request.secret.is_some() {
+                                    lever.end_piped_input();
+                                }
                                 show_request(&mut answer, &request, &tid, false, sub_title)?;
                             }
                             _ => {}

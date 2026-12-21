@@ -759,6 +759,7 @@ pub struct RequestRecord {
     pub path: Option<String>,
     pub answers: Vec<(String, String)>,
     pub questions: Vec<RequestQuestion>,
+    pub secret: Option<crowbar_protocol::lever::SecretRequest>,
     /// `waiting`, `answered`, or `withdrawn`.
     pub state: RequestState,
     pub answer: Option<String>,
