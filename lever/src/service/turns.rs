@@ -702,25 +702,18 @@ impl TurnTracker {
         requested_turn: Option<u64>,
         now: Instant,
     ) -> Vec<String> {
-        let mut turns = HashSet::new();
-        if let Some(active) = self.working_turn(thread_id)
-            && requested_turn.is_none_or(|turn| turn == active.turn)
-        {
-            turns.insert(active.turn);
-        }
         let mut child_sessions_to_cancel = Vec::new();
         for sub in self.working_subagents.values_mut() {
             if sub.thread_id == thread_id && requested_turn.is_none_or(|t| sub.turn == t) {
                 if sub.stop_asked.is_none() {
                     sub.stop_asked = Some(now);
                 }
-                turns.insert(sub.turn);
                 child_sessions_to_cancel.push(sub.harness_session_id.clone());
             }
         }
         if let Some(sessions) = self.harness_children.get_mut(thread_id) {
             for run in sessions.values_mut().flatten() {
-                if turns.contains(&run.turn) {
+                if requested_turn.is_none_or(|turn| turn == run.turn) {
                     run.stopped = true;
                 }
             }
@@ -3112,11 +3105,18 @@ mod tests {
             tracker.take_working_subagent("subagent");
             assert!(!tracker.insert_harness_child("thread", "session"));
             assert_eq!(tracker.launcher_stopped("thread", "session"), Some(true));
-            tracker.hold_working_subagent("subagent".into(), subagent());
-            assert_eq!(tracker.launcher_stopped("thread", "session"), Some(false));
-            tracker.ask_subagents_to_stop("thread", None, Instant::now());
-            tracker.take_working_subagent("subagent");
-            assert_eq!(tracker.launcher_stopped("thread", "session"), Some(true));
+            for scope in [Some(4), None] {
+                tracker.hold_working_subagent("subagent".into(), subagent());
+                tracker.take_working_subagent("subagent");
+                tracker.ask_subagents_to_stop("thread", Some(5), Instant::now());
+                assert_eq!(tracker.launcher_stopped("thread", "session"), Some(false));
+                assert!(
+                    tracker
+                        .ask_subagents_to_stop("thread", scope, Instant::now())
+                        .is_empty()
+                );
+                assert_eq!(tracker.launcher_stopped("thread", "session"), Some(true));
+            }
             if delete {
                 tracker.forget_subagent_thread("thread");
             } else {
@@ -3156,6 +3156,15 @@ mod tests {
         db.execute("UPDATE turns SET state='working' WHERE turn_number=1", [])
             .unwrap();
         assert!(!stopped(&service));
+        let meta = service.recorded().meta("thread").unwrap().unwrap();
+        let dispatch = TurnDispatch::PromptInFlight {
+            session_id: "root".into(),
+        };
+        let mut active = WorkingTurn::harness(1, meta, dispatch);
+        active.stop_asked = Some(Instant::now());
+        service.turns.begin_working_turn("thread".into(), active);
+        assert!(stopped(&service));
+        service.turns.take_working_turn("thread");
         service.journal.push_turn_ending("thread", 1, TurnState::Stopped, None);
         assert!(stopped(&service));
         service.journal.push_turn_ending("thread", 1, TurnState::Done, None);

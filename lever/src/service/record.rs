@@ -683,8 +683,9 @@ impl<'a> Recorded<'a> {
             return Some(Instant::now());
         }
         if let Ok(Some(original)) = self.subagent_turn(thread_id, session) {
-            return (self.turn_state(thread_id, original).ok().flatten() == Some(TurnState::Stopped))
-                .then(Instant::now);
+            return (self.stop_caught(thread_id, original)
+                || self.turn_state(thread_id, original).ok().flatten() == Some(TurnState::Stopped))
+            .then(Instant::now);
         }
         self.stop_over_new_subagent(thread_id, turn)
     }
