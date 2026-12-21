@@ -3,7 +3,7 @@
 //! portal, and the signal that tells apps when a setting changes.
 
 use crate::appearance::{Appearance, Watcher};
-use crate::settings::{self, APPEARANCE};
+use crate::settings;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use zbus::blocking::{Connection, MessageIterator};
@@ -114,6 +114,7 @@ pub(crate) fn serve(connection: Connection, name: &str, watcher: Watcher) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::APPEARANCE;
     use crowbar_theme::ThemeStore;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};

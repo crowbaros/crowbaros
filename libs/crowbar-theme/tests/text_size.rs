@@ -16,13 +16,17 @@ fn stop() -> impl Strategy<Value = TextSize> {
     proptest::sample::select(TextSize::STOPS.to_vec())
 }
 
-fn set(store: &ThemeStore, size: TextSize) {
-    let mut writer = store.lock_appearance().unwrap();
+fn set(store: &ThemeStore, size: TextSize) -> std::io::Result<()> {
+    let mut writer = store.lock_appearance()?;
     let prefs = AppearancePreferences {
         text_size: size,
         ..writer.current().preferences()
     };
-    writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    writer.commit(&prefs, None, WallpaperEdit::Keep)
+}
+
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < f32::EPSILON
 }
 
 proptest! {
@@ -35,11 +39,11 @@ proptest! {
     ) {
         let designed = f32::from(designed);
         let scaled = size.scale(designed);
-        prop_assert_eq!(scaled.fract(), 0.);
+        prop_assert!(same(scaled.fract(), 0.));
         prop_assert!(scaled >= designed.min(9.));
-        prop_assert_eq!(TextSize::DEFAULT.scale(designed), designed);
-        prop_assert_eq!(size.scale(13.), f32::from(size.px()));
-        prop_assert_eq!(size.grow(designed), scaled.max(designed));
+        prop_assert!(same(TextSize::DEFAULT.scale(designed), designed));
+        prop_assert!(same(size.scale(13.), f32::from(size.px())));
+        prop_assert!(same(size.grow(designed), scaled.max(designed)));
         if size <= other {
             prop_assert!(scaled <= other.scale(designed));
         }
@@ -78,7 +82,7 @@ fn text_size_survives_a_theme_change_until_recovery_restores_the_default() {
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);
     let large = TextSize::new(18).unwrap();
-    set(&store, large);
+    set(&store, large).unwrap();
     assert_eq!(store.load_active().text_size, large);
 
     let mut writer = store.lock_appearance().unwrap();
@@ -116,8 +120,8 @@ fn history_names_a_text_size_change_and_undo_restores_the_earlier_size() {
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);
     let [small, large] = [11, 20].map(|px| TextSize::new(px).unwrap());
-    set(&store, small);
-    set(&store, large);
+    set(&store, small).unwrap();
+    set(&store, large).unwrap();
     let history = store.appearance_history().unwrap();
     assert_eq!(history[0].fields, [AppearanceField::TextSize]);
     assert_eq!(history[0].before.text_size, small);
