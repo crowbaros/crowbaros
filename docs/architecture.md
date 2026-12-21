@@ -280,8 +280,8 @@ Quick Settings row and launcher command share the queue that orders its
 other quick changes. Every reader follows the appearance it already watches:
 apps scale each designed size through `crowbar_ui`'s palette, the portal
 serves GTK's `text-scaling-factor`, the launcher gives GSettings the same
-factor for the apps that read it there, and the generated foot settings carry
-the font size a new terminal opens at.
+factor for the apps that read it there, and the generated foot settings and
+a linked Ghostty's carry the font size a new terminal opens at.
 
 Fulcrum owns floating window placement. Its private
 [model](../compositor/src/model/window_placement.rs) resolves the outer frame

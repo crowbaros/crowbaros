@@ -197,8 +197,9 @@ def text_size(session):
                           reported is not None and abs(reported - factor) < 0.001, str(reported))
             session.wait(f'GSettings takes the factor for {size} px',
                          lambda: abs((gsettings_factor(session) or 0) - factor) < 0.001)
+            given = gsettings_factor(session)
             session.check(f'GSettings gives GTK 3 apps the factor for {size} px',
-                          abs(gsettings_factor(session) - factor) < 0.001, str(gsettings_factor(session)))
+                          given is not None and abs(given - factor) < 0.001, str(given))
         _set(session, 13)
         fonts = foot_font(_foot_theme(session))
         session.check("at 13 px a new terminal keeps Base's own font", fonts == [], str(fonts))

@@ -663,8 +663,6 @@ impl AgentSurface {
         }
     }
 
-    /// Synchronizes child input palettes whenever the active theme changes, so
-    /// `Render::render` performs zero entity updates.
     /// The palette this surface draws with: the person's, capped while the surface is cramped.
     pub(crate) fn palette(&self, cx: &App) -> crate::theme::Palette {
         style::fitted(self.model.read(cx).palette(), self.scroll.viewport_height)
@@ -680,17 +678,22 @@ impl AgentSurface {
         fitted
     }
 
+    /// Gives the child inputs the palette this surface draws with, when the theme, the text size or the room changes.
     pub(crate) fn sync_palette(&mut self, cx: &mut Context<Self>) {
         let p = self.palette(cx);
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
         self.quotes.card.set_palette(p, cx);
-        PROJECT_NAME_FIELD.refit(&self.project_name_input, ui_p, cx);
         self.project_folder_input.set_palette(ui_p, cx);
-        SEARCH_FIELD.refit(&self.filter_input, ui_p, cx);
-        RENAME_FIELD.refit(&self.rename_input, ui_p, cx);
-        SEARCH_FIELD.refit(&self.picker_search, ui_p, cx);
-        PROJECT_SEARCH_FIELD.refit(&self.project_search, ui_p, cx);
+        for field in [
+            &self.project_name_input,
+            &self.filter_input,
+            &self.rename_input,
+            &self.picker_search,
+            &self.project_search,
+        ] {
+            field.update(cx, |input, _| input.set_palette(ui_p));
+        }
         self.sync_shimmer_ticker(cx);
         cx.notify();
     }

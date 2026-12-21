@@ -51,7 +51,7 @@ impl ProjectFolderInput {
 
     pub(super) fn set_palette(&self, palette: UiPalette, cx: &mut App) {
         for input in [&self.remote, &self.destination] {
-            PROJECT_NAME_FIELD.refit(input, palette, cx);
+            input.update(cx, |input, _| input.set_palette(palette));
         }
     }
 

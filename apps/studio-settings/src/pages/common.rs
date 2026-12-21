@@ -67,7 +67,7 @@ impl Render for DeviceName {
             .bg(rgb(self.1.surface_elevated))
             .text_color(rgb(self.1.text))
             .text_size(self.1.interface.px(TEXT_SUPPORTING))
-            .line_height(self.1.interface.px(16.))
+            .line_height(self.1.interface.line(16.))
             .child(self.0.clone())
     }
 }

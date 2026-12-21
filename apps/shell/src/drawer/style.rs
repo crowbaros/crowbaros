@@ -49,14 +49,6 @@ impl Field {
         input.set_palette(p);
         input
     }
-
-    /// Measures a field again after the person's text size or theme changed.
-    pub(crate) fn refit(self, field: &Entity<crowbar_ui::TextInput>, p: crowbar_ui::UiPalette, cx: &mut App) {
-        field.update(cx, |input, cx| {
-            let current = std::mem::replace(input, crowbar_ui::TextInput::new("", 0, cx));
-            *input = self.fit(current, p);
-        });
-    }
 }
 
 /// The height below which a drawer is cramped: too short to hold larger text in taller rows.

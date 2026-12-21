@@ -346,7 +346,7 @@ edits follow the saved settings.
 
 The [command line](../../libs/crowbar-actions/README.md#typography)
 offers the same text size and font choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-clears all font choices and locks.
+clears all font choices and locks and returns the text size to 13 px.
 
 ### Icons
 

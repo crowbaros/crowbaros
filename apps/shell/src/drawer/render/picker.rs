@@ -225,12 +225,13 @@ impl ComposerModel {
 }
 
 #[derive(Clone)]
-pub(super) struct ComposerModelTip(pub(super) Entity<crate::model::Model>);
+pub(super) struct ComposerModelTip(pub(super) Entity<crate::model::Model>, pub(super) Option<f32>);
 
 impl Render for ComposerModelTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.0.read(cx);
-        style::Tip::new(ComposerModel::new(model.agent.state()).description(), model.palette()).element(window)
+        let p = style::fitted(model.palette(), self.1);
+        style::Tip::new(ComposerModel::new(model.agent.state()).description(), p).element(window)
     }
 }
 

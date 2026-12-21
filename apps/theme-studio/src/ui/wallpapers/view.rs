@@ -214,7 +214,7 @@ impl View<'_> {
             body = body.child(
                 div()
                     .w(px(width))
-                    .h(px(36.))
+                    .h(p.grow(36.))
                     .text_center()
                     .line_height(p.interface.line(18.))
                     .child(self.status(false)),

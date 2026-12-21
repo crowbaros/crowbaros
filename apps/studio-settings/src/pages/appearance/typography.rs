@@ -229,13 +229,13 @@ fn preview<F: std::fmt::Display>(
                     .child(
                         div()
                             .text_size(face.px(if compact { 13. } else { 20. }))
-                            .line_height(face.px(if compact { 20. } else { 30. }))
+                            .line_height(face.line(if compact { 20. } else { 30. }))
                             .child(face.family),
                     )
                     .child(
                         div()
                             .text_size(face.px(size))
-                            .line_height(face.px(if compact { 19. } else { 22. }))
+                            .line_height(face.line(if compact { 19. } else { 22. }))
                             .child(example),
                     )
                     .when(compact && missing, |d| {

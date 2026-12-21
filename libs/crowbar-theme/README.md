@@ -304,7 +304,9 @@ that includes it, so that line would replace the person's own size. It
 is therefore their own size scaled, to the half point: the last
 `font-size` their `config` or `config.ghostty` sets, or Ghostty's 12
 points where neither sets one. At 13 px the line is left out and their
-setting applies as written.
+setting applies as written. The line is written when the appearance is
+saved, so a size the person changes in their own file takes effect at the
+next appearance change, or at once at 13 px.
 
 ### Icons
 
