@@ -686,6 +686,11 @@ recognize a native mode when the preferred mode has the wrong shape.
 Scale follows the display's pixel density across resolution changes
 until you choose a scale yourself.
 
+A change made elsewhere, as with [`crowbar displays`](../../libs/crowbar-actions/README.md#displays),
+shows when you return to the Settings window or choose **Refresh**. Settings
+reads the displays again before each scale or position change and sends
+nothing if it cannot.
+
 If Settings cannot read the displays back after an apply, the warning stays
 visible until you **Refresh**. In a small window, **Error details** replaces
 the status and includes the result of the last display operation.
