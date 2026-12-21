@@ -169,9 +169,12 @@ def pinned(session, theme, focused, files, saved):
     session.wait('double-click restores the original size', lambda: patch('reset', 832, 570))
     session.check('reset stops at the original width', not patch('reset-width', 850, 570))
     session.qmp.pointer(1100 / 1280, 660 / 960)
+    ring = session.region(name + '-focused', 636, 522, 3, 32)
     before = files()
     empty_recall(session, theme)
     session.wait('both pins return after unlock', lambda: patch('restored', 820, 570) and patch('first', 196, 160))
+    session.check('the focus ring outside the clicked picture clears on lock',
+                  session.region(name + '-unfocused', 636, 522, 3, 32) != ring)
     session.check('locking and empty recall leave saved screenshots alone', files() == before)
     session.qmp.pointer(196 / 1280, 160 / 960)
     for down in (True, False):

@@ -559,12 +559,12 @@ compare these frames over Calculator with their saved regions.
 | Super+Shift+E, then Edit Last Screenshot in the launcher | `super-recall`, `launcher-recall` | Both open the same edit. |
 | W or D, then capture | `window-overlay`, `display-overlay`, saved PNGs | No guides in either mode. Check bounds and for controls in the output. |
 | Print, click the third thumbnail, Escape, then Pin in the preview | `recents`, `thumbnail-recall`, `pin-notice` | The strip has five entries. The edit is intact on the card and Calculator keeps focus. |
-| Super+2, Super+1, Print, Ctrl+A | `pin-workspace`, `with-pin-saved` | The card stays above windows and appears in the next screenshot. |
+| Super+2, Super+1, click Calculator, Print, Ctrl+A | `pin-workspace`, `with-pin-saved` | The card stays above windows. Clicks outside it reach Calculator. The next screenshot includes the card. |
 | Edit a second region, redact its center and press Ctrl+P | `pin-two`, `pin-controls` | The new card sits beside the first. Only the hovered card has controls. |
 | Edit, undo, Escape, then Edit, redo, Enter | `pin-undone`, `pin-redone` | The picture changes in place without creating a file. |
 | Copy, Save, Ask, Escape | `pin-saved`, `pin-quote` | The file matches the full-size clipboard PNG. Quote previews the same edit. |
 | Drag the second card, scroll both ways, double-click | `pin-moved`, `pin-zoom-in`, `pin-zoom-out`, `pin-reset` | The card follows the drag, zooms about the pointer and returns to 100%. |
-| Lock, unlock, Shift+Print, middle-click one pin, click the other and press Escape | `locked`, `empty-recall`, `pin-restored`, `pin-closed` | Both cards disappear on lock and return in place. Recall reports **No recent screenshot**. Each close restores Calculator focus. |
+| Lock, unlock, Shift+Print, middle-click one pin, click the other and press Escape | `pin-focused`, `locked`, `empty-recall`, `pin-unfocused`, `pin-closed` | Both cards disappear on lock and return in place without the focus ring. Recall reports **No recent screenshot**. Each close restores Calculator focus. |
 
 The check compares each saved PNG with the clipboard, checks its dimensions
 and waits for focus to return to Calculator. Cancel and Edit first must leave

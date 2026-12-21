@@ -176,11 +176,12 @@ fn shortcut_rows(screen: &Screen, size: Pt, narrow: bool) -> &'static [Shortcut]
             ("Delete", "Remove mark"),
             ("Ctrl+Z · Ctrl+Y", "Undo and redo"),
             ("+ · − · 0", "Zoom and fit"),
-            ("Ctrl+P", "Pin screenshot"),
+            ("Ctrl+P", "Pin or update pin"),
             ("Ctrl+C", "Copy"),
             ("Ctrl+S", "Save"),
             ("Ctrl+Shift+A", "Ask Agent"),
-            ("Enter", "Export or edit text"),
+            ("Enter", "Finish or edit text"),
+            ("Esc in a pin", "Apply edits"),
         ];
         if EditorLayout::new(size).inline {
             EDITOR

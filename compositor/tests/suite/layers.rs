@@ -1061,6 +1061,15 @@ fn screenshot_pins_share_the_desktop_without_taking_input_outside_the_cards() {
     tap();
     assert_eq!(common::keys_heard(&mut app), [30, 30]);
     assert!(common::keys_heard(&mut shell).is_empty());
+    for key in [3, 2] {
+        compositor.chord(&[125, key]);
+        tap();
+        assert!(common::keys_heard(&mut shell).is_empty());
+    }
+    compositor.click(200, 180);
+    app.take_keys().unwrap();
+    tap();
+    assert_eq!(common::keys_heard(&mut app), [30, 30]);
     compositor.click(80, 80);
     tap();
     assert_eq!(common::keys_heard(&mut shell), [30, 30]);

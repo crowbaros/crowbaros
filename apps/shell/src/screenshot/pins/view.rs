@@ -230,6 +230,7 @@ impl Render for Pins {
             }))
             .children(self.cards.iter().map(|card| {
                 let id = card.id;
+                let focused = self.focused == Some(id) && w.is_window_active();
                 at(card.bounds())
                     .id(("screenshot-pin", id))
                     .debug_selector(move || format!("Pinned screenshot {id}"))
@@ -241,7 +242,15 @@ impl Render for Pins {
                     } else {
                         CursorStyle::OpenHand
                     })
-                    .shadow_md()
+                    .map(|el| {
+                        if focused {
+                            crowbar_ui::compact::focus_ring(el, p.ui)
+                        } else {
+                            el.shadow(vec![
+                                BoxShadow::new(px(0.), px(0.), rgb(p.line).into()).spread_radius(px(1.)),
+                            ])
+                        }
+                    })
                     .child(img(card.image.clone()).size_full().object_fit(ObjectFit::Fill))
             }))
             .when_some(self.toolbar(display), |root, (card, bar)| {
