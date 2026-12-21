@@ -181,10 +181,39 @@ fn a_shortened_folder_has_its_own_wrapped_hint_below_the_title(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn returning_needs_a_live_unlocked_visit_to_this_thread(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 760.);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    for (connected, locked, visiting) in [
+        (false, false, "first"),
+        (true, true, "first"),
+        (true, false, "other"),
+        (true, false, "first"),
+    ] {
+        for id in 0..=9 {
+            model.update(win, |m, _| {
+                m.snapshot.connected = connected;
+                m.snapshot.locked = locked;
+                m.snapshot.workspace = id;
+                m.snapshot.visiting = Some(visiting.into());
+            });
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+            let available = connected && !locked && visiting == "first" && id > 0;
+            assert_eq!(control_bounds(&view, win, "agent-workspace").is_some(), available);
+            if available {
+                assert!(has(win, Role::Button, &format!("Return to workspace {id}")));
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn the_thread_title_stays_readable_beside_workspace_and_access_controls(cx: &mut TestAppContext) {
     let (view, win) = opened(cx, 360., 760.);
     let model = view.read_with(win, |v, _| v.model.clone());
     model.update(win, |m, _| {
+        m.snapshot.connected = true;
         m.snapshot.clients = vec![crate::compositor::Client {
             thread: Some("first".into()),
             ..Default::default()
