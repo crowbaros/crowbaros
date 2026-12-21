@@ -1210,7 +1210,9 @@ impl AgentController {
                 self.stop_turn(&mut effects);
             }
             AgentIntent::StopGroup { parent, group } => {
-                self.stop_group(parent, group, &mut effects);
+                if self.drawer_up && self.state.connected() && self.state.configured() && !self.state.list_view() {
+                    self.stop_group(parent, group, &mut effects);
+                }
             }
             AgentIntent::StopParent { child, parent } => {
                 if self.composer.active_key(&self.state) == child

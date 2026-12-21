@@ -4694,6 +4694,11 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     assert_eq!(task_status(&task, false, true), "Child unavailable");
     task.state = TaskState::Refused;
     assert_eq!(task_status(&task, false, true), "Refused");
+    task.state = TaskState::Starting;
+    assert_eq!(task_status(&task, false, true), "Starting");
+    task.state = TaskState::Stopped;
+    task.group_stopped = true;
+    assert_eq!(task_status(&task, false, true), "Stopped");
 }
 
 #[test]
@@ -5359,7 +5364,7 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     let mut done = json!({"id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"done","instance":"work","model":"example","started":1,"ended":5,"return_pending":true,
         "child":{"thread":"child","turn":1},"excerpt":"Finding"});
-    let active = json!({"id":"other","group":"second","turn":1,"position":0,
+    let active = json!({"id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"working","instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}});
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -5386,7 +5391,7 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     let stop = control(win, "stop-group:check").unwrap();
     assert!(stop.right() <= px(360.) && stop.bottom() <= control(win, "task:test").unwrap().top());
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    focus_button(win, "Stop group Reviewing the change");
+    focus_button(win, "Stop group Reviewing the change · check");
     press_and_hold(win, "enter");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     done["group_stopped"] = json!(true);

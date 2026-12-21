@@ -102,7 +102,7 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
     match task.state {
         TaskState::Refused => "Refused",
         TaskState::Stopped if task.group_stopped => "Stopped",
-        _ if task.child.is_none() => "Child unavailable",
+        _ if task.child.is_none() && task.state != TaskState::Starting => "Child unavailable",
         TaskState::Starting | TaskState::Working if !online => "Offline",
         TaskState::Starting | TaskState::Working if waiting => "Waiting for you",
         TaskState::Starting => "Starting",
@@ -584,6 +584,10 @@ impl AgentSurface {
         let state = &controller.state;
         let first = &tasks[0];
         let name = first.group_purpose.as_deref().unwrap_or(&first.group);
+        let label = first
+            .group_purpose
+            .as_ref()
+            .map_or_else(|| first.group.clone(), |purpose| format!("{purpose} · {}", first.group));
         let status = TaskSummary::group_status(tasks);
         let mut heading = div()
             .w_full()
@@ -612,18 +616,16 @@ impl AgentSurface {
                         d.child(div().text_ellipsis().child(first.group.clone()))
                     })
                     .tooltip({
-                        let label = first
-                            .group_purpose
-                            .as_ref()
-                            .map_or_else(|| first.group.clone(), |purpose| format!("{purpose} · {}", first.group));
+                        let label = label.clone();
                         move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()
                     }),
             )
             .children(status);
         if state.connected()
+            && state.configured()
             && !tasks.iter().any(|t| t.group_stopped)
             && tasks.iter().any(TaskSummary::can_stop_group)
-            && let Some(thread) = self.connected_thread(parent)
+            && let Some(thread) = parent.thread()
         {
             heading = heading.child(self.stop_button(
                 Some("Stop group"),
@@ -631,7 +633,7 @@ impl AgentSurface {
                 AgentIntent::StopGroup { parent: thread.into(), group: first.group.clone() },
                 p,
                 cx,
-            ).aria_label(format!("Stop group {name}")));
+            ).aria_label(format!("Stop group {label}")));
         }
         let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(heading);
         for task in tasks {

@@ -1553,9 +1553,6 @@ impl AgentController {
     }
 
     pub(super) fn stop_group(&mut self, thread: String, group: String, effects: &mut Vec<AgentEffect>) {
-        if !self.drawer_up || !self.state.connected() || self.state.list_view() {
-            return;
-        }
         let beside = self.in_hand.review.parent(&self.state);
         let Some(record) = [Some(&self.state), beside.as_deref()]
             .into_iter()
@@ -1564,12 +1561,15 @@ impl AgentController {
         else {
             return;
         };
-        let mut members = record
+        let members = record
             .earlier_tasks()
             .iter()
             .chain(record.turns().iter().flat_map(|turn| &turn.tasks))
-            .filter(|task| task.group == group && task.can_stop_group())
-            .peekable();
+            .filter(|task| task.group == group);
+        if members.clone().any(|task| task.group_stopped) {
+            return;
+        }
+        let mut members = members.filter(|task| task.can_stop_group()).peekable();
         if members.peek().is_none() {
             return;
         }

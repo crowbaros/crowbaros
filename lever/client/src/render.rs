@@ -165,7 +165,9 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
     };
     let result = match &task.child {
         Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
-        None if task.state == TaskState::Refused || (task.group_stopped && task.state == TaskState::Stopped) => {
+        None if matches!(task.state, TaskState::Refused | TaskState::Starting)
+            || (task.group_stopped && task.state == TaskState::Stopped) =>
+        {
             String::new()
         }
         None => " · child unavailable".into(),
@@ -881,6 +883,19 @@ mod tests {
             refusal_message(&ErrorCode::InstanceRemoved, ""),
             "That harness instance was removed."
         );
+    }
+
+    #[test]
+    fn a_pending_start_stopped_before_launch_has_no_missing_child() {
+        let mut task: super::TaskSummary = serde_json::from_value(serde_json::json!({
+            "id":"check","group":"group","turn":1,"position":0,"state":"starting",
+            "instance":"work","model":"example","started":1
+        }))
+        .unwrap();
+        assert!(super::task_line(&task).ends_with(" · starting"));
+        task.state = super::TaskState::Stopped;
+        task.group_stopped = true;
+        assert!(super::task_line(&task).ends_with(" · stopped"));
     }
 
     #[test]

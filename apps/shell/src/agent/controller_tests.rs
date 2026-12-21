@@ -9215,6 +9215,13 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
     ctrl.handle_event(update(&task));
     ctrl.handle_event(late);
     assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    let mut unfinished = sibling.clone();
+    unfinished["id"] = json!("unfinished");
+    unfinished["group"] = json!("check");
+    unfinished["position"] = json!(1);
+    unfinished["child"]["thread"] = json!("unfinished");
+    ctrl.handle_event(update(&unfinished));
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
     assert_eq!(ctrl.state().earlier_tasks()[0].excerpt.as_deref(), Some("Finding"));
     assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
     sibling["independent"] = json!(true);
