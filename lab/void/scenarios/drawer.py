@@ -573,16 +573,19 @@ def exercise_project_starts(stub, terminal):
     finally:
         session.run(f'mv {other}.away {other}')
     click('confirm-recovery')
-    restored = draft(other, anchor)
-    session.check('checking the restored folder clears the warning and leaves the message unsent',
-                  not restored['state'].get('error') and not restored['state'].get('modes_error')
+    session.wait('the same project returns at its original path',
+                 lambda: any(p['id'] == catalog[other][0] and p['primary'] == other for p in session.agent_view()['projects']))
+    restored = draft(other, anchor, ('stub/stub-1',))
+    session.check('recovering the folder clears the folder warning and keeps the unsent message and Model',
+                  restored['state'].get('pending_model') == 'spare/spare-1'
+                  and not restored['state'].get('error') and not restored['state'].get('modes_error')
                   and not stub.control(restored, 'recover-draft-folder'))
-    returned = frame(session, '13b-returned', previous=review)
+    frame(session, '13b-returned', previous=review)
     session.key('ret')
     session.wait('Enter checks the restored folder and names the unavailable Model',
                  lambda: 'spare/spare-1' in (session.agent_view()['state'].get('error') or ''))
     draft(other, anchor, ('stub/stub-1',))
-    frame(session, '13c-rechecked', previous=returned)
+    frame(session, '13c-rechecked', previous=unavailable)
     session.check('no refusal starts a thread or sends the draft elsewhere',
                   len(first_messages(stub.stub_requests())) == 1 and len(session.agent_view()['state']['threads']) == 1)
     select(repo, 'folders/crowbaros', offers)

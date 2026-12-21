@@ -547,6 +547,7 @@ class FocusedDrawer(unittest.TestCase):
         warning = view('draft-destination', 'recover-draft-folder', error='Missing folder', draft=anchor, cwd=other)
         recover = view('confirm-recovery', 'locate-folder', 'change-folder', draft=anchor, cwd=other)
         hidden = dict(warning, projects=[p for p in projects if p['id'] != 'other'])
+        returned = view('draft-destination', draft=anchor, cwd=other, models=models[:1], pending_model='spare/spare-1')
         views = [home, listed, listed, fresh,
                  listed, listed, view('draft-destination', cwd=repo, models=models),
                  dict(view(), list=dict(items=['choice:spare/spare-1'])),
@@ -555,8 +556,7 @@ class FocusedDrawer(unittest.TestCase):
                  view('draft-destination', draft=anchor, cwd=repo, models=models), *pick('book', book),
                  view(error='Model spare/spare-1 unavailable'), view('draft-destination', draft=anchor, cwd=book),
                  *pick('other', other), hidden, hidden, hidden, hidden, recover, hidden, hidden, recover, recover,
-                 view('draft-destination', draft=anchor, cwd=other),
-                 view(error='Model spare/spare-1 unavailable'),
+                 returned, returned, view(error='Model spare/spare-1 unavailable'),
                  view('draft-destination', draft=anchor, cwd=other, models=models[:1]),
                  home, *pick('repo', repo), answer(0), active, view('stop', thread='0')]
         for index in range(1, 4):
@@ -580,8 +580,13 @@ class FocusedDrawer(unittest.TestCase):
             self.assertTrue(result, name)
             return result
 
+        def paint(_session, stage, *, previous=None, **_options):
+            visible = 'unavailable Model' if stage in ('13b-returned', '13c-rechecked') else stage
+            self.assertNotEqual(previous, visible, stage)
+            return visible
+
         s.wait.side_effect = wait
-        with patch.object(drawer, 'frame') as capture:
+        with patch.object(drawer, 'frame', side_effect=paint) as capture:
             drawer.exercise_project_starts(stub, 'terminal')
         self.assertEqual([c.args[1] for c in capture.call_args_list],
                          ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable',
