@@ -107,6 +107,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::AgentHome(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -513,6 +514,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::SetTitleModel {
             titles: TitleModel::default(),
         },
+        ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
         ClientRequest::CapabilityStatus,
         ClientRequest::ThreadImageStatus { thread: "t1".into() },
         ClientRequest::ProjectCapabilityStatus(crowbar_protocol::lever::ProjectCapabilityQuery::folder(
@@ -620,12 +622,12 @@ fn ops_the_wire_defines() -> BTreeSet<String> {
     expected.split('`').skip(1).step_by(2).map(str::to_string).collect()
 }
 
-fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
+fn fixture() -> (TempDir, Service, Log) {
     let dir = TempDir::new();
     let store = Store::open(&dir.0.join("lever.db"), unix_now()).expect("open store");
-    let mut log = Log::open(dir.0.join("lever.log")).expect("open log");
+    let log = Log::open(dir.0.join("lever.log")).expect("open log");
     let harness = FakeHarnessHandle::new(HarnessCapabilities::default());
-    let mut service = Service::new(
+    let service = Service::new(
         store,
         Some(HarnessConfig {
             id: "fake".into(),
@@ -645,9 +647,31 @@ fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
+    (dir, service, log)
+}
+
+fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
+    let (_dir, mut service, mut log) = fixture();
     service
         .handle_request(1, socket == Socket::Person, socket == Socket::Tool, frame, &mut log)
         .reply
+}
+
+#[test]
+fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_open_the_agents_home() {
+    let (_dir, mut service, mut log) = fixture();
+    for request in [
+        json!({"op":"agent-home","action":"list"}),
+        json!({"op":"agent-home","action":"edit","path":"global/instructions/rules.md","text":"Keep this."}),
+    ] {
+        for outcome in [
+            service.handle_thread_request(1, true, "t-a", &request, &mut log),
+            service.handle_request_from(2, true, false, None, &request, &mut log),
+        ] {
+            let reply = outcome.reply.expect("an immediate refusal");
+            assert_eq!(reply["code"], "unauthorized", "{reply}");
+        }
+    }
 }
 
 #[test]
