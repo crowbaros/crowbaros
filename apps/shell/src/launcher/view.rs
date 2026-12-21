@@ -199,14 +199,19 @@ fn item_details(
         .flex()
         .items_center()
         .gap(px(if compact { 6. } else { 10. }))
-        .child(
-            div()
-                .size(px(if compact { 20. } else { 28. }))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon),
+        .when(
+            launcher.layout.holds(262.) || !matches!(item.kind, ItemKind::Thread { .. }),
+            |row| {
+                row.child(
+                    div()
+                        .size(px(if compact { 20. } else { 28. }))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon),
+                )
+            },
         )
         .child(
             div()
@@ -446,6 +451,10 @@ impl Launcher {
             (item.subtitle.clone(), None)
         };
         let pinned = dock && m.dock.is_pinned(&item.id);
+        let thread = match item.kind {
+            ItemKind::Thread { status, .. } => Some(status),
+            _ => None,
+        };
         div()
             .id(SharedString::from(format!("launcher-result-{}", item.id)))
             .role(Role::ListBoxOption)
@@ -453,9 +462,7 @@ impl Launcher {
             .aria_selected(selected)
             .aria_description(match (pinned, item.subtitle.is_empty()) {
                 _ if confirming => "Press Enter to confirm or Escape to cancel".to_owned(),
-                _ if matches!(item.kind, super::ItemKind::Thread { .. }) => {
-                    format!("{} · {}", item.subtitle, item.kind.label())
-                }
+                _ if thread.is_some() => format!("{} · {}", item.subtitle, item.kind.label()),
                 (true, false) => format!("{} · In Dock", item.subtitle),
                 (true, true) => "In Dock".to_owned(),
                 (false, true) => item.kind.label().to_owned(),
@@ -495,34 +502,37 @@ impl Launcher {
                 let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
                 row.child(item_details(item, (&name, &detail), spans, self, cx, ink, p))
             })
-            .when_some(
-                match item.kind {
-                    super::ItemKind::Thread { status, .. } => Some(status),
-                    _ => None,
-                },
-                |d, status| {
-                    let tint = match status {
-                        super::items::Status::Ask | super::items::Status::Waiting => p.warning(),
-                        super::items::Status::Working | super::items::Status::Queued => p.focus,
-                        super::items::Status::Failed | super::items::Status::Interrupted => p.danger(),
-                        super::items::Status::Stopping | super::items::Status::Result(_) => p.muted,
-                    };
-                    d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tint)))
-                },
-            )
+            .when_some(thread, |d, status| {
+                let tint = match status {
+                    super::items::Status::Ask | super::items::Status::Waiting => p.warning(),
+                    super::items::Status::Working | super::items::Status::Queued => p.focus,
+                    super::items::Status::Failed | super::items::Status::Interrupted => p.danger(),
+                    super::items::Status::Stopping | super::items::Status::Result(_) => p.muted,
+                };
+                d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tint)))
+            })
             .when(
-                (selected && pinned && self.layout.show_pin()) || self.layout.holds(420.),
+                thread.is_some() || (selected && pinned && self.layout.show_pin()) || self.layout.holds(420.),
                 |d| {
+                    let short = !self.layout.holds(320.);
+                    let label = match thread {
+                        Some(super::items::Status::Waiting) if short => "Waiting",
+                        _ if pinned => "In Dock",
+                        _ => item.kind.label(),
+                    };
                     d.child(
                         div()
+                            .id(("launcher-result-label", i))
+                            .debug_selector(move || format!("Launcher label: {label}"))
+                            .when_some(thread.filter(|_| selected), |d, status| {
+                                d.role(Role::Status).aria_label(status.label())
+                            })
                             .flex_none()
-                            .px(px(8.))
-                            .rounded(px(10.))
-                            .bg(rgb(p.surface))
+                            .when(!short, |d| d.px(px(8.)).rounded(px(10.)).bg(rgb(p.surface)))
                             .line_height(p.interface.line(20.))
                             .text_size(p.interface.px(11.5))
                             .text_color(rgb(p.muted))
-                            .child(if pinned { "In Dock" } else { item.kind.label() }),
+                            .child(label),
                     )
                 },
             )
@@ -847,11 +857,7 @@ impl Launcher {
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if !layout.holds(420.)
-            && let Some(super::ItemKind::Thread { status, .. }) = self.selected_item().map(|item| &item.kind)
-        {
-            status.label().to_owned()
-        } else if self.layout.rows == 1 && total > 1 {
+        let count = if self.layout.rows == 1 && total > 1 {
             format!("{} of {total}", offset + 1)
         } else if total > self.layout.rows {
             format!("{}–{} of {total}", offset + 1, offset + self.layout.rows)
