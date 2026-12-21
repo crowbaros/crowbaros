@@ -90,6 +90,8 @@ def close_drawer(stub):
 
 def launcher(stub, query, project, *, pointer=False, stage=None):
     session = stub.session
+    shown = 'agent surface shown output=Virtual-1'
+    before = session.count(shown)
     opens = session.shell_log().count('SHELL launcher open=true')
     session.key('meta_l')
     session.wait('Super opens the launcher', lambda: session.shell_log().count('SHELL launcher open=true') > opens)
@@ -101,7 +103,8 @@ def launcher(stub, query, project, *, pointer=False, stage=None):
     else:
         session.key('ret')
     return session.wait('the launcher opens the saved project ' + query,
-                        lambda: (v := session.agent_view()) and v.get('inspected_project') == project
+                        lambda: session.count(shown) > before and not session.snapshot()['active']['address']
+                        and (v := session.agent_view()) and v['drawer_up'] and v.get('inspected_project') == project
                         and stub.control(v, f'project-files:{project}:0') and v)
 
 
