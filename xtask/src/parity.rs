@@ -336,6 +336,47 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Windows",
+        actions: &[
+            "WindowsPlacementGet",
+            "WindowsPlacementSet",
+            "WindowsPlacementCapture",
+            "WindowsPlacementReset",
+        ],
+        required_calls: &[
+            (
+                "apps/studio-settings/src/pages/windows.rs",
+                &[
+                    "crowbar_actions::windows::placement::get_with",
+                    "crowbar_actions::windows::placement::set_with",
+                    "crowbar_actions::windows::placement::capture_with",
+                    "crowbar_actions::windows::placement::save_captured_with",
+                    "crowbar_actions::windows::placement::reset_with",
+                ],
+            ),
+            (
+                "base/launcher/src/main.rs",
+                &["crowbar_actions::windows::placement::capture"],
+            ),
+        ],
+        forbidden_writes: &[
+            (
+                Scan::EveryDesktopSurface,
+                &["windows.json", "windows.lock", "windows_path("],
+            ),
+            (
+                Scan::Only(&["apps/studio-settings/src"]),
+                &[
+                    "configure_window_default",
+                    "configure_window_app",
+                    "clear_window_placement",
+                ],
+            ),
+        ],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Input",
         actions: &["InputGet", "InputSet"],
         required_calls: &[

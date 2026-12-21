@@ -134,6 +134,8 @@ fn windows_and_workspaces(contract: &mut Contract) {
     answered(contract, &mut control, "snapshot");
     answered(contract, &mut control, "prepare_screenshot");
     answered(contract, &mut control, "window_icon");
+    answered(contract, &mut control, "clear_window_placement");
+    answered(contract, &mut control, "configure_window_app");
     assert_eq!(desk.compositor.screen(0).pixel(60, 30), Some(0xff12_3456));
 
     answered(contract, &mut control, "focus_workspace");

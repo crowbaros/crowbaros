@@ -13,12 +13,21 @@ happens.
 Each file is one JSON document, named `<op>.request.json`, `<op>.reply.json`,
 or `<event>.event.json`.
 
-Nine more ops carry settings over this channel. They are `outputs`,
+Thirteen more ops carry settings over this channel. They are `outputs`,
 `configure_output`, `trial_output`, `confirm_output`, `revert_output`,
-`input_config`, `configure_input`, `power_config`, and `configure_power`.
-Their messages are in
-[`settings-bridge/`](../settings-bridge/README.md), and are not written
-again here.
+`input_config`, `configure_input`, `power_config`, `configure_power`,
+`window_placement_config`, `configure_window_default`,
+`configure_window_app` and `clear_window_placement`.
+The [settings bridge](../settings-bridge/README.md) covers live edits.
+The two placement exchanges here cover startup replay. The shell clears
+all rules before restoring the saved ones, including apps that choose
+their own placement.
+
+Each window in the snapshot reply and event has a `placement` field.
+`focused` identifies the eligible desktop window behind the launcher.
+`available` enables capture from another window's actions. `unavailable`
+omits capture. The launcher service checks the actual window state again
+at capture time.
 
 The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
 two hexadecimal digits per byte. Empty text selects the built-in icon.
@@ -80,6 +89,8 @@ more. The last column says what such a reply is written for.
 | Op | Request | Reply | What it does | Its reply is for |
 | --- | --- | --- | --- | --- |
 | `snapshot` | [`snapshot.request.json`](snapshot.request.json) | [`snapshot.reply.json`](snapshot.reply.json) | Lists the windows, the workspace that shows, and the window with the keyboard | The desk |
+| `clear_window_placement` | [`clear_window_placement.request.json`](clear_window_placement.request.json) | [`clear_window_placement.reply.json`](clear_window_placement.reply.json) | Clears the global default and all app overrides | |
+| `configure_window_app` | [`configure_window_app.request.json`](configure_window_app.request.json) | [`configure_window_app.reply.json`](configure_window_app.reply.json) | Lets foot choose its own size with built-in placement | |
 | `prepare_screenshot` | [`prepare_screenshot.request.json`](prepare_screenshot.request.json) | [`prepare_screenshot.reply.json`](prepare_screenshot.reply.json) | Names the display a screenshot is of, with its windows' rectangles | The desk: `notes.md` at 48, 48 on `DP-1` |
 | `focus_workspace` | [`focus_workspace.request.json`](focus_workspace.request.json) | [`focus_workspace.reply.json`](focus_workspace.reply.json) | Shows a workspace |  |
 | `focus_window` | [`focus_window.request.json`](focus_window.request.json) | [`focus_window.reply.json`](focus_window.reply.json) | Shows a window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard |  |

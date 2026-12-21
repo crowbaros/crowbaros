@@ -160,6 +160,16 @@ entry. The default terminal starts with the folder as its working directory
 and no command. An entry that sets its own directory or delegates startup
 to D-Bus cannot be used for this request.
 
+## Window placement
+
+Only the shell socket accepts `windows_preferences` and
+`capture_window_placement`. The first reads the person's fixed
+`windows.json` preference file for startup replay. The second takes
+`window` and an optional `app_id` from Command Launcher. The service
+checks the account and calls the [window placement action](../../libs/crowbar-actions/README.md#window-placement).
+Fulcrum supplies the current frame. The shell supplies no coordinates
+or file name and needs no access to the person's private directory.
+
 ## Application settings at sign-in
 
 After switching to the person's account and starting the session bus, the

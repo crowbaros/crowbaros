@@ -20,11 +20,48 @@ use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
     VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
 };
+use crate::windows::placement::{AppRule, Placement, PlacementReport};
 use crate::windows::{
     WindowCloseAnswer, WindowFocused, WindowList, WindowMinimized, WindowMoved, WindowUnminimized, WorkspaceShown,
 };
 use serde_json::Value;
 use std::fmt::Write;
+
+fn placement_report(report: PlacementReport) -> String {
+    let rectangle = |p: Placement| {
+        format!(
+            "left {} bp, top {} bp, {} × {} bp ({})",
+            p.x_bp,
+            p.y_bp,
+            p.width_bp,
+            p.height_bp,
+            if p.apply_size {
+                "position and size"
+            } else {
+                "position only"
+            }
+        )
+    };
+    let mut text = if report.live {
+        "Live via Fulcrum"
+    } else {
+        "Saved locally"
+    }
+    .to_owned();
+    let default = report
+        .settings
+        .global
+        .map_or_else(|| "CrowbarOS default".into(), rectangle);
+    let _ = write!(text, "\nGlobal: {default}");
+    for (app_id, rule) in report.settings.apps {
+        let value = match rule {
+            AppRule::Custom { placement } => rectangle(placement),
+            AppRule::AppDefault {} => "App default".into(),
+        };
+        let _ = write!(text, "\n{app_id}: {value}");
+    }
+    text
+}
 
 fn draft(info: &DraftInfo) -> String {
     let mut text = format!(
@@ -674,6 +711,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         },
         ActionId::WindowsUnminimize => match serde_json::from_value::<WindowUnminimized>(output.clone()) {
             Ok(unminimized) => format!("{} unminimized.", unminimized.window),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsPlacementGet
+        | ActionId::WindowsPlacementSet
+        | ActionId::WindowsPlacementCapture
+        | ActionId::WindowsPlacementReset => match serde_json::from_value::<PlacementReport>(output.clone()) {
+            Ok(report) => placement_report(report),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
         ActionId::VendorAppsList => match serde_json::from_value::<VendorAppList>(output.clone()) {

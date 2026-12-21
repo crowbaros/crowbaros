@@ -231,6 +231,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
         workspace: Workspace { id: 2 },
         attention: false,
         fullscreen: false,
+        placement: Default::default(),
         minimized: false,
         output: String::new(),
         thread: None,
@@ -247,6 +248,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
                     workspace: Workspace { id: 1 },
                     attention: false,
                     fullscreen: false,
+                    placement: Default::default(),
                     minimized: false,
                     output: String::new(),
                     thread: None,
@@ -998,6 +1000,7 @@ fn pinned_desk() -> Snapshot {
         address: "0x1".into(),
         class: "org.example.Editor".into(),
         title: "notes.md".into(),
+        placement: PlacementTarget::Focused,
         workspace: Workspace { id: 1 },
         output: "DP-1".into(),
         ..Client::default()
@@ -1236,7 +1239,17 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     assert_eq!(caps.unwrap(), "1 false true true true");
     covered.insert("frame_capabilities.reply.json".to_string());
 
-    let ack_cases: [(&str, ReplyCall); 28] = [
+    let ack_cases: [(&str, ReplyCall); 30] = [
+        ("clear_window_placement.reply.json", |c| {
+            c.clear_window_placement(serde_json::json!({"op":"clear_window_placement","all":true}))
+                .map(|()| String::new())
+        }),
+        ("configure_window_app.reply.json", |c| {
+            c.configure_window_app(
+                serde_json::json!({"op":"configure_window_app","app_id":"foot","mode":"app_default"}),
+            )
+            .map(|()| String::new())
+        }),
         ("set_frame_style.reply.json", |c| {
             let theme = crowbar_theme::ActiveTheme::fallback();
             c.set_frame_style(&theme.colors, theme.visuals.resolve(false), None, None)

@@ -138,6 +138,11 @@ const PART_STATE: &[(&str, &str, &str)] = &[
         "whether the person is typing, and until when a starting app may not take their keyboard, decide where focus goes; only the keys the person presses may say so",
     ),
     (
+        "compositor/src/model",
+        "WindowPlacementConfig",
+        "only the placement model validates and limits per-app overrides before they affect new windows",
+    ),
+    (
         "lever/src/service",
         "FulcrumLink",
         "Lever's Wayland connection to Fulcrum and the count of times it was made are kept and changed by the link alone",

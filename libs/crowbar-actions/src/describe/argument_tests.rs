@@ -27,6 +27,7 @@ use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs,
     VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
+use crate::windows::placement::{PlacementCaptureArgs, PlacementGetArgs, PlacementResetArgs, PlacementSetArgs};
 use crate::windows::{
     WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsUnminimizeArgs,
     WorkspacesShowArgs,
@@ -97,6 +98,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::WindowsClose => args_type::<WindowsCloseArgs>(),
         ActionId::WindowsMinimize => args_type::<WindowsMinimizeArgs>(),
         ActionId::WindowsUnminimize => args_type::<WindowsUnminimizeArgs>(),
+        ActionId::WindowsPlacementGet => args_type::<PlacementGetArgs>(),
+        ActionId::WindowsPlacementSet => args_type::<PlacementSetArgs>(),
+        ActionId::WindowsPlacementCapture => args_type::<PlacementCaptureArgs>(),
+        ActionId::WindowsPlacementReset => args_type::<PlacementResetArgs>(),
         ActionId::ServicesList => args_type::<ServicesListArgs>(),
         ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
             args_type::<ServiceNameArgs>()

@@ -197,8 +197,11 @@ conventions:
      behind Fulcrum's ask (`crowbar diagnostics core <name>`; see
      [Diagnostics](#diagnostics) below).
    - Window and workspace actions,
-     each one request on Fulcrum's `crowbar_windows_v1` (see
-     [Windows and workspaces](#windows-and-workspaces) below):
+     through Fulcrum's `crowbar_windows_v1` and the settings bridge
+     ([Windows and workspaces](#windows-and-workspaces) below).
+     - [Window placement](#window-placement) exposes `windows placement-get`,
+       `windows placement-set`, `windows placement-capture` and `windows placement-reset`.
+       Only the first is read-only. None needs root.
      - `windows list` (`mutates: false`, `needs_root: false`) — each window's
        ID, app, title, workspace, and display, whether it has the keyboard, and
        whether it is minimized, as the desktop context gives them, never what a
@@ -736,7 +739,10 @@ answers need version 3. Version 4 supports minimizing and restoring windows
 and reports `window_minimized`. Version 5 adds `inhibit_idle` for playback.
 Version 6 identifies the caller's own windows by peer process and thread.
 Viewer uses this to address jumps without
-guessing by title or focus. The public window list remains unchanged.
+guessing by title or focus. Version 7 adds optional `geometry` to each
+listed window on a person's workspace with a display. It carries the
+state, the outer frame relative to the usable area in logical pixels,
+the usable width and height, and the four fractions in basis points.
 A socket that does not offer the protocol is
 `unavailable`.
 
@@ -784,7 +790,7 @@ surface, an ask, or the lock screen: they are never listed, and an action that
 names one is refused `not_found`.
 
 **Answers.** `windows list` gives
-`{"workspace": n, "windows": [{"id", "app_id", "title", "workspace", "display" (string or null), "focused", "minimized"}]}`.
+`{"workspace": n, "windows": [{"id", "app_id", "title", "workspace", "display" (string or null), "focused", "minimized", "geometry" (when available)}]}`.
 The changes echo what they did, as `apps start` does:
 `{"workspace": n, "shown": true}`,
 `{"window": "0x...", "workspace": n, "moved": true}`,
@@ -799,6 +805,46 @@ app opened a dialog for it.
 The shell keeps its control channel for its bar and the person's keys, so no surface moves onto these actions. The parity rule for them
 holds that no desktop surface speaks `crowbar_windows_v1` or the person's
 actions socket with code of its own.
+
+### Window placement
+
+The CLI accepts the following spellings for the four catalog actions.
+A basis point is 0.01% of the usable width or height, inside the bar and
+dock. The rectangle includes the titlebar and both frame edges.
+
+```sh
+crowbar windows placement get --json
+crowbar windows placement set --x-bp 2000 --y-bp 1000 --width-bp 6000 --height-bp 7500
+crowbar windows placement set --apply-size false
+crowbar windows list --json
+crowbar windows placement capture --window 0x2 --app-id foot
+crowbar windows placement set --app-id foot --mode app_default
+crowbar windows placement reset --app-id foot
+crowbar windows placement reset
+crowbar windows placement reset --all
+```
+
+Omit `--app-id` to set, capture or reset the global rule. A capture with
+an app ID requires a matching window. Use a floating or snapped window
+on workspaces 1–9. A guide saves through Studio Settings. A custom
+rectangle takes all four fields together and must have positive dimensions
+and fit within 10,000 basis points on both axes. Size applies by default.
+Changing just `--apply-size` keeps the saved rectangle. Capturing another
+frame keeps the target's saved size switch. The `app_default`
+mode takes only the app ID. Removing that override restores inheritance.
+Lever Settings and placement guides manage their own placement and do
+not accept app overrides.
+
+Each answer contains `settings` and `live`. Schema 1 in
+`$XDG_CONFIG_HOME/crowbaros/windows.json` (normally under `~/.config`)
+holds a nullable `global` and up to 128 entries in `apps`, keyed by
+Wayland app ID. Each entry has a `mode` and, for `custom`, a `placement`.
+The 64 KiB limit applies to reads and writes. Under `windows.lock`, the
+action syncs a private temporary file, applies the update through the
+settings bridge and renames the file. If the rename fails it attempts
+to restore the previous live rule. With the bridge unconfigured the
+action saves locally. The shell requests the file from the launcher
+and replays it when the desktop starts.
 
 ## Vendor apps
 

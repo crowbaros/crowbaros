@@ -300,7 +300,8 @@ historical behavior evidence, not a current Fedora workflow.
   activity. **Ask pending**, **Waiting for you**, **Working** and
   **Done** follow the thread. Enter opens it in the Agent's surface.
   Use `:` for Settings pages. For example, `:resolution` finds Displays
-  in Studio Settings and `:harnesses` finds Harnesses in Lever Settings.
+  and `:windows` finds Windows in Studio Settings. Use `:harnesses` for
+  Harnesses in Lever Settings.
   Enter focuses the app's existing window or opens one directly on that
   page. Finish unsaved edits in that window before changing pages.
   Use `#` for windows and workspaces.
@@ -336,7 +337,11 @@ historical behavior evidence, not a current Fedora workflow.
   Escape in search closes the launcher. On small desktops the launcher
   keeps the selected action in view as you move through the list.
 - Choose a window's actions to focus it, close it or move it to the
-  current workspace. For a Settings result, open the page or copy its
+  current workspace. On a floating or snapped window, choose **Set as
+  default opening place & size** for all apps or **Set as default for**
+  the named app. To use the window you were working in when you opened
+  the launcher, search for `>default opening` or `>default for focused app`.
+- For a Settings result, open the page or copy its
   URI to the clipboard. A project's actions open the project or a new
   thread in it, show its primary folder in Files, or open the project's
   page in Lever Settings. Search for a named project action like

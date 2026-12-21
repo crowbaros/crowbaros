@@ -101,7 +101,13 @@ impl Settings {
     ) -> Self {
         window.set_window_title("Studio Settings");
         cx.observe_window_bounds(window, Self::fit_display).detach();
-        cx.observe_window_display(window, Self::fit_display).detach();
+        cx.observe_window_display(window, |this, window, cx| {
+            this.fit_display(window, cx);
+            if this.page == PageId::Windows && this.pages.windows.can_refresh() {
+                this.pages.windows.refresh(cx);
+            }
+        })
+        .detach();
         let handle = window.window_handle();
         cx.observe_keystrokes(move |this, event, w, _| {
             if event.action.is_some() && w.window_handle() == handle {
@@ -476,6 +482,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return false;
         }
+        self.pages.windows.dismiss_guide(cx);
         self.pages.appearance.cancel_accent_drag(cx);
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus, cx);
@@ -494,11 +501,14 @@ impl Settings {
 
 impl Settings {
     fn fit_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != PageId::Displays {
+        if !matches!(self.page, PageId::Displays | PageId::Windows) {
             return;
         }
         let Some(size) = display_size(window, cx) else { return };
         let previous = self.display_size.replace(size);
+        if self.page == PageId::Windows && previous != Some(size) {
+            self.pages.windows.refresh(cx);
+        }
         self.navigation.reveal |= !self.navigation.browsing;
         if previous
             .is_some_and(|old| maximize_on_shrink(window.window_bounds(), window.window_decorations(), old, size))

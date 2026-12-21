@@ -2,14 +2,13 @@
 //! is told when it maps and when it unmaps.
 //!
 //! A new window opens on the workspace showing, on the output the pointer is
-//! on, inside the room the shell's layers leave, offset a little from the
-//! last. It opens above and takes the keyboard, as on any desktop. A dialog,
-//! a window with a parent, opens on its parent's workspace, centred over its
-//! parent, and stays above it: raising a window raises its dialogs with it,
-//! and raising a dialog raises the windows it belongs to beneath it. A
-//! parent that is not mapped is no parent. A parent that unmaps passes its
-//! dialogs to its own parent. The parent may be another client's window,
-//! named through xdg-foreign (`xdg_foreign.rs`).
+//! on, inside the room the shell's layers leave. It opens above and takes
+//! the keyboard, as on any desktop. A dialog opens on its parent's workspace,
+//! centred over its parent, and stays above it. Raising a window raises
+//! its dialogs with it. Raising a dialog raises the windows it belongs
+//! to beneath it. A parent that is not mapped is no parent. A parent that
+//! unmaps passes its dialogs to its own parent. The parent may be another
+//! client's window, named through xdg-foreign (`xdg_foreign.rs`).
 //! A dialog takes the keyboard only if its parent has it. A window of the
 //! person's that maps while they type, soon after a thread said it was
 //! starting an app, opens beneath the window their keys go to and does not
@@ -22,7 +21,13 @@ use crate::{
     State,
     geometry::Rect,
     identity::Identity,
-    model::{ids::SurfaceId, windows::Window, xdg::XdgRole},
+    model::{
+        ids::SurfaceId,
+        modes::Mode,
+        window_placement::{choose_slot, content_origin, is_guide, outer_frame},
+        windows::{ResizeAnchor, Window},
+        xdg::XdgRole,
+    },
     windows::{LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET, NewWindowFocus, clamp_location, fit_axis},
 };
 
@@ -105,6 +110,21 @@ impl State {
         let centred = agent.is_none()
             && self.client(client).is_some_and(|c| c.identity == Identity::App)
             && self.xdg[&surface].toplevel.app_id == LEVER_SETTINGS_APP_ID;
+        let requests = &self.xdg[&surface].toplevel;
+        let mode = if requests.fullscreen {
+            Mode::Fullscreen
+        } else if requests.maximized {
+            Mode::Maximized
+        } else {
+            Mode::Floating
+        };
+        let opening = self.opening_placement(surface, area, bounds);
+        let fit = opening
+            .and_then(|(_, size)| size)
+            .or_else(|| self.fit_new_window_size(surface, bounds));
+        let target = fit.unwrap_or((size.width, size.height));
+        let fallback = (area.x + NEW_WINDOW_OFFSET.0, area.y + NEW_WINDOW_OFFSET.1);
+        let mut resize_anchor = None;
         let location = match over {
             Some((_, location, _)) => location,
             None if centred => {
@@ -127,31 +147,45 @@ impl State {
                 );
                 clamp_location(desired, (size.width, size.height), bounds)
             }
+            None if agent.is_some() => {
+                let count = self.windows.iter().filter(|w| w.workspace == workspace).count();
+                let step = 32 * (count % 8) as i32;
+                clamp_location((fallback.0 + step, fallback.1 + step), target, bounds)
+            }
+            None if mode != Mode::Floating => clamp_location(fallback, target, bounds),
             None => {
-                let showing = self
-                    .windows
-                    .iter()
-                    .filter(|window| window.workspace == workspace)
-                    .count();
-                let step = 32 * (showing as i32 % 8);
-                let desired = (area.x + NEW_WINDOW_OFFSET.0 + step, area.y + NEW_WINDOW_OFFSET.1 + step);
-                clamp_location(desired, (size.width, size.height), bounds)
+                let bar = self.bar_height(surface);
+                let frame = outer_frame(Rect::new(fallback.0, fallback.1, target.0, target.1), bar);
+                let desired = opening.map_or((frame.x, frame.y), |(placement, _)| {
+                    let rect = placement.resolve(area);
+                    (rect.x, rect.y)
+                });
+                let occupied = if is_guide(&requests.app_id) {
+                    Vec::new()
+                } else {
+                    self.occupied_slots(workspace, output)
+                };
+                let slot = choose_slot(desired, (frame.width, frame.height), area, &occupied);
+                let content = content_origin(slot, bar);
+                let committed = (size.width, size.height);
+                if let Some((placement, _)) = opening
+                    && let Some(output) = output
+                    && target != committed
+                {
+                    let base = clamp_location(content_origin(desired, bar), target, bounds);
+                    resize_anchor = Some(ResizeAnchor::Opening {
+                        output,
+                        placement,
+                        stagger: (content.0 - base.0, content.1 - base.1),
+                    });
+                    clamp_location(content, committed, bounds)
+                } else {
+                    clamp_location(content, target, bounds)
+                }
             }
         };
-        let requests = &self.xdg[&surface].toplevel;
-        let mode = if requests.fullscreen {
-            crate::model::modes::Mode::Fullscreen
-        } else if requests.maximized {
-            crate::model::modes::Mode::Maximized
-        } else {
-            crate::model::modes::Mode::Floating
-        };
-        let restore = if mode == crate::model::modes::Mode::Floating {
-            self.fit_new_window_size(surface, bounds)
-        } else {
-            None
-        };
-        let icon = self.frame_icon(&requests.app_id);
+        let restore = fit.filter(|&target| mode == Mode::Floating && target != (size.width, size.height));
+        let icon = self.frame_icon(&self.xdg[&surface].toplevel.app_id);
         let icon_serial = self.next_icon_serial();
         self.windows.push(Window {
             surface,
@@ -164,7 +198,7 @@ impl State {
             icon,
             icon_serial,
             split: None,
-            resize_anchor: None,
+            resize_anchor,
             fitted: None,
             requested: None,
             attention: false,
@@ -173,7 +207,7 @@ impl State {
         if let Some(rect) = self.toplevel_mode_rect(surface, mode)
             && let Some(window) = self.window_mut(surface)
         {
-            window.floating = Some(Rect::new(location.0, location.1, rect.width, rect.height));
+            window.floating = Some(Rect::new(location.0, location.1, target.0, target.1));
             window.mode = mode;
             window.location = (rect.x, rect.y);
             window.fitted = Some(rect);
@@ -186,6 +220,26 @@ impl State {
             location.1
         );
         true
+    }
+
+    fn occupied_slots(&self, workspace: u32, output: Option<u64>) -> Vec<(i32, i32)> {
+        self.window_stack()
+            .iter()
+            .filter(|window| {
+                window.workspace == workspace
+                    && window.mode == Mode::Floating
+                    && !window.minimized
+                    && self.display_of_window(window.surface) == output
+                    && self.window_is_shown(window.surface)
+                    && self
+                        .xdg_surface(window.surface)
+                        .is_none_or(|xdg| !is_guide(&xdg.toplevel.app_id))
+            })
+            .map(|window| {
+                let frame = outer_frame(self.window_rect(window), self.bar_height(window.surface));
+                (frame.x, frame.y)
+            })
+            .collect()
     }
 
     fn reconcile_toplevel_activated(&mut self, surface: SurfaceId) {

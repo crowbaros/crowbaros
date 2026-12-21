@@ -58,6 +58,7 @@ fn sample_list() -> WindowList {
                 display: Some("HDMI-A-1".into()),
                 focused: true,
                 minimized: false,
+                geometry: None,
             },
             WindowInfo {
                 id: "0x2b".into(),
@@ -67,6 +68,7 @@ fn sample_list() -> WindowList {
                 display: Some("HDMI-A-1".into()),
                 focused: false,
                 minimized: true,
+                geometry: None,
             },
         ],
     }
@@ -168,6 +170,7 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
                 display: None,
                 focused: false,
                 minimized: false,
+                geometry: None,
             },
             WindowInfo {
                 id: "0x20".into(),
@@ -177,6 +180,7 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
                 display: None,
                 focused: false,
                 minimized: true,
+                geometry: None,
             },
         ],
     }));
@@ -373,4 +377,105 @@ fn a_disabled_door_cannot_acquire_an_idle_inhibitor() {
         panic!("disabled actions opened an inhibitor");
     };
     assert_eq!(error.kind, ErrorKind::Unavailable);
+}
+
+#[test]
+fn capture_rechecks_identity_and_eligibility_and_uses_fulcrums_frame() {
+    use placement::{PlacementCaptureArgs, WindowsPaths, capture_with, guide_id};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = WindowsPaths::in_dir(dir.path().to_owned());
+    let bridge = crate::fulcrum::SocketFulcrumBridge::disabled();
+    let geometry = WindowGeometry {
+        state: PlacementState::Floating,
+        x: 120,
+        y: 64,
+        width: 550,
+        height: 560,
+        usable_width: 1000,
+        usable_height: 800,
+        x_bp: 1200,
+        y_bp: 800,
+        width_bp: 5500,
+        height_bp: 7000,
+    };
+    let mut args = PlacementCaptureArgs {
+        window: "0x2a".into(),
+        app_id: None,
+    };
+    let capture = |window: &WindowInfo, args: &PlacementCaptureArgs| {
+        let mut port = FakeWindows::answering(Answer::Done(()));
+        port.list = Ok(Answer::Done(WindowList {
+            workspace: 2,
+            windows: vec![window.clone()],
+        }));
+        capture_with(&paths, args, &port, &bridge)
+    };
+    let mut window = sample_list().windows.remove(0);
+    assert!(capture(&window, &args).is_err());
+    for state in [
+        PlacementState::Minimized,
+        PlacementState::Maximized,
+        PlacementState::Fullscreen,
+    ] {
+        window.geometry = Some(WindowGeometry { state, ..geometry });
+        assert!(capture(&window, &args).unwrap_err().message.contains("Float or snap"));
+    }
+    window.geometry = Some(geometry);
+    window.minimized = true;
+    assert!(capture(&window, &args).is_err());
+    window.minimized = false;
+    window.workspace = AGENT_WORKSPACE;
+    assert!(capture(&window, &args).is_err());
+    window.workspace = 2;
+    window.app_id = guide_id(Some("foot"));
+    assert!(capture(&window, &args).is_err());
+    window.app_id = "foot".into();
+    args.app_id = Some("other".into());
+    assert!(capture(&window, &args).is_err());
+    assert!(!paths.windows_path().exists());
+    args.app_id = None;
+    let global = capture(&window, &args).unwrap().settings.global.unwrap();
+    assert_eq!(
+        (
+            global.x_bp,
+            global.y_bp,
+            global.width_bp,
+            global.height_bp,
+            global.apply_size
+        ),
+        (1200, 800, 5500, 7000, true)
+    );
+    let snapped: WindowGeometry = serde_json::from_str(include_str!(
+        "../../../../compositor/tests/fixtures/window-geometry/snapped.json"
+    ))
+    .unwrap();
+    assert_eq!(snapped.state, PlacementState::Snapped);
+    window.geometry = Some(snapped);
+    args.app_id = Some("foot".into());
+    let app = capture(&window, &args).unwrap().settings;
+    assert_eq!(app.global, Some(global));
+    assert_eq!(
+        app.placement(Some("foot")),
+        Some(placement::Placement {
+            x_bp: 0,
+            y_bp: 0,
+            width_bp: 5000,
+            height_bp: 10000,
+            apply_size: true,
+        })
+    );
+    for (app_id, next) in [(None, snapped), (Some("foot".to_string()), geometry)] {
+        let toggle = placement::PlacementSetArgs {
+            app_id: app_id.clone(),
+            apply_size: Some(false),
+            ..Default::default()
+        };
+        placement::set_with(&paths, &toggle, &bridge).unwrap();
+        window.geometry = Some(next);
+        args.app_id = app_id;
+        let saved = capture(&window, &args).unwrap().settings;
+        let updated = saved.placement(args.app_id.as_deref()).unwrap();
+        assert_eq!(updated.width_bp, next.width_bp);
+        assert!(!updated.apply_size);
+    }
 }

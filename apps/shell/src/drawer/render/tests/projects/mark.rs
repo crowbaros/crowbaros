@@ -976,6 +976,7 @@ fn fullscreen_controls_follow_their_own_display_without_a_pointer_move(cx: &mut 
         m.snapshot.workspace = 1;
         m.snapshot.clients = vec![crate::compositor::Client {
             fullscreen: true,
+            placement: Default::default(),
             address: "0x1".into(),
             output: "Virtual-2".into(),
             workspace: crate::compositor::Workspace { id: 1 },

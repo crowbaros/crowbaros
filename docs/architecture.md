@@ -271,6 +271,25 @@ click-through OSD and in Quick Settings (reading `outputs` and applying
 `configure_output`), while Studio Settings applies scale and position
 immediately.
 
+Fulcrum owns floating window placement. Its private
+[model](../compositor/src/model/window_placement.rs) resolves the outer frame
+against the pointer display's usable area. The first free slot on the
+workspace and display wins. Only visible floating windows count. A guide
+opens at the target rule and occupies no slot. Version 7 of
+`crowbar_windows_v1` reports placement state and geometry with the window
+list. The guide identifies its window by both app ID and the protocol's
+process ownership event. Captures use Fulcrum's fractions in whole basis
+points, including when the guide moves between displays.
+
+[`crowbar-actions`](../libs/crowbar-actions/README.md#window-placement)
+owns schema 1 of `windows.json`, validation, locking, live application and
+rollback. The Command Launcher sends a window ID and optional app ID to
+the launcher service on the shell socket. The service calls the same
+capture action as Studio Settings and the CLI under the person's account.
+At startup the shell obtains the document from that service and validates
+it before clearing the live rules. It replays one flat request per rule
+over the existing settings bridge, within Fulcrum's 4096-byte request limit.
+
 For resolution and refresh changes, Studio Settings sends `trial_output`
 with the connector and exact mode. Fulcrum switches without saving, starts
 a 15-second timer and replies with the output name and a deadline in
@@ -2213,7 +2232,7 @@ the programs a crate starts is
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
   in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
-  `spelling.json`, `spelling.lock`, `power.json`, `drawer.json`,
+  `spelling.json`, `spelling.lock`, `power.json`, `windows.json`, `windows.lock`, `drawer.json`,
   `lever.json`, `transfer.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.

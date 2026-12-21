@@ -3,24 +3,30 @@
 use super::{ItemKind, LauncherItem};
 use crate::{
     agent_workspaces::agent_chips,
+    catalog::AppEntry,
     compositor::{AGENT_WORKSPACE, Client},
     dock,
     model::Model,
 };
+
+pub(super) fn identity<'a>(model: &'a Model, client: &'a Client) -> (Option<&'a AppEntry>, &'a str, &'a str) {
+    let app = dock::app_for(&model.dock.pins, &model.apps, client)
+        .or_else(|| model.apps.iter().find(|app| app.matches_class(&client.class)));
+    let name = app.map_or(client.class.trim(), |a| a.name.as_str());
+    let title = match (client.title.trim(), name) {
+        ("", "") => "Untitled window",
+        ("", name) => name,
+        (title, _) => title,
+    };
+    (app, name, title)
+}
 
 pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
     let snapshot = &model.snapshot;
     let threads = model.agent.state().threads();
     let chips = agent_chips(snapshot, threads, &[]);
     for client in &snapshot.clients {
-        let app = dock::app_for(&model.dock.pins, &model.apps, client)
-            .or_else(|| model.apps.iter().find(|app| app.matches_class(&client.class)));
-        let name = app.map_or(client.class.trim(), |a| a.name.as_str());
-        let title = match (client.title.trim(), name) {
-            ("", "") => "Untitled window",
-            ("", name) => name,
-            (title, _) => title,
-        };
+        let (app, name, title) = identity(model, client);
         let mut details = Vec::new();
         if !name.is_empty() {
             details.push(name.to_owned());

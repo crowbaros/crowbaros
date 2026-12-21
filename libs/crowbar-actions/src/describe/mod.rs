@@ -124,11 +124,15 @@ pub enum ActionId {
     IdleArtGet,
     IdleArtSet,
     IdleArtDisable,
+    WindowsPlacementGet,
+    WindowsPlacementSet,
+    WindowsPlacementCapture,
+    WindowsPlacementReset,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 86;
+    pub const COUNT: usize = 90;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -218,6 +222,10 @@ impl ActionId {
         Self::IdleArtGet,
         Self::IdleArtSet,
         Self::IdleArtDisable,
+        Self::WindowsPlacementGet,
+        Self::WindowsPlacementSet,
+        Self::WindowsPlacementCapture,
+        Self::WindowsPlacementReset,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -309,6 +317,10 @@ impl ActionId {
             Self::IdleArtGet => 83,
             Self::IdleArtSet => 84,
             Self::IdleArtDisable => 85,
+            Self::WindowsPlacementGet => 86,
+            Self::WindowsPlacementSet => 87,
+            Self::WindowsPlacementCapture => 88,
+            Self::WindowsPlacementReset => 89,
         }
     }
 
@@ -345,7 +357,11 @@ impl ActionId {
             | Self::WindowsFocus
             | Self::WindowsClose
             | Self::WindowsMinimize
-            | Self::WindowsUnminimize => "windows",
+            | Self::WindowsUnminimize
+            | Self::WindowsPlacementGet
+            | Self::WindowsPlacementSet
+            | Self::WindowsPlacementCapture
+            | Self::WindowsPlacementReset => "windows",
             Self::WorkspacesShow => "workspaces",
             Self::ServicesList
             | Self::ServicesShow
@@ -450,10 +466,23 @@ impl ActionId {
             Self::IdleArtGet => "get",
             Self::IdleArtSet => "set",
             Self::IdleArtDisable => "disable",
+            Self::WindowsPlacementGet => "placement-get",
+            Self::WindowsPlacementSet => "placement-set",
+            Self::WindowsPlacementCapture => "placement-capture",
+            Self::WindowsPlacementReset => "placement-reset",
         }
     }
 
     pub fn from_parts(thing: &str, act: &str) -> Option<Self> {
+        if thing == "windows placement" {
+            return match act {
+                "get" => Some(Self::WindowsPlacementGet),
+                "set" => Some(Self::WindowsPlacementSet),
+                "capture" => Some(Self::WindowsPlacementCapture),
+                "reset" => Some(Self::WindowsPlacementReset),
+                _ => None,
+            };
+        }
         Self::ALL
             .iter()
             .copied()
@@ -534,6 +563,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::WindowsClose => apps_windows::describe(id, apps_windows::Action::WindowsClose),
         ActionId::WindowsMinimize => apps_windows::describe(id, apps_windows::Action::WindowsMinimize),
         ActionId::WindowsUnminimize => apps_windows::describe(id, apps_windows::Action::WindowsUnminimize),
+        ActionId::WindowsPlacementGet => apps_windows::describe(id, apps_windows::Action::WindowsPlacementGet),
+        ActionId::WindowsPlacementSet => apps_windows::describe(id, apps_windows::Action::WindowsPlacementSet),
+        ActionId::WindowsPlacementCapture => apps_windows::describe(id, apps_windows::Action::WindowsPlacementCapture),
+        ActionId::WindowsPlacementReset => apps_windows::describe(id, apps_windows::Action::WindowsPlacementReset),
         ActionId::PowerRestart => system::describe(id, system::Action::PowerRestart),
         ActionId::PowerOff => system::describe(id, system::Action::PowerOff),
         ActionId::PowerSleep => system::describe(id, system::Action::PowerSleep),

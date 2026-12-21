@@ -12,6 +12,10 @@ pub(super) enum Action {
     WindowsClose,
     WindowsMinimize,
     WindowsUnminimize,
+    WindowsPlacementGet,
+    WindowsPlacementSet,
+    WindowsPlacementCapture,
+    WindowsPlacementReset,
 }
 
 /// What every action on windows says about where it is refused.
@@ -215,6 +219,19 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "minimized": {
                                     "type": "boolean",
                                     "description": "Whether the window is minimized."
+                                },
+                                "geometry": {
+                                    "type": "object", "additionalProperties": false,
+                                    "description": "Outer frame relative to the display's usable area, when available.",
+                                    "required": ["state", "x", "y", "width", "height", "usable_width", "usable_height", "x_bp", "y_bp", "width_bp", "height_bp"],
+                                    "properties": {
+                                        "state": {"enum": ["floating","snapped","maximized","fullscreen","minimized"]},
+                                        "x": {"type":"integer"}, "y": {"type":"integer"},
+                                        "width": {"type":"integer"}, "height": {"type":"integer"},
+                                        "usable_width": {"type":"integer"}, "usable_height": {"type":"integer"},
+                                        "x_bp": {"type":"integer"}, "y_bp": {"type":"integer"},
+                                        "width_bp": {"type":"integer"}, "height_bp": {"type":"integer"}
+                                    }
                                 }
                             },
                             "required": ["id", "app_id", "title", "workspace", "display", "focused", "minimized"],
@@ -397,5 +414,84 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "additionalProperties": false
             }),
         },
+        Action::WindowsPlacementGet => placement_descriptor(id, "Read", "Read the global default and every per-app override. A missing global rectangle means CrowbarOS defaults.", false, empty_input_schema()),
+        Action::WindowsPlacementSet => placement_descriptor(id, "Set", "Supply all four outer-frame coordinates in basis points of the usable display (10000 is 100%). Left plus width and top plus height cannot exceed 10000. Set apply_size alone to change an existing rule. For one app, mode app_default opts out of the global rule and takes no rectangle or size switch.", true, placement_set_schema()),
+        Action::WindowsPlacementCapture => placement_descriptor(id, "Capture", "Save a floating or snapped window's visible outer frame as the global opening default. Include its exact app_id to save an override for that app. Float or snap a minimized, maximized or fullscreen window first.", true, json!({
+            "type":"object","required":["window"],"additionalProperties":false,
+            "properties":{"window":window_id_schema("The eligible window's ID."),"app_id":placement_app_schema()}
+        })),
+        Action::WindowsPlacementReset => placement_descriptor(id, "Reset", "Remove the global opening default. Supply only app_id to restore inheritance for one app, or only all=true to remove every rule.", true, json!({
+            "type":"object","additionalProperties":false,
+            "properties":{"app_id":placement_app_schema(),"all":{"type":"boolean"}}
+        })),
+    }
+}
+
+fn placement_app_schema() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":255,"description":"Wayland app_id from windows list. Use printable ASCII without spaces, quotes or backslashes."})
+}
+
+fn placement_properties() -> Value {
+    json!({
+        "x_bp":{"type":"integer","minimum":0,"maximum":9999},
+        "y_bp":{"type":"integer","minimum":0,"maximum":9999},
+        "width_bp":{"type":"integer","minimum":1,"maximum":10000},
+        "height_bp":{"type":"integer","minimum":1,"maximum":10000},
+        "apply_size":{"type":"boolean","description":"Apply the size as well as the position. Defaults to true for a new rectangle."}
+    })
+}
+
+fn placement_set_schema() -> Value {
+    let mut properties = placement_properties();
+    properties["app_id"] = placement_app_schema();
+    properties["mode"] = json!({"type":"string","enum":["custom","app_default"]});
+    json!({"type":"object","minProperties":1,"additionalProperties":false,"properties":properties})
+}
+
+fn placement_report_schema() -> Value {
+    let rectangle = json!({
+        "type":"object","additionalProperties":false,
+        "required":["x_bp","y_bp","width_bp","height_bp","apply_size"],
+        "properties":placement_properties()
+    });
+    json!({
+        "type":"object","additionalProperties":false,"required":["settings","live"],
+        "properties":{
+            "live":{"type":"boolean","description":"Whether Fulcrum supplied or applied these settings live."},
+            "settings":{
+                "type":"object","additionalProperties":false,"required":["schema_version","global","apps"],
+                "properties":{
+                    "schema_version":{"type":"integer","const":crate::windows::placement::WINDOWS_SCHEMA_VERSION},
+                    "global":{"oneOf":[{"type":"null"},rectangle]},
+                    "apps":{"type":"object","maxProperties":crate::windows::placement::MAX_APP_OVERRIDES,
+                        "additionalProperties":{"oneOf":[
+                            {"type":"object","additionalProperties":false,"required":["mode"],
+                             "properties":{"mode":{"const":"app_default"}}},
+                            {"type":"object","additionalProperties":false,"required":["mode","placement"],
+                             "properties":{"mode":{"const":"custom"},"placement":rectangle}}
+                        ]}
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn placement_descriptor(
+    id: ActionId,
+    verb: &str,
+    description: &str,
+    mutates: bool,
+    input_schema: Value,
+) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: format!("{verb} window opening placement rules."),
+        description: description.into(),
+        mutates,
+        needs_root: false,
+        input_schema,
+        output_schema: placement_report_schema(),
     }
 }
