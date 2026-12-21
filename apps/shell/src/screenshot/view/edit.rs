@@ -274,7 +274,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                 layout
                     .control("finish-menu", "Finish", p, true)
                     .aria_keyshortcuts("O")
-                    .aria_description("Ask Agent, copy, save or discard")
+                    .aria_description("Ask Agent, pin or update a pin, copy, save or discard")
                     .w(px(if narrow { 47. } else { 64. }))
                     .child("Finish")
                     .when(!narrow, |b| b.child(p.icon(Icon::ChevronDown, p.on_accent, 11.)))

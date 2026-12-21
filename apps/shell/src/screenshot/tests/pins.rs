@@ -150,6 +150,147 @@ fn draft(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
 }
 
 #[gpui::test]
+fn interrupted_drags_leave_the_card_at_its_last_held_position(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = draft(&model, cx);
+    let card = "Pinned screenshot 1";
+    for leave in [true, false] {
+        let start = hover(&mut win, card).center();
+        let end = start + point(px(50.), px(30.));
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        let moved = win.debug_bounds(card).unwrap();
+        assert_eq!(moved.center(), end);
+        if leave {
+            win.simulate_event(MouseExitEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            });
+            win.run_until_parked();
+        }
+        win.simulate_mouse_move(end + point(px(15.), px(20.)), None, Default::default());
+        win.run_until_parked();
+        assert_eq!(win.debug_bounds(card), Some(moved));
+        assert!(win.debug_bounds("Edit").is_some());
+    }
+}
+
+#[gpui::test]
+fn the_focus_ring_follows_right_clicks_on_cards_and_their_controls(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = draft(&model, cx);
+    edit_region(&model, cx).simulate_keystrokes("ctrl-p");
+    win.update(|w, _| w.activate_window());
+    win.run_until_parked();
+    let first = hover(&mut win, "Pinned screenshot 1");
+    win.simulate_click(first.center(), Default::default());
+    win.run_until_parked();
+    assert_eq!(win.debug_bounds("Focused pin"), Some(first));
+    for (name, toolbar) in [("Pinned screenshot 2", false), ("Pinned screenshot 1", true)] {
+        let card = hover(&mut win, name);
+        let at = if toolbar {
+            win.debug_bounds("Edit").unwrap().origin - point(px(2.), px(2.))
+        } else {
+            card.center()
+        };
+        win.simulate_mouse_move(at, None, Default::default());
+        win.run_until_parked();
+        win.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        win.run_until_parked();
+        assert_eq!(win.debug_bounds("Focused pin"), Some(card), "{name}");
+        win.simulate_mouse_up(at, MouseButton::Right, Default::default());
+        win.run_until_parked();
+    }
+    win.simulate_keystrokes("escape");
+    assert!(win.debug_bounds("Pinned screenshot 1").is_none());
+    assert!(win.debug_bounds("Pinned screenshot 2").is_some());
+}
+
+#[gpui::test]
+fn escape_deselects_a_mark_before_returning_to_the_pin(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = draft(&model, cx);
+    let mut editor = edit(&model, &mut win, cx);
+    editor.simulate_keystrokes("v");
+    editor.simulate_click(point(px(400.), px(300.)), Default::default());
+    editor.run_until_parked();
+    let view = super::editing(&mut editor);
+    let selection = |cx: &TestAppContext| {
+        view.read_with(cx, |v, _| {
+            let super::Screen::Edit(e) = &v.screen else {
+                panic!("not editing")
+            };
+            e.selected
+        })
+    };
+    assert_eq!(selection(cx), Some(0));
+    editor.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_some()));
+    assert!(selection(cx).is_none());
+    editor.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_none()));
+    assert!(win.debug_bounds("Pinned screenshot 1").is_some());
+}
+
+#[gpui::test]
+fn a_pin_reports_a_keyboard_failure_briefly_without_showing_the_controls(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = draft(&model, cx);
+    let position = hover(&mut win, "Pinned screenshot 1").center();
+    win.simulate_click(position, Default::default());
+    win.simulate_event(MouseExitEvent {
+        position,
+        pressed_button: None,
+        modifiers: Default::default(),
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Save failed").is_some());
+    assert!(win.debug_bounds("Save").is_none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Save failed").is_none());
+    assert!(win.debug_bounds("Pinned screenshot 1").is_some());
+}
+
+#[gpui::test]
+fn saving_a_pin_or_its_preview_keeps_both_and_the_recent_marked_saved(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-preview-save");
+    let model = test_model(LauncherClient::with_socket(path.clone()), cx);
+    let mut win = draft(&model, cx);
+    for from_preview in [true, false] {
+        let mut editor = edit(&model, &mut win, cx);
+        editor.simulate_keystrokes(if from_preview { "ctrl-c" } else { "ctrl-z ctrl-c" });
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+        let mut view = VisualTestContext::from_window(notice, cx);
+        view.run_until_parked();
+        hover(&mut win, "Pinned screenshot 1");
+        let server = UnixListener::bind(&path).unwrap();
+        let peer = saves_one_png(server);
+        click(if from_preview { &mut view } else { &mut win }, "Save");
+        assert_eq!(peer.join().unwrap(), clipboard(cx));
+        std::fs::remove_file(&path).unwrap();
+        win.run_until_parked();
+        assert!(view.debug_bounds("Open").is_some());
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Button, "Save").unwrap().disabled);
+        click(&mut view, "Close");
+        edit(&model, &mut win, cx).simulate_keystrokes("escape");
+        model.read_with(cx, |m, _| {
+            assert_eq!(
+                m.screenshots.recent()[0].name.as_deref(),
+                Some("screenshot-20261204-120000.png")
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn only_a_clicked_pin_accepts_output_shortcuts_even_after_the_controls_hide(cx: &mut TestAppContext) {
     cx.update(crate::composer::bind);
     let (_dir, path) = TempSocketDir::new("pin-keys");
@@ -263,6 +404,59 @@ fn edit_using(
 }
 
 #[gpui::test]
+fn editing_a_pin_clears_the_preview_and_asking_keeps_edits_if_the_pin_closes(cx: &mut TestAppContext) {
+    cx.update(crate::composer::bind);
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.agent = crate::agent::connected_controller());
+    let mut win = draft(&model, cx);
+    edit(&model, &mut win, cx).simulate_keystrokes("ctrl-c");
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
+    let mut editor = edit(&model, &mut win, cx);
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+    let card = win.debug_bounds("Pinned screenshot 1").unwrap();
+    win.simulate_mouse_down(card.center(), MouseButton::Middle, Default::default());
+    win.run_until_parked();
+    assert!(layer(cx).is_none());
+    editor.simulate_keystrokes("ctrl-z ctrl-shift-a");
+    model.read_with(cx, |m, _| {
+        assert!(m.active_popover.is_some());
+        assert!(m.screenshot_editor.is_none());
+        assert!(m.screenshots.recent()[0].document.can_redo());
+    });
+}
+
+#[gpui::test]
+fn an_editor_can_still_save_once_or_pin_when_the_source_card_closes(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-closed-during-edit");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    for key in ["ctrl-s", "enter"] {
+        let mut win = draft(&model, cx);
+        let mut editor = edit(&model, &mut win, cx);
+        let card = win.debug_bounds("Pinned screenshot 1").unwrap();
+        win.simulate_mouse_down(card.center(), MouseButton::Middle, Default::default());
+        win.run_until_parked();
+        assert!(layer(cx).is_none());
+        let peer = (key == "ctrl-s").then(|| saves_one_png(server.try_clone().unwrap()));
+        editor.simulate_keystrokes(key);
+        editor.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_none()));
+        if let Some(peer) = peer {
+            let saved = peer.join().unwrap();
+            let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+            let mut view = VisualTestContext::from_window(notice, cx);
+            view.run_until_parked();
+            assert!(view.debug_bounds("Open").is_some());
+            assert!(layer(cx).is_none());
+            assert!(model.read_with(cx, |m, _| m.screenshots.recent()[0].image.bytes == saved));
+            click(&mut view, "Close");
+        } else {
+            assert!(pins(cx).debug_bounds("Pinned screenshot 1").is_some());
+        }
+    }
+}
+
+#[gpui::test]
 fn editing_a_pin_retains_undo_redo_and_updates_the_same_card_on_escape_or_enter(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = draft(&model, cx);
@@ -329,6 +523,79 @@ fn a_failed_save_keeps_the_card_and_ask_previews_the_capture_until_confirmed(cx:
     assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
     assert!(win.debug_bounds("Pinned screenshot 1").is_some());
     assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn an_unchanged_edit_keeps_the_pin_version_and_a_save_made_while_editing(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-save-while-editing");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    let version = model.read_with(cx, |m, _| m.screenshots.recent()[0].image.clone());
+    let mut editor = edit(&model, &mut win, cx);
+    let peer = saves_one_png(server);
+    hover(&mut win, "Pinned screenshot 1");
+    click(&mut win, "Save");
+    assert_eq!(peer.join().unwrap(), version.bytes);
+    editor.simulate_keystrokes("escape");
+    model.read_with(cx, |m, _| {
+        let recent = &m.screenshots.recent()[0];
+        assert!(recent.name.is_some());
+        assert!(Arc::ptr_eq(&recent.image, &version));
+    });
+    hover(&mut win, "Pinned screenshot 1");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Button, "Save").unwrap().disabled);
+}
+
+#[gpui::test]
+fn exporting_an_unchanged_pin_keeps_a_save_made_while_editing(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-save-during-copy");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    let mut editor = edit(&model, &mut win, cx);
+    let peer = saves_one_png(server);
+    hover(&mut win, "Pinned screenshot 1");
+    click(&mut win, "Save");
+    editor.simulate_keystrokes("ctrl-c");
+    assert_eq!(peer.join().unwrap(), clipboard(cx));
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut view = VisualTestContext::from_window(notice, cx);
+    view.run_until_parked();
+    assert!(view.debug_bounds("Open").is_some());
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent()[0].name.is_some()));
+}
+
+#[gpui::test]
+fn saving_an_unchanged_picture_marks_both_pins_but_leaves_their_histories_independent(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pin-save-both");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    edit(&model, &mut win, cx).simulate_keystrokes("ctrl-c");
+    let copied = clipboard(cx);
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut view = VisualTestContext::from_window(notice, cx);
+    view.run_until_parked();
+    click(&mut view, "Pin");
+    let mut editor = edit(&model, &mut win, cx);
+    let peer = saves_one_png(server);
+    editor.simulate_keystrokes("ctrl-s");
+    assert_eq!(peer.join().unwrap(), copied);
+    for name in ["Pinned screenshot 1", "Pinned screenshot 2"] {
+        hover(&mut win, name);
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Button, "Save").unwrap().disabled, "{name}");
+    }
+    edit(&model, &mut win, cx).simulate_keystrokes("ctrl-z enter");
+    for (name, saved) in [("Pinned screenshot 1", false), ("Pinned screenshot 2", true)] {
+        hover(&mut win, name);
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert_eq!(tree.find(Role::Button, "Save").unwrap().disabled, saved);
+        click(&mut win, "Copy");
+        assert_eq!(clipboard(cx) == copied, saved);
+    }
 }
 
 #[gpui::test]

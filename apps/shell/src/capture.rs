@@ -43,6 +43,25 @@ impl Saved {
     }
 }
 
+pub(crate) struct OutputStatus {
+    version: Arc<Image>,
+    name: Option<String>,
+    copied: Option<bool>,
+}
+
+impl OutputStatus {
+    pub(crate) fn apply(&self, saved: &mut Saved) -> bool {
+        if !Arc::ptr_eq(&self.version, &saved.image) {
+            return false;
+        }
+        if self.name.is_some() {
+            saved.name.clone_from(&self.name);
+        }
+        saved.copied = self.copied.or(saved.copied);
+        true
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     recent: Vec<Saved>,
@@ -67,15 +86,16 @@ impl Session {
         false
     }
 
-    pub(crate) fn update_output(&mut self, saved: &Saved) {
-        if let Some(slot) = self.recent.iter_mut().find(|item| item.same_capture(saved))
-            && slot.document.picture == saved.document.picture
-        {
-            if saved.name.is_some() {
-                slot.name.clone_from(&saved.name);
-            }
-            slot.copied = saved.copied.or(slot.copied);
+    pub(crate) fn update_output(&mut self, saved: &Saved) -> OutputStatus {
+        let status = OutputStatus {
+            version: saved.image.clone(),
+            name: saved.name.clone(),
+            copied: saved.copied,
+        };
+        for item in &mut self.recent {
+            status.apply(item);
         }
+        status
     }
 
     pub(crate) fn replace_version(&mut self, version: &Arc<Image>, saved: &Saved) {

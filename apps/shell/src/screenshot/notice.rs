@@ -7,7 +7,7 @@ use std::{
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{Frame, Saved, open, quote};
+use super::{Frame, OutputStatus, Saved, open, quote};
 use crate::{
     model::{Model, close_active_popover},
     ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, layer, with_margin},
@@ -34,6 +34,7 @@ enum Outcome {
 
 struct Notice {
     model: Entity<Model>,
+    _output: Subscription,
     saved: Option<Saved>,
     expiry: Option<(Instant, Task<()>)>,
     remaining: Duration,
@@ -80,7 +81,7 @@ impl Notice {
         self.expiry = None;
         self.remaining = IDLE;
         if let Some(saved) = &self.saved {
-            self.model.update(cx, |m, _| m.screenshots.update_output(saved));
+            saved.report_output(&self.model, cx);
         }
         self.expire(w, cx);
         cx.notify();
@@ -418,8 +419,14 @@ fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static st
             })
             .detach();
             cx.new(|cx| {
+                let output = cx.subscribe(&owner, |notice: &mut Notice, _, status: &OutputStatus, cx| {
+                    if notice.saved.as_mut().is_some_and(|saved| status.apply(saved)) {
+                        cx.notify();
+                    }
+                });
                 let mut notice = Notice {
                     model: owner,
+                    _output: output,
                     saved,
                     expiry: None,
                     remaining: IDLE,

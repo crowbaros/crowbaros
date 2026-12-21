@@ -2,7 +2,7 @@
 mod layout;
 mod view;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
@@ -11,7 +11,7 @@ use gpui::{
     *,
 };
 
-use super::{Frame, Saved, Source, open_with_pin, overlay, quote};
+use super::{Document, Frame, OutputStatus, Saved, Source, close_notice, open_with_pin, overlay, quote};
 use crate::{
     model::Model,
     quote_intake::PreparedQuote,
@@ -21,28 +21,46 @@ use layout::Placement;
 
 const MAX_CARDS: usize = 255;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Reference {
     layer: WindowHandle<Pins>,
     id: usize,
+    pub(super) version: Arc<Image>,
 }
 
 impl Reference {
-    pub(super) fn replace(self, saved: &Saved, image: Arc<RenderImage>, cx: &mut App) -> Result<()> {
-        self.layer.update(cx, |pins, w, cx| {
-            let card = pins
-                .cards
-                .iter_mut()
-                .find(|card| card.id == self.id)
-                .context("Pin closed")?;
-            pins.model
-                .update(cx, |m, _| m.screenshots.replace_version(&card.saved.image, saved));
-            card.saved = saved.clone();
-            let _ = w.drop_image(std::mem::replace(&mut card.image, image));
-            card.message = None;
-            cx.notify();
-            Ok(())
-        })?
+    pub(super) fn keep_history(&self, document: &Document, cx: &mut App) -> bool {
+        self.layer
+            .update(cx, |pins, _, cx| {
+                let Some(card) = pins.cards.iter_mut().find(|card| card.id == self.id) else {
+                    return false;
+                };
+                if !Arc::ptr_eq(&card.saved.image, &self.version) || card.saved.document.picture != document.picture {
+                    return false;
+                }
+                card.saved.document.clone_from(document);
+                card.saved.remember_export(&pins.model, Some(self), cx);
+                true
+            })
+            .unwrap_or(false)
+    }
+
+    pub(super) fn replace(&self, saved: &Saved, image: Arc<RenderImage>, cx: &mut App) -> bool {
+        self.layer
+            .update(cx, |pins, w, cx| {
+                let Some(card) = pins.cards.iter_mut().find(|card| card.id == self.id) else {
+                    return false;
+                };
+                if !Arc::ptr_eq(&saved.image, &card.saved.image) {
+                    card.work = None;
+                    let _ = w.drop_image(std::mem::replace(&mut card.image, image));
+                    card.feedback(None, cx);
+                }
+                card.saved = saved.clone();
+                cx.notify();
+                true
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -53,6 +71,7 @@ struct Card {
     placement: Placement,
     work: Option<Task<()>>,
     message: Option<&'static str>,
+    expiry: Option<Task<()>>,
 }
 
 fn natural(saved: &Saved) -> Size<Pixels> {
@@ -60,9 +79,45 @@ fn natural(saved: &Saved) -> Size<Pixels> {
     size(px(crop.width as f32), px(crop.height as f32)) / saved.document.scale
 }
 
+fn available(model: &Model) -> bool {
+    overlay(model).is_none() && model.pending_screenshot.is_none() && model.active_popover.is_none()
+}
+
 impl Card {
+    fn open_editor(&self, model: &Entity<Model>, w: &Window, cx: &mut App) -> Result<()> {
+        let layer = w.window_handle().downcast::<Pins>().context("Pin layer unavailable")?;
+        let pin = Reference {
+            layer,
+            id: self.id,
+            version: self.saved.image.clone(),
+        };
+        let frame = Frame {
+            source: Source::Preview(Box::new(self.saved.clone())),
+            preview: self.image.clone(),
+        };
+        open_with_pin(model, frame, Some(pin), cx)?;
+        close_notice(model, cx);
+        Ok(())
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.placement.bounds(natural(&self.saved))
+    }
+
+    fn feedback(&mut self, message: Option<&'static str>, cx: &mut Context<Pins>) {
+        self.message = message;
+        let id = self.id;
+        self.expiry = message.map(|_| {
+            cx.spawn(async move |pins, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = pins.update(cx, |pins, cx| {
+                    if let Some(index) = pins.index(id) {
+                        pins.cards[index].message = None;
+                        cx.notify();
+                    }
+                });
+            })
+        });
     }
 }
 
@@ -73,6 +128,7 @@ struct Drag {
 
 pub(super) struct Pins {
     model: Entity<Model>,
+    _output: Subscription,
     display: Option<DisplayId>,
     cards: Vec<Card>,
     next_id: usize,
@@ -104,7 +160,11 @@ pub(super) fn show(
     if let Some(window) = existing {
         return window.update(cx, |pins, w, cx| {
             ensure!(pins.cards.len() < MAX_CARDS, "Too many pinned screenshots");
-            pins.add(saved, image, w.viewport_size());
+            let mut extent = w.viewport_size();
+            if extent.width <= px(1.) || extent.height <= px(1.) {
+                extent = layer_display_size(source, cx).unwrap_or_else(|| source.viewport_size());
+            }
+            pins.add(saved, image, extent);
             cx.notify();
             Ok(())
         })?;
@@ -124,8 +184,16 @@ pub(super) fn show(
     cx.open_window(options, |w, cx| {
         w.set_input_region(Some(&[]));
         cx.new(|cx| {
+            let output = cx.subscribe(model, |pins: &mut Pins, _, status: &OutputStatus, cx| {
+                for card in &mut pins.cards {
+                    if status.apply(&mut card.saved) {
+                        cx.notify();
+                    }
+                }
+            });
             let mut pins = Pins {
                 model: model.clone(),
+                _output: output,
                 display,
                 cards: Vec::new(),
                 next_id: 1,
@@ -151,7 +219,7 @@ pub(crate) fn lock_pins(locked: bool, cx: &mut App) {
             pins.input.clear();
             for card in &mut pins.cards {
                 card.work = None;
-                card.message = None;
+                card.feedback(None, cx);
             }
             w.set_layer_mapped(!locked);
             cx.notify();
@@ -185,6 +253,7 @@ impl Pins {
             placement,
             work: None,
             message: None,
+            expiry: None,
         });
         self.next_id += 1;
     }
@@ -229,8 +298,15 @@ impl Pins {
         w.blur(cx);
         w.set_input_region(Some(&[]));
         self.input.clear();
-        self.update_input(w);
         cx.notify();
+    }
+
+    fn focus_card(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.focus, cx);
+        if self.focused != Some(id) {
+            self.focused = Some(id);
+            cx.notify();
+        }
     }
 
     fn perform(&mut self, id: usize, action: Action, w: &mut Window, cx: &mut Context<Self>) {
@@ -238,8 +314,7 @@ impl Pins {
         if self.model.read(cx).snapshot.locked || !w.is_layer_mapped() {
             return;
         }
-        w.focus(&self.focus, cx);
-        self.focused = Some(id);
+        self.focus_card(id, w, cx);
         let card = &mut self.cards[index];
         if action != Action::Close && card.work.is_some() {
             return;
@@ -248,12 +323,13 @@ impl Pins {
         let work = match action {
             Action::Copy => {
                 card.saved.copy(cx);
-                self.model.update(cx, |m, _| m.screenshots.update_output(&card.saved));
-                card.message = Some(if card.saved.copied == Some(true) {
+                card.saved.report_output(&self.model, cx);
+                let message = if card.saved.copied == Some(true) {
                     "Copied"
                 } else {
                     "Copy failed"
-                });
+                };
+                card.feedback(Some(message), cx);
                 cx.notify();
                 return;
             }
@@ -267,6 +343,11 @@ impl Pins {
                     .spawn(async move { launcher.save_screenshot(&image.bytes).map(Outcome::Saved) })
             }
             Action::Edit => {
+                if !available(model) {
+                    card.feedback(Some("Editor unavailable"), cx);
+                    cx.notify();
+                    return;
+                }
                 let compositor = model.compositor.clone();
                 cx.background_executor().spawn(async move {
                     compositor.adapter()?.prepare_screenshot()?;
@@ -284,6 +365,7 @@ impl Pins {
             }
             Action::Close => return self.remove(id, w, cx),
         };
+        card.expiry = None;
         card.message = Some(if action == Action::Save {
             "Saving…"
         } else {
@@ -303,18 +385,10 @@ impl Pins {
         if card.work.take().is_none() || model.snapshot.locked || !w.is_layer_mapped() {
             return;
         }
-        let available =
-            overlay(model).is_none() && model.pending_screenshot.is_none() && model.active_popover.is_none();
-        card.message = match result {
+        let available = available(model);
+        let message = match result {
             Ok(Outcome::Edit) => {
-                let frame = Frame {
-                    source: Source::Preview(Box::new(card.saved.clone())),
-                    preview: card.image.clone(),
-                };
-                if available
-                    && let Some(layer) = w.window_handle().downcast::<Pins>()
-                    && open_with_pin(&self.model, frame, Some(Reference { layer, id }), cx).is_ok()
-                {
+                if available && card.open_editor(&self.model, w, cx).is_ok() {
                     None
                 } else {
                     Some("Editor unavailable")
@@ -329,7 +403,7 @@ impl Pins {
             }
             Ok(Outcome::Saved(name)) => {
                 card.saved.name = Some(name);
-                self.model.update(cx, |m, _| m.screenshots.update_output(&card.saved));
+                card.saved.report_output(&self.model, cx);
                 Some("Saved")
             }
             Err(err) => {
@@ -341,6 +415,7 @@ impl Pins {
                 })
             }
         };
+        self.cards[index].feedback(message, cx);
         cx.notify();
     }
 }

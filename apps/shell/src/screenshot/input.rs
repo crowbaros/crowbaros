@@ -110,12 +110,12 @@ impl Overlay {
                     self.redraw(w, cx);
                     return;
                 }
-                if self.pin.is_some() {
-                    self.action(Action::Export(Output::Pin), w, cx);
-                    return;
-                }
                 if editor.selected.take().is_some() {
                     cx.notify();
+                    return;
+                }
+                if self.pin.is_some() {
+                    self.action(Action::Export(Output::Pin), w, cx);
                     return;
                 }
                 if let Some(saved) = &mut self.previous

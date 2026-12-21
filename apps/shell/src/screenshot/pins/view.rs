@@ -2,7 +2,7 @@
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
-use super::{Action, Card, Drag, Pins, natural};
+use super::{Action, Card, Drag, Pins, layout, natural};
 use crate::theme::Palette;
 
 fn at(bounds: Bounds<Pixels>) -> Div {
@@ -52,8 +52,7 @@ impl Pins {
         if event.button == MouseButton::Middle {
             return self.remove(id, w, cx);
         }
-        w.focus(&self.focus, cx);
-        self.focused = Some(id);
+        self.focus_card(id, w, cx);
         if event.button != MouseButton::Left {
             return;
         }
@@ -138,20 +137,19 @@ impl Pins {
                 if event.button == MouseButton::Middle {
                     pins.perform(id, Action::Close, w, cx);
                 } else if pins.hover == Some(id) && !pins.model.read(cx).snapshot.locked && w.is_layer_mapped() {
-                    pins.focused = Some(id);
-                    w.focus(&pins.focus, cx);
+                    pins.focus_card(id, w, cx);
                 }
             }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .children(
                 [
-                    ("Edit", Action::Edit),
-                    ("Copy", Action::Copy),
-                    ("Save", Action::Save),
-                    ("Ask", Action::Ask),
-                    ("Close", Action::Close),
+                    ("Edit", Action::Edit, "Enter"),
+                    ("Copy", Action::Copy, "Control+C"),
+                    ("Save", Action::Save, "Control+S"),
+                    ("Ask", Action::Ask, "Control+Shift+A"),
+                    ("Close", Action::Close, "Escape"),
                 ]
-                .map(|(label, action)| {
+                .map(|(label, action, shortcut)| {
                     let disabled =
                         (card.work.is_some() && action != Action::Close) || (saved && action == Action::Save);
                     div()
@@ -159,6 +157,7 @@ impl Pins {
                         .debug_selector(|| label.to_owned())
                         .role(Role::Button)
                         .aria_label(label)
+                        .aria_keyshortcuts(shortcut)
                         .aria_disabled(disabled)
                         .flex_1()
                         .min_w_0()
@@ -213,7 +212,12 @@ impl Render for Pins {
             .text_color(rgb(p.text))
             .on_key_down(cx.listener(Self::key))
             .on_any_mouse_down(cx.listener(Self::press))
-            .on_mouse_move(cx.listener(|pins, e: &MouseMoveEvent, w, cx| pins.motion(e.position, false, w, cx)))
+            .on_mouse_move(cx.listener(|pins, e: &MouseMoveEvent, w, cx| {
+                if e.pressed_button != Some(MouseButton::Left) && pins.drag.take().is_some() {
+                    cx.notify();
+                }
+                pins.motion(e.position, false, w, cx);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|pins, e: &MouseUpEvent, w, cx| pins.motion(e.position, true, w, cx)),
@@ -236,7 +240,7 @@ impl Render for Pins {
                     .debug_selector(move || format!("Pinned screenshot {id}"))
                     .role(Role::Image)
                     .aria_label(format!("Pinned screenshot {id}"))
-                    .aria_description("Drag to move. Scroll to zoom. Double-click to reset. Middle-click to close.")
+                    .aria_description("Drag to move. Scroll to zoom. Double-click to reset. Enter to edit. Ctrl+C to copy. Ctrl+S to save. Ctrl+Shift+A to ask. Middle-click or Escape to close.")
                     .cursor(if self.drag.is_some() {
                         CursorStyle::ClosedHand
                     } else {
@@ -251,32 +255,35 @@ impl Render for Pins {
                             ])
                         }
                     })
-                    .child(img(card.image.clone()).size_full().object_fit(ObjectFit::Fill))
+                    .child(img(card.image.clone()).size_full().object_fit(ObjectFit::Fill)
+                        .when(focused, |image| image.debug_selector(|| "Focused pin".into())))
             }))
-            .when_some(self.toolbar(display), |root, (card, bar)| {
-                root.child(self.controls(card, bar, p, cx))
-                    .when_some(card.message, |root, message| {
-                        let y = if bar.bottom() + px(24.) <= display.height {
-                            bar.bottom()
-                        } else {
-                            bar.top() - px(24.)
-                        };
-                        root.child(
-                            div()
-                                .absolute()
-                                .left(bar.left())
-                                .top(y)
-                                .id(("pin-status", card.id))
-                                .role(Role::Status)
-                                .aria_label(message)
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(5.))
-                                .bg(rgb(p.canvas))
-                                .child(message),
-                        )
-                    })
-            })
+            .children(self.cards.iter().filter_map(|card| {
+                let message = card.message?;
+                let bar = layout::controls(card.bounds(), display);
+                let y = if self.hover != Some(card.id) || self.drag.is_some() {
+                    bar.top()
+                } else if bar.bottom() + px(24.) <= display.height {
+                    bar.bottom()
+                } else {
+                    bar.top() - px(24.)
+                };
+                Some(
+                    div()
+                        .absolute()
+                        .left(bar.left())
+                        .top(y)
+                        .id(("pin-status", card.id))
+                        .role(Role::Status)
+                        .aria_label(message)
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .bg(rgb(p.canvas))
+                        .child(message),
+                )
+            }))
+            .when_some(self.toolbar(display), |root, (card, bar)| root.child(self.controls(card, bar, p, cx)))
             .into_any_element()
     }
 }

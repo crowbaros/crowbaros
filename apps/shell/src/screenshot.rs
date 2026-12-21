@@ -18,7 +18,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use image::RgbaImage;
 
 use crate::{
-    capture::{self, FrozenOutput, LastRegion, Saved, Selection},
+    capture::{self, FrozenOutput, LastRegion, OutputStatus, Saved, Selection},
     compositor::Target,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     ui::{CAPTURE_LAYER, layer},
@@ -32,6 +32,8 @@ use picker::Picker;
 pub(crate) use pins::lock_pins;
 
 const NO_RECENT: &str = "No recent screenshot";
+
+impl EventEmitter<OutputStatus> for Model {}
 
 fn preview(image: RgbaImage) -> Result<Arc<RenderImage>> {
     crowbar_ui::render_image_from_rgba(image.width(), image.height(), image.into_raw()).context("Empty screenshot")
@@ -187,6 +189,7 @@ enum Sheet {
 }
 
 pub(crate) struct Overlay {
+    _output: Subscription,
     model: Entity<Model>,
     screen: Screen,
     previous: Option<Box<Saved>>,
@@ -245,7 +248,12 @@ fn open_with_pin(model: &Entity<Model>, frame: Frame, pin: Option<pins::Referenc
                     Some(saved),
                 ),
             };
-            cx.new(|_| Overlay {
+            cx.new(|cx| Overlay {
+                _output: cx.subscribe(&owner, |view: &mut Overlay, _, status: &OutputStatus, _| {
+                    if let Some(previous) = &mut view.previous {
+                        status.apply(previous);
+                    }
+                }),
                 model: owner,
                 screen,
                 origin: previous.as_ref().map_or((0, 0), |saved| saved.origin),
@@ -303,6 +311,22 @@ enum Output {
 }
 
 impl Saved {
+    fn remember_export(&self, model: &Entity<Model>, pin: Option<&pins::Reference>, cx: &mut App) {
+        model.update(cx, |m, cx| {
+            match pin {
+                Some(pin) => m.screenshots.replace_version(&pin.version, self),
+                None => m.screenshots.remember(self),
+            }
+            if self.name.is_some() || self.copied.is_some() {
+                cx.emit(m.screenshots.update_output(self));
+            }
+        });
+    }
+
+    fn report_output(&self, model: &Entity<Model>, cx: &mut App) {
+        model.update(cx, |m, cx| cx.emit(m.screenshots.update_output(self)));
+    }
+
     fn encode(document: Document, origin: (u32, u32)) -> Result<Self> {
         let pixels = document.picture.render()?;
         Self::from_pixels(document, origin, &pixels)
@@ -324,10 +348,12 @@ impl Saved {
         })
     }
 
-    fn preserve_status(&mut self, previous: Option<&Self>) {
+    fn reuse_output(&mut self, previous: Option<&Self>) {
         if let Some(previous) = previous
             && self.document.picture == previous.document.picture
         {
+            self.image.clone_from(&previous.image);
+            self.thumbnail.clone_from(&previous.thumbnail);
             if self.name.is_none() {
                 self.name.clone_from(&previous.name);
             }
@@ -473,13 +499,13 @@ impl Overlay {
         let origin = self.origin;
         let model = self.model.clone();
         let handle = w.window_handle();
-        let pin = self.pin;
+        let pin = self.pin.clone();
+        let editing_pin = pin.is_some();
         let work = cx.background_executor().spawn(async move {
             let pixels = document.picture.render().ok()?;
             let quote = quote::prepare_pixels(&document, origin, &pixels)?;
             let saved = Saved::from_pixels(document, origin, &pixels).ok()?;
-            let image = pin
-                .is_some()
+            let image = editing_pin
                 .then(|| preview(Arc::unwrap_or_clone(pixels)))
                 .transpose()
                 .ok()?;
@@ -497,14 +523,13 @@ impl Overlay {
                 }
                 if let Some((quote, mut saved, image)) = quote {
                     if let Ok(overlay) = view.read(cx) {
-                        saved.preserve_status(overlay.previous.as_deref());
+                        saved.reuse_output(overlay.previous.as_deref());
                     }
                     if crate::global_quote::show_prepared(&model, &quote, None, cx).is_ok() {
-                        if let Some((pin, image)) = pin.zip(image) {
-                            let _ = pin.replace(&saved, image, cx);
-                        } else {
-                            model.update(cx, |m, _| m.screenshots.remember(&saved));
+                        if let Some((pin, image)) = pin.as_ref().zip(image) {
+                            pin.replace(&saved, image, cx);
                         }
+                        saved.remember_export(&model, pin.as_ref(), cx);
                         close_editor(&model, cx);
                         return;
                     }
@@ -521,6 +546,13 @@ impl Overlay {
 
     fn publish(&mut self, document: Document, output: Output, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || !self.active(w, cx) {
+            return;
+        }
+        if output == Output::Pin
+            && let Some(pin) = &self.pin
+            && pin.keep_history(&document, cx)
+        {
+            self.close(w, cx);
             return;
         }
         self.busy = true;
@@ -584,22 +616,23 @@ impl Overlay {
                         if matches!(output, Output::Copy | Output::Both) {
                             saved.copy(cx);
                         }
-                        saved.preserve_status(view.previous.as_deref());
+                        saved.reuse_output(view.previous.as_deref());
                         if let Some(image) = image {
-                            let result = match view.pin {
-                                Some(pin) => pin.replace(&saved, image, cx),
-                                None => pins::show(&view.model, &saved, image, w, cx),
-                            };
-                            if result.is_err() {
+                            let replaced = view
+                                .pin
+                                .as_ref()
+                                .is_some_and(|pin| pin.replace(&saved, image.clone(), cx));
+                            if !replaced
+                                && output == Output::Pin
+                                && pins::show(&view.model, &saved, image, w, cx).is_err()
+                            {
                                 view.busy = false;
                                 view.error = Some("Could not pin. Try again or save the screenshot.");
                                 cx.notify();
                                 return;
                             }
                         }
-                        if view.pin.is_none() {
-                            view.model.update(cx, |m, _| m.screenshots.remember(&saved));
-                        }
+                        saved.remember_export(&view.model, view.pin.as_ref(), cx);
                         view.close(w, cx);
                         if output != Output::Pin {
                             notice(&view.model, Some(saved), cx);
