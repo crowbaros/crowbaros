@@ -15,13 +15,7 @@ pub(crate) fn yolo_amber(p: Palette) -> u32 {
     crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0)
 }
 
-pub(super) fn field_fill(p: Palette) -> u32 {
-    if p.is_dark() {
-        style::mix(p.canvas, p.surface, 0.6)
-    } else {
-        p.elevated()
-    }
-}
+pub(super) use crate::tokens::field_fill;
 
 pub(crate) fn can_offer_send_again(controller: &agent::AgentRenderSnapshot) -> bool {
     controller.send_blocker().is_none()

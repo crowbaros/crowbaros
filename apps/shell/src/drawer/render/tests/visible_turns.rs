@@ -403,13 +403,14 @@ fn adding_material_to_a_draft_preserves_following_during_a_live_reply(cx: &mut T
         win.update(|w, cx| {
             view.update(cx, |v, cx| {
                 v.dispatch_intent(
-                    crate::agent::AgentIntent::AddQuote {
+                    crate::agent::AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
                         preview: "Thursday".into(),
                         markdown: "Thursday".into(),
                         is_code: false,
                         code_language: None,
                         comment: "Check the date".into(),
-                    },
+                        ..Default::default()
+                    })),
                     w,
                     cx,
                 );
