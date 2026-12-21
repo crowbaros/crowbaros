@@ -25,7 +25,13 @@ impl SnapshotWatcher for AppearanceWatch {
     }
 }
 
-pub(super) fn serve(person: &Account, stream: UnixStream, trials: &Trials, buffered: &[u8]) {
+pub(super) fn serve(
+    person: &Account,
+    stream: UnixStream,
+    trials: &Trials,
+    buffered: &[u8],
+    follow: &dyn Fn(&crowbar_theme::store::SavedAppearance),
+) {
     let store = theme_store(&person.dir);
     let Ok(listener) = trials.listen() else { return };
     let signal = listener.signal.clone();
@@ -45,12 +51,16 @@ pub(super) fn serve(person: &Account, stream: UnixStream, trials: &Trials, buffe
     let mut reader = std::io::BufReader::new(buffered.chain(&stream));
     let mut queued = !buffered.is_empty();
     for sequence in 1..=u64::MAX {
-        let revision = read_appearance(&store, person.uid).ok().map(|saved| {
-            trials.observe_saved(&saved);
+        let saved = read_appearance(&store, person.uid).ok();
+        let revision = saved.as_ref().map(|saved| {
+            trials.observe_saved(saved);
             saved.revision()
         });
         if write_json_line(&mut &stream, &Reply::Accepted(AppearanceChanged { sequence, revision })).is_err() {
             return;
+        }
+        if let Some(saved) = &saved {
+            follow(saved);
         }
         if !queued && reader.buffer().is_empty() {
             match listener.wait(&stream, trials.deadline()) {

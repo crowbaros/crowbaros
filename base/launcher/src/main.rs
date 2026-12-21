@@ -25,6 +25,7 @@ mod app;
 mod appearance_watch;
 mod entries;
 mod file_picker;
+mod gtk_text;
 mod idle;
 mod person_state;
 mod quick_controls;
@@ -174,6 +175,7 @@ impl InFlight {
 #[derive(Default)]
 struct WriteLocks {
     trials: trials::Trials,
+    text_scaling: gtk_text::TextScaling,
     theme: Mutex<()>,
     thumbnail: Mutex<()>,
     dock_pins: Mutex<()>,
@@ -744,7 +746,11 @@ impl ShellServer {
                 connection,
                 "appearance-watch",
                 move |stream| {
-                    appearance_watch::serve(&person, stream, &writes.trials, &buffered);
+                    let follow = |saved: &crowbar_theme::store::SavedAppearance| {
+                        let size = saved.preferences().text_size;
+                        writes.text_scaling.follow(&person, size, &mut SystemRunner);
+                    };
+                    appearance_watch::serve(&person, stream, &writes.trials, &buffered, &follow);
                     writes.trials.set_locked(true);
                 },
             ));
@@ -1072,6 +1078,51 @@ mod tests {
                 ..Self::new()
             }
         }
+    }
+
+    #[test]
+    fn gsettings_takes_each_new_text_size_once_as_the_person_and_again_after_a_failure() {
+        use crowbar_theme::typography::TextSize;
+
+        let home = tempfile::tempdir().unwrap();
+        let alex = person(home.path());
+        let answer = |success| CommandOutput {
+            success,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let mut runner = FakeRunner::with_outputs([answer(false), answer(true), answer(true)].into());
+        let scaling = gtk_text::TextScaling::default();
+        for px in [18, 18, 18, 13, 13] {
+            scaling.follow(&alex, TextSize::new(px).unwrap(), &mut runner);
+        }
+        let ran: Vec<_> = runner
+            .outputs_ran
+            .iter()
+            .map(|command| command.args.join(" "))
+            .collect();
+        let set = "set org.gnome.desktop.interface text-scaling-factor";
+        assert_eq!(
+            ran,
+            [
+                format!("{set} 1.3636363636363635"),
+                format!("{set} 1.3636363636363635"),
+                format!("{set} 1.0")
+            ]
+        );
+        for command in &runner.outputs_ran {
+            assert_eq!(command.program, "/usr/bin/gsettings");
+            let env = |name: &str| {
+                command
+                    .env
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .and_then(|(_, value)| value.clone())
+            };
+            assert_eq!(env("HOME").as_deref(), home.path().to_str());
+            assert_eq!(env("DBUS_SESSION_BUS_ADDRESS"), Some(session_bus::address(alex.uid)));
+        }
+        assert!(runner.launched.is_empty() && runner.powered.is_empty());
     }
 
     impl CommandRunner for FakeRunner {

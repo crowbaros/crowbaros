@@ -9,6 +9,20 @@ use crate::{
 use std::fmt::Write as _;
 
 /// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
+/// The GSettings schema GTK reads its interface settings from, and the namespace the portal serves them in.
+pub const GTK_INTERFACE_SETTINGS: &str = "org.gnome.desktop.interface";
+/// The key of GTK's text scaling factor in [`GTK_INTERFACE_SETTINGS`].
+pub const GTK_TEXT_SCALING_KEY: &str = "text-scaling-factor";
+
+const GTK_FONT_POINTS: f64 = 11.;
+
+/// GTK's text scaling factor for a text size: the size over the default, moved to the
+/// nearest factor that keeps GTK's 11 point interface font on a whole point.
+pub fn gtk_text_scaling_factor(size: TextSize) -> f64 {
+    let scale = f64::from(size.px()) / f64::from(TextSize::DEFAULT.px());
+    (GTK_FONT_POINTS * scale).round() / GTK_FONT_POINTS
+}
+
 pub(crate) const FOOT_FONT: &str = "IBM Plex Mono";
 pub(crate) const FOOT_POINTS: f32 = 10.5;
 

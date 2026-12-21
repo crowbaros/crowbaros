@@ -290,6 +290,10 @@ record at the default omits the field, and a record without it reads as
 13. Font records written with a size of their own still load, and that
 size is dropped.
 
+`gtk_text_scaling_factor` is GTK's factor for a text size, and
+`GTK_INTERFACE_SETTINGS` and `GTK_TEXT_SCALING_KEY` name where GTK reads
+it. The portal serves it and the launcher sets it in GSettings.
+
 The generated foot settings add a `font` line at any size but the
 default, scaling Base's own 10.5 point to the half point, so a new
 terminal follows it while Base's setting applies unchanged at 13 px.

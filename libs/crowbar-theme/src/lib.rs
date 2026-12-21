@@ -39,7 +39,10 @@ pub use color::{
     contrast_fg, contrast_ratio, ensure_contrast, from_rgb, hex, hex_bare, hsl_to_rgb, mix, parse_hex,
     relative_luminance, rgb_components, rgb_to_hsl,
 };
-pub use generators::{render_foot_ini, render_gtk_css, render_gtk_settings};
+pub use generators::{
+    GTK_INTERFACE_SETTINGS, GTK_TEXT_SCALING_KEY, gtk_text_scaling_factor, render_foot_ini, render_gtk_css,
+    render_gtk_settings,
+};
 pub use store::{ThemeStore, ThemeSubscription, ThemeWatcher};
 
 use serde::{Deserialize, Serialize};

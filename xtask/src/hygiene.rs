@@ -230,6 +230,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/studio-settings"],
     },
     OutsideInterface {
+        name: "gsettings",
+        spelled_by: &["libs/crowbar-actions"],
+        started_by: &["base/launcher"],
+    },
+    OutsideInterface {
         name: "net.connman.iwd",
         spelled_by: &["libs/crowbar-actions"],
         started_by: &[],

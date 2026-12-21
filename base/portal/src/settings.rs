@@ -1,18 +1,14 @@
 //! Appearance keys for `org.freedesktop.impl.portal.Settings`.
 
 use crate::appearance::Appearance;
-use crowbar_theme::typography::TextSize;
 use std::collections::HashMap;
 use zvariant::OwnedValue;
 
 pub(crate) const APPEARANCE: &str = "org.freedesktop.appearance";
-pub(crate) const DESKTOP_INTERFACE: &str = "org.gnome.desktop.interface";
+pub(crate) const DESKTOP_INTERFACE: &str = crowbar_theme::GTK_INTERFACE_SETTINGS;
 const COLOR_SCHEME: &str = "color-scheme";
 const CONTRAST: &str = "contrast";
-pub(crate) const TEXT_SCALING_FACTOR: &str = "text-scaling-factor";
-
-/// The point size of GTK's own interface font, which a scaling factor multiplies.
-const GTK_FONT_POINTS: f64 = 11.;
+pub(crate) const TEXT_SCALING_FACTOR: &str = crowbar_theme::GTK_TEXT_SCALING_KEY;
 
 /// One key's value, as the portal sends it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,11 +26,7 @@ impl From<Setting> for OwnedValue {
     }
 }
 
-/// GTK's text scaling for a text size, chosen so its interface font lands on a whole point.
-pub(crate) fn text_scaling_factor(size: TextSize) -> f64 {
-    let scale = f64::from(size.px()) / f64::from(TextSize::DEFAULT.px());
-    (GTK_FONT_POINTS * scale).round() / GTK_FONT_POINTS
-}
+pub(crate) use crowbar_theme::gtk_text_scaling_factor as text_scaling_factor;
 
 impl Appearance {
     fn values(self) -> [(&'static str, &'static str, Setting); 3] {
@@ -94,6 +86,7 @@ pub(crate) fn read(namespace: &str, key: &str, current: Appearance) -> Option<Ow
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_theme::typography::TextSize;
 
     const DARK: Appearance = Appearance {
         scheme: 1,
@@ -160,11 +153,11 @@ mod tests {
         let mut previous = 0.;
         for size in TextSize::STOPS {
             let factor = text_scaling_factor(size);
-            let points = factor * GTK_FONT_POINTS;
+            let points = factor * 11.;
             assert!((points - points.round()).abs() < 1e-9, "{size}");
             assert!(factor > previous, "{size}");
             let exact = f64::from(size.px()) / 13.;
-            assert!((factor - exact).abs() <= 0.5 / GTK_FONT_POINTS, "{size}");
+            assert!((factor - exact).abs() <= 0.5 / 11., "{size}");
             previous = factor;
         }
     }
