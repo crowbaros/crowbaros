@@ -586,16 +586,24 @@ fn has_unresolved_session_open_tracks_session_creating_opens() {
     finish_departing(Box::new(codex).stop());
 }
 
+fn codex_with_closed_stdin() -> Codex {
+    let codex = test_codex("exec 0<&-; exec sleep 30", None);
+    let mut pipe = [libc::pollfd {
+        fd: codex.process.stdin_fd().unwrap(),
+        events: 0,
+        revents: 0,
+    }];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while crate::sys::poll(&mut pipe, 100).unwrap() == 0 {
+        assert!(Instant::now() < deadline, "stdin pipe still has a reader");
+    }
+    assert_ne!(pipe[0].revents & libc::POLLERR, 0);
+    codex
+}
+
 #[test]
 fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
-    let dir = TempDir::new("epipe");
-    let closed_marker = dir.join("stdin-closed");
-    let mut codex = test_codex(r#"exec 0<&-; touch "$1"; sleep 30"#, Some(&closed_marker));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !closed_marker.exists() {
-        assert!(Instant::now() < deadline, "child never closed stdin");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut codex = codex_with_closed_stdin();
     codex.protocol.work = Some(Work::Open {
         turn: 1,
         servers: Vec::new(),
@@ -1749,44 +1757,13 @@ fn prepare_stop_preserves_unflushed_mixed_epipe_and_wouldblock_fork_archives() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["params"]["threadId"], "fork-flushed");
 
-    let closed_ready = dir.join("closed-ready");
-    let closed_release = dir.join("closed-release");
-    let child = std::process::Command::new("sh")
-        .args([
-            "-c",
-            r#"exec <&-; touch "$1"; while [ ! -f "$2" ]; do sleep 0.01; done"#,
-            "_",
-        ])
-        .arg(&closed_ready)
-        .arg(&closed_release)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !closed_ready.exists() {
-        assert!(Instant::now() < deadline, "child never closed stdin");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let mut codex = Codex {
-        process: HarnessProcess::from_child("test", child).ok().unwrap(),
-        in_cgroup: false,
-        unsaved: false,
-        protocol: Protocol {
-            initialized: true,
-            thread: "t-1".into(),
-            cwd: "/tmp".into(),
-            ..Default::default()
-        },
-    };
+    let mut codex = codex_with_closed_stdin();
     codex.protocol.fork_candidate = Some("fork-epipe".into());
     codex.resolve_fork_discard("fork-epipe", true);
     assert!(codex.protocol.fork_archive_unflushed);
     codex.prepare_stop();
     assert!(codex.protocol.fork_archive_unflushed);
     assert_eq!(codex.pending_fork_discards_on_stop(), vec!["fork-epipe".to_string()]);
-    std::fs::write(&closed_release, "").unwrap();
     finish_departing(Box::new(codex).stop());
 
     let wb_release = dir.join("wb-release");
