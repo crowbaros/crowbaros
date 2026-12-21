@@ -546,6 +546,44 @@ fn start(ctrl: &mut AgentController, shared: bool) -> DraftArchive {
 }
 
 #[test]
+fn a_first_attachment_keeps_its_project_only_until_lever_reports_the_destination() {
+    for summary_first in [false, true] {
+        for project in [None, Some("one"), Some("two")] {
+            let mut ctrl = restored();
+            act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+            ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+            let id = active(&ctrl);
+            ctrl.handle_intent(attachment(id, "Plan.pdf"));
+            let drafts = archive(&ctrl.handle_intent(AgentIntent::Enter));
+            ctrl.handle_event(saved_event(&drafts, true));
+            assert!(ctrl.state().sending());
+            let mut row = listed_thread("first", "Plan", "/work/Books");
+            row.project = project.map(str::to_owned);
+            let summary = AgentEvent::Threads {
+                threads: vec![row],
+                finished: false,
+            };
+            let sent = AgentEvent::Sent {
+                thread: "first".into(),
+                turn: 1,
+            };
+            if summary_first {
+                ctrl.handle_event(summary);
+                ctrl.handle_event(sent);
+            } else {
+                ctrl.handle_event(sent);
+                assert_eq!(ctrl.state().open_thread_project(), Some("one"));
+                assert!(ctrl.state().awaiting_thread_summary());
+                ctrl.handle_event(summary);
+            }
+            assert_eq!(ctrl.state().open_thread_project(), project);
+            assert!(!ctrl.state().awaiting_thread_summary());
+            assert!(ctrl.state().draft_project().is_none());
+        }
+    }
+}
+
+#[test]
 fn an_unrelated_error_cannot_settle_a_sending_draft_or_revoke_its_share() {
     let mut ctrl = restored();
     let drafts = start(&mut ctrl, true);

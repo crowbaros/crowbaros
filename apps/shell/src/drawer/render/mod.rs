@@ -1308,13 +1308,15 @@ impl Render for AgentSurface {
                     let state = this.model.read(cx).agent.state();
                     let action = if modifiers.shift && state.thread().is_none() && !state.list_view() {
                         ThreadAction::FindDestination { new_thread: false }
+                    } else if modifiers.shift
+                        && let Some(project) = state.open_thread_project()
+                    {
+                        ThreadAction::InspectProject(project.to_owned())
                     } else if modifiers.shift {
                         let Some(thread) = state.open_thread_summary() else {
                             return;
                         };
-                        if let Some(project) = &thread.project {
-                            ThreadAction::InspectProject(project.clone())
-                        } else if !thread.archived && !thread.project_choices.is_empty() {
+                        if !thread.archived && !thread.project_choices.is_empty() {
                             ThreadAction::AskChooseProject
                         } else if state.movable_thread().is_some() {
                             ThreadAction::AskMove(None)

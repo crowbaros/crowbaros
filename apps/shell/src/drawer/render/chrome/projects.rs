@@ -372,6 +372,7 @@ impl AgentSurface {
         let proj = &controller.project;
         let enabled = state.connected() && !state.is_busy() && !proj.saving;
         let thread = state.open_thread_summary();
+        let project_id = state.open_thread_project();
         let project_tip = |project: &crowbar_protocol::lever::ProjectSummary, action: &str| {
             let folder = display_folder_path(&project.primary, proj.browse_home.as_deref());
             format!("{}\n{folder}\n{action} (Ctrl+Shift+P)", project.name)
@@ -450,7 +451,7 @@ impl AgentSurface {
                     .tooltip(move |_, _| tip.clone().into()),
                 )
                 .children(self.draft_folder_activity(controller, p, window, cx));
-        } else if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
+        } else if let Some(project) = project_id.and_then(|id| proj.get(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());
             let name = rows::project_name(project, &proj.saved);
             let label = format!("Project {}, {}", project.name, project.primary);
@@ -495,8 +496,8 @@ impl AgentSurface {
                 .text_color(rgb(style::accent_ink(p)))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Choose project (Ctrl+Shift+P)", p)).into()),
             );
-        } else if let Some(thread) = thread {
-            let (name, ink) = if thread.project.is_some() {
+        } else if thread.is_some() || state.awaiting_thread_summary() {
+            let (name, ink) = if project_id.is_some() {
                 ("Project unavailable", p.muted)
             } else {
                 ("No project", p.text)

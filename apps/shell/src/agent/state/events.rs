@@ -3,7 +3,7 @@ use super::super::types::{
     AgentEvent, DISCONNECTED, ErrorCode, GeneratedImageCard, ImageLaunch, LastPick, Mark, QueuedState, RequestState,
     SubagentMessage, SubagentState, Thought, Turn, TurnState, calm_turn_error, unix_now,
 };
-use super::AgentState;
+use super::{AgentState, FolderChoice};
 use crowbar_protocol::lever::{CompactionState, InstanceState, ThreadSummary, TurnOrigin};
 use std::sync::Arc;
 
@@ -137,6 +137,7 @@ impl AgentState {
             .iter()
             .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
         {
+            self.cwd.choice = FolderChoice::Unset;
             if selected.archived
                 || selected.project.is_none()
                 || !selected.project_choices.is_empty()
@@ -171,6 +172,7 @@ impl AgentState {
                 |ids| ids.contains(active),
             )
         {
+            self.cwd.choice = FolderChoice::Unset;
             self.forget_changes();
         }
         if let Some(removed) = removed {
@@ -439,12 +441,21 @@ impl AgentState {
                     .sending
                     .message
                     .take()
-                    .filter(|text| !text.is_empty() && self.thread().is_none_or(|current| current == thread));
+                    .filter(|_| self.thread().is_none_or(|current| current == thread));
                 self.working_before_disconnect = None;
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     self.turns.clear();
                     self.title = None;
                     let start = self.resolved_start();
+                    self.cwd.choice = if self.thread.is_none()
+                        && sent.is_some()
+                        && !self.in_side()
+                        && !self.threads.iter().any(|row| row.thread == thread)
+                    {
+                        FolderChoice::Sent(self.draft_project().map(|project| project.id.clone()))
+                    } else {
+                        FolderChoice::Unset
+                    };
                     self.mode = start.mode;
                     let target = start.instance;
                     let side = self.side_draft().map(|source| {
@@ -485,6 +496,7 @@ impl AgentState {
                     self.pending_instance = None;
                 }
                 if let Some(message) = sent
+                    && !message.is_empty()
                     && self.turns.last().is_none_or(|t| t.turn < turn)
                 {
                     if self.thread.is_none() && !self.in_side() {
@@ -497,7 +509,6 @@ impl AgentState {
                 }
                 self.thread = Some(thread);
                 self.new_thread.project = None;
-                self.cwd.chosen = false;
                 self.active_turn = Some(turn);
                 self.error = None;
                 self.missing_model = None;

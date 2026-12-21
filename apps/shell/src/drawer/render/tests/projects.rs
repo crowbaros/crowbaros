@@ -3543,6 +3543,81 @@ fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mu
 }
 
 #[gpui::test]
+fn the_first_turn_keeps_its_destination_until_the_thread_summary_arrives(cx: &mut TestAppContext) {
+    bind(cx);
+    for project in [Some("one"), None] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+        win.simulate_resize(size(px(428.), px(840.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        win.simulate_keystrokes("ctrl-shift-p");
+        click_drawer_control(&view, win, &format!("destination:{}", project.unwrap_or("none")));
+        win.simulate_input("North sails at dawn. East sails at noon. Which ferry sails at noon?");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"acme/small","name":"Small"}],"default":"acme/small"}),
+        );
+        win.simulate_keystrokes("enter");
+        assert!(model.read_with(win, |m, _| m.agent.state().sending()));
+        let before = win.debug_bounds("thread-project-name").unwrap();
+        deliver(&view, win, json!({"reply":"sent","thread":"first","turn":1}));
+        for update in [false, true] {
+            if update {
+                deliver(
+                    &view,
+                    win,
+                    json!({"event":"thread-changes","removed":[],"threads":[{"thread":"another"}]}),
+                );
+            }
+            assert!(!has(win, Role::Label, "/work/Books"));
+            let name = win.debug_bounds("thread-project-name").unwrap();
+            assert_eq!(name.origin.y, before.origin.y);
+            if project.is_some() {
+                assert!(has(win, Role::Button, "Project Books, /work/Books"));
+            } else {
+                assert!(has(win, Role::Label, "No project"));
+            }
+            assert!(!has(
+                win,
+                Role::Button,
+                "Move conversation or start fresh from an excerpt"
+            ));
+            model.read_with(win, |m, _| {
+                assert!(m.agent.state().draft_project().is_none());
+                assert!(!m.agent.state().destination_chosen());
+                assert!(m.agent.state().open_thread_summary().is_none());
+            });
+        }
+        if project.is_some() {
+            win.simulate_keystrokes("ctrl-shift-p");
+            assert!(model.read_with(win, |m, _| m.agent.project().panel
+                == ProjectPanel::Inspect("one".into())));
+            win.simulate_keystrokes("escape");
+        }
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"first","title":"Ferry times","cwd":"/other/Books","working":true,"project":"two"}
+            ]}),
+        );
+        assert!(has(win, Role::Button, "Project Books, /other/Books"));
+        assert!(!has(win, Role::Button, "Project Books, /work/Books"));
+        deliver(
+            &view,
+            win,
+            json!({"event":"thread-changes","removed":["first"],"threads":[]}),
+        );
+        assert!(!has(win, Role::Button, "Project Books, /work/Books"));
+        assert!(!has(win, Role::Label, "No project"));
+    }
+}
+
+#[gpui::test]
 fn a_restored_project_shows_the_check_and_refuses_an_unavailable_pick(cx: &mut TestAppContext) {
     use crate::agent::slash::Run;
 

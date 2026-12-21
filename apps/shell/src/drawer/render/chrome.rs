@@ -815,14 +815,7 @@ impl AgentSurface {
             let folder = cwd
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
-                .filter(|_| {
-                    state.draft_project().is_none()
-                        && state
-                            .thread()
-                            .and_then(|id| state.threads().iter().find(|thread| thread.thread == id))
-                            .and_then(|thread| thread.project.as_deref())
-                            .is_none()
-                })
+                .filter(|_| state.draft_project().is_none() && state.open_thread_project().is_none())
                 .filter(|folder| folder != "~");
             let origin = state.attached_parent().filter(|_| view == View::Thread);
             let title = SharedString::from(title);
