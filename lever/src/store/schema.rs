@@ -454,6 +454,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CHECK ((delivery = 'delivered') = (return_turn IS NOT NULL))
          );
          CREATE INDEX IF NOT EXISTS task_groups_history ON task_groups(parent_thread, seq);
+         CREATE INDEX IF NOT EXISTS held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
          CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY NOT NULL,
              group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,

@@ -193,7 +193,7 @@ fn resume_includes_the_active_group_and_its_siblings_before_the_loaded_turns() {
 #[test]
 fn a_recent_held_group_can_be_recovered_without_loading_every_earlier_turn() {
     let store = history(100);
-    for turn in 1..=20 {
+    for turn in (1..=20).rev() {
         store.conn.execute(
             "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,recovery_version)
              VALUES ('group-'||?1,'book',?1,'a','hash',1,'held',1)", [turn]

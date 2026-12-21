@@ -499,7 +499,7 @@ impl Store {
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
                        UNION SELECT id FROM (SELECT id FROM task_groups
                          WHERE parent_thread=?1 AND parent_turn<?2 AND delivery='held'
-                         ORDER BY seq DESC LIMIT {TASK_HISTORY_GROUPS})) pending
+                         ORDER BY parent_turn DESC,seq DESC LIMIT {TASK_HISTORY_GROUPS})) pending
                  CROSS JOIN task_groups g ON g.id=pending.group_id
                  JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND g.parent_turn<?2
