@@ -1513,7 +1513,9 @@ pub(crate) mod tests {
     ) {
         use crowbar_ui::crowbar_theme::typography::TextSize;
 
-        const LABELLED: [&str; 12] = [
+        const LABELLED: [&str; 14] = [
+            "Fit",
+            "Go to page",
             "Open…",
             "Pages",
             "Outline",
@@ -1564,11 +1566,19 @@ pub(crate) mod tests {
                         let label = win.update(|w, _| {
                             let run = gpui::TextRun {
                                 len: control.name.len(),
-                                font: face.font(),
+                                font: gpui::Font {
+                                    weight: face.emphasis(),
+                                    ..face.font()
+                                },
                                 ..Default::default()
                             };
                             w.text_system()
-                                .shape_line(control.name.clone().into(), face.px(12.), &[run], None)
+                                .shape_line(
+                                    control.name.clone().into(),
+                                    face.px(crowbar_ui::TEXT_LABEL),
+                                    &[run],
+                                    None,
+                                )
                                 .width()
                         });
                         assert!(
@@ -1589,7 +1599,7 @@ pub(crate) mod tests {
         let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj ET", ""]);
         cx.update(crate::init);
         let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
-        win.simulate_resize(gpui::size(gpui::px(920.), gpui::px(650.)));
+        win.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(650.)));
         win.simulate_keystrokes("ctrl-f");
         win.simulate_input("Hello");
         win.simulate_keystrokes("enter");

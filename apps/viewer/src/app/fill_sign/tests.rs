@@ -365,6 +365,7 @@ fn the_toolbar_keeps_every_action_in_the_window_at_every_text_size(cx: &mut gpui
                 viewer.set_palette(palette, cx);
             });
             win.run_until_parked();
+            let fitted = crate::app::fitted_palette(palette, px(width));
             let tree = crowbar_ui::assert_window_tree(win);
             let mut right = 0.;
             for label in [
@@ -387,8 +388,19 @@ fn the_toolbar_keeps_every_action_in_the_window_at_every_text_size(cx: &mut gpui
                     !control.hidden && b.x0 >= right && b.x1 <= f64::from(width) * scale,
                     "{at} {b:?}"
                 );
+                assert_eq!(b.height(), f64::from(f32::from(fitted.grow(32.))) * scale, "{at}");
                 right = b.x1;
             }
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                let drawn = f32::from(viewer.scroll.0.borrow().base_handle.bounds().size.height);
+                let measured = viewer.pdf_pane_size().1;
+                assert!(
+                    (measured - drawn).abs() < 0.5,
+                    "{} px in {width}: {measured} against {drawn}",
+                    text.px()
+                );
+            });
             widths.push(tree.find(gpui::Role::Button, "Done").unwrap().bounds.unwrap().width());
         }
         let grows = widths.last() > widths.get(2);

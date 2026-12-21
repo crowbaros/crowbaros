@@ -63,7 +63,7 @@ pub(crate) enum ImageScale {
 
 pub(crate) const INSPECTOR_WIDTH: f32 = 240.;
 pub(crate) const FOOTER_HEIGHT: f32 = 32.;
-pub(crate) const ROOMY_WINDOW: f32 = 900.;
+pub(crate) const ROOMY_WINDOW: f32 = 1000.;
 
 pub(crate) fn fitted_palette(chosen: UiPalette, width: Pixels) -> UiPalette {
     if width < px(ROOMY_WINDOW) {

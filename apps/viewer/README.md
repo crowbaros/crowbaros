@@ -2,7 +2,7 @@
 
 Viewer (`crowbaros-viewer`, `com.crowbaros.Viewer`) opens images, PDFs, video and
 audio in a native GPUI window. It follows CrowbarOS's theme and uses the shared
-`crowbar-ui` typography and palette. In a window narrower than 900 px it
+`crowbar-ui` typography and palette. In a window narrower than 1000 px it
 draws its text at 13 px at most, so every control stays in reach at a
 larger text size. Base registers Viewer as the default for
 PNG, JPEG, GIF, WebP, BMP, TIFF, SVG, HEIC, AVIF, JPEG XL, PDF and the
