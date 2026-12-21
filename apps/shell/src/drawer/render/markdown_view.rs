@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 use crate::agent::quote_place::{QuotePlace, message_name};
-use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{ForkMessage, LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
@@ -830,7 +830,8 @@ fn thread_excerpt(
     p: Palette,
     sel: &SelectionRenderCtx<'_>,
 ) -> AnyElement {
-    let words = markdown::line(quoted);
+    let from_message = place.point.is_some_and(|point| point.message == ForkMessage::Message);
+    let words = markdown::quoted_line(quoted, &place.before, from_message);
     let before = place.shown_before();
     let after = place.shown_after();
     let line = markdown::Line {
@@ -859,8 +860,11 @@ fn thread_excerpt(
     .map(|(mut segment, runs)| {
         let words = before.len()..segment.display_text.len() - after.len();
         segment.labels = vec![0..words.start, words.end..segment.display_text.len()];
-        segment.text = StyledText::new(segment.display_text.clone())
-            .with_runs(crate::quote_card::around_runs(runs, words, p.canvas, p));
+        let mut text = segment.display_text.replace('\t', " ");
+        for span in segment.spans.iter().filter(|span| span.look.code) {
+            text.replace_range(span.range.clone(), &segment.display_text[span.range.clone()]);
+        }
+        segment.text = StyledText::new(text).with_runs(crate::quote_card::around_runs(runs, words, p.canvas, p));
         sel.selectable(segment)
     });
     div()
@@ -1171,47 +1175,6 @@ pub(super) fn message_bubble_with(
         said = said.child(whole(quoted, comment));
     }
     div().w_full().flex().justify_end().child(said)
-}
-
-/// A table's rows as cells, and whether the first is its head. The row of
-/// dashes under a head is left out.
-pub(crate) fn table_cells(rows: &[String]) -> (bool, Vec<Vec<String>>) {
-    let is_rule = |row: &str| {
-        let row = row.trim();
-        row.contains('-') && row.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
-    };
-    let headed = rows.get(1).is_some_and(|row| is_rule(row));
-    let cells = rows
-        .iter()
-        .enumerate()
-        .filter(|(at, _)| !(headed && *at == 1))
-        .map(|(_, row)| {
-            let row = row.trim();
-            let row = row.strip_prefix('|').unwrap_or(row);
-            let row = match row.strip_suffix('|') {
-                Some(rest) if !rest.ends_with('\\') => rest,
-                _ => row,
-            };
-            split_cells(row)
-        })
-        .collect();
-    (headed, cells)
-}
-
-/// A table row's cells. A pipe after a backslash is part of its cell, and
-/// stays escaped for the line's own reading to undo.
-fn split_cells(row: &str) -> Vec<String> {
-    let mut cells = vec![String::new()];
-    let mut escaped = false;
-    for c in row.chars() {
-        if c == '|' && !escaped {
-            cells.push(String::new());
-        } else if let Some(cell) = cells.last_mut() {
-            cell.push(c);
-        }
-        escaped = c == '\\' && !escaped;
-    }
-    cells.into_iter().map(|cell| cell.trim().to_string()).collect()
 }
 
 /// What a block of code needs of the drawer to draw its controls: who to
@@ -1525,7 +1488,7 @@ pub(super) fn answer_blocks_at(
                     sel,
                 )),
             markdown::Block::Table(rows) => {
-                let (headed, rows) = table_cells(&rows);
+                let (headed, rows) = markdown::table_cells(&rows);
                 let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
                 let rule = style::hairline(p);
                 let mut table = div()

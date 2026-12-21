@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 79] = [
+pub(crate) const SCENES: [&str; 80] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -82,6 +82,7 @@ pub(crate) const SCENES: [&str; 79] = [
     "quote-edit-words",
     "quote-edit-pictures",
     "quote-comment",
+    "quote-structure",
     "quotes-sent",
     "quotes-sent-details",
     "request",

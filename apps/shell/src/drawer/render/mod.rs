@@ -74,7 +74,6 @@ pub(super) use controls::button_colors;
 #[cfg(test)]
 use markdown_view::{
     BubbleBlock, bubble_quotes, code_spans, link_place, parse_bubble_blocks, quote_pictures, quote_source_line,
-    table_cells,
 };
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]

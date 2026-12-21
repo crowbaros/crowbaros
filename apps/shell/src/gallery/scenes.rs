@@ -168,6 +168,31 @@ pub(super) fn scene(name: &str) -> Scene {
                 then: vec![Then::CommentQuote("Settings → Default Apps → Web Browser")],
             }
         }
+        "quote-structure" => {
+            let mut thread = settled();
+            let answer = "## Browser options\n\n- Chromium\n- Google Chrome\n\n| Setting | Choice |\n| --- | --- |\n| Links | Chrome |\n\n> Only your account changes.\n\n```sh\nxdg-settings get default-web-browser\n```";
+            let words = "Browser options\n\nChromium\nGoogle Chrome\n\nSetting\tChoice\nLinks\tChrome\n\nOnly your account changes.\n\nxdg-settings get default-web-browser";
+            thread.turns[0] = turn(1, "Which browsers can I use?", answer, TurnState::Done, (120, 104));
+            let place = chrome_reply_place("", words, "")
+                .and_then(|place| place.header())
+                .unwrap_or_default();
+            let quote = answer
+                .lines()
+                .map(|s| if s.is_empty() { ">".to_owned() } else { format!("> {s}") })
+                .collect::<Vec<_>>()
+                .join("\n");
+            thread.turns.push(turn(
+                2,
+                &format!("{place}\n{quote}\n\nCan I switch back later?"),
+                "Yes. Choose Chromium in Default Apps.",
+                TurnState::Done,
+                (60, 41),
+            ));
+            Scene {
+                events: with(thread),
+                then: Vec::new(),
+            }
+        }
         "quotes-sent" | "quotes-sent-details" => {
             let mut thread = settled();
             let from = "From Chromium \u{2014} images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=images&oq=images&sourceid=chrome&ie=UTF-8):";
