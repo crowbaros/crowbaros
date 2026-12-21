@@ -11,7 +11,7 @@ use fulcrum_wire::protocol::{
 };
 
 pub(crate) use crate::geometry::intersects;
-pub use crate::model::windows::BACKGROUND;
+pub use crate::model::{window_placement::LEVER_SETTINGS_APP_ID, windows::BACKGROUND};
 use crate::{
     State,
     geometry::Rect,
@@ -20,12 +20,6 @@ use crate::{
 
 /// How far inside the usable area of an output a new window is put.
 pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
-
-/// The app ID of Lever Settings, which Fulcrum opens centred on the display
-/// the pointer is on, in the room the Agent's drawer leaves
-/// beside it. Where it does not fit there, Fulcrum asks the shell to put the
-/// drawer away, so the window is never under it.
-pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NewWindowFocus {

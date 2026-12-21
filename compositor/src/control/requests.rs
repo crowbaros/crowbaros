@@ -1582,6 +1582,17 @@ mod tests {
     }
 
     #[test]
+    fn apps_with_dedicated_placement_cannot_acquire_a_rule_through_the_control_channel() {
+        let mut state = State::new().unwrap();
+        let guide = crate::model::window_placement::GUIDE_ID;
+        for id in [crate::LEVER_SETTINGS_APP_ID, guide, &format!("{guide}.foot")] {
+            let request = fixture!("configure_window_app.request").replace("org.example.Editor", id);
+            assert!(state.control_request(0, &request).contains("\"error\""), "{id}");
+            assert!(state.window_placement().apps().is_empty());
+        }
+    }
+
+    #[test]
     fn window_placement_requests_round_trip_and_validate_the_saved_rules() {
         let mut state = State::new().unwrap();
         assert_eq!(

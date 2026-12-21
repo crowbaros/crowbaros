@@ -9,6 +9,14 @@ pub const WINDOWS_SCHEMA_VERSION: u32 = 1;
 pub(crate) const BASIS_POINTS_MAX: u16 = 10_000;
 pub const MAX_APP_OVERRIDES: usize = 128;
 
+pub const GUIDE_ID: &str = "com.crowbaros.StudioSettings.PlacementGuide";
+
+pub fn is_guide(app_id: &str) -> bool {
+    app_id
+        .strip_prefix(GUIDE_ID)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
@@ -100,6 +108,11 @@ pub(crate) fn validate_app_id(app_id: &str) -> Result<(), ActionError> {
     if !crowbar_protocol::settings_bridge::valid_app_id(app_id) {
         return Err(ActionError::invalid_input(
             "Window app_id must be 1..=255 printable ASCII characters without quotes or backslashes.",
+        ));
+    }
+    if app_id == crowbar_protocol::settings::SettingsApp::LeverSettings.app_id() || is_guide(app_id) {
+        return Err(ActionError::invalid_input(
+            "This window uses its own placement and cannot have an app override.",
         ));
     }
     Ok(())

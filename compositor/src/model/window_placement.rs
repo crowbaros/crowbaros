@@ -7,6 +7,12 @@ const MAX_APPS: usize = 128;
 const STEP: i32 = 32;
 pub(crate) const GUIDE_ID: &str = "com.crowbaros.StudioSettings.PlacementGuide";
 
+/// The app ID of Lever Settings, which Fulcrum opens centred on the display
+/// the pointer is on, in the room the Agent's drawer leaves
+/// beside it. Where it does not fit there, Fulcrum asks the shell to put the
+/// drawer away, so the window is never under it.
+pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Placement {
     pub(crate) x_bp: u16,
@@ -141,6 +147,9 @@ impl WindowPlacementConfig {
             return Err("app_id must be 1..=255 printable ASCII characters without quotes or backslashes".into());
         }
         if let Some(rule) = rule {
+            if app_id == LEVER_SETTINGS_APP_ID || is_guide(app_id) {
+                return Err("this window uses its own placement and cannot have an app override".into());
+            }
             if self.apps.len() >= MAX_APPS && !self.apps.contains_key(app_id) {
                 return Err("at most 128 app overrides are supported".into());
             }

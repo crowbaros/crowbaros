@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{PlacementState, SocketWindows, WindowInfo, WindowsPort};
 pub use crate::settings_model::windows::{
-    AppRule, MAX_APP_OVERRIDES, Placement, WINDOWS_SCHEMA_VERSION, WindowUpdate, WindowsSettings,
+    AppRule, GUIDE_ID, MAX_APP_OVERRIDES, Placement, WINDOWS_SCHEMA_VERSION, WindowUpdate, WindowsSettings, is_guide,
 };
 use crate::settings_store::{self, StoreSpec};
 use crate::{
@@ -142,18 +142,8 @@ pub struct PlacementReport {
     pub live: bool,
 }
 
-pub const GUIDE_ID: &str = "com.crowbaros.StudioSettings.PlacementGuide";
-
-pub fn is_guide(app_id: &str) -> bool {
-    app_id
-        .strip_prefix(GUIDE_ID)
-        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
-}
-
 pub fn supports_override(app_id: &str) -> bool {
-    crowbar_protocol::settings_bridge::valid_app_id(app_id)
-        && app_id != crowbar_protocol::settings::SettingsApp::LeverSettings.app_id()
-        && !is_guide(app_id)
+    validate_app_id(app_id).is_ok()
 }
 
 pub fn guide_id(target: Option<&str>) -> String {
@@ -226,11 +216,6 @@ impl PlacementSetArgs {
     fn update(&self, current: &WindowsSettings) -> Result<WindowUpdate, ActionError> {
         if let Some(app) = &self.app_id {
             validate_app_id(app)?;
-            if !supports_override(app) {
-                return Err(ActionError::invalid_input(
-                    "This window uses its own placement and cannot have an app override.",
-                ));
-            }
         }
         let rect = (self.x_bp, self.y_bp, self.width_bp, self.height_bp);
         let placement = match self.mode.as_deref().unwrap_or("custom") {

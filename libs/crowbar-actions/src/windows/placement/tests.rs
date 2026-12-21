@@ -155,6 +155,9 @@ fn fixed_placement_apps_cannot_save_ineffective_overrides() {
         let error = set_with(&paths, &args, &bridge).unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidInput);
         assert!(error.message.contains("own placement"));
+        let mut settings = saved();
+        settings.apps.insert(id.to_owned(), AppRule::AppDefault {});
+        assert!(settings.validate().is_err());
     }
     assert!(!paths.windows_path().exists());
     assert!(bridge.changes.lock().unwrap().is_empty());
