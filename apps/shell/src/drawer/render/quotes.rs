@@ -486,13 +486,19 @@ impl AgentSurface {
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let selection = self.quote_selection();
         let frame = selection.last_frame.borrow();
-        let anchor = selection.selection.as_ref().and_then(|sel| frame.selection_bounds(sel));
-        let area = frame.area_for(anchor).unwrap_or_else(|| {
-            Bounds::from_corners(
-                point(px(0.), p.grow(AGENT_HEADER_HEIGHT)),
-                point(px(within.0), px(within.1)),
-            )
-        });
+        let saved = popover.resume_at.as_ref().filter(|saved| saved.viewport == viewport);
+        let anchor = saved
+            .map(|s| s.bounds)
+            .or_else(|| selection.selection.as_ref().and_then(|sel| frame.selection_bounds(sel)));
+        let area = saved
+            .map(|s| s.area)
+            .or_else(|| frame.area_for(anchor))
+            .unwrap_or_else(|| {
+                Bounds::from_corners(
+                    point(px(0.), p.grow(AGENT_HEADER_HEIGHT)),
+                    point(px(within.0), px(within.1)),
+                )
+            });
         let area_width: f32 = area.size.width.into();
         let width = POPOVER_WIDTH.min((area_width - 2. * PILL_MARGIN).max(240.));
         let grown = |designed: f32| f32::from(p.grow(designed));
@@ -525,10 +531,12 @@ impl AgentSurface {
         };
         let height = card.estimated_height(1, p);
         let (left, top) = if let Some(anchor) = anchor {
-            let source = selection
-                .selection
-                .as_ref()
-                .and_then(|sel| frame.quote_source_bounds(sel));
+            let source = saved.and_then(|s| s.source).or_else(|| {
+                selection
+                    .selection
+                    .as_ref()
+                    .and_then(|sel| frame.quote_source_bounds(sel))
+            });
             place_selection_actions(anchor, source, (width, height), area, viewport.height)
         } else {
             let area_left: f32 = area.left().into();

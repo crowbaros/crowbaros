@@ -1551,6 +1551,81 @@ fn pop_out_quote(cx: &mut TestAppContext, editing: bool) {
     });
 }
 
+fn ferry_reply(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    super::thread_quotes::drawer_with(
+        cx,
+        json!([{"turn":1,"message":"How is the work going?","state":"done","answer":"Take the ferry at noon."}]),
+    )
+}
+
+#[gpui::test]
+fn reopening_a_comment_keeps_it_beside_the_same_words(cx: &mut TestAppContext) {
+    for popped in [false, true] {
+        let (view, win) = ferry_reply(cx);
+        win.simulate_resize(size(px(380.), px(800.)));
+        win.run_until_parked();
+        quote_first_reply(&view, win);
+        win.simulate_input("Keep the map.");
+        win.simulate_keystrokes("left left left left");
+        win.run_until_parked();
+        let before = win.debug_bounds("quote-card-comment").unwrap();
+        assert!(view.read_with(win, |v, _| v.quote_popover_snapshot().unwrap().place.is_some()));
+        let model = put_away(view, win);
+        let (view, win) = reopen(cx, model, popped);
+        let current = win.debug_bounds("quote-card-comment").unwrap();
+        if !popped {
+            assert_eq!(current, before);
+        }
+        view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let selection = v.quotes.selection.as_ref().unwrap();
+            let bounds = frame.selection_bounds(selection).unwrap();
+            assert!(bounds.bottom() <= current.top() || bounds.top() >= current.bottom());
+            assert_eq!(frame.extract(selection).unwrap().plain, "Take the ferry at noon.");
+        });
+        win.simulate_input("paper ");
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.quote_comment_entity().read(cx).text(), "Keep the paper map.");
+        });
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(win.debug_bounds("selection-pill").is_some());
+        view.read_with(win, |v, cx| {
+            assert!(v.has_non_empty_selection());
+            assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_changed_reply_cannot_inherit_a_suspended_quotes_highlight(cx: &mut TestAppContext) {
+    let (view, win) = ferry_reply(cx);
+    quote_first_reply(&view, win);
+    win.simulate_input("Keep the map.");
+    let model = put_away(view, win);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(
+                &json!({"reply":"resumed","thread":super::thread_quotes::THREAD,"turns":[
+                    {"turn":1,"message":"How is the work going?","state":"done","answer":"Take the train at noon."}
+                ]}),
+            )
+            .unwrap(),
+        );
+    });
+    let (view, win) = reopen(cx, model, false);
+    assert!(shown(&view, win).contains("Take the train at noon."));
+    win.simulate_input(" Again.");
+    view.read_with(win, |v, cx| {
+        assert!(!v.has_selection());
+        assert_eq!(v.quote_popover_snapshot().unwrap().preview, "Take the ferry at noon.");
+        assert_eq!(v.quote_comment_entity().read(cx).text(), "Keep the map. Again.");
+    });
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(win.debug_bounds("selection-pill").is_none());
+}
+
 #[gpui::test]
 fn reopening_a_quote_before_adding_it_returns_to_the_unsent_comment(cx: &mut TestAppContext) {
     let (view, win) = quote_exhibition_link(cx);

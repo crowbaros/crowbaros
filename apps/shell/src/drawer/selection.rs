@@ -15,6 +15,7 @@ use crowbar_protocol::lever::{ForkPoint, MAX_THUMBNAIL_BASE64_BYTES, MAX_THUMBNA
 use gpui::{prelude::*, *};
 
 use super::{AgentSurface, ControlFrame};
+pub(crate) use crate::model::{SelectionGranularity, SelectionPoint, ThreadSelection};
 use crate::{
     agent::{
         AgentState,
@@ -275,34 +276,6 @@ impl QuoteSelection {
         self.details_shown.clear();
         self.lightbox = None;
     }
-}
-
-/// A byte offset within one rendered segment of a selectable message scope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SelectionPoint {
-    pub(crate) segment: usize,
-    pub(crate) offset: usize,
-}
-
-/// How drag-selection extends from the initial pointer press.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum SelectionGranularity {
-    #[default]
-    Char,
-    Word,
-    Segment,
-}
-
-/// Active text selection inside one message/turn scope of the thread view.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ThreadSelection {
-    pub(crate) scope: String,
-    pub(crate) anchor: SelectionPoint,
-    pub(crate) head: SelectionPoint,
-    pub(crate) granularity: SelectionGranularity,
-    pub(crate) anchor_word: Range<usize>,
-    pub(crate) anchor_snippet: Option<String>,
-    pub(crate) tail_snippet: Option<String>,
 }
 
 impl ThreadSelection {

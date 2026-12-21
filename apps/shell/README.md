@@ -1072,7 +1072,9 @@ historical behavior evidence, not a current Fedora workflow.
   you click outside or the linked thread changes name. Hide the drawer
   or visit another thread from the launcher. When you return, each thread
   keeps its own unfinished comment and caret until you add it, cancel it
-  or end the thread. Unfinished comments last only while Shell is running.
+  or end the thread. If the passage is still in view and matches your
+  selection, the drawer highlights it again beside the comment.
+  Unfinished comments last only while Shell is running.
   Escape cancels the comment. Escape on a selection clears it and puts
   the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies

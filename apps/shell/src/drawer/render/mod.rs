@@ -1755,6 +1755,11 @@ impl Render for AgentSurface {
             let frame = self.frame.clone();
             let parent_scroll = parent.map(|_| self.scroll.beside.clone());
             let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
+            let restoring = self
+                .quote_selection()
+                .popover
+                .as_ref()
+                .is_some_and(|p| p.resume_at.is_some());
             let surface = this;
             let left = self.left;
             let output = (!self.popped).then(|| self.output.clone());
@@ -1795,7 +1800,12 @@ impl Render for AgentSurface {
                             && (prev_anchor != next_anchor || prev_area != last.area_for(next_anchor));
                         (valid, anchor_changed)
                     };
-                    if !valid {
+                    if restoring {
+                        let surface = surface.clone();
+                        cx.defer(move |cx| {
+                            let _ = surface.update(cx, super::AgentSurface::restore_quote_selection);
+                        });
+                    } else if !valid {
                         let surface = surface.clone();
                         cx.defer(move |cx| {
                             let _ = surface.update(cx, super::AgentSurface::clear_text_selection);

@@ -17,7 +17,7 @@ use crowbar_protocol::lever::{ForkMessage, ForkPoint};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-const THREAD: &str = "t-51c79fa368ab";
+pub(super) const THREAD: &str = "t-51c79fa368ab";
 const ANSWER: &str =
     "Take the second option first. We could ship the first option or the second option and wait for the review.";
 const HEADER: &str = "From thread \"Release plan\" (message: crowbar-thread://t-51c79fa368ab#turn-1-reply, \
@@ -30,7 +30,10 @@ fn drawer(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestCont
     )
 }
 
-fn drawer_with(cx: &mut TestAppContext, turns: serde_json::Value) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+pub(super) fn drawer_with(
+    cx: &mut TestAppContext,
+    turns: serde_json::Value,
+) -> (Entity<AgentSurface>, &mut VisualTestContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = review_drawer(cx);
