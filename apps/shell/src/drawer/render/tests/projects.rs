@@ -3410,6 +3410,30 @@ fn catalog_error(code: &str, message: &str) -> AgentEvent {
     }
 }
 
+#[test]
+fn recover_folder_stands_out_on_the_warning_in_every_theme() {
+    for theme in crowbar_theme::builtin_themes() {
+        let p = crate::theme::Palette::from_colors(&theme.colors);
+        let colors = super::super::controls::recovery_colors(p);
+        let ground = style::block_fill(p);
+        assert_eq!(colors.bg, None, "{}", theme.id);
+        for fill in [colors.hover_bg.unwrap(), colors.focus_bg.unwrap()] {
+            assert_ne!(fill, ground, "{}", theme.id);
+            assert!(crowbar_theme::contrast_ratio(colors.text, fill) >= 4.5, "{}", theme.id);
+            assert!(
+                crowbar_theme::contrast_ratio(colors.focus_border, fill) >= 3.,
+                "{}",
+                theme.id
+            );
+        }
+        assert!(
+            crowbar_theme::contrast_ratio(colors.text, ground) >= 4.5,
+            "{}",
+            theme.id
+        );
+    }
+}
+
 #[gpui::test]
 fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mut TestAppContext) {
     bind(cx);
@@ -3459,7 +3483,7 @@ fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mu
         if pointer {
             click_drawer_control(&view, win, "recover-draft-folder");
         } else {
-            super::focus_button(win, "Recover folder");
+            assert_eq!(super::focus_button(win, "Recover folder"), 1);
             win.simulate_keystrokes("shift-tab tab enter");
         }
         assert!(has(win, Role::Dialog, "Recover project folder"));

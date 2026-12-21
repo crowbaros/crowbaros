@@ -327,6 +327,17 @@ pub(crate) fn danger_colors(p: Palette) -> ButtonColors {
     }
 }
 
+pub(super) fn recovery_colors(p: Palette) -> ButtonColors {
+    let fill = crowbar_theme::color::selection_background(style::block_fill(p), p.inks.selection);
+    ButtonColors {
+        text: crowbar_theme::ensure_contrast(style::accent_ink(p), fill, 4.5),
+        focus_border: crowbar_theme::ensure_contrast(p.focus, fill, 3.),
+        focus_bg: Some(fill),
+        hover_bg: Some(fill),
+        ..button_colors(p, false)
+    }
+}
+
 pub(super) struct ButtonSpec {
     pub(super) id: ElementId,
     pub(super) label: SharedString,
@@ -643,6 +654,32 @@ impl AgentSurface {
             p,
             cx,
         )
+    }
+
+    pub(super) fn recovery_button(
+        &self,
+        request: Box<crowbar_protocol::lever::RecoverProjectFolder>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key = gpui::hash(&(&request.project, &request.path, &request.identity.0, &request.shared));
+        let colors = recovery_colors(p);
+        self.button_with(
+            ButtonSpec {
+                id: ("recover-draft-folder", key).into(),
+                label: "Recover folder".into(),
+                action: ThreadAction::RecoverDraftFolder(request),
+                enabled: true,
+                colors,
+                strong: true,
+            },
+            p,
+            cx,
+        )
+        .ml(px(-8.))
+        .px(px(8.))
+        .gap(px(4.))
+        .child(disclosure_icon(false, colors.text))
     }
 
     pub(super) fn primary_button(

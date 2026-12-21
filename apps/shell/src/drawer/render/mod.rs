@@ -1048,20 +1048,7 @@ impl Render for AgentSurface {
                                             .child(err),
                                     )
                                     .when_some(controller.draft_recovery.clone(), |body, request| {
-                                        let key = gpui::hash(&(
-                                            &request.project,
-                                            &request.path,
-                                            &request.identity.0,
-                                            &request.shared,
-                                        ));
-                                        body.child(self.button(
-                                            ("recover-draft-folder", key),
-                                            "Recover folder",
-                                            ThreadAction::RecoverDraftFolder(request),
-                                            true,
-                                            p,
-                                            cx,
-                                        ))
+                                        body.child(self.recovery_button(request, p, cx))
                                     }),
                             ),
                     ),
