@@ -5350,6 +5350,62 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
 }
 
 #[gpui::test]
+fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_controls(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    let mut done = json!({"id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
+        "state":"done","instance":"work","model":"example","started":1,"ended":5,"return_pending":true,
+        "child":{"thread":"child","turn":1},"excerpt":"Finding"});
+    let active = json!({"id":"other","group":"second","turn":1,"position":0,
+        "state":"working","instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}});
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+            "turns":[{"turn":1,"message":"Review","state":"done","tasks":[done,active]}]}))
+            .unwrap(),
+        );
+    });
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let control = |win: &mut gpui::VisualTestContext, name: &str| {
+        view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == name)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    let stop = control(win, "stop-group:check").unwrap();
+    assert!(stop.right() <= px(360.) && stop.bottom() <= control(win, "task:test").unwrap().top());
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    focus_button(win, "Stop group Reviewing the change");
+    press_and_hold(win, "enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    done["group_stopped"] = json!(true);
+    done["return_pending"] = json!(false);
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":done})).unwrap());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(control(win, "stop-group:check").is_none());
+    assert!(control(win, "stop-group:second").is_some());
+    let result = control(win, "task:test").unwrap();
+    win.simulate_click(result.center(), Default::default());
+    win.run_until_parked();
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
+}
+
+#[gpui::test]
 fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     cx.update(crate::ui::bind_keys);
@@ -6182,6 +6238,7 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         win.run_until_parked();
         assert!(control(win, "review-back").is_some());
         assert_eq!(control(win, "task:other").is_some(), beside);
+        assert_eq!(control(win, "stop-group:check").is_some(), beside);
         assert_eq!(control(win, "review-hide").is_some(), beside);
         assert_eq!(control(win, "thread:parent").is_some(), list);
         assert_eq!(control(win, "threads").is_some(), beside && !list);

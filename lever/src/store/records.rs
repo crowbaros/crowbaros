@@ -3,7 +3,8 @@
 use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
     RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
-    SubagentState, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
+    SubagentState, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin,
+    TurnState,
 };
 
 #[derive(serde::Deserialize)]
@@ -159,6 +160,14 @@ pub(crate) enum ReviewPlan {
 pub(crate) struct FinishedTask {
     pub assignment: (String, TaskSummary),
     pub ready: Option<ReviewReturn>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct GroupStop {
+    pub parent: String,
+    pub group: String,
+    pub children: Vec<TaskChild>,
+    pub by_person: bool,
 }
 
 pub(crate) struct ReviewReturn {

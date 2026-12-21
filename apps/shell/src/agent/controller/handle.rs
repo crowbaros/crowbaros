@@ -1209,6 +1209,9 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
+            AgentIntent::StopGroup { parent, group } => {
+                self.stop_group(parent, group, &mut effects);
+            }
             AgentIntent::StopParent { child, parent } => {
                 if self.composer.active_key(&self.state) == child
                     && let Some(record) = self.in_hand.review.parent(&self.state)

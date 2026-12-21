@@ -364,6 +364,46 @@ fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work()
 }
 
 #[test]
+fn group_stop_requires_one_owned_group_and_the_live_main_session_in_its_folder() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    saved_answer(&dir, &db, &parent, "Finding");
+    db.execute_batch("UPDATE task_groups SET delivery='ready'").unwrap();
+    let cancel = |session: &str, arguments: Value| json!({"op":"mcp-call","auth":auth,"meta_session":session,"tool":"cancel_task","arguments":arguments});
+    let good = cancel("main", json!({"group":"group"}));
+    handle.take_calls();
+    for request in [
+        cancel("worker", json!({"group":"group"})),
+        cancel("main", json!({"group":"other"})),
+        cancel("main", json!({"group":"item"})),
+        cancel("main", json!({"group":"group","task":"item"})),
+        cancel("main", json!({"group":"group","thread":parent})),
+        cancel("main", json!({"group":""})),
+        cancel("main", json!(["group"])),
+    ] {
+        let reply = svc.handle_request(2, false, true, &request, &mut log).reply.unwrap();
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(task_delivery(&db), "ready");
+    }
+    db.execute("UPDATE tasks SET cwd='/other'", []).unwrap();
+    assert_eq!(
+        svc.handle_request(2, false, true, &good, &mut log).reply.unwrap()["ok"],
+        false
+    );
+    assert_eq!(task_delivery(&db), "ready");
+    db.execute("UPDATE tasks SET cwd=?1", [dir.0.to_str().unwrap()])
+        .unwrap();
+    let result = svc.handle_request(2, false, true, &good, &mut log).reply.unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert!(handle.calls().is_empty());
+    finish_turn(&mut svc, &handle, &mut log, &parent, 1);
+    let late = svc.handle_request(2, false, true, &good, &mut log).reply.unwrap();
+    assert_eq!(late["ok"], false, "{late}");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
     for kind in [HarnessKind::Acp, HarnessKind::OpenCode] {
         let dir = TempDir::new();

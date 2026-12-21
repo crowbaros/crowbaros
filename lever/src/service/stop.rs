@@ -8,6 +8,7 @@ use super::wire::{
     Broadcast, RequestOutcome, ThreadChange, error_outcome, error_reply, ok_reply, store_failed, thread_updated,
 };
 use crate::log::Log;
+use crate::store::GroupStop;
 use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
 
 const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
@@ -65,12 +66,44 @@ impl Service {
         self.cancel_image_gen_for_thread_with_reason(thread, turn, reason, log);
     }
 
-    pub(super) fn cancel_review(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
+    fn stop_assignment(&mut self, child: &TaskChild, log: &mut Log) -> Vec<Broadcast> {
         self.cancel_image_gen_for_thread(&child.thread, Some(child.turn), log);
-        let mut broadcasts = self.save_stop(PendingStop::Review(child.clone()), log);
-        broadcasts.extend(self.withdraw_stopped_work(&child.thread, Some(child.turn), false, log));
+        let mut broadcasts = self.withdraw_stopped_work(&child.thread, Some(child.turn), false, log);
         broadcasts.extend(self.stop_turn(&child.thread, Some(child.turn), false, log));
+        broadcasts
+    }
+
+    pub(super) fn cancel_review(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
+        let mut broadcasts = self.save_stop(PendingStop::Review(child.clone()), log);
+        broadcasts.extend(self.stop_assignment(&child, log));
         let reply = if self.recorded().work_stop_pending(&child.thread) {
+            error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        } else {
+            ok_reply()
+        };
+        RequestOutcome {
+            reply: Some(reply),
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
+    pub(super) fn stop_group(&mut self, stop: GroupStop, log: &mut Log) -> RequestOutcome {
+        let mut broadcasts = self.save_stop(PendingStop::Group(stop.clone()), log);
+        for child in &stop.children {
+            broadcasts.extend(if stop.by_person {
+                self.stop_attached(std::slice::from_ref(&child.thread), log)
+            } else {
+                self.stop_assignment(child, log)
+            });
+        }
+        let record = self.recorded();
+        let reply = if record.group_stop_pending(&stop.group)
+            || stop
+                .children
+                .iter()
+                .any(|child| record.work_stop_pending(&child.thread))
+        {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else {
             ok_reply()
@@ -234,6 +267,10 @@ impl Service {
     fn save_stop(&mut self, stop: PendingStop, log: &mut Log) -> Vec<Broadcast> {
         let mut updates = Vec::new();
         let result = match &stop {
+            PendingStop::Group(group) => {
+                updates.push(thread_updated(&group.parent, ThreadChange::default()));
+                self.record().stop_group(group)
+            }
             PendingStop::Review(child) => self.record().cancel_task(child).map(|()| Vec::new()),
             PendingStop::AllQueues => self.recorded().queued_threads().map(|threads| {
                 threads

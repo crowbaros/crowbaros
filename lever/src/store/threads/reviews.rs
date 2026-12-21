@@ -1,13 +1,13 @@
 use super::{
-    NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS,
-    TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, task_summary,
+    GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
+    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTurn, TaskState, TaskSummary,
+    ReviewReceipt, ReviewTurn, TaskChild, TaskState, TaskSummary,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -123,7 +123,71 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
 }
 
 impl Store {
-    fn group_tasks(&self, group: &str) -> Result<Vec<TaskSummary>, String> {
+    pub(crate) fn group_to_stop(
+        &self,
+        parent: &str,
+        group: &str,
+        by_person: bool,
+    ) -> Result<Option<GroupStop>, String> {
+        let failed = |e| format!("could not check the task group: {e}");
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT CASE WHEN t.ended_at IS NULL AND NOT g.stopped THEN t.child_thread END,t.child_turn
+             FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads p ON p.id=g.parent_thread
+             WHERE g.parent_thread=?1 AND g.id=?2 AND (g.stopped OR g.delivery='ready' OR t.ended_at IS NULL)
+               AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
+               AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+             ORDER BY t.position",
+            )
+            .map_err(failed)?;
+        let members = query
+            .query_map(params![parent, group, by_person], |r| {
+                let Some(thread) = r.get(0)? else { return Ok(None) };
+                Ok(Some(TaskChild {
+                    thread,
+                    turn: r.get::<_, i64>(1)? as u64,
+                }))
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Ok((!members.is_empty()).then(|| GroupStop {
+            parent: parent.into(),
+            group: group.into(),
+            children: members.into_iter().flatten().collect(),
+            by_person,
+        }))
+    }
+
+    pub(crate) fn stop_group(&self, stop: &GroupStop, now: i64) -> Result<Vec<TaskSummary>, String> {
+        self.all_or_none("stop the task group", || {
+            let changed = self
+                .conn
+                .execute(
+                    "UPDATE task_groups SET delivery='suppressed',stopped=1
+                 WHERE parent_thread=?1 AND id=?2 AND delivery<>'delivered' AND NOT stopped",
+                    params![stop.parent, stop.group],
+                )
+                .map_err(|e| format!("could not suppress the group return: {e}"))?;
+            if changed == 0 {
+                return Ok(Vec::new());
+            }
+            self.conn
+                .execute(
+                    "UPDATE tasks SET stop_scope=CASE WHEN ?2 OR stop_scope='thread' THEN 'thread' ELSE 'task' END,
+                    state=CASE WHEN child_thread IS NULL THEN 'stopped' ELSE state END,
+                    ended_at=CASE WHEN child_thread IS NULL THEN ?3 ELSE NULL END
+                 WHERE group_id=?1 AND ended_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
+                    params![stop.group, stop.by_person, now],
+                )
+                .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
+            self.group_tasks(&stop.group)
+        })
+    }
+
+    pub(crate) fn group_tasks(&self, group: &str) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read the review tasks: {e}");
         self.conn
             .prepare(&format!(

@@ -4,7 +4,7 @@
 //! or `waiting` state.
 
 use super::wire::unix_now;
-use crate::store::{ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
+use crate::store::{GroupStop, ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -41,6 +41,7 @@ pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
     Review(TaskChild),
+    Group(GroupStop),
     Waits(Option<String>),
     NewWaits(Option<String>),
     Tasks {
@@ -57,6 +58,7 @@ impl PendingStop {
             Self::AllQueues => true,
             Self::Queue(thread) => thread == id,
             Self::Review(child) => child.thread == id,
+            Self::Group(stop) => stop.children.iter().any(|child| child.thread == id),
             Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
             Self::Tasks { thread, children, .. } => {
                 thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)
@@ -76,6 +78,7 @@ pub(super) struct WriteBehindJournal {
     task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
     returns: Vec<(ReviewReturn, Option<Instant>)>,
+    announced_returns: HashSet<(String, String)>,
     stops: Vec<PendingStop>,
     withdrawals: HashMap<String, HashSet<String>>,
     recorded_recoveries: BTreeSet<String>,
@@ -133,6 +136,28 @@ impl WriteBehindJournal {
         self.returns.retain(|(target, _)| {
             thread.is_some_and(|id| target.parent != id) || turn.is_some_and(|n| target.turn != n)
         });
+    }
+
+    pub(super) fn forget_group_return(&mut self, group: &str) {
+        self.returns.retain(|(target, _)| target.group != group);
+        self.announced_returns.retain(|(_, id)| id != group);
+    }
+
+    pub(super) fn changed_returns(&mut self) -> Vec<(String, String)> {
+        let waiting = self
+            .returns
+            .iter()
+            .map(|(target, _)| (target.parent.clone(), target.group.clone()))
+            .collect();
+        let changes = self.announced_returns.symmetric_difference(&waiting).cloned().collect();
+        self.announced_returns = waiting;
+        changes
+    }
+
+    pub(super) fn group_stop_pending(&self, group: &str) -> bool {
+        self.stops
+            .iter()
+            .any(|s| matches!(s, PendingStop::Group(stop) if stop.group == group))
     }
 
     pub(super) fn retry_withdrawal(&mut self, thread: String, ids: HashSet<String>) {

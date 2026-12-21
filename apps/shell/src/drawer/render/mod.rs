@@ -723,7 +723,7 @@ impl Render for AgentSurface {
                             body = body.children(surface.earlier_review_links(&controller, before, p, cx));
                         }
                         for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                            body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
+                            body = body.child(surface.inline_task_group(&controller, state, group, p, now, cx));
                         }
                     }
                     let mut fork_note = surface.fork_history_note(&controller, p, cx);

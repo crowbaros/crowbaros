@@ -6,7 +6,7 @@ use super::wire::{ReplyFrame, RequestOutcome, ThreadChange, default_cwd, error_o
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::project::{FolderFingerprint, ProjectError};
-use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
+use crate::store::{GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
     Reply, ReviewModel, ReviewStatus, ReviewTarget, SendDelegate, TurnDelegate, resolve_delegate_target,
@@ -244,6 +244,18 @@ impl ReviewGroup {
 }
 
 impl Service {
+    pub(super) fn plan_group_stop(
+        &self,
+        parent: &str,
+        group: &str,
+        requester: ReviewRequester,
+    ) -> Result<GroupStop, RequestOutcome> {
+        self.recorded()
+            .group_to_stop(parent, group, matches!(requester, ReviewRequester::Person))
+            .map_err(storage)?
+            .ok_or_else(|| refused("Choose a group in this thread that still has attached work or a pending return."))
+    }
+
     pub(super) fn handle_promote(&mut self, child: &str, expected: &str) -> RequestOutcome {
         self.make_independent(child, Some(expected), None)
     }

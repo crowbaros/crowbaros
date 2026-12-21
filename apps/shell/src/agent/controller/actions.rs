@@ -1549,7 +1549,41 @@ impl AgentController {
 
     pub(super) fn stop_work(&mut self, thread: String, turn: Option<u64>, effects: &mut Vec<AgentEffect>) {
         self.in_hand.stop(&self.state, &thread, turn);
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn }));
+        self.send_stop(AgentCommand::Stop { thread, turn }, effects);
+    }
+
+    pub(super) fn stop_group(&mut self, thread: String, group: String, effects: &mut Vec<AgentEffect>) {
+        if !self.drawer_up || !self.state.connected() || self.state.list_view() {
+            return;
+        }
+        let beside = self.in_hand.review.parent(&self.state);
+        let Some(record) = [Some(&self.state), beside.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|record| record.thread() == Some(thread.as_str()))
+        else {
+            return;
+        };
+        let mut members = record
+            .earlier_tasks()
+            .iter()
+            .chain(record.turns().iter().flat_map(|turn| &turn.tasks))
+            .filter(|task| task.group == group && task.can_stop_group())
+            .peekable();
+        if members.peek().is_none() {
+            return;
+        }
+        for child in members
+            .filter(|task| task.state.is_active())
+            .filter_map(|task| task.child.as_ref())
+        {
+            self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
+        }
+        self.send_stop(AgentCommand::StopGroup { thread, group }, effects);
+    }
+
+    fn send_stop(&mut self, command: AgentCommand, effects: &mut Vec<AgentEffect>) {
+        effects.push(AgentEffect::SendLeverCommand(command));
         self.sync_stopping(effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);

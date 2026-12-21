@@ -1841,6 +1841,8 @@ fn reviews(name: &str) -> Scene {
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
         ask.tasks.push(TaskSummary {
+            group_stopped: false,
+            return_pending: false,
             independent: false,
             id: id.into(),
             kind: TaskKind::Review,

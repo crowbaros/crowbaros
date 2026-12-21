@@ -44,7 +44,7 @@ impl AgentSurface {
                     .line_height(p.interface.line(style::BODY_LINE));
                 if range.start == 0 {
                     for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                        body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
+                        body = body.child(surface.inline_task_group(&controller, &parent, group, p, now, cx));
                     }
                 }
                 for turn in &parent.turns()[range] {
@@ -192,7 +192,8 @@ impl AgentSurface {
                                 ));
                             }
                             agent::TimelineItem::TaskGroup(group) => {
-                                record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
+                                record =
+                                    record.child(surface.inline_task_group(&controller, &parent, group, p, now, cx));
                             }
                             agent::TimelineItem::InspectViewer(id, presentation) => {
                                 record =

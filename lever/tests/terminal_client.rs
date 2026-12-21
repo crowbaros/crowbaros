@@ -725,6 +725,11 @@ fn a_thread_goes_a_line_at_a_time_and_is_listed_and_resumed() {
 
 #[test]
 fn stop_from_the_terminal_reaches_an_idle_parents_child() {
+    check_terminal_stop(&["--stop", "parent"]);
+    check_terminal_stop(&["stop-group", "parent", "group"]);
+}
+
+fn check_terminal_stop(command: &[&str]) {
     let lab = Lab::with_script(json!({
         "turns": [{"steps":[{"kind":"text","text":"Private answer"}],"stall":true}]
     }));
@@ -757,15 +762,28 @@ fn stop_from_the_terminal_reaches_an_idle_parents_child() {
     assert!(listed.out.contains("Reviewing the change"), "{listed:?}");
     assert!(listed.out.contains("Checking recovery"), "{listed:?}");
     assert!(!listed.out.contains("Private"));
-    let stopped = lab.run(&["--stop", "parent"], "");
+    let group = command[0] == "stop-group";
+    if group {
+        let missing = lab.run(&["stop-group", "parent", "check"], "");
+        assert_eq!(missing.status, 1, "{missing:?}");
+        assert!(lab.run(&["tasks", "parent"], "").out.contains("working"));
+    }
+    let stopped = lab.run(command, "");
     assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert_eq!(stopped.err.contains("stop group group"), group, "{stopped:?}");
     review.wait_for_err("Stopped.");
     assert_eq!(review.ended(), 130);
     wait_for("the saved Stop on the parent", || {
         let tasks = lab.run(&["tasks", "parent"], "");
         assert!(!tasks.out.contains("Private"));
-        tasks.out.contains(&child) && tasks.out.contains("stopped")
+        tasks.out.contains(&child) && tasks.out.contains("stopped") && tasks.out.contains("Group stopped") == group
     });
+    let resumed = lab.run(&["--resume", "parent"], "");
+    assert_eq!(resumed.err.contains("Group Stop requested"), group, "{resumed:?}");
+    assert!(
+        resumed.err.contains("Checking recovery") && resumed.err.contains(&child),
+        "{resumed:?}"
+    );
 }
 
 #[test]

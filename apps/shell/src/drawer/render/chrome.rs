@@ -2158,14 +2158,15 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let parent = matches!(intent, AgentIntent::StopParent { .. });
-        let id = if parent { "stop-parent" } else { "stop" };
+        let (id, element, in_thread) = match &intent {
+            AgentIntent::StopParent { .. } => ("stop-parent".into(), "stop-review-parent".into(), false),
+            AgentIntent::StopGroup { group, .. } => {
+                (format!("stop-group:{group}"), format!("stop-group:{group}"), true)
+            }
+            _ => ("stop".into(), "stop-agent-turn".into(), false),
+        };
         div()
-            .id(if parent {
-                "stop-review-parent"
-            } else {
-                "stop-agent-turn"
-            })
+            .id(SharedString::from(element))
             .relative()
             .flex_none()
             .role(Role::Button)
@@ -2203,7 +2204,7 @@ impl AgentSurface {
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
             .children(label)
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-            .child(tracked(&self.frame, id.into(), false))
+            .child(tracked(&self.frame, id, in_thread))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .map(|button| {
                 activate_once(

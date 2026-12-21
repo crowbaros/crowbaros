@@ -156,7 +156,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
                     END,
-                    t.at,t.seq";
+                    t.at,t.seq,g.stopped,g.delivery='ready'";
 
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
@@ -235,6 +235,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         excerpt: single_line_preview(r.get(19)?),
         at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
+        group_stopped: r.get(22)?,
+        return_pending: r.get(23)?,
     })
 }
 
@@ -461,7 +463,8 @@ impl Store {
         self.conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-                 FROM (SELECT DISTINCT group_id FROM tasks WHERE ended_at IS NULL) active
+                 FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
+                       UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready') active
                  CROSS JOIN task_groups g ON g.id=active.group_id
                  JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND g.parent_turn<?2
@@ -519,7 +522,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_turn,purpose,kind FROM task_groups
+             FROM (SELECT seq,id,parent_turn,purpose,kind,stopped,delivery FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g

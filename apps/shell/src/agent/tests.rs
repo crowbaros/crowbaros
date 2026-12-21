@@ -8636,6 +8636,8 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             acts: Vec::new(),
         }],
         tasks: vec![TaskSummary {
+            group_stopped: false,
+            return_pending: false,
             independent: false,
             kind: TaskKind::Review,
             id: "task-mid".into(),
@@ -8880,6 +8882,8 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 acts: Vec::new(),
                             }],
                             tasks: vec![TaskSummary {
+                                group_stopped: false,
+                                return_pending: false,
                                 independent: false,
                                 kind: TaskKind::Review,
                                 id: "tk1".into(),
