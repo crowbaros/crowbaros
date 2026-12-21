@@ -10,7 +10,7 @@ The desktop (Fulcrum, the shell, Files, and Studio Settings) is built in a
 Void build root of its own, so it links Void's own libraries, and goes into
 the image with its runit services from desktop/.
 
-    void_base.py build [--force] [--lab-account] [--murmuration-pair DIRECTORY --murmuration-record FILE]
+    void_base.py build [--force] [--lab-account] [--without-murmuration | --murmuration-pair DIRECTORY --murmuration-record FILE]
                                    install the Void roots, build the desktop, and write the boot disk
     void_base.py boot [--clean | --persistent] [--window]
                                    boot a clean copy (default) or keep a guest across boots
@@ -18,7 +18,7 @@ the image with its runit services from desktop/.
                                    run a command as root or the desktop account
     void_base.py console           attach to the guest's serial console
     void_base.py stop              power the guest off
-    void_base.py check [--murmuration-pair DIRECTORY --murmuration-record FILE]
+    void_base.py check [--without-murmuration | --murmuration-pair DIRECTORY --murmuration-record FILE]
                                    build, boot, check, record, and power off
     void_base.py root save|restore ARCHIVE
                                    pack the finished Void root, or unpack one in its place
@@ -310,13 +310,13 @@ def installed_packages():
     return result.stdout.splitlines()
 
 
-def check(murmuration_pair=None, murmuration_record=None):
+def check(murmuration_pair=None, murmuration_record=None, without_murmuration=False):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True,
                           capture_output=True).stdout.strip()
     image.preflight(vm=True, build=True)
     image.build(force=False, lab_account=True, murmuration_pair=murmuration_pair,
-                murmuration_record=murmuration_record)
+                murmuration_record=murmuration_record, without_murmuration=without_murmuration)
     # Hash the immutable base disk concurrently while its copy boots.
     hashed = {}
 
@@ -339,9 +339,10 @@ def check(murmuration_pair=None, murmuration_record=None):
     lines = [f"CrowbarOS base boot check, {stamp}, commit {head}",
              f"disk sha256 {hashed['sha256']}", f"login prompt after {to_login:.1f}s", ""]
     checks = boot_checks()
-    if murmuration_pair is not None:
-        checks.extend(boot_checks_mod.murmuration_checks())
     after_a_panic = boot_checks_mod.checks_after_a_panic()
+    if not without_murmuration:
+        checks.extend(boot_checks_mod.murmuration_checks())
+        after_a_panic.extend(boot_checks_mod.murmuration_after_restart())
     failed = run_checks(checks, lines)
     packages = installed_packages()
     came_back = panic_and_come_back()
@@ -378,8 +379,10 @@ def main():
                                    "packages, as the checks do")
     check_parser = sub.add_parser("check")
     for command in (build_parser, check_parser):
+        command.add_argument("--without-murmuration", action="store_true",
+                             help="omit the Fjord screensaver and skip its download")
         command.add_argument("--murmuration-pair", type=Path, metavar="DIRECTORY",
-                             help="install a staged Void player and offline Fjord pack in the image")
+                             help="use a staged Void player and offline pack in place of the pinned release")
         command.add_argument("--murmuration-record", type=Path, metavar="FILE",
                              help="independent trusted Void build record for --murmuration-pair")
     boot_parser = sub.add_parser("boot")
@@ -400,7 +403,8 @@ def main():
     if args.cmd == "root" and (args.archive is None) != (args.action == "key"):
         parser.error("`root save` and `root restore` take an archive, and `root key` takes none")
     if args.cmd == "build":
-        image.build(args.force, args.lab_account, args.murmuration_pair, args.murmuration_record)
+        image.build(args.force, args.lab_account, args.murmuration_pair, args.murmuration_record,
+                    args.without_murmuration)
     elif args.cmd in ("boot", "check", "stop"):
         with guest_lock():
             if args.cmd == "boot":
@@ -410,7 +414,7 @@ def main():
             else:
                 if running():
                     raise SystemExit("The guest is already running; `void_base.py stop` first")
-                check(args.murmuration_pair, args.murmuration_record)
+                check(args.murmuration_pair, args.murmuration_record, args.without_murmuration)
     elif args.cmd == "ssh":
         if not running():
             raise SystemExit("The guest is not running")

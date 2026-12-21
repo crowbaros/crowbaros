@@ -43,12 +43,14 @@ and focus moves to **Save changes** when available.
 
 ## Fjord idle art
 
-Open **Power** and turn on **Fjord idle art**. The switch appears on images
-with a [verified player and offline pack](../../base/README.md#murmuration-idle-art).
+On a fresh install, **Fjord idle art** starts enabled on **Automatic**.
+Open **Power** to turn it off or adjust playback. The switch appears on
+images with a [verified player and offline pack](../../base/README.md#murmuration-idle-art).
 If a different image lacks Fjord, turn off **Use Fjord when available**
 to remove a saved choice before returning to an image that includes it.
-The screensaver starts after two minutes without input. A screen lock due
-at the same time or sooner takes priority. Waking input dismisses the picture.
+The screensaver starts after two minutes without input. Waking input
+dismisses the picture. Set **Screen lock** separately to require a password
+when you return. A lock due at the same time or sooner takes priority.
 
 Choose **Automatic** to use Eco on a discharging system battery and Balanced
 otherwise. Eco caps playback at 30 fps and Balanced at 60 fps. **Fixed

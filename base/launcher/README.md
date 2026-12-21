@@ -34,7 +34,7 @@ requests, trusted devices and received items.
 
 ## Idle art
 
-The optional player is [Murmuration](https://github.com/crowbaros/murmuration).
+The default player is [Murmuration](https://github.com/crowbaros/murmuration).
 Base fetches nothing at login. With a local pair in
 `/usr/local/lib/murmuration`, the launcher binds `/run/crowbar-idle/socket`
 before becoming the person. A worker handles one
@@ -45,10 +45,12 @@ an invitation.
 
 ### Choosing playback
 
-Idle art is off until the person enables **Fjord idle art** in Studio
-Settings under **Power** or runs `crowbar idle-art set --profile automatic`.
-`crowbar idle-art get` reports the saved opt-in and whether the installed
-pair verifies. `crowbar idle-art disable` removes the preference.
+Base enables **Fjord idle art** on Automatic when it creates a fresh home
+with the player and pack. The person can turn it off in Studio Settings
+under **Power** or with `crowbar idle-art disable`, which removes the
+preference. Login leaves it off. Use `crowbar idle-art set --profile automatic`
+to enable it again. `crowbar idle-art get` reports the saved choice and
+whether the installed pair verifies.
 
 The launcher reads `~/.config/murmuration/idle.json` before launch and
 again after the player greets it. The launcher starts before the person's
@@ -86,10 +88,9 @@ and size. Each process reuses a successful SHA-256 check only while the
 device, inode, size, change and modification times of all three files match.
 A mismatch skips that visit.
 
-Use the [Base image build](../README.md#murmuration-idle-art) with the
-independent Void build record for installation and upgrades. Keep the
-preceding image or system snapshot for rollback. Without the pins the
-service scripts leave the feature off.
+Use the [Base image build](../README.md#murmuration-idle-art) for
+installation and upgrades. Keep the preceding image or system snapshot
+for rollback. Without the pins the service scripts leave the feature off.
 
 The player gets the private Wayland stream through `WAYLAND_SOCKET` and
 two pipes for the [v1 session](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md#desktop-idle-session-v1).

@@ -624,7 +624,7 @@ class Checks(unittest.TestCase):
 
 
 class CheckForcesAPanic(unittest.TestCase):
-    def run_check(self, came_back):
+    def run_check(self, came_back, without_murmuration=False):
         ran = []
 
         def fake_run(checks, lines):
@@ -645,7 +645,7 @@ class CheckForcesAPanic(unittest.TestCase):
                 patch.object(void_base, 'serial_text', lambda: ''), \
                 patch('builtins.print'):
             try:
-                void_base.check()
+                void_base.check(without_murmuration=without_murmuration)
                 error = None
             except SystemExit as exit_:
                 error = exit_
@@ -653,13 +653,19 @@ class CheckForcesAPanic(unittest.TestCase):
         return ran, error, log
 
     def test_the_checks_after_a_panic_run_once_the_guest_is_back(self):
-        ran, error, log = self.run_check(42.0)
-        self.assertIsNone(error)
-        self.assertEqual(ran, [[n for n, *_ in boot_checks.boot_checks()],
-                               [n for n, *_ in boot_checks.checks_after_a_panic()]])
-        self.assertIn('PASS: the guest comes back from a kernel panic, to a login prompt in 42.0s', log)
-        total = len(boot_checks.CHECKS) + 1 + len(boot_checks.AFTER_A_PANIC)
-        self.assertIn(f'{total} of {total} checks passed', log)
+        for omit in (False, True):
+            with self.subTest(without_murmuration=omit):
+                ran, error, log = self.run_check(42.0, without_murmuration=omit)
+                before = boot_checks.boot_checks()
+                after = boot_checks.checks_after_a_panic()
+                if not omit:
+                    before.extend(boot_checks.murmuration_checks())
+                    after.extend(boot_checks.murmuration_after_restart())
+                self.assertIsNone(error)
+                self.assertEqual(ran, [[n for n, *_ in before], [n for n, *_ in after]])
+                self.assertIn('PASS: the guest comes back from a kernel panic, to a login prompt in 42.0s', log)
+                total = len(before) + 1 + len(after)
+                self.assertIn(f'{total} of {total} checks passed', log)
 
     def test_the_log_ends_with_the_packages_the_guest_has(self):
         _, _, log = self.run_check(42.0)
@@ -719,8 +725,9 @@ class CheckForcesAPanic(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertEqual(len(ran), 1)
         self.assertIn('FAIL: the guest comes back from a kernel panic', log)
-        total = len(boot_checks.CHECKS) + 1 + len(boot_checks.AFTER_A_PANIC)
-        self.assertIn(f'{total - 1 - len(boot_checks.AFTER_A_PANIC)} of {total} checks passed', log)
+        before = len(boot_checks.CHECKS) + len(boot_checks.murmuration_checks())
+        after = len(boot_checks.AFTER_A_PANIC) + len(boot_checks.murmuration_after_restart())
+        self.assertIn(f'{before} of {before + 1 + after} checks passed', log)
 
     def test_the_panic_is_forced_and_the_old_connections_closed_before_waiting(self):
         calls = []

@@ -9,7 +9,7 @@ lab ran them. It has no apply engine and no generations.
 base/void_base.py check          # build, boot, check, record a log, power off
 base/void_base.py build          # install the Void roots, build the desktop, write the boot disk
                                  # (--lab-account to ignore your account file, as the checks do)
-                                 # (--murmuration-pair DIRECTORY --murmuration-record FILE for Fjord)
+                                 # (--without-murmuration to omit the screensaver)
 base/void_base.py boot --clean   # fresh copy of the latest build (default)
 base/void_base.py boot --persistent  # keep this guest across boots
                                  # add --window to either boot to see the desktop
@@ -85,41 +85,56 @@ directory to return to it later.
 
 ### Murmuration idle art
 
-Builds normally omit the optional Fjord player and pack. For a private test
-image, use the directory produced by Murmuration's
-[`stage.py`](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md)
-and the trusted Void build record used to produce it. Keep the original
-record separately from the staged files. A copy of the pair's own
-`edition.json` cannot establish its origin.
+Base includes the [Void player and The Fjord](https://github.com/crowbaros/murmuration/releases/tag/fjord-void-2026.12.21).
+A fresh home starts with **Fjord idle art** enabled on **Automatic**.
+After two minutes of inactivity on an unlocked desktop, the silent
+screensaver plays until the next input, screen lock or suspend. To turn
+it off or adjust [playback](launcher/README.md#choosing-playback), open
+**Power** in Studio Settings. Login and system updates leave the home alone.
+
+Only the image builder downloads the 56.3 MiB archive. The installed files
+use 86.9 MiB and work offline. Both `build` and `check` accept
+`--without-murmuration` to skip the download, installation and preference.
+A failed download or verification stops a normal build and leaves the
+preceding image intact.
+
+The [configuration](config.json) pins the release URL, the SHA-256 of the
+archive and a digest of all nine files, including the build record, artwork
+credits and notices. Base checks the unpacked files on every build, even
+on a cache hit, and compares the manifest with the one inside the pack.
+It verifies the copies in the image before installing them together in
+`/usr/local/lib/murmuration`. The image's dynamic loader checks the player's
+libraries and symbol versions. Licences and credits are also available under
+`/usr/share/licenses/murmuration`.
+
+For a local candidate, supply the directory from Murmuration's
+[`stage.py`](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md#stage-a-tested-pair)
+and the independent Void build record used to produce it. These options
+bypass the release download. Keep both outside Git.
 
 ```sh
 base/void_base.py build --murmuration-pair /private/releases/fjord \
   --murmuration-record /private/records/fjord-void.json
 ```
 
-The independent record pins the source revision, target, compiler, registry
-package count, Void root, glibc versions and SHA-256 digests of the executable,
-pack and Cargo lockfile. The builder chooses the trusted record. Base checks
-it before compilation, compares the offline manifest with the one inside
-the pack and verifies all nine copied files again before installing them
-together in `/usr/local/lib/murmuration`. The image's own dynamic loader
-checks the player's library and symbol version requirements before Base
-writes the disk. The licences and art credits are also available under
-`/usr/share/licenses/murmuration`.
+`base/void_base.py check` boots a fresh lab image. With the bundled release
+or a local candidate it checks the private socket, the initial settings,
+the offline pack, the greeting and cancellation. It disables Fjord in
+the disposable home and checks that it stays off across a reboot.
 
-Use `check` with the same two options to boot a fresh lab image, check the
-private socket and opt-in state, inspect the installed pack, and exercise
-the player's greeting and cancellation. For playback, open **Power** in
-Studio Settings, enable **Fjord idle art** and leave the unlocked desktop
-idle for two minutes with screen lock set later. See the
-[launcher](launcher/README.md#idle-art) for playback choices.
+For upgrades, review the [asset rights](https://github.com/crowbaros/murmuration/blob/main/ASSETS.md)
+and notices, then compare the candidate with a trusted build record from
+the source repository. A copy of the staged `edition.json` cannot establish
+its origin. The record pins the source revision, compiler, target, package
+count, Void root, glibc versions and player, pack and lockfile hashes.
+Run this from the repository root to obtain the files digest for
+`murmuration_files_sha256`. Use the release archive's SHA-256 for
+`murmuration_sha256`. Retain the preceding image or snapshot for rollback.
 
-Build upgrades into a new image. A failed build leaves the preceding image
-intact. Retain that image or a system snapshot for rollback. Keep private
-records, binaries and artwork out of Git. Before distributing an image with
-Fjord, clear the [asset rights](https://github.com/crowbaros/murmuration/blob/main/ASSETS.md),
-review the complete notices including the `libwebp-sys` wrapper attribution,
-and select an approved release record.
+```sh
+PYTHONPATH=base python3 -c 'import murmuration, sys; print(murmuration.prepare(*sys.argv[1:])[1])' \
+  /private/releases/fjord /private/records/fjord-void.json
+```
 
 The VM is QEMU with KVM, OVMF firmware, virtio disk and network, SSH
 forwarded to `127.0.0.1:22240`, and for the desktop a virtio GPU, keyboard, and
