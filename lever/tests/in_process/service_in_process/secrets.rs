@@ -631,6 +631,45 @@ fn changing_model_and_deleting_the_thread_retire_its_files() {
 }
 
 #[test]
+fn archiving_a_working_turn_erases_its_files_and_discards_the_pending_prefix() {
+    let mut s = Session::new("ask-first");
+    s.call["arguments"]["fields"] = json!([
+        {"name":"short","label":"First"},
+        {"name":"long","label":"Second"}
+    ]);
+    let request = s.ask();
+    let reply = s.answer(
+        &request,
+        json!({"short": SAMPLE, "long": format!("{SAMPLE}-extra")}),
+        "provided",
+    );
+    let paths: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    let short = Path::new(paths["files"]["short"].as_str().unwrap());
+    let reader = File::open(short).unwrap();
+    s.handle.push_event(HarnessEvent::TextChunk {
+        thread_id: s.thread.clone(),
+        text: format!("Checking {SAMPLE} and {SAMPLE}"),
+    });
+    for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+        assert_private(&event.message);
+    }
+    let published = "Checking [redacted] and ";
+    assert_eq!(s.resume()["turns"][0]["answer"], published);
+    let archived = s
+        .service
+        .handle_request(1, true, false, &json!({"op":"archive","thread":s.thread}), &mut s.log);
+    assert_eq!(archived.reply.unwrap()["reply"], "archived");
+    assert_erased(short, reader);
+    assert!(!Path::new(paths["files"]["long"].as_str().unwrap()).exists());
+    for event in archived.broadcasts {
+        assert_private(&event.message);
+    }
+    s.send(json!({"op":"archive","thread":s.thread,"archived":false}));
+    assert_eq!(s.resume()["turns"][0]["answer"], published);
+    s.check_storage();
+}
+
+#[test]
 fn stopping_archiving_and_clean_shutdown_zero_the_unlinked_file_even_for_open_readers() {
     for action in ["stop", "stop-all", "archive", "shutdown"] {
         let mut s = Session::new("ask-first");
