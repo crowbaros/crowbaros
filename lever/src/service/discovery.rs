@@ -971,10 +971,13 @@ impl Service {
                         && !self.thread_busy(&tid);
                     if needs_history || refresh {
                         let updated = session.updated.unwrap_or(now);
-                        match self
-                            .store
-                            .update_discovered_thread(&tid, session.title.as_deref(), updated, refresh)
-                        {
+                        match self.store.update_discovered_thread(
+                            &tid,
+                            &session.cwd,
+                            session.title.as_deref(),
+                            updated,
+                            refresh,
+                        ) {
                             Ok(true) => {
                                 let title = session.title.as_deref().unwrap_or(&cur_title);
                                 broadcasts.push(thread_updated(

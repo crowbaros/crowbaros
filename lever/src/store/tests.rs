@@ -389,12 +389,12 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
 
     assert!(
         store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 98, false)
+            .update_discovered_thread("t-ext1", "/tmp/work", Some("Terminal chat"), 98, false)
             .unwrap()
     );
     assert!(
         !store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 97, false)
+            .update_discovered_thread("t-ext1", "/tmp/work", Some("Terminal chat"), 97, false)
             .unwrap()
     );
 
@@ -1067,7 +1067,13 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         )
         .unwrap();
     store
-        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111, false)
+        .update_discovered_thread(
+            "t-r3-disc",
+            "/tmp",
+            Some(&format!("disc-upd {png_lit_escaped}")),
+            111,
+            false,
+        )
         .unwrap();
 
     store.close().unwrap();
@@ -1922,7 +1928,7 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
 }
 
 #[test]
-fn a_relocation_applies_only_to_an_unopened_unassigned_thread_from_that_folder_and_store() {
+fn a_relocation_respects_the_original_store_folder_and_persons_project_choice() {
     let store = store_in_temp("relocation");
     store
         .create_discovered_thread_with_key(&NewDiscoveredThread {
@@ -1945,7 +1951,23 @@ fn a_relocation_applies_only_to_an_unopened_unassigned_thread_from_that_folder_a
     };
     assert!(!relocate("store-b", "/first", "/second"));
     assert!(!relocate("store-a", "/unrelated", "/second"));
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET project_state='matched', project_choices='book,map' WHERE id='t-disc'",
+            [],
+        )
+        .unwrap();
     assert!(relocate("store-a", "/first", "/second"));
+    let rematching: bool = store
+        .conn
+        .query_row(
+            "SELECT project_state='pending' AND project_choices IS NULL FROM threads WHERE id='t-disc'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(rematching);
     assert!(!relocate("store-a", "/first", "/second"));
     store
         .conn

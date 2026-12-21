@@ -1880,12 +1880,11 @@ impl Store {
         let changed = self
             .conn
             .execute(
-                "UPDATE threads SET cwd=?4, project_state='pending'
+                "UPDATE threads SET cwd=?4, project_state='pending', project_id=NULL, project_choices=NULL
              WHERE id=?1 AND session_continuation_key=?2 AND cwd<>?4
                AND cwd IN (SELECT value FROM json_each(?3))
                AND needs_history=1 AND needs_handoff=0 AND archived=0
-               AND project_id IS NULL AND copy_id IS NULL AND project_choices IS NULL
-               AND project_state NOT IN ('opening','chosen') AND access_cwd IS NULL
+               AND project_state NOT IN ('opening','chosen') AND copy_id IS NULL AND access_cwd IS NULL
                AND session_instance=harness_instance AND pre_move_harness_name IS NULL
                AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?1)",
                 params![thread, key, folders, cwd],
@@ -1894,12 +1893,12 @@ impl Store {
         Ok(changed != 0)
     }
 
-    /// Updates the title or timestamp of an unopened discovered thread when
-    /// newer metadata arrives from the harness store. Returns `true` if the row
-    /// changed.
+    /// Updates a discovered thread's metadata only in its current working
+    /// folder. Returns `true` if the row changed.
     pub fn update_discovered_thread(
         &self,
         thread_id: &str,
+        cwd: &str,
         title: Option<&str>,
         updated: i64,
         refresh: bool,
@@ -1911,11 +1910,11 @@ impl Store {
                 "UPDATE threads \
                  SET title = CASE WHEN title_by IN ('model', 'person') THEN title ELSE COALESCE(?1, title) END, \
                      updated_at = MAX(updated_at, ?2), needs_history = 1 \
-                 WHERE id = ?3 AND (needs_history = 1 OR ?4) \
+                 WHERE id = ?3 AND cwd = ?5 AND (needs_history = 1 OR ?4) \
                    AND ((?1 IS NOT NULL AND title <> ?1 AND COALESCE(title_by, 'harness') = 'harness') \
                         OR updated_at < ?2 \
                         OR (needs_history = 0 AND EXISTS (SELECT 1 FROM turns WHERE thread_id=?3 AND import_pending=1)))",
-                params![safe_title.as_deref(), updated, thread_id, refresh],
+                params![safe_title.as_deref(), updated, thread_id, refresh, cwd],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;
         Ok(changed > 0)

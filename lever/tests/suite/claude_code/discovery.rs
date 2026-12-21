@@ -222,7 +222,6 @@ fn opening_rechecks_the_original_instance_folder_and_transcript_before_saving_an
     let thread = rows[0]["thread"].as_str().unwrap();
     for replacement in [
         format!("{valid}{{"),
-        dialogue(&other, FIRST, "Another project", "Wrong history"),
         dialogue(&cwd, SECOND, "Another session", "Wrong history"),
         valid.replace("\"isSidechain\":false", "\"isSidechain\":true"),
     ] {
@@ -232,6 +231,22 @@ fn opening_rechecks_the_original_instance_folder_and_transcript_before_saving_an
         assert_no_claude_internals(&refusal, &[FIRST, SECOND, "A private answer", "Wrong history"]);
         assert_eq!(list(&mut peer, 1)[0]["turns"], 0);
     }
+    let replacement = dialogue(&other, FIRST, "Another project", "Wrong history").replace("2026-11-27", "2026-11-28");
+    fs::write(&source, replacement).unwrap();
+    fs::write(
+        session(&dir.0.join("account"), &other, SECOND),
+        dialogue(&other, SECOND, "A later write", "Later"),
+    )
+    .unwrap();
+    let rescanned = list(&mut peer, 2);
+    let original = rescanned.iter().find(|r| r["thread"] == thread).unwrap();
+    assert_eq!(original["title"], "Read this");
+    assert_eq!(original["updated"], rows[0]["updated"]);
+    assert_eq!(original["cwd"], json!(cwd));
+    assert_eq!(original["turns"], 0);
+    let refusal = resume(&mut peer, thread);
+    assert_eq!(refusal["reply"], "error", "{refusal}");
+    assert_no_claude_internals(&refusal, &[FIRST, "Another project", "Wrong history"]);
     fs::write(&source, &valid).unwrap();
     let loaded = resume(&mut peer, thread);
     assert_eq!(loaded["turns"][0]["answer"], "A private answer", "{loaded}");
@@ -980,13 +995,20 @@ fn an_explicit_relocation_updates_an_unopened_thread_and_resumes_in_its_new_fold
     let config = dir.0.join("account");
     let source = session(&config, &original, FIRST);
     let contents = dialogue(&original, FIRST, "Read the draft", "Draft read");
-    fs::write(&source, &contents).unwrap();
     let (_lever, mut peer) =
         configured_parent_with_args(&dir.0, json!({}), &["--discovery-debounce-ms".into(), "30".into()]);
+    let from = call(&mut peer, json!({"op":"open-project","path":original}))["project"].clone();
+    let to = call(&mut peer, json!({"op":"open-project","path":moved}))["project"].clone();
+    assert!(from.is_string() && to.is_string() && from != to);
+    fs::write(&source, &contents).unwrap();
     let rows = list(&mut peer, 1);
     let thread = rows[0]["thread"].as_str().unwrap();
+    common::wait_until("the original automatic project match", || {
+        list(&mut peer, 1)[0]["project"] == from
+    });
     let marker = json!({"type":"relocated","sessionId":FIRST,"relocatedCwd":moved});
-    fs::write(&source, format!("{contents}{marker}\n")).unwrap();
+    let title = json!({"type":"custom-title","sessionId":FIRST,"customTitle":"Moved draft"});
+    fs::write(&source, format!("{contents}{marker}\n{title}\n")).unwrap();
     fs::write(
         session(&config, &other, SECOND),
         dialogue(&other, SECOND, "A later write", "Later"),
@@ -995,7 +1017,13 @@ fn an_explicit_relocation_updates_an_unopened_thread_and_resumes_in_its_new_fold
     let rows = list(&mut peer, 2);
     let pending = rows.iter().find(|row| row["thread"] == thread).unwrap();
     assert_eq!(pending["cwd"], json!(moved));
+    assert_eq!(pending["title"], "Moved draft");
     assert_eq!(pending["turns"], 0);
+    common::wait_until("the new automatic project match", || {
+        list(&mut peer, 2)
+            .iter()
+            .any(|row| row["thread"] == thread && row["project"] == to)
+    });
 
     let target = session(&config, &moved, FIRST);
     fs::rename(&source, &target).unwrap();
