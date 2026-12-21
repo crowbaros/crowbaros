@@ -746,6 +746,27 @@ impl<'a> Recorded<'a> {
         self.store.task_result(parent, page)
     }
 
+    pub(super) fn recovery_plan(
+        &self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        folder: &ReviewFolder,
+    ) -> Result<Option<crate::store::RecoveryPlan>, String> {
+        self.store.recovery_plan(request, folder)
+    }
+
+    pub(super) fn recovery_changes(&self, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.take_recovery_changes() {
+            Ok(changes) => changes
+                .into_iter()
+                .map(|(thread, task)| task_event(thread, task))
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
     pub(super) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
         self.store.review_results(target)
     }
@@ -1389,6 +1410,27 @@ impl<'a> Recorder<'a> {
             turns,
             broadcasts,
         })
+    }
+
+    pub(super) fn begin_recovery(
+        &mut self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        folder: &ReviewFolder,
+        plan: &crate::store::RecoveryPlan,
+        now: i64,
+    ) -> Result<Vec<u64>, String> {
+        let tasks = self.store.recover_assignments(request, folder, plan, now)?;
+        let mut turns = Vec::new();
+        for task in tasks {
+            if let Some(child) = task.child.clone()
+                && plan.turns.iter().any(|saved| saved.task == task.id)
+            {
+                turns.push(child.turn);
+                self.turns
+                    .remember_parent(&child.thread, Some(&(request.thread.clone(), task)));
+            }
+        }
+        Ok(turns)
     }
 
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {

@@ -770,20 +770,25 @@ fn check_launch_card(workspace: &str, title: &str) {
 }
 
 #[test]
-fn a_thread_cannot_make_an_assignment_independent_through_either_client_socket() {
+fn a_thread_cannot_detach_or_recover_an_assignment_through_either_client_socket() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, _db, thread, _, _) = caller(&dir, HarnessKind::OpenCode);
-    let promote = json!({"op":"promote","thread":thread,"task":"assignment"});
-    for person in [true, false] {
-        let peer = crowbar_lever::channel::PeerProcess {
-            pid: std::process::id(),
-            start_time: None,
-        };
-        let refusal = svc
-            .handle_request_from(3, person, false, Some(peer), &promote, &mut log)
-            .reply
-            .unwrap();
-        assert_eq!(refusal["code"], "unauthorized", "{refusal}");
+    for operation in [
+        json!({"op":"promote","thread":thread,"task":"assignment"}),
+        json!({"op":"recover-tasks","thread":thread,"group":"group","revision":1,"action":{"kind":"send-again","task":"assignment"}}),
+        json!({"op":"recover-tasks","thread":thread,"group":"group","revision":1,"action":{"kind":"return-results"}}),
+    ] {
+        for person in [true, false] {
+            let peer = crowbar_lever::channel::PeerProcess {
+                pid: std::process::id(),
+                start_time: None,
+            };
+            let refusal = svc
+                .handle_request_from(3, person, false, Some(peer), &operation, &mut log)
+                .reply
+                .unwrap();
+            assert_eq!(refusal["code"], "unauthorized", "{refusal}");
+        }
     }
     svc.shutdown(&mut log).unwrap();
 }

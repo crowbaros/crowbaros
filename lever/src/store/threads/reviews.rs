@@ -106,7 +106,13 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     if task.state != TaskState::Refused {
         task.error = None;
     }
-    task.activity = None;
+    let partial = task.activity.take().filter(|_| task.state == TaskState::Interrupted);
+    let prompt_may_have_been_sent = if task.state == TaskState::Interrupted {
+        Some(row.get::<_, Option<bool>>("unsent")? != Some(true))
+    } else {
+        None
+    };
+    task.recovery = None;
     task.excerpt = None;
     task.at = None;
     task.seq = None;
@@ -117,13 +123,15 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
         untrusted_evidence: true,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         answer,
+        partial,
+        prompt_may_have_been_sent,
         truncated,
         next_task_result,
     })
 }
 
 impl Store {
-    fn group_tasks(&self, group: &str) -> Result<Vec<TaskSummary>, String> {
+    pub(super) fn group_tasks(&self, group: &str) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read the review tasks: {e}");
         self.conn
             .prepare(&format!(
@@ -247,7 +255,14 @@ impl Store {
             .execute(
                 &format!("{REVIEW_THREADS}
                  UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
-                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1 AND access=turns.mode)"),
+                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1 AND access=turns.mode)
+                 AND NOT EXISTS (
+                    SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                    JOIN threads p ON p.id=g.parent_thread JOIN threads c ON c.id=t.child_thread
+                    WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.admission IN ('resume','send-again') AND
+                    (g.delivery NOT IN ('collecting','held') OR p.archived OR p.waits_stopped OR c.waits_stopped
+                     OR t.stop_scope IS NOT NULL OR t.ended_at IS NOT NULL
+                     OR EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)))"),
                 params![
                     thread,
                     turn as i64,
@@ -486,8 +501,8 @@ impl Store {
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                        child_thread,child_turn,ended_at,error,purpose,at,seq)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                                        child_thread,child_turn,ended_at,error,purpose,at,seq,admission)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,'initial')",
                         params![
                             id,
                             group,
@@ -519,6 +534,15 @@ impl Store {
     }
 
     pub(super) fn finish_review_group(&self, parent: &str, task: &TaskSummary) -> Result<Option<ReviewReturn>, String> {
+        if task.state == TaskState::Interrupted {
+            self.conn
+                .execute(
+                    "UPDATE task_groups SET delivery='held' WHERE id=?1 AND delivery IN ('collecting','held')",
+                    [&task.group],
+                )
+                .map_err(|e| format!("could not hold the interrupted assignment: {e}"))?;
+            return Ok(None);
+        }
         self.conn
             .query_row(
                 "UPDATE task_groups SET delivery='ready'
@@ -584,7 +608,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery='suppressed' AS report_suppressed,
+                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
                 CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,

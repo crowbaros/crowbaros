@@ -125,6 +125,11 @@ can pass one check without passing the other. The person can also
   `next_task_result` to `task_result`.
   The parent weighs the evidence. A restart holds an unclaimed return
   and never repeats a turn already claimed.
+- **[Recover interrupted work][L14].** In the drawer or terminal, the
+  person can [resume an unsent assignment](../../lever/README.md#recover-tasks)
+  or the remaining unsent members together. A prompt that may already
+  have reached the Model needs its own confirmation. The person can
+  return saved answers and partial progress without repeating work.
 - **[Trace a finding][L12].** In the child, choose **Show evidence** to
   compare the saved observation with the folder and Lever settings.
   Follow the work in either turn. **Draft recheck** lets the person
@@ -134,8 +139,8 @@ can pass one check without passing the other. The person can also
 
 A parent can [read more of an answer][L43], open a [topic guide][L44],
 [continue work after research][L45] and [check capacity][L46] before
-delegating. The next coordination work covers [group Stop][L13],
-[deliberate recovery][L14] and [safe retries][L15].
+delegating. The next coordination work covers [group Stop][L13] and
+[safe retries][L15].
 
 ### Carry the defaults into later work
 
@@ -160,7 +165,7 @@ goal is complete.
 | --- | --- | --- |
 | [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The [system skill][L44] links to separate guides. [Research and reviews][L45] return with distinct instructions. | Q1–13, Q19, Q21–22, Q26, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. The parent can [read the full assigned answer][L43]. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
-| [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. [Assignment conditions][L47] survive a move and restart. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
+| [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. [Assignment conditions][L47] survive a move and restart. The person can [recover interrupted work][L14]. Group controls, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
 | [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
@@ -265,7 +270,7 @@ Keep these numbers stable when updating status.
 | **Q24** | Default to independent work. Let collaborators communicate, or run tasks in sequence as prerequisites finish. Enforce the chosen mode on reads and messages. | **Partial** · Review groups have fixed membership and independent sessions. [C3] [L16] [L17] |
 | **Q25** | Let Lever start a task once its prerequisites succeed without keeping a Model running to coordinate it. | **Planned** · Reject cycles and explain blocked dependents. Recheck permission before launch. [L16] |
 | **Q26** | Stop a task and its descendants, a group and its members, or a thread and its attached branch. Promotion ends the former parent’s control. Super+Escape reaches all work. | **Partial** · Stop follows attached work, spares promoted branches and preserves recorded results. Store fixtures cover deeper branches. Group Stop and nested assignments remain. [B5] [C1] [L09] [L13] [L18] |
-| **Q27** | Preserve relationships, pending work, dependencies and outcomes across restart. Offer individual or collective recovery without blindly repeating an effect. | **Partial** · Uncertain work is interrupted. Unclaimed results stay held. Explicit recovery and dependent tasks remain. [B5] [C1] [L14] [L16] |
+| **Q27** | Preserve relationships, pending work, dependencies and outcomes across restart. Offer individual or collective recovery without blindly repeating an effect. | **Partial** · A person can resume one unsent assignment or the remainder, confirm an uncertain prompt individually or return saved progress once. Dependencies remain. [B5] [C1] [L14] [L16] |
 | **Q28** | Change a parent’s harness or Model while compatible children continue. Hand over assignments, progress, available results and pending decisions. | **In use** · The [handoff check](lever-parent-handoff-2026-12-15.md) follows the same children across a verified move, cancellation, Stop and restart. The parent keeps ownership and can read the [conditions for each assignment](lever-assignment-goals-2026-12-15.md). [B6] [L10] [L47] |
 | **Q29** | Keep a teammate’s role and project thread when its process shuts down. Resume that member on demand. | **Partial** · A parent can resume an idle child after restart. Saved roles and project membership remain. [L08] [L21] |
 
@@ -301,7 +306,7 @@ Keep these numbers stable when updating status.
 | **Q45** | Set defaults in Lever Settings for concurrency, CPU and memory with project overrides. Explain queued work. Show reported token use and cost separately from estimates. | **Partial** · Lever shows the parent its available places and checks again before allocating work. Project budgets, queues and resource reporting remain. [C3] [L46] [L25] [L26] |
 | **Q46** | Apply project and instance restrictions to automatic delegation, skills and team choices. The most restrictive applicable rule wins. | **Partial** · Review admission checks the folder and enclosing limits. Apply the same checks to saved teams. [B2] [B6] [L20] |
 | **Q47** | Keep the origin of a relayed request. No other thread can grant it access, answer a protected ask or transfer a share. | **Partial** · Current review children have no Crowbar bridge. Future collaboration must preserve authority on each hop. [B6] [C2] [L17] [L18] [L04] [L05] |
-| **Q48** | Bound retries with backoff for safe transient failures. Respect denial. Report usage limits, seek a decision before replacing a Model, preserve crash progress and hold failed dependents. | **Partial** · Independent tasks can finish after a refusal. Return partial outcomes as they become available outside independent councils. Never guess whether an external effect happened. [C3] [L14] [L15] [L16] |
+| **Q48** | Bound retries with backoff for safe transient failures. Respect denial. Report usage limits, seek a decision before replacing a Model, preserve crash progress and hold failed dependents. | **Partial** · A held group can report partial progress and flag uncertain effects for a decision. Independent tasks can finish after a refusal. Safe automatic retries and dependencies remain. [C3] [L14] [L15] [L16] |
 | **Q49** | Reject dependency cycles, bound repeated delegation and automatic replies, and show the parent what is stuck. | **Planned** · Exercise a circular wait and a pair of threads that keep waking each other. Stop must break the loop. [L16] [L17] [L18] |
 | **Q50** | Identify the revision or snapshot examined. Flag possibly stale evidence and allow a focused recheck, including observable files or settings outside Git. | **In use** · Lever labels the reviewer’s answer separately from its own comparison of the revision, folder metadata and Lever settings. A recheck gets its own turn. [C6] [L12] |
 | **Q51** | Keep a local history of assignments, actual targets, instructions, messages, requests, outcomes and changes. Respect deletion and retention. Exclude credentials and private Model reasoning. | **Partial** · The assigned turn keeps its own observation. Deleting a child removes the observation and the link. Attribution of messages and shared edits remains. [B3] [C1] [L12] [L17] [L36] |

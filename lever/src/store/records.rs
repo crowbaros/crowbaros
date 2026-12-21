@@ -161,6 +161,28 @@ pub(crate) struct FinishedTask {
     pub ready: Option<ReviewReturn>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct RecoveryPlan {
+    pub target: ReviewReturn,
+    pub turns: Vec<RecoveryTurn>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct RecoveryTurn {
+    pub child: crowbar_protocol::lever::TaskChild,
+    pub task: String,
+    pub instance: String,
+    pub model: String,
+    pub effort: String,
+    pub origin: TurnOrigin,
+    pub message: String,
+    pub done_when: Option<String>,
+    pub stop_when: Option<String>,
+    pub session: Option<String>,
+    pub continuation_key: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
 pub(crate) struct ReviewReturn {
     pub parent: String,
     pub turn: u64,
@@ -193,6 +215,10 @@ pub(crate) struct ReviewResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditions: Option<TaskConditions>,
     pub answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_may_have_been_sent: Option<bool>,
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_task_result: Option<TaskResultPage>,

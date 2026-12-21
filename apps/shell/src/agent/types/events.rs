@@ -426,6 +426,7 @@ pub(crate) enum AgentCommand {
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
     CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy),
     ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy),
+    RecoverTasks(crowbar_protocol::lever::RecoverTasks),
     Promote {
         thread: String,
         task: String,

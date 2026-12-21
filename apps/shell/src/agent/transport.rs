@@ -472,6 +472,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SideParent { .. } => "side-parent",
                 AgentCommand::PromoteSide { .. } => "promote-side",
                 AgentCommand::ReviewParent { .. } => "review-parent",
+                AgentCommand::RecoverTasks(_) => "recover-tasks",
                 AgentCommand::Promote { .. } => "promote",
                 AgentCommand::ReviewEvidence { .. } => "review-evidence",
                 AgentCommand::ReadChanges { .. } => "read-changes",
@@ -526,6 +527,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::AskSide(request) => ClientRequest::AskSide(*request),
                 AgentCommand::PromoteSide { thread, parent } => ClientRequest::PromoteSide { thread, parent },
                 AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
+                AgentCommand::RecoverTasks(request) => ClientRequest::RecoverTasks(request),
                 AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
                 AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },
                 AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
@@ -806,6 +808,7 @@ pub(super) fn start_with_stream_clone(
                 }
                 let request_id = match request {
                     ClientRequest::ForkThread(request) => Some(request.key),
+                    ClientRequest::RecoverTasks(request) => Some(request.group),
                     ClientRequest::AnswerShare { request, .. } | ClientRequest::AnswerSecret { request, .. } => {
                         Some(request)
                     }
@@ -830,6 +833,7 @@ pub(super) fn start_with_stream_clone(
                         });
                     }
                     "fork-thread"
+                    | "recover-tasks"
                     | "project-copies"
                     | "create-project-copy"
                     | "choose-fork-copy"

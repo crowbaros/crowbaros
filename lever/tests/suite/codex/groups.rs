@@ -1,4 +1,5 @@
 mod handoff;
+mod recovery;
 
 use super::*;
 
@@ -292,15 +293,22 @@ fn an_unavailable_member_and_a_failed_session_keep_the_independent_answer() {
     assert!(tasks[1]["child"].is_null());
     assert!(tasks[1]["refusal"].as_str().unwrap().contains("Model"));
     assert!(!receipt.to_string().contains("Withheld"));
+    let mut person = handshake(&lever.person);
+    crate::common::wait_until("the harness to exit and its sibling to answer", || {
+        let group = recovery::tasks(&mut person, &parent);
+        group[0]["state"] == "done" && group[2]["state"] == "interrupted"
+    });
+    let held = recovery::tasks(&mut person, &parent);
+    assert_eq!(held[2]["recovery"]["state"], "uncertain");
+    expect_delivery(&store(&lever), "held");
+    let release = recovery::decision(&parent, &held[2], json!({"kind":"return-results"}));
+    assert_eq!(call(&mut person, release)["reply"], "ok");
     let results = report(&mut peer, &parent, n);
     assert_eq!(results[0]["answer"], "Independent answer");
     assert_eq!(results[1]["state"], "refused");
     assert_eq!(results[1]["model"], "unavailable");
     assert!(results[1]["answer"].is_null());
-    assert!(
-        matches!(results[2]["state"].as_str(), Some("failed" | "interrupted")),
-        "{results:?}"
-    );
+    assert_eq!(results[2]["state"], "interrupted");
     assert!(results[2]["answer"].is_null());
     assert!(
         !std::fs::read_to_string(dir.0.join("reviews"))

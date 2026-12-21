@@ -1655,8 +1655,23 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
-        "reviews" | "reviews-done" | "reviews-failed" | "review-child" | "review-question" | "review-finding"
-        | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => reviews(name),
+        "reviews"
+        | "reviews-done"
+        | "reviews-failed"
+        | "reviews-interrupted"
+        | "reviews-uncertain"
+        | "reviews-continuing"
+        | "reviews-resumed"
+        | "reviews-saved"
+        | "reviews-return-interrupted"
+        | "reviews-stopped"
+        | "review-child"
+        | "review-question"
+        | "review-finding"
+        | "review-stale"
+        | "review-proof"
+        | "review-recheck"
+        | "review-unknown" => reviews(name),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -1760,7 +1775,9 @@ pub(super) fn scene(name: &str) -> Scene {
 }
 
 fn reviews(name: &str) -> Scene {
-    use crowbar_protocol::lever::{TaskChild, TaskKind, TaskParent, TaskState, TaskSummary};
+    use crowbar_protocol::lever::{
+        RecoveryAction, RecoveryState, TaskChild, TaskKind, TaskParent, TaskRecovery, TaskState, TaskSummary,
+    };
     let cwd = "/home/crowbar/checkouts/tide";
     let title = "Review the retry limit";
     let evidence = matches!(
@@ -1770,7 +1787,11 @@ fn reviews(name: &str) -> Scene {
     let done = name == "reviews-done" || evidence;
     let failed = name == "reviews-failed";
     let now = unix_now();
-    let assigned_ago = if done || failed { 120 } else { 80 };
+    let assigned_ago = if done || failed || name.starts_with("reviews-") {
+        120
+    } else {
+        80
+    };
     let mut threads = vec![summary(
         "parent",
         title,
@@ -1808,8 +1829,23 @@ fn reviews(name: &str) -> Scene {
         } else {
             ("opencode", "OpenCode", "anthropic/claude-sonnet-5-5")
         };
-        let status = if done || id == "limit" {
+        let recovery = match (name, id) {
+            ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", "limit")
+            | ("reviews-continuing", "restart")
+            | ("reviews-saved", _) => Some(RecoveryState::Held),
+            ("reviews-uncertain", "tests") => Some(RecoveryState::Uncertain),
+            ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", _) => Some(RecoveryState::Unsent),
+            ("reviews-resumed", _) => Some(RecoveryState::Resumed),
+            ("reviews-return-interrupted", _) => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
+            ("reviews-stopped", _) => Some(RecoveryState::Suppressed),
+            _ => None,
+        };
+        let status = if done || id == "limit" || matches!(name, "reviews-saved" | "reviews-return-interrupted") {
             "done"
+        } else if matches!(recovery, Some(RecoveryState::Unsent | RecoveryState::Uncertain)) {
+            "interrupted"
+        } else if name == "reviews-stopped" {
+            "stopped"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
         } else if id == "tests" {
@@ -1835,12 +1871,18 @@ fn reviews(name: &str) -> Scene {
         row.parent = Some(Box::new(parent.clone()));
         row.mode = Some("read-only".into());
         row.effort = Some("high".into());
-        row.turns = 1;
+        row.turns = if row.working || row.waiting {
+            if recovery.is_some() { 2 } else { 1 }
+        } else {
+            1
+        };
         row.working |= row.waiting;
         row.started = now - assigned_ago;
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
         ask.tasks.push(TaskSummary {
+            recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            waiting: row.waiting,
             independent: false,
             id: id.into(),
             kind: TaskKind::Review,
@@ -1855,18 +1897,17 @@ fn reviews(name: &str) -> Scene {
             effort: row.effort.clone(),
             child: Some(TaskChild {
                 thread: id.into(),
-                turn: 1,
+                turn: row.turns,
             }),
             started: row.started,
             ended: (!row.working).then_some(row.updated),
             error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
-            activity: row.working.then(|| {
-                if row.waiting {
-                    "Waiting on scope clarification".into()
-                } else {
-                    "Reading worker/retry.rs".into()
-                }
-            }),
+            activity: match recovery {
+                Some(RecoveryState::Uncertain) => Some("Running the restart tests".into()),
+                _ if row.waiting => Some("Waiting on scope clarification".into()),
+                _ if row.working => Some("cargo test --test restart".into()),
+                _ => None,
+            },
             excerpt: (status == "done" && !row.working).then(|| "Looks solid; one edge case noted on restart.".into()),
             at: None,
             seq: None,
@@ -1963,7 +2004,19 @@ fn reviews(name: &str) -> Scene {
             ],
         );
     }
+    let repeat = RecoveryAction::SendAgain { task: "tests".into() }.request("parent", &ask.tasks);
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
+    if name == "reviews-return-interrupted" {
+        let mut result = turn(
+            3,
+            "Review results for turn 2.",
+            "The limit holds in a single run.",
+            TurnState::Interrupted,
+            (10, 3),
+        );
+        result.from_task = true;
+        parent.turns.push(result);
+    }
     if done {
         let mut result = turn(
             3,
@@ -2039,7 +2092,9 @@ fn reviews(name: &str) -> Scene {
     }
     Scene {
         events,
-        then: if name == "review-question" {
+        then: if let Some(request) = repeat {
+            vec![Then::Intent(AgentIntent::Action(ThreadAction::AskRepeat(request)))]
+        } else if name == "review-question" {
             vec![Then::Draft("Restart after the second attempt")]
         } else {
             Vec::new()

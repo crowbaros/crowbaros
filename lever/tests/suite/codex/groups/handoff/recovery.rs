@@ -632,3 +632,45 @@ fn cancelling_an_upgraded_move_waits_for_personal_access_before_sending_the_queu
         assert!(!other.0.join("parent-prompts").exists());
     }
 }
+
+#[test]
+fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_parent_session() {
+    use super::super::recovery::{decision, tasks};
+
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
+    std::fs::write(dir.0.join("hold-review"), "").unwrap();
+    let accepted = call(&mut peer, review(&parent, "one", "Private review"));
+    wait_until("the original final check", || dir.0.join("checking-review").exists());
+    lever.kill_and_wait();
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    let (lever, mut peer) = reopen(&dir.0, &other.0);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
+    let held = tasks(&mut peer, &parent);
+    let action = json!({"kind":"resume","task":accepted["task"]});
+    let before = decision(&parent, &held[0], action.clone());
+    select(&mut peer, &parent, "other", "fixture");
+    assert_eq!(call(&mut peer, before.clone())["code"], "refused");
+    assert!(!dir.0.join("reviews").exists());
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    let current = tasks(&mut peer, &parent);
+    assert_eq!(call(&mut peer, before)["code"], "refused");
+    let resume = decision(&parent, &current[0], action);
+    let mut drawer = handshake(&lever.surface);
+    crate::common::resume(&mut drawer, &parent);
+    let result = call(&mut peer, resume);
+    assert_eq!(result["reply"], "ok", "{result}");
+    let results = report(&mut drawer, &parent, n);
+    assert_eq!(results[0]["answer"], "Independent answer");
+    assert_eq!(results[0]["id"], accepted["task"]);
+    assert_eq!(results[0]["child"]["thread"], accepted["child"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 2);
+    assert!(received[1].contains("Independent answer") && !received[1].contains("Private review"));
+}

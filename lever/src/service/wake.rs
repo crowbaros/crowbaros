@@ -324,6 +324,15 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(Some(request.draft_key)));
                     outcome
                 }
+                ProjectCheck::Recover {
+                    request,
+                    parent,
+                    folders,
+                } => {
+                    let mut outcome = self.launch_recovery(&request, &parent, &folders, &result, log);
+                    outcome.reply = outcome.reply.map(|reply| reply.for_request(request.group));
+                    outcome
+                }
                 ProjectCheck::Assign {
                     request,
                     folders,
@@ -491,6 +500,15 @@ impl Service {
             .broadcasts
             .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
+        let previous = effects.broadcasts.len();
+        for change in self.recorded().recovery_changes(log) {
+            if !effects.broadcasts[..previous]
+                .iter()
+                .any(|event| event.message == change.message)
+            {
+                effects.broadcasts.push(change);
+            }
+        }
         effects
             .broadcasts
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));

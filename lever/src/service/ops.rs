@@ -90,7 +90,7 @@ enum SendOrigin<'a> {
     },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
-    Review(&'a ReviewGroup),
+    Review(&'a TurnOrigin),
     Launch {
         record: &'a crate::store::LaunchRecord<'a>,
         revision: u64,
@@ -1510,6 +1510,22 @@ impl Service {
         request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let ClientRequest::RecoverTasks(recovery) = request {
+            if client.caller != SendCaller::Person {
+                return error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the person can resume assignments or return held results.",
+                );
+            }
+            if self.checking_instances() {
+                self.wait_for_saved_catalog(client, ClientRequest::RecoverTasks(recovery));
+                return RequestOutcome::default();
+            }
+            let key = recovery.group.clone();
+            let mut outcome = self.handle_recover_tasks(client.peer_id, recovery);
+            outcome.reply = outcome.reply.map(|reply| reply.for_request(key));
+            return outcome;
+        }
         if let ClientRequest::Send {
             delegate: Some(_),
             ref thread,
@@ -3899,11 +3915,73 @@ impl Service {
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
         for ((target, message), turn) in launches.into_iter().zip(turns) {
-            let recorded = RecordedTurn::read_only(SendOrigin::Review(request), &message, target, turn, started_at);
+            let origin = request.origin();
+            let recorded = RecordedTurn::read_only(SendOrigin::Review(&origin), &message, target, turn, started_at);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
             reply: Some(request.accepted(receipt).into()),
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
+    pub(super) fn launch_recovery(
+        &mut self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        parent: &ThreadMeta,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let Some(folder) = result.folder() else {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Check the parent’s folder before resuming assignments.",
+            );
+        };
+        let checked = match self.plan_recovery(request, parent, folders, result, folder) {
+            Ok(checked) => checked,
+            Err(outcome) => return outcome,
+        };
+        let plan = checked.plan;
+        let mut launches = Vec::new();
+        for (saved, name) in plan.turns.iter().zip(checked.names) {
+            let mut message = match SendRequest::to_thread(&saved.child.thread, &saved.message) {
+                Ok(message) => message,
+                Err(outcome) => return outcome,
+            };
+            message.model = Some(saved.model.clone());
+            message.catalog_folder = checked.catalog;
+            let target = SendTarget {
+                existing_session_id: saved.session.clone(),
+                effort_required: true,
+                ..SendTarget::read_only(
+                    saved.child.thread.clone(),
+                    &saved.instance,
+                    name,
+                    &folder.cwd,
+                    &saved.model,
+                    &saved.effort,
+                )
+            };
+            launches.push((target, message, &saved.origin));
+        }
+        let now = unix_now();
+        let turns = match self.record().begin_recovery(request, folder, &plan, now) {
+            Ok(turns) => turns,
+            Err(err) => return turn_write_failed(Vec::new(), &err, log),
+        };
+        let mut broadcasts = self.recorded().recovery_changes(log);
+        if plan.turns.is_empty() {
+            self.record().keep_return(plan.target, false);
+        }
+        for ((target, message, origin), turn) in launches.into_iter().zip(turns) {
+            let recorded = RecordedTurn::read_only(SendOrigin::Review(origin), &message, target, turn, now);
+            broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
+        }
+        RequestOutcome {
+            reply: Some(WireReply::Ok.into()),
             subscribe: None,
             broadcasts,
         }
@@ -3936,7 +4014,7 @@ impl Service {
                 turn,
                 text: request.text.clone(),
                 origin: match origin {
-                    SendOrigin::Review(request) => Some(request.origin()),
+                    SendOrigin::Review(origin) => Some(origin.clone()),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
                     SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
                     _ => None,

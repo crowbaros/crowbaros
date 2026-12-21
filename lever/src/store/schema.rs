@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 46;
+pub(super) const SCHEMA_VERSION: u32 = 47;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -495,6 +495,18 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          );"
     ).map_err(|e| format!("could not open task history: {e}"))?;
     ensure_column(&migration, "threads", "pending_task_move", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(
+        &migration,
+        "task_groups",
+        "recovery_version",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        &migration,
+        "tasks",
+        "admission",
+        "TEXT CHECK(admission IN ('initial','resume','send-again'))",
+    )?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
     ensure_column(&migration, "task_groups", "folder_id", "TEXT")?;
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
@@ -810,6 +822,47 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TRIGGER recovery_delivery AFTER UPDATE OF delivery ON main.task_groups
+         WHEN NEW.delivery='held' OR OLD.recovery_version>0
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1 WHERE id=NEW.id;
+         END;
+         CREATE TEMP TRIGGER recovery_owner AFTER UPDATE OF harness_instance,session_instance,harness_session_id,mode,cwd,archived,waits_stopped ON main.threads
+         WHEN NEW.harness_instance IS NOT OLD.harness_instance OR NEW.session_instance IS NOT OLD.session_instance
+           OR NEW.harness_session_id IS NOT OLD.harness_session_id OR NEW.mode IS NOT OLD.mode OR NEW.cwd IS NOT OLD.cwd
+           OR NEW.archived IS NOT OLD.archived OR NEW.waits_stopped IS NOT OLD.waits_stopped
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE delivery='held' AND parent_thread=NEW.id;
+         END;
+         CREATE TEMP TRIGGER recovery_promotion AFTER INSERT ON main.promotions
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE delivery='held' AND id=NEW.group_id;
+         END;
+         CREATE TEMP TRIGGER recovery_followup AFTER INSERT ON main.turns
+         WHEN NEW.turn_number>1 AND NEW.origin IS NULL
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1 WHERE delivery='held'
+             AND id IN (SELECT group_id FROM tasks WHERE child_thread=NEW.thread_id AND state='interrupted');
+         END;
+         CREATE TEMP TRIGGER recovery_child AFTER UPDATE OF stop_scope,child_thread ON main.tasks
+         WHEN OLD.state='interrupted' AND (NEW.stop_scope IS NOT OLD.stop_scope OR NEW.child_thread IS NOT OLD.child_thread)
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE delivery='held' AND id=OLD.group_id;
+         END;
+         CREATE TEMP TRIGGER interrupted_return AFTER UPDATE OF state ON main.turns
+         WHEN NEW.origin='task-result' AND NEW.state='interrupted'
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE parent_thread=NEW.thread_id AND return_turn=NEW.turn_number;
+         END;
+         CREATE TEMP TRIGGER recovery_change AFTER UPDATE OF recovery_version ON main.task_groups
+         BEGIN
+             INSERT OR IGNORE INTO changed_recoveries VALUES (NEW.id);
+         END;
          CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd ON main.threads
          WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread
            OR NEW.project_id IS NOT OLD.project_id OR NEW.project_choices IS NOT OLD.project_choices
@@ -880,7 +933,8 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE task_groups SET delivery='held' WHERE delivery IN ('collecting','ready')",
+        "UPDATE task_groups SET delivery='held', recovery_version=recovery_version+1
+         WHERE delivery IN ('collecting','ready','held')",
         [],
     )
     .map_err(failed)?;

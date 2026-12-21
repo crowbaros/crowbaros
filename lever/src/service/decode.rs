@@ -230,6 +230,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SideParent { .. }
         | ClientRequest::PromoteSide { .. }
         | ClientRequest::ReviewParent { .. }
+        | ClientRequest::RecoverTasks(_)
         | ClientRequest::Promote { .. }
         | ClientRequest::ReviewEvidence { .. }
         | ClientRequest::Recheck { .. }
@@ -645,6 +646,19 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
+        "recover-tasks" => {
+            let Ok(ClientRequest::RecoverTasks(request)) = serde_json::from_value(value.clone()) else {
+                return refused("Choose an assignment or group and how to continue.");
+            };
+            if request.thread.trim().is_empty()
+                || request.group.trim().is_empty()
+                || !(1..=i64::MAX as u64).contains(&request.revision)
+                || request.action.task().is_some_and(|task| task.trim().is_empty())
+            {
+                return refused("Choose the current version of a group in its parent thread.");
+            }
+            ClientRequest::RecoverTasks(request)
+        }
         "promote" => {
             let Some(task) =
                 filled(value, "task").filter(|_| value.as_object().is_some_and(|fields| fields.len() == 3))
@@ -1539,6 +1553,12 @@ mod tests {
             },
             ClientRequest::SideParent { thread: thread() },
             ClientRequest::ReviewParent { thread: thread() },
+            ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
+                thread: thread(),
+                group: "group".into(),
+                revision: 1,
+                action: crowbar_protocol::lever::RecoveryAction::ResumeRemaining {},
+            }),
             ClientRequest::Promote {
                 thread: thread(),
                 task: "task".into(),
@@ -2275,6 +2295,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn recovery_requires_a_specific_current_choice_without_permission_or_prompt_overrides() {
+        let mut frame = json!({"op":"recover-tasks","thread":"parent","group":"g","revision":1,
+            "action":{"kind":"resume","task":"t"}});
+        assert!(request("recover-tasks", &frame).is_ok());
+        for invalid in [
+            json!({"kind":"resume"}),
+            json!({"kind":"resume","task":" "}),
+            json!({"kind":"send-again","task":""}),
+            json!({"kind":"send-again","task":"t","brief":"Different prompt"}),
+            json!({"kind":"resume-remaining","task":"t"}),
+            json!({"kind":"return-results","mode":"full-access"}),
+            json!({"kind":"retry"}),
+        ] {
+            frame["action"] = invalid;
+            assert!(request("recover-tasks", &frame).is_err(), "{frame}");
+        }
+        frame["action"] = json!({"kind":"return-results"});
+        for revision in [json!(0), json!(-1), json!(1.5), json!(u64::MAX), json!(null)] {
+            frame["revision"] = revision;
+            assert!(request("recover-tasks", &frame).is_err(), "{frame}");
+        }
+        frame["revision"] = json!(1);
+        frame["instance"] = json!("other");
+        assert!(request("recover-tasks", &frame).is_err());
     }
 
     #[test]

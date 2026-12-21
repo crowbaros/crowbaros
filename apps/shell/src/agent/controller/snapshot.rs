@@ -19,6 +19,8 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
     pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
     pub(crate) review_details: bool,
+    pub(crate) repeat_assignment: Option<crowbar_protocol::lever::RecoverTasks>,
+    pub(crate) recovering_group: Option<String>,
     pub(crate) confirm_promotion: bool,
     pub(crate) checking_review: bool,
     pub(crate) recheck: Option<review::RecheckState>,
@@ -211,6 +213,13 @@ impl AgentController {
             review_parent,
             review_evidence: self.in_hand.review.evidence.clone(),
             review_details: self.in_hand.review.details,
+            repeat_assignment: self.in_hand.review.repeat.clone(),
+            recovering_group: self
+                .in_hand
+                .review
+                .recovering
+                .as_ref()
+                .map(|request| request.group.clone()),
             confirm_promotion: self.confirm_promotion(),
             recheck: recheck.map(|draft| review::RecheckState::for_task(&self.state, &draft.task)),
             unedited_recheck: recheck.is_some_and(|draft| draft.original == self.composer.current_draft),

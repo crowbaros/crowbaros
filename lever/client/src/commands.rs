@@ -8,8 +8,8 @@ use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, Reply,
-    ReviewMembers, ReviewRequest, ThreadState,
+    InstanceModelsConfig, InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, REPEAT_WARNING,
+    RecoveryAction, Reply, ReviewMembers, ReviewRequest, TaskHistory, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -816,17 +816,8 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     };
     eprintln!("{} · {}", plain(thread), task_origin(&source));
     eprintln!("{PROMOTION_EXPLANATION}");
-    eprint!("Make this thread independent? Type yes to confirm: ");
-    loop {
-        match lever.next(Typing::Wanted)? {
-            Happening::Server(_) => continue,
-            Happening::Line(line) if line.trim() == "yes" => break,
-            Happening::Line(_) | Happening::EndOfInput => {
-                eprintln!("Cancelled.");
-                return Ok(Ended::Refused);
-            }
-            Happening::Interrupt => return Ok(Ended::Stopped),
-        }
+    if let Some(ended) = confirm(lever, "Make this thread independent?")? {
+        return Ok(ended);
     }
     let reply = lever.request(&ClientRequest::Promote {
         thread: thread.into(),
@@ -844,15 +835,97 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
+fn confirm(lever: &mut Connection, question: &str) -> Result<Option<Ended>> {
+    eprint!("{question} Type yes to confirm: ");
+    loop {
+        match lever.next(Typing::Wanted)? {
+            Happening::Server(_) => continue,
+            Happening::Line(line) if line.trim() == "yes" => return Ok(None),
+            Happening::Line(_) | Happening::EndOfInput => {
+                eprintln!("Cancelled.");
+                return Ok(Some(Ended::Refused));
+            }
+            Happening::Interrupt => return Ok(Some(Ended::Stopped)),
+        }
+    }
+}
+
+fn task_page(lever: &mut Connection, thread: &str, before: Option<u64>) -> Result<Option<TaskHistory>> {
+    let reply = lever.request(&ClientRequest::Tasks {
+        thread: thread.into(),
+        before,
+    })?;
+    let Reply::Tasks(page) = reply else {
+        refused(&reply);
+        return Ok(None);
+    };
+    if page.thread != thread
+        || page
+            .before
+            .is_some_and(|cursor| cursor == 0 || before.is_some_and(|prev| cursor >= prev))
+    {
+        return Err(std::io::Error::other("Lever returned an unexpected task history page."));
+    }
+    Ok(Some(page))
+}
+
+pub(crate) fn recover(
+    lever: &mut Connection,
+    thread: &str,
+    group: Option<&str>,
+    action: &RecoveryAction,
+) -> Result<Ended> {
+    let mut before = None;
+    loop {
+        let Some(page) = task_page(lever, thread, before)? else {
+            return Ok(Ended::Failed);
+        };
+        for tasks in page.tasks.chunk_by(|a, b| a.group == b.group) {
+            if group.is_some_and(|id| id != tasks[0].group) {
+                continue;
+            }
+            let Some(request) = action.request(thread, tasks) else {
+                continue;
+            };
+            if let RecoveryAction::SendAgain { .. } = action {
+                let Some(task) = tasks.iter().find(|t| action.selects(t)) else {
+                    continue;
+                };
+                eprintln!("{}", task_line(task));
+                eprintln!("{REPEAT_WARNING}");
+                if let Some(ended) = confirm(lever, "Send this assignment again?")? {
+                    return Ok(ended);
+                }
+            }
+            let reply = lever.request(&ClientRequest::RecoverTasks(request))?;
+            if !matches!(reply, Reply::Ok) {
+                refused(&reply);
+                return Ok(Ended::Failed);
+            }
+            if matches!(action, RecoveryAction::ReturnResults {}) {
+                println!("Report requested. No assignments will be repeated.");
+            } else {
+                for task in tasks.iter().filter(|t| action.selects(t)) {
+                    println!("Resuming {}.", plain(&task.id));
+                }
+            }
+            return Ok(Ended::Done);
+        }
+        let Some(cursor) = page.before else {
+            eprintln!(
+                "That choice is unavailable. Check crowbar-agent tasks {}.",
+                plain(thread)
+            );
+            return Ok(Ended::Refused);
+        };
+        before = Some(cursor);
+    }
+}
+
 pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     let mut before = None;
     loop {
-        let reply = lever.request(&ClientRequest::Tasks {
-            thread: thread.into(),
-            before,
-        })?;
-        let Reply::Tasks(page) = reply else {
-            refused(&reply);
+        let Some(page) = task_page(lever, thread, before)? else {
             return Ok(Ended::Failed);
         };
         if before.is_none() {
@@ -875,13 +948,13 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 group = Some(&task.group);
             }
             println!("  {}", task_line(task));
+            if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
+                println!("    {}", plain(activity));
+            }
         }
         let Some(cursor) = page.before else {
             return Ok(Ended::Done);
         };
-        if cursor == 0 || before.is_some_and(|prev| cursor >= prev) {
-            return Err(std::io::Error::other("Lever repeated a task history page."));
-        }
         before = Some(cursor);
     }
 }

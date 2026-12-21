@@ -273,6 +273,11 @@ pub(in super::super) enum ProjectCheck {
         request: Box<crowbar_protocol::lever::AskSide>,
         folders: ReviewFolders,
     },
+    Recover {
+        request: Box<crowbar_protocol::lever::RecoverTasks>,
+        parent: Box<crate::store::ThreadMeta>,
+        folders: ReviewFolders,
+    },
     Assign {
         caller: Option<Box<MainCaller>>,
         request: Box<ReviewGroup>,
@@ -359,6 +364,7 @@ impl ProjectCheck {
             | Self::Image(check)
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Review { thread, .. } => thread.as_deref(),
+            Self::Recover { request, .. } => Some(&request.thread),
             Self::Assign { request, .. } => Some(&request.thread),
             Self::Prompt { child, .. } => Some(child),
             Self::Steer { request, .. } => request.thread.as_deref(),
@@ -383,6 +389,7 @@ impl ProjectCheck {
             Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
             | Self::Side { folders, .. }
+            | Self::Recover { folders, .. }
             | Self::Assign { folders, .. }
             | Self::Prompt { folders, .. }
             | Self::Steer { folders, .. }
@@ -993,6 +1000,19 @@ impl Service {
                 pending.request = None;
                 continue;
             }
+            if turn.is_none()
+                && let Some((Some(peer), ProjectCheck::Recover { request, .. })) = &pending.request
+                && thread.is_none_or(|id| id == request.thread)
+            {
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message: error_reply(ErrorCode::Refused, "The parent was stopped before recovery.")
+                        .for_request(request.group.clone()),
+                    subscribe: None,
+                });
+                pending.request = None;
+                continue;
+            }
             if let Some((Some(peer), ProjectCheck::Assign { request, .. })) = &pending.request
                 && thread.is_none_or(|id| id == request.thread)
                 && turn.is_none_or(|n| n == request.turn)
@@ -1129,6 +1149,10 @@ impl Service {
                 folders: ReviewFolders { cwd, .. },
                 ..
             }
+            | ProjectCheck::Recover {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            }
             | ProjectCheck::Assign {
                 folders: ReviewFolders { cwd, .. },
                 ..
@@ -1222,6 +1246,7 @@ impl Service {
             ProjectCheck::Launch { .. }
                 | ProjectCheck::LaunchPrompt { .. }
                 | ProjectCheck::Side { .. }
+                | ProjectCheck::Recover { .. }
                 | ProjectCheck::Assign { .. }
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Steer { .. }

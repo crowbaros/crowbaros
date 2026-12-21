@@ -1705,11 +1705,29 @@ from what [Lever supports today](../lever/README.md#review).
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
   resume it.
+- **Recover only on the person's decision.** A lost harness or a restart
+  holds an unclaimed group. Silence alone leaves a command or request
+  active. The [recovery operation](../lever/README.md#recover-tasks)
+  checks the held revision and current ownership, session, folder,
+  capacity and access. The store records all selected turns and the
+  group's delivery decision in one transaction. Preserve every earlier
+  turn, task ID, brief and condition. Only the assigned turn can advance,
+  on the same attached child with no later work. Keep completed answers
+  fixed. Check the live restricted session before each dispatch.
+- **Record the boundary before sending.** Each new assignment records
+  its admission. Lever saves the source observation before it calls the
+  harness with a prompt. Only a known unsent attempt with no evidence
+  of work can join a group continuation. Missing admission history or
+  any earlier uncertain attempt requires a separate confirmation. The
+  person can release the available results with partial progress and
+  the uncertainty marked for the parent. A Stop that suppressed delivery
+  or an existing claim closes recovery.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live
-  activity preview while working or a bounded single-line excerpt of a finished
-  answer (never the child's brief, raw failure, or full transcript, and never on
-  list watches). Opening a child reads its
+  activity preview while working, the last act or partial answer after
+  interruption, or a bounded single-line excerpt of a finished answer.
+  Keep the child's brief, raw failure and full transcript out of summaries.
+  List watches carry none of these excerpts. Opening a child reads its
   thread. A client never has to infer relationships from tool text or
   subscribe to every child's output to know what needs attention.
 - **A copy preserves the person's choice.** Keep the starting state and

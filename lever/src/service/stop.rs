@@ -24,7 +24,7 @@ impl Service {
         self.cancel_all_image_gen(log);
         let mut broadcasts = self.cancel_thread_actions(log);
         self.stop_project_actions(None, None);
-        self.cancel_saved_starts();
+        self.cancel_saved_starts(None);
         let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
             store_failed(log, &err);
             self.record().retry_stop(PendingStop::AllQueues);
@@ -88,6 +88,9 @@ impl Service {
         requested_turn: Option<u64>,
         log: &mut Log,
     ) -> RequestOutcome {
+        if requested_turn.is_none() {
+            self.cancel_saved_starts(Some(thread_id));
+        }
         let mut current = self.recorded().working_turn_number(thread_id);
         let mut unreadable = false;
         let known = self.recorded().known_children(thread_id, requested_turn);

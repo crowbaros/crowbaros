@@ -3,6 +3,7 @@
 mod forks;
 mod launches;
 mod projects;
+mod recovery;
 mod reviews;
 mod sides;
 
@@ -152,11 +153,32 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             UNION ALL
                             SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
                         ) ORDER BY seq DESC LIMIT 1)
+                    ) WHEN t.state='interrupted' THEN COALESCE(
+                        (SELECT nullif(substr(c.answer,1,512),'') FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn),
+                        (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1)
                     ) END,
                     CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
                     END,
-                    t.at,t.seq";
+                    t.at,t.seq,g.delivery,g.recovery_version,g.return_turn,
+                    CASE WHEN g.return_turn IS NOT NULL THEN
+                        (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread AND r.turn_number=g.return_turn)
+                    END AS return_state,
+                    CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN
+                        (SELECT COALESCE(t.admission IN ('initial','resume'),0) AND c.review_source IS NULL AND c.answer=''
+                           AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+                           AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+                           AND NOT EXISTS (SELECT 1 FROM requests a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+                           AND NOT EXISTS (SELECT 1 FROM subagents a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+                         FROM turns c JOIN threads h ON h.id=c.thread_id
+                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                           AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access
+                           AND NOT h.archived AND NOT h.waits_stopped
+                           AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
+                           AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
+                    END AS unsent,
+                    t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
+                      AND q.turn_number=t.child_turn AND q.state='waiting') AS waiting_for_person";
 
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
@@ -214,8 +236,11 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }),
         None => None,
     };
+    let independent = r.get(17)?;
     Ok(TaskSummary {
-        independent: r.get(17)?,
+        recovery: recovery::summary(r, independent)?,
+        waiting: r.get("waiting_for_person")?,
+        independent,
         kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
@@ -365,8 +390,10 @@ impl Store {
             .execute(
                 &format!(
                     "{THREAD_ROOT} {ATTACHED_BRANCH}
-                 UPDATE tasks SET stop_scope='thread' WHERE ended_at IS NULL AND
-                   (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
+                 UPDATE tasks SET stop_scope='thread' WHERE
+                   (ended_at IS NULL OR (state='interrupted' AND child_thread=?1
+                    AND group_id IN (SELECT id FROM task_groups WHERE delivery='held')))
+                   AND (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
                     OR child_thread IN (SELECT child FROM branch))"
                 ),
                 params![thread, turn],
@@ -416,8 +443,12 @@ impl Store {
                 }
                 return Ok(None);
             }
-            let assignment = self.child_assignment(thread, Some(turn))?.ok_or("The finished task has no parent.")?;
+            let read = || self.child_assignment(thread, Some(turn))?.ok_or("The finished task has no parent.".to_string());
+            let mut assignment = read()?;
             let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
+            if assignment.1.state == TaskState::Interrupted || ready.is_some() && assignment.1.recovery.is_some() {
+                assignment = read()?;
+            }
             Ok(Some(FinishedTask { assignment, ready }))
         })
     }
@@ -519,7 +550,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_turn,purpose,kind FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,delivery,recovery_version,return_turn FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g

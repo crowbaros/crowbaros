@@ -106,8 +106,53 @@ pub struct TaskChild {
     pub turn: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRecovery {
+    pub revision: u64,
+    #[serde(flatten)]
+    pub state: RecoveryState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum RecoveryState {
+    Unsent,
+    Uncertain,
+    Held,
+    Resumed,
+    Returning,
+    Claimed { turn: u64 },
+    ReturnInterrupted { turn: u64 },
+    Suppressed,
+}
+
+impl RecoveryState {
+    pub fn held(self) -> bool {
+        matches!(self, Self::Unsent | Self::Uncertain | Self::Held)
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Unsent => "Prompt not sent".into(),
+            Self::Uncertain => "Prompt may have been sent".into(),
+            Self::Held => "Report on hold".into(),
+            Self::Resumed => "Group resumed".into(),
+            Self::Returning => "Waiting to report to the parent".into(),
+            Self::Claimed { turn } => format!("Report saved in parent turn {turn}"),
+            Self::ReturnInterrupted { turn } => {
+                format!("Parent turn {turn} was interrupted. Check that turn. The report won’t be sent again.")
+            }
+            Self::Suppressed => "Stopped. No report will be sent.".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<TaskRecovery>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waiting: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "TaskKind::is_review")]
@@ -132,7 +177,7 @@ pub struct TaskSummary {
     pub ended: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Short single-line summary of the child's current live activity while active.
+    /// Current activity or the last observed progress on an interrupted assignment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
     /// Short single-line excerpt of the child's settled answer.
@@ -168,19 +213,35 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let revision = self.recovery.map_or(0, |r| r.revision);
+        let before = previous.recovery.map_or(0, |r| r.revision);
+        let resumed = revision > before
+            && previous.state == TaskState::Interrupted
+            && previous
+                .recovery
+                .is_some_and(|r| matches!(r.state, RecoveryState::Unsent | RecoveryState::Uncertain))
+            && !previous.independent
+            && previous
+                .child
+                .as_ref()
+                .zip(self.child.as_ref())
+                .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn);
         self.id == previous.id
+            && revision >= before
             && self.group == previous.group
             && self.turn == previous.turn
             && self.position == previous.position
             && self != previous
-            && (self.child.is_none() || self.child == previous.child)
+            && (self.child.is_none() || self.child == previous.child || resumed)
             && (!previous.independent || self.independent || self.child.is_none())
             && if previous.state.is_active() {
                 !(previous.state == TaskState::Working && self.state == TaskState::Starting)
             } else {
-                self.state == previous.state
-                    && previous.child.is_some()
-                    && (self.child.is_none() || (self.independent && !previous.independent))
+                resumed
+                    || self.state == previous.state
+                        && (revision > before
+                            || previous.child.is_some()
+                                && (self.child.is_none() || (self.independent && !previous.independent)))
             }
     }
 }

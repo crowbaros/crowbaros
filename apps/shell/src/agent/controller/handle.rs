@@ -38,6 +38,7 @@ impl AgentController {
         self.in_hand.clear_results();
         self.in_hand.cancel_delete();
         self.in_hand.review.promotion = None;
+        self.in_hand.review.repeat = None;
         self.project.close();
         self.unfolded.fold_all();
         self.slash_menu.drawer_reset();
@@ -1175,6 +1176,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.in_hand.confirm_delete() {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
+                } else if self.confirming_repeat() {
+                    self.apply_action(ThreadAction::CancelRepeat, &mut effects);
                 } else if self.confirm_promotion() {
                     self.apply_action(ThreadAction::CancelPromotion, &mut effects);
                 } else if self.project_form_open() {

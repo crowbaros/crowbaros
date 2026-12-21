@@ -2150,7 +2150,10 @@ alone.
 When Lever starts, it recovers a saved ending for an unfinished task.
 If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
-automatic return. It sends no prompt during recovery.
+automatic return. It sends no prompt during recovery. The same hold
+applies when Lever observes the loss of a working child's harness.
+A quiet command remains active. A pending request sets `waiting` to true.
+Elapsed time alone never marks a task interrupted.
 
 A child's `list` entry and `resumed` reply carry the same `parent` link.
 A list watch carries only thread metadata. It never subscribes to the
@@ -2163,14 +2166,69 @@ A `task` event on the parent carries one complete summary. Match it by
 task ID. A summary may include `at` (how many bytes of the parent turn's answer
 had come when the task began) and `order` (the parent thread's chronological
 sequence shared across timeline items). While active, a summary may include a
-bounded single-line `activity` preview of the child's current act or reasoning;
-once `done`, it may include a bounded single-line `excerpt` of the child's
+bounded single-line `activity` preview of the child's current act or reasoning.
+An interrupted task can show the first line of the partial answer or the
+last act title in `activity`. Once `done`, it may include a bounded
+single-line `excerpt` of the child's
 settled answer (never the brief, raw failure, or full transcript). Here the
 child has been deleted, so the link is absent.
 
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+#### `recover-tasks`
+
+After an interruption, open the parent in the drawer or run
+`crowbar-agent tasks THREAD`. Read the child before deciding whether to
+repeat work. Opening a thread with `resume` only reads it and subscribes
+to updates. Only the person can choose to continue an assignment or
+release a held report, through the person or surface socket.
+
+| Drawer choice | Terminal command | What Lever does |
+| --- | --- | --- |
+| **Resume** | `crowbar-agent recover THREAD --task TASK` | Send the saved assignment whose prompt never left Lever. |
+| **Resume 2 unsent** | `crowbar-agent recover THREAD --remaining GROUP` | Resume all eligible unsent assignments together. The count varies. |
+| **Send again…** | `crowbar-agent recover THREAD --send-again TASK` | Repeat one prompt that may have reached the Model. Check for effects or charges first. Confirm in the drawer or type `yes` in the terminal. |
+| **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the available results and partial progress to the parent once. This closes the group to further recovery. |
+
+Each summary in a held group includes `recovery` with a common `revision`
+and a `state`. Only `unsent` can resume in a batch. A saved observation
+before dispatch, evidence of work or a record too old to establish
+dispatch makes an eligible task `uncertain`. A repeat needs a fresh
+individual decision after every interruption. Other members show `held`.
+A completed answer stays on its assigned turn. Open the linked child for
+the full record, including any earlier interrupted attempts.
+
+Give the parent thread, group and revision shown together. For example,
+to return a held group without sending any child prompt, use
+
+```json
+{"op":"recover-tasks","thread":"t-01a2b3c4d5e6","group":"group-a","revision":1,"action":{"kind":"return-results"}}
+```
+
+The other actions are `{"kind":"resume","task":"task-a"}`,
+`{"kind":"resume-remaining"}` and `{"kind":"send-again","task":"task-a"}`.
+The last action is the person's confirmation. Lever accepts no replacement
+text or settings. An `ok` reply means Lever recorded the choice. Follow
+`task` events or read `tasks` again for the outcome. A refusal identifies
+the group in `request`. Read the current summaries before choosing again.
+
+Lever checks the owning parent and verified session, folder identity,
+access, project and delegation limits, Model, effort and free places.
+Finish a pending move first. A changed, stopped or independent child
+cannot resume from the parent. Each selected task keeps its ID and gets
+a new turn in the same child with the original brief, selected context
+and conditions. Lever records the selected turns together and checks
+access again before sending each prompt.
+
+The report stays on hold while any interruption remains unresolved.
+After the last continuation, the group is `resumed` and follows the usual
+[return order](#review). A released report is `returning` until claimed.
+For a `claimed` or `return-interrupted` report, `turn` identifies the
+parent turn to inspect. Lever never replays a claimed report. A parent
+Stop leaves a held group `suppressed`, even after a restart or later
+message.
 
 #### `ask-side`
 
@@ -2471,7 +2529,12 @@ heading and the parent's answer. They omit the return prompt.
 Lever claims the result and creates the parent turn in one transaction.
 After a restart, an unclaimed result stays held. If the turn already
 existed, it keeps its place in the record even if interrupted. Lever
-does not repeat it. A return carries no desktop context, chooses no new
+does not repeat it. The person can [return held results](#recover-tasks)
+without repeating a child prompt. An interrupted task has no completed
+`answer`. Its `prompt_may_have_been_sent` flags uncertainty and `partial`
+can give a bounded line of progress. The parent must identify what
+remains and which uncertain effects need the person's decision.
+A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
 The parent can keep working or [change harness](#moving-a-parent).

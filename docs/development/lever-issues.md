@@ -380,6 +380,10 @@ never confirmed from a saved answer or an interrupted parent turn.
 - Resume one task and then the remaining group. Recheck policy and ownership,
   never silently repeat an uncertain effect, and ensure a stopped group stays
   stopped.
+- Compare a long command and a pending question with a lost harness.
+  Check the [drawer scenes](../../apps/shell/README.md#assignment-recovery-scenes)
+  and [terminal choices](../../lever/README.md#recover-tasks). Return
+  partial progress and identify what still needs the person's decision.
 
 ### L15. Retry only failures known to be safe
 

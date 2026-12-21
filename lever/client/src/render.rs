@@ -183,6 +183,24 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
     if task.independent {
         line.push_str(" · independent");
     }
+    if task.waiting {
+        line.push_str(" · Waiting for you");
+    }
+    if let Some(recovery) = task.recovery {
+        if task.state == TaskState::Done && task.child.is_some() {
+            line.push_str(" · Answer saved");
+        }
+        line.push_str(" · ");
+        line.push_str(&recovery.state.label());
+        if let Some(progress) = task
+            .activity
+            .as_deref()
+            .filter(|_| task.state == TaskState::Interrupted)
+        {
+            line.push_str("\n    Last progress · ");
+            line.push_str(&plain(progress));
+        }
+    }
     if let Some(error) = &task.error {
         for detail in plain(error).lines() {
             line.push_str("\n    ");
@@ -880,6 +898,8 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            recovery: None,
+            waiting: false,
             id: "t-1".into(),
             group: "g-1".into(),
             kind: crowbar_protocol::lever::TaskKind::Review,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState};
 use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
-use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
+use crowbar_protocol::lever::{RecoverTasks, RecoveryAction, ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +98,8 @@ enum ParentRequest {
 #[derive(Debug, Default)]
 pub(super) struct Review {
     pub(super) promotion: Option<String>,
+    pub(super) repeat: Option<RecoverTasks>,
+    pub(super) recovering: Option<RecoverTasks>,
     waiting: Option<ParentRequest>,
     parent: Option<Arc<AgentState>>,
     pub(super) evidence: Option<Arc<ReviewEvidence>>,
@@ -108,6 +110,41 @@ pub(super) struct Review {
 }
 
 impl Review {
+    pub(super) fn can_recover(&self, state: &AgentState, request: &RecoverTasks) -> bool {
+        if !state.connected() || state.is_busy() || state.list_view() || self.recovering.is_some() {
+            return false;
+        }
+        let beside = self.parent(state);
+        let parent = beside.as_deref().unwrap_or(state);
+        if parent.thread() != Some(&request.thread) || parent.pending_move().is_some() {
+            return false;
+        }
+        std::iter::once(parent.earlier_tasks())
+            .chain(parent.turns().iter().map(|turn| turn.tasks.as_slice()))
+            .flat_map(|tasks| tasks.chunk_by(|a, b| a.group == b.group))
+            .any(|group| {
+                group[0].group == request.group
+                    && request.action.request(&request.thread, group).as_ref() == Some(request)
+            })
+    }
+
+    pub(super) fn recover(
+        &mut self,
+        state: &AgentState,
+        request: RecoverTasks,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        if !self.can_recover(state, &request)
+            || (matches!(request.action, RecoveryAction::SendAgain { .. }) && self.repeat.as_ref() != Some(&request))
+        {
+            return false;
+        }
+        self.repeat = None;
+        self.recovering = Some(request.clone());
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::RecoverTasks(request)));
+        true
+    }
+
     pub(super) fn confirming_promotion(&self, state: &AgentState) -> bool {
         state.connected()
             && !state.list_view()
@@ -220,7 +257,28 @@ impl Review {
     }
 
     pub(super) fn update(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
-        let changed = self.apply_event(state, event, effects);
+        let settled = match event {
+            AgentEvent::Task { thread, task } => {
+                let changed = |r: &RecoverTasks| {
+                    &r.thread == thread
+                        && r.group == task.group
+                        && task.recovery.is_none_or(|next| next.revision > r.revision)
+                };
+                let cancelled = self
+                    .repeat
+                    .take_if(|r| {
+                        changed(r)
+                            || (&r.thread == thread && r.action.task() == Some(&task.id) && !r.action.selects(task))
+                    })
+                    .is_some();
+                self.recovering.take_if(|r| changed(r)).is_some() || cancelled
+            }
+            AgentEvent::Error {
+                request: Some(group), ..
+            } => self.recovering.take_if(|r| &r.group == group).is_some(),
+            _ => false,
+        };
+        let changed = self.apply_event(state, event, effects) || settled;
         if changed
             && let Some(evidence) = self.evidence.as_mut().filter(|e| e.outcome.is_active())
             && let Some(task) = assigned_task(self.parent.as_deref(), state, evidence)

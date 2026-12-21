@@ -522,6 +522,7 @@ impl Service {
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
             ClientRequest::ResolveDraft { key } => self.resolve_draft(key),
             ClientRequest::SetProjectStart(_)
+            | ClientRequest::RecoverTasks(_)
             | ClientRequest::Send { .. }
             | ClientRequest::Resume { .. }
             | ClientRequest::Models { .. }
