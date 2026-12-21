@@ -203,7 +203,7 @@ Page headings use the title role, setting names use section, and explanations an
 
 Use the person's [interface and monospace choices](apps/studio-settings/README.md#typography) for ordinary text. In a preview, set the family name and example in the face the person can actually see. When a family is missing, name it beside its bundled fallback.
 
-Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes above are designed beside 13px body text. At another text size, each role keeps its proportion to the body and rounds to a whole pixel, and a line height given in pixels scales with it. Text size is one choice for every theme and display, from 11px to 20px, and is separate from display scale. It changes type alone. A row, button, field or bar grows only as far as its text needs and never shrinks below its design. Gaps, padding, icons, borders and corners stay with density and display scale. When text still does not fit, truncate it with an ellipsis before it overlaps a control or clips. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts and of text size. Use the supplied outlined logo master for the wordmark.
+Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes above are designed beside 13px body text. At another text size, each role keeps its proportion to the body and rounds to a whole pixel, and a line height given in pixels scales with it. Text size is one choice for every theme and display, from 11px to 20px, and is separate from display scale. It changes type alone. A row, button, field or bar grows only as far as its text needs and never shrinks below its design. Gaps, padding, icons, borders and corners stay with density and display scale. When text still does not fit, truncate it with an ellipsis before it overlaps a control or clips. A surface too small for larger text keeps the default size: an Agent drawer under 560px tall draws at 13px in rows of their designed height. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts and of text size. Use the supplied outlined logo master for the wordmark.
 
 ## Layout
 
@@ -318,7 +318,7 @@ App toolbars keep their commands and navigation beneath the bar. On a desktop th
 
 ### Minimized window cues in the bar and dock
 
-The 24px bar stays quiet and carries no window taskbar; the dock is the primary surface for restoring minimized windows:
+The bar, 24px tall beside the default text and taller beside larger text, stays quiet and carries no window taskbar; the dock is the primary surface for restoring minimized windows:
 
 - **Bar workspace chips** use a filled background for the active workspace, a 3px dot for a workspace with visible windows and a hollow ring when all its windows are minimized. An attention underline can sit on either side of the ring. Keep the numbers together in a compact grid under the current workspace when the row no longer fits. Put any displaced shortcuts in one row below the workspaces.
 - **Bar spacing** separates groups without dividers. Keep the full date and centered clock on roomy desktops. Truncate or omit the window title when space is tight. Let the clock show just the time and move off center to keep the shield, timer, activity and Stop legible.

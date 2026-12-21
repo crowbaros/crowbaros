@@ -129,7 +129,9 @@ historical behavior evidence, not a current Fedora workflow.
 
 ## How it behaves on the desktop
 
-- The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces.
+- The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces. Beside a
+  text size above 13 px the bar's strip grows in proportion, to 37 pixels at 20 px,
+  and popovers open below the taller strip.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the workspace menu (`crowbaros-workspaces`), the
   Quick Settings popover (`crowbaros-quick-settings`), the
@@ -250,8 +252,9 @@ historical behavior evidence, not a current Fedora workflow.
   and `+`, Left/Right and Home/End when focused, or the mouse wheel over the
   row step through 11, 12, 13, 14, 15, 16, 18 and 20 px. It changes the size
   of type in the shell, the Agent drawer and open apps at once, for every
-  theme and display, and leaves display scale, spacing and icons alone. A new
-  terminal opens at the matching size. The speaker button mutes output
+  theme and display, and leaves display scale, spacing and icons alone. An
+  Agent drawer shorter than 560 px keeps 13 px text, since it has no room
+  for more. A new terminal opens at the matching size. The speaker button mutes output
   without changing the volume. The microphone, Wi-Fi and Bluetooth switches show their current
   state. Brightness appears on displays with a backlight. Studio Settings opens
   from the bottom of the panel.
