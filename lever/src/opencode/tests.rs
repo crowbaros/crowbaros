@@ -811,6 +811,7 @@ impl FakeOpenCode {
 
     fn session(&self, id: &str, stamp: &str) -> ExternalSession {
         ExternalSession {
+            relocated_from: Vec::new(),
             continuation_key: None,
             harness_session_id: id.into(),
             cwd: self.dir.to_string_lossy().into_owned(),

@@ -584,6 +584,12 @@ impl Service {
             self.listing_failed(instance_id, rescan, log);
             return Effects::default();
         };
+        if found.unreadable > 0 {
+            let _ = log.write(
+                Event::Error,
+                &format!("skipped unreadable external session files: {}", found.unreadable),
+            );
+        }
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.export_retry_pending = found.retry_at.is_some();
             if let Some(retry) = found.retry_at {
@@ -920,10 +926,38 @@ impl Service {
             }
             match self.store.thread_by_harness_session_for_peers(&peer_refs, &ck, &sid) {
                 Ok(Some((tid, cur_title, cur_updated, needs_history))) => {
-                    if let Some(expected) = &session.continuation_key {
+                    if let Some(expected) = ck_opt.filter(|_| needs_history || session.continuation_key.is_some()) {
                         match self.store.thread_session_scope(&tid) {
-                            Ok((_, saved)) if saved.as_ref() == Some(expected) => {}
+                            Ok((_, Some(saved))) if saved == expected => {}
+                            Ok((_, None)) if session.continuation_key.is_none() => {}
                             Ok(_) => continue,
+                            Err(err) => {
+                                store_failed(log, &err);
+                                create_failed = true;
+                                continue;
+                            }
+                        }
+                    }
+                    if needs_history
+                        && !session.relocated_from.is_empty()
+                        && !self.thread_busy(&tid)
+                        && let Some(key) = ck_opt
+                    {
+                        match self
+                            .store
+                            .relocate_discovered_thread(&tid, key, &session.relocated_from, &session.cwd)
+                        {
+                            Ok(true) => {
+                                self.schedule_project_matches();
+                                broadcasts.push(thread_updated(
+                                    &tid,
+                                    ThreadChange {
+                                        cwd: Some(session.cwd.clone()),
+                                        ..ThreadChange::default()
+                                    },
+                                ));
+                            }
+                            Ok(false) => {}
                             Err(err) => {
                                 store_failed(log, &err);
                                 create_failed = true;
@@ -937,10 +971,13 @@ impl Service {
                         && !self.thread_busy(&tid);
                     if needs_history || refresh {
                         let updated = session.updated.unwrap_or(now);
-                        match self
-                            .store
-                            .update_discovered_thread(&tid, session.title.as_deref(), updated, refresh)
-                        {
+                        match self.store.update_discovered_thread(
+                            &tid,
+                            &session.cwd,
+                            session.title.as_deref(),
+                            updated,
+                            refresh,
+                        ) {
                             Ok(true) => {
                                 let title = session.title.as_deref().unwrap_or(&cur_title);
                                 broadcasts.push(thread_updated(
