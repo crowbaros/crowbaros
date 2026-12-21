@@ -613,45 +613,54 @@ fn distinct_folder_names_keep_the_actions_grouped_and_the_full_paths_available(c
 
 #[gpui::test]
 fn a_narrow_project_menu_falls_back_to_paths_only_where_the_folder_name_would_be_unclear(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
-
     cx.update(crowbar_ui::load_fonts);
-    let (view, win) = opened(cx, 340., 930.);
-    let model = view.read_with(win, |v, _| v.model.clone());
-    model.update(win, |m, _| {
-        let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-        catalog.active = crate::theme::embedded(&m.preferences);
-        FontEdits {
-            interface_size: Some(Size::Large),
-            monospace_size: Some(Size::Large),
-            ..Default::default()
+    for (scale, named) in [(11, true), (13, true), (15, true), (20, false)] {
+        let (view, win) = opened(cx, 340., 930.);
+        let model = view.read_with(win, |v, _| v.model.clone());
+        model.update(win, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            catalog.active.text_size = super::super::text_size(scale);
+            m.themes = Some(catalog);
+        });
+        deliver(
+            &view,
+            win,
+            json!({"event":"projects","projects":[
+                {"id":"one","name":"Books","primary":"/work/Books",
+                 "folders":["/old/books","/drafts/Reference notes for the northern crossing","/work/Map"]}
+            ]}),
+        );
+        win.simulate_keystrokes("ctrl-shift-p up");
+        visible(&view, win, "project-terminal:one:3");
+        assert_eq!(
+            win.debug_bounds("folder-target:project-terminal:one:3:Map").is_some(),
+            named,
+            "{scale}"
+        );
+        assert!(has(win, Role::Button, "Open terminal here, /work/Map"), "{scale}");
+        for (index, path) in [
+            "/work/Books",
+            "/old/books",
+            "/drafts/Reference notes for the northern crossing",
+        ]
+        .iter()
+        .enumerate()
+        .rev()
+        {
+            assert!(
+                has(win, Role::Button, &format!("Open terminal here, {path}")),
+                "{scale}: {path}"
+            );
+            let key = format!("project-terminal:one:{index}");
+            win.simulate_keystrokes("up up");
+            visible(&view, win, &key);
+            let row = control_bounds(&view, win, &key).unwrap();
+            assert!(
+                row.size.height >= px(50.) && row.right() <= px(340.),
+                "{key} at {scale}: {row:?}"
+            );
         }
-        .apply(&mut catalog.active.typography);
-        m.themes = Some(catalog);
-    });
-    deliver(
-        &view,
-        win,
-        json!({"event":"projects","projects":[
-            {"id":"one","name":"Books","primary":"/work/Books",
-             "folders":["/old/books","/drafts/Reference notes for the northern crossing","/work/Map"]}
-        ]}),
-    );
-    win.simulate_keystrokes("ctrl-shift-p up");
-    visible(&view, win, "project-terminal:one:3");
-    assert!(win.debug_bounds("folder-target:project-terminal:one:3:Map").is_some());
-    for (index, path) in [
-        "/work/Books",
-        "/old/books",
-        "/drafts/Reference notes for the northern crossing",
-    ]
-    .iter()
-    .enumerate()
-    {
-        assert!(has(win, Role::Button, &format!("Open terminal here, {path}")));
-        let key = format!("project-terminal:one:{index}");
-        let row = control_bounds(&view, win, &key).unwrap();
-        assert!(row.size.height >= px(50.) && row.right() <= px(340.), "{key}: {row:?}");
     }
 }
 

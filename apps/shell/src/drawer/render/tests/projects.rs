@@ -3342,8 +3342,6 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
 
 #[gpui::test]
 fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
-
     bind(cx);
     cx.update(crowbar_ui::load_fonts);
     let model = new_thread_before_inventory(cx);
@@ -3381,15 +3379,11 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
         assert!(hint.bottom() <= button.top(), "{hint:?} over {button:?}");
         win.simulate_mouse_move(gpui::point(px(5.), px(100.)), None, Default::default());
     }
-    for scale in [Size::Medium, Size::Large] {
+    for scale in [11, 13, 20] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
             catalog.active = crate::theme::embedded(&m.preferences);
-            FontEdits {
-                interface_size: Some(scale),
-                ..Default::default()
-            }
-            .apply(&mut catalog.active.typography);
+            catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });
         for width in [320., 340., 360., 427., 520., 580., 640., 670., 680., 900.] {
