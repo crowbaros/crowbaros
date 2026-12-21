@@ -114,8 +114,8 @@ fn quoted_table_cells_show_a_space_but_copy_a_tab_and_leave_code_alone(cx: &mut 
 
 #[gpui::test]
 fn a_selection_starting_inside_a_sentence_keeps_its_first_characters(cx: &mut TestAppContext) {
-    for words in ["- one", "## day", "2. another", "> seven"] {
-        let answer = format!("Type {words}");
+    for words in ["- one", "## day", "2. another", "> seven", "| time | route |"] {
+        let answer = format!("**Type** {words}");
         let first = json!({"turn":1,"message":"How?","state":"done","answer":answer});
         let (view, win) = drawer_with(cx, json!([first]));
         select_in(&view, win, "md-1", words);
@@ -128,7 +128,7 @@ fn a_selection_starting_inside_a_sentence_keeps_its_first_characters(cx: &mut Te
             win,
             json!([first,{"turn":2,"message":sent,"state":"done","answer":"Thanks."}]),
         );
-        assert_eq!(segment_text(&view, win, "turn-user-2", 1), answer);
+        assert_eq!(segment_text(&view, win, "turn-user-2", 1), format!("Type {words}"));
     }
 }
 

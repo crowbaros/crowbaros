@@ -744,7 +744,7 @@ impl<'a> SelectionRenderCtx<'a> {
         match point.message {
             ForkMessage::Message => Some(&turn.message),
             ForkMessage::Steer(index) => Some(&turn.steered.get(usize::try_from(index).ok()?)?.text),
-            ForkMessage::Reply => None,
+            ForkMessage::Reply => Some(&turn.answer),
         }
     }
 

@@ -763,6 +763,9 @@ fn thread_source(
 fn quoted_message_words(place: &QuotePlace, sel: &SelectionRenderCtx<'_>) -> Option<String> {
     use crowbar_protocol::lever::ForkMessage;
 
+    if !place.quotes_person() {
+        return Some(markdown::line(sel.quoted_message(place)?).text);
+    }
     let mut pending = vec![place.clone()];
     let mut sources = std::collections::BTreeMap::new();
     while let Some(source) = pending.pop() {
@@ -841,11 +844,11 @@ fn excerpt_line<'a>(
 ) -> markdown::Line {
     let personal = place.quotes_person();
     let shown = markdown::quoted_line(quoted, &place.before, personal);
-    if !personal {
+    let starts_line = place.before.is_empty() || place.before.ends_with('\n');
+    if !personal && (starts_line || !quoted.starts_with("| ")) {
         return shown;
     }
-    let nested = quoted.starts_with("> ") && (place.before.is_empty() || place.before.ends_with('\n'));
-    let other = if nested {
+    let other = if starts_line && quoted.starts_with("> ") {
         let Some(rows) = quoted
             .split('\n')
             .map(|row| row.strip_prefix("> "))
