@@ -2134,6 +2134,8 @@ dismiss it. The center square marks the pixel whose color
 and coordinates appear below the grid. Press `C` to copy its `#RRGGBB`
 value and close the picker.
 
+![The 16× loupe beside the crosshair at the edge of the display](docs/assets/screenshot-loupe.webp)
+
 The controls start at the bottom edge. Press **Space** to move them to
 the other edge. They hide while you drag. Hold **Space** during a drag
 to move the whole region without changing its size. Click the current mode or press
@@ -2155,7 +2157,8 @@ stay out of the saved image.
   window under the crosshair or the display in open space.
 - Choose **Region** with `M`. Press Enter to set one corner, move with
   the arrow keys, then press Enter to capture. After a mouse drag,
-  click inside the selection or choose **Capture** or Enter to confirm.
+  use the arrows to adjust the last corner. Click inside the selection,
+  choose **Capture** or press Enter to confirm.
   `R` recalls the most recent region on the same display at the same size.
 - `W` chooses a window. Point at it or use the arrow keys, then press Enter.
   `D` selects the display. `Ctrl+A` captures it immediately.
@@ -2164,8 +2167,6 @@ stay out of the saved image.
   entries. Escape or a click outside closes the card.
 - Escape cancels a drag or dismisses the picker. Press Print again to
   close the picker. It leaves an open editor alone.
-
-![Region ready to edit](docs/assets/screenshot-region.webp)
 
 ![Choosing a capture mode on a small desktop](docs/assets/screenshot-modes.webp)
 
@@ -2176,7 +2177,7 @@ offers the variants, colors and sizes that apply to the tool or selected
 mark. Use **Tab** or **Shift+Tab** to cycle through variants in either
 direction. Click a swatch, or sample a color with `I`. Use the minus and plus
 buttons to set the size. The editor remembers the last ink color and
-stroke width for the session. Undo, Redo, **Fit** with the picture
+stroke width in image pixels for the session. Undo, Redo, **Fit** with the picture
 dimensions and **Shortcuts** follow the tools. Output actions sit below
 the picture.
 
@@ -2204,7 +2205,7 @@ display is both narrower than 640 pixels and shorter than 250 pixels.
 keys or Tab and press Enter. The menu opens without a choice. Escape
 or the same menu key closes a menu and leaves the picture open.
 
-![A label and arrow on a screenshot](docs/assets/screenshot-editor.webp)
+![The grouped tools with Pointed Arrow, ink colors and stroke width](docs/assets/screenshot-editor.webp)
 
 ![Drawing tools with Duotone icons](docs/assets/icons-tools.webp)
 
@@ -2268,6 +2269,8 @@ as you resize it or change scale. The app you were using keeps focus.
   **Unsaved draft**. Point at it to pause the countdown. Moving away
   resumes it. If Save fails, you can try again or copy the draft.
 
+![A saved screenshot with Open, Copy, Edit and Ask](docs/assets/screenshot-preview.webp)
+
 ### Reopen a capture
 
 Press **Shift+Print** or **Super+Shift+E**, or choose **Edit Last Screenshot**
@@ -2281,7 +2284,7 @@ available here until it drops out of the last five or you lock the desktop.
 If there is no capture in memory, the shell shows **No recent screenshot**
 and leaves files on disk alone.
 
-![Unsaved screenshot draft above the dock at 300% scale](docs/assets/screenshot-draft.webp)
+![Five recent screenshots with keyboard focus on the newest](docs/assets/screenshot-recents.webp)
 
 ## Clipboard history and characters
 

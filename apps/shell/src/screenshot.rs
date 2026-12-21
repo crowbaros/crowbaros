@@ -355,7 +355,6 @@ impl Overlay {
             return;
         }
         let Some(saved) = self.model.read(cx).screenshots.recent().get(index).cloned() else {
-            self.close(w, cx);
             notice::status(&self.model, "No recent screenshot", cx);
             return;
         };

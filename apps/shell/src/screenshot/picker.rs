@@ -107,6 +107,7 @@ pub(super) struct Loupe {
     alt: bool,
     temporary: bool,
     zoom: Option<u8>,
+    partial: f32,
 }
 
 impl Loupe {
@@ -115,6 +116,9 @@ impl Loupe {
     }
 
     pub(super) fn hold(&mut self, alt: bool) {
+        if alt != self.alt {
+            self.partial = 0.;
+        }
         if alt && !self.alt && self.zoom.is_none() {
             self.temporary = true;
             self.zoom = Some(8);
@@ -126,18 +130,31 @@ impl Loupe {
     }
 
     pub(super) fn toggle(&mut self) {
+        self.partial = 0.;
         self.temporary = false;
         self.zoom = self.zoom.is_none().then_some(8);
     }
 
-    pub(super) fn scroll(&mut self, up: bool) {
+    pub(super) fn scroll(&mut self, lines: f32) -> bool {
+        if !lines.is_finite() || lines == 0. {
+            return false;
+        }
+        if self.partial.signum() != lines.signum() {
+            self.partial = 0.;
+        }
+        self.partial += lines;
+        if self.partial.abs() < 1. {
+            return false;
+        }
+        self.partial = self.partial.fract();
         self.temporary = false;
-        self.zoom = match (self.scale(), up) {
+        self.zoom = match (self.scale(), lines > 0.) {
             (None, true) => Some(8),
             (Some(n), true) => Some((n * 2).min(16)),
             (Some(n), false) if n > 4 => Some(n / 2),
             _ => None,
         };
+        true
     }
 }
 
@@ -158,6 +175,8 @@ pub(super) struct Picker {
 
 impl Picker {
     pub(super) fn new(target: Target, pointer: Position) -> Self {
+        let (width, height) = target.logical_size();
+        let pointer = (pointer.0.clamp(0., width), pointer.1.clamp(0., height));
         Self {
             target,
             mode: Mode::Smart,
@@ -255,11 +274,19 @@ impl Picker {
         if !matches!(self.mode, Mode::Smart | Mode::Region) {
             return;
         }
-        if self.mode == Mode::Region && !self.dragging() {
-            self.region = None;
+        if self.mode == Mode::Region
+            && !self.dragging()
+            && let Some(Selection::Region { start, end }) = self.region
+        {
+            let end = self
+                .aspect
+                .end(start, frozen.nudge(end, delta, true), self.target.logical_size());
+            self.region = Some(Selection::Region { start, end });
+            self.aim(end);
+        } else {
+            self.aim(frozen.nudge(self.crosshair(), delta, self.dragging()));
+            self.track_corner();
         }
-        self.aim(frozen.nudge(self.crosshair(), delta, self.dragging()));
-        self.track_corner();
         self.loupe.temporary = false;
         self.loupe.zoom.get_or_insert(8);
     }

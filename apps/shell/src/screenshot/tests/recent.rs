@@ -211,6 +211,34 @@ fn the_notice_asks_through_quote_without_copying_saving_or_sending(cx: &mut Test
 }
 
 #[gpui::test]
+fn resizing_a_mark_without_a_stroke_keeps_the_session_pen_width(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut first = edit_region(&model, cx);
+    first.simulate_keystrokes("d");
+    drag(&mut first, (340., 260.), (460., 340.));
+    first.simulate_keystrokes("f p = = = escape v");
+    let width = model.read_with(cx, |m, _| m.screenshots.width.unwrap());
+    first.simulate_click(point(px(400.), px(300.)), Default::default());
+    first.simulate_keystrokes("p = escape");
+    editing(&mut first).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.selected, Some(0));
+        assert_eq!(e.width, width);
+    });
+    first.simulate_keystrokes("ctrl-c");
+    cx.update(|cx| super::super::close_notice(&model, cx));
+    let mut second = edit_region(&model, cx);
+    editing(&mut second).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.width, width);
+    });
+}
+
+#[gpui::test]
 fn ink_and_width_follow_the_session_into_the_next_capture(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut first = edit_region(&model, cx);

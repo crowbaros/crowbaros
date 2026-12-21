@@ -153,8 +153,8 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
     if edit {
         &[
             ("M · P", "Tools and style"),
-            ("Top bar", "Tools and variants"),
-            ("Below tools", "Ink and size"),
+            ("Top bar", "Drawing tools"),
+            ("Below tools", "Variants, ink and size"),
             ("O", "Finish"),
             ("V", "Select and move"),
             ("A · L", "Arrow and line"),
@@ -162,7 +162,7 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("C · T", "Number and text"),
             ("R · E", "Rectangle and ellipse"),
             ("S · D", "Spotlight and redact"),
-            ("Redact", "Solid, Blur, Mosaic"),
+            ("Redact", "Solid, Mosaic, Blur"),
             ("K · I", "Crop and sample"),
             ("X", "Cut a strip"),
             ("Ctrl+X", "Insert a strip"),

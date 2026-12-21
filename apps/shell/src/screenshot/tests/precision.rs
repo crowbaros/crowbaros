@@ -231,6 +231,67 @@ fn alt_wheel_toggle_and_nudging_work_before_and_during_a_drag(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_fine_scroll_accumulates_and_reverses_without_skipping_loupe_levels(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    for (pixels, zoom) in [
+        (8., None),
+        (8., None),
+        (8., Some(8)),
+        (5., Some(8)),
+        (-12., Some(8)),
+        (-12., Some(4)),
+        (-23., Some(4)),
+        (-1., None),
+    ] {
+        win.simulate_event(gpui::ScrollEvent {
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(pixels))),
+            ..Default::default()
+        });
+        win.run_until_parked();
+        assert_eq!(center(&mut win).1, zoom);
+    }
+}
+
+#[gpui::test]
+fn empty_recall_keeps_a_pending_region_available(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_keystrokes("r e");
+    super::drag(&mut win, (100., 100.), (200., 180.));
+    let original = selected(&mut win);
+    cx.update(|cx| super::super::edit_last(&model, cx));
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some() && m.screenshot_notice.is_some()));
+    assert_eq!(selected(&mut win), original);
+}
+
+#[gpui::test]
+fn arrows_fine_tune_a_pending_region_and_enter_confirms_it(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_keystrokes("r e");
+    super::drag(&mut win, (100., 100.), (200., 180.));
+    let original = selected(&mut win);
+    win.simulate_mouse_move(point(px(500.), px(400.)), None, Default::default());
+    win.simulate_keystrokes("right shift-up");
+    let adjusted = selected(&mut win);
+    assert!(win.debug_bounds("Capture").is_some());
+    assert_eq!((adjusted.x, adjusted.y), (original.x, original.y));
+    assert_eq!(
+        (adjusted.width, adjusted.height),
+        (original.width + 1, original.height - 10)
+    );
+    win.simulate_keystrokes("enter");
+    super::editing(&mut win).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.picture().source.dimensions(), (adjusted.width, adjusted.height));
+    });
+}
+
+#[gpui::test]
 fn space_slides_both_drag_corners_and_release_keeps_the_nudged_corner(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = super::show(&model, cx);

@@ -126,7 +126,7 @@ fn choosing_tools_exposes_only_their_applicable_options(cx: &mut TestAppContext)
         ("Rectangle", &["Outline", "Filled"], true),
         ("Ellipse", &["Outline", "Filled"], true),
         ("Spotlight", &["Oval", "Box", "Round"], true),
-        ("Redact", &["Solid", "Blur", "Mosaic"], false),
+        ("Redact", &["Solid", "Mosaic", "Blur"], false),
         ("Crop", &[], false),
         ("Cut", &["Cut strip", "Insert"], false),
         ("Sample", &[], false),
@@ -153,6 +153,25 @@ fn choosing_tools_exposes_only_their_applicable_options(cx: &mut TestAppContext)
         };
         assert!(!e.document.can_undo() && e.picture().layers.is_empty());
     });
+}
+
+#[gpui::test]
+fn stroke_sizes_show_only_significant_tenths(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    win.simulate_keystrokes("f");
+    let view = editing(&mut win);
+    for (width, expected) in [(6.000_000_5, "Size 6 px"), (4.51, "Size 4.5 px")] {
+        view.update(cx, |v, cx| {
+            let Screen::Edit(e) = &mut v.screen else {
+                panic!("not editing")
+            };
+            e.width = width;
+            cx.notify();
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(gpui::Role::Status, expected).is_some());
+    }
 }
 
 #[gpui::test]
@@ -265,6 +284,9 @@ fn the_narrow_tool_menu_and_the_redaction_key_reach_all_masks(cx: &mut TestAppCo
         ("d", Redaction::Mosaic),
         ("m d", Redaction::Blur),
         ("d", Redaction::Solid),
+        ("tab", Redaction::Mosaic),
+        ("tab", Redaction::Blur),
+        ("tab", Redaction::Solid),
     ] {
         win.simulate_keystrokes(key);
         view.read_with(cx, |v, _| {

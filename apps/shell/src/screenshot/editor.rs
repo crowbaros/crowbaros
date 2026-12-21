@@ -128,8 +128,8 @@ impl ToolStyle {
             Self::Filled(_) => &[("Outline", Self::Filled(false)), ("Filled", Self::Filled(true))],
             Self::Redact(_) => &[
                 ("Solid", Self::Redact(Redaction::Solid)),
-                ("Blur", Self::Redact(Redaction::Blur)),
                 ("Mosaic", Self::Redact(Redaction::Mosaic)),
+                ("Blur", Self::Redact(Redaction::Blur)),
             ],
             Self::Pill(_) => &[("Pill", Self::Pill(true)), ("Plain", Self::Pill(false))],
             Self::Spotlight(_) => &[
@@ -199,17 +199,17 @@ pub(super) fn stroke_width(editor: &Editor) -> f32 {
     }
 }
 
-pub(super) fn step_size(editor: &mut Editor, up: bool) {
+pub(super) fn step_size(editor: &mut Editor, up: bool) -> Option<f32> {
     let Some(i) = editor
         .selected
         .filter(|_| ToolStyle::current(editor).is_some_and(ToolStyle::has_width))
     else {
         editor.change_size(up, None);
-        return;
+        return editor.selected.is_none().then(|| stroke_width(editor));
     };
     let original = &editor.document.picture.layers[i];
     if (up && original.width >= 48.) || (!up && original.width <= 1.) {
-        return;
+        return None;
     }
     let mut picture = editor.document.picture.clone();
     let mark = &mut picture.layers[i];
@@ -219,11 +219,12 @@ pub(super) fn step_size(editor: &mut Editor, up: bool) {
         let ratio = width / mark.width;
         mark.scale(mark.start, Point::from_xy(ratio, ratio), FONT);
         if mark == original {
-            return;
+            return None;
         }
     } else {
         mark.width = width;
     }
     editor.width = mark.width;
     editor.document.commit(picture);
+    Some(editor.width)
 }

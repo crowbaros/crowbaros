@@ -5,7 +5,7 @@ use gpui::{prelude::*, *};
 
 use super::{
     Output, Overlay, SHORTCUT_HEIGHT, Screen, Sheet, coords,
-    editor::{LabelInput, Tool, ToolStyle, canvas, color_for_key, step_size, stroke_width},
+    editor::{LabelInput, Tool, ToolStyle, canvas, color_for_key, step_size},
     menu::{Choice, EditMenu, navigate},
     picker::Mode,
 };
@@ -521,9 +521,9 @@ impl Overlay {
                 self.model.update(cx, |m, _| m.screenshots.ink = Some(color));
             }
             Action::Size(up) => {
-                step_size(editor, up);
-                self.model
-                    .update(cx, |m, _| m.screenshots.width = Some(stroke_width(editor)));
+                if let Some(width) = step_size(editor, up) {
+                    self.model.update(cx, |m, _| m.screenshots.width = Some(width));
+                }
             }
             Action::WheelSize(up) => {
                 editor.change_size(up, Some(cx.background_executor().now()));
@@ -763,8 +763,7 @@ impl Overlay {
         let delta = position(event.delta.pixel_delta(px(24.)));
         let editor = match &mut self.screen {
             Screen::Pick(picker, _) => {
-                if delta.y != 0. {
-                    picker.loupe.scroll(delta.y > 0.);
+                if picker.loupe.scroll(delta.y / 24.) {
                     cx.notify();
                 }
                 return;

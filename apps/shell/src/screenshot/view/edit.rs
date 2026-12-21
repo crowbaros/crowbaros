@@ -66,12 +66,8 @@ pub(super) fn size_label(editor: &Editor) -> String {
     if editor.selected.is_some() && !ToolStyle::current(editor).is_some_and(ToolStyle::has_width) {
         return "Size".into();
     }
-    let width = stroke_width(editor);
-    if width.fract() == 0. {
-        format!("{width} px")
-    } else {
-        format!("{width:.1} px")
-    }
+    let width = (stroke_width(editor) * 10.).round() / 10.;
+    format!("{width} px")
 }
 
 impl Output {
