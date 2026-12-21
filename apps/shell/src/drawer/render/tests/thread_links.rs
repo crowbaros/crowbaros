@@ -1474,6 +1474,76 @@ fn reopen(
 }
 
 #[gpui::test]
+fn the_pop_out_shortcut_keeps_the_quote_field_and_its_place_on_return(cx: &mut TestAppContext) {
+    for editing in [true, false] {
+        pop_out_quote(cx, editing);
+    }
+}
+
+fn pop_out_quote(cx: &mut TestAppContext, editing: bool) {
+    let (view, win) = if editing {
+        editing_schedule(cx, false)
+    } else {
+        quote_exhibition_link(cx)
+    };
+    let model = win.update(|w, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| m.agent_window = Some(w.window_handle()));
+        model
+    });
+    let mut window = model.read_with(cx, |m, _| m.agent_window.unwrap());
+    for popped in [true, false] {
+        let mut win = VisualTestContext::from_window(window, cx);
+        win.simulate_keystrokes("ctrl-o");
+        win.run_until_parked();
+        win.executor().advance_clock(std::time::Duration::from_millis(60));
+        win.run_until_parked();
+        window = model.read_with(cx, |m, _| {
+            assert_eq!(m.drawer_place.popped, popped);
+            let staged = m.agent.render_snapshot().staged_quotes;
+            if editing {
+                assert_eq!(staged[0].comment, "See");
+            } else {
+                assert!(staged.is_empty());
+            }
+            assert_eq!(m.agent.current_draft(), "Keep this draft");
+            m.agent_window.unwrap()
+        });
+        let mut win = VisualTestContext::from_window(window, cx);
+        win.simulate_resize(size(px(if popped { 980. } else { 380. }), px(800.)));
+        win.run_until_parked();
+        window
+            .downcast::<AgentSurface>()
+            .unwrap()
+            .update(cx, |v, w, cx| {
+                assert!(v.has_quote_popover());
+                assert!(v.quote_comment_focused(w, cx));
+                if popped {
+                    let expected = if editing { "See page three" } else { "" };
+                    assert_eq!(v.quote_comment_entity().read(cx).text(), expected);
+                }
+            })
+            .unwrap();
+        if popped {
+            win.simulate_keystrokes("ctrl-a");
+            win.simulate_input("Notes here");
+            win.simulate_keystrokes("left left left left");
+        }
+    }
+    let mut win = VisualTestContext::from_window(window, cx);
+    win.simulate_input("go ");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        let snap = m.agent.render_snapshot();
+        assert_eq!(snap.staged_quotes.len(), 1);
+        assert_eq!(snap.staged_quotes[0].comment, "Notes go here");
+        assert_eq!(snap.draft, "Keep this draft");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
 fn reopening_a_quote_before_adding_it_returns_to_the_unsent_comment(cx: &mut TestAppContext) {
     let (view, win) = quote_exhibition_link(cx);
     win.simulate_input("Check the dates");

@@ -841,6 +841,8 @@ historical behavior evidence, not a current Fedora workflow.
   message returns to the comment so you can try again, save the words
   you have or cancel. If you put the drawer away during a paste or
   after a failure, the comment reopens with the same thread.
+  Ctrl+O moves the open quote between the drawer and a separate window.
+  Keep typing at the same spot without saving first.
   Adding a quote from a reply returns the keyboard to the message.
   If a question is waiting, you can keep drafting. Choose **Answer**
   to return to the question before sending the message.

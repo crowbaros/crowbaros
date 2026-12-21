@@ -2192,6 +2192,10 @@ impl AgentSurface {
                 return;
             }
         }
+        self.suspend_quote(cx);
+    }
+
+    fn suspend_quote(&mut self, cx: &mut Context<Self>) {
         if let Some(mut popover) = self.quotes.popover.take() {
             self.quotes.save_after_paste = None;
             popover.anchor = None;
@@ -3118,6 +3122,7 @@ impl AgentSurface {
             width: self.current_display(window, cx).width.into(),
             keyboard: false,
         };
+        self.suspend_quote(cx);
         self.put_away(window, cx);
         // Wait 40ms after closing the old surface so the compositor finishes tearing it down first.
         cx.defer(move |cx| {

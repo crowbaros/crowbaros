@@ -1159,7 +1159,8 @@ impl Render for AgentSurface {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                     return;
                 }
-                if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
+                let change_window = modifiers.control && !modifiers.alt && !modifiers.shift && key == "o";
+                if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) && !change_window {
                     if key == "escape" {
                         cx.stop_propagation();
                         this.cancel_quote_popover(w, cx);
@@ -1224,9 +1225,11 @@ impl Render for AgentSurface {
                     this.keep_width(cx);
                     return;
                 }
-                if modifiers.control && !modifiers.alt && !modifiers.shift && key == "o" {
+                if change_window {
                     cx.stop_propagation();
-                    this.move_to(!this.popped, w, cx);
+                    if !event.is_held {
+                        this.move_to(!this.popped, w, cx);
+                    }
                     return;
                 }
                 let (needs_choice, form_open, list_view, confirm_delete) = {
