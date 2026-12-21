@@ -1432,7 +1432,10 @@ ACP today:
     The default is `~/.claude`. Additional `watch_paths` can trigger a
     scan. Only the instance's own `projects` folder supplies transcripts.
     When the home or config path is kept in the keyring, Lever skips
-    automatic discovery for that instance.
+    discovery for that instance, even with extra watch paths. For threads
+    started in Lever it saves a fingerprint of the resolved account folder
+    so it can verify the same folder after a restart without recording the
+    private path.
 
     A [background scan](src/claude/discovery.rs) reads
     `projects/<project>/<uuid>.jsonl` without launching Claude Code.
@@ -1441,13 +1444,16 @@ ACP today:
     a message from the person. Metadata, sidechains, native helpers and
     sessions Lever started stay out of the list. The same UUID can belong
     to different accounts. Two projects in one account claiming the same
-    UUID are ambiguous and Lever skips them both.
+    UUID are ambiguous and Lever skips them both. If Claude Code records
+    a move from the listed folder, an unopened thread with no project or
+    pending project choice can follow that move within the same account.
 
     The [reader](src/claude/transcript.rs) accepts regular files up to
     64 MiB with lines up to 8 MiB. It reads only the length at open and
     follows no links inside `projects`. Lever logs a count of unreadable
     or ambiguous files without paths or contents. An unfinished JSON line
-    keeps that session out of the scan until a later write. Other sessions
+    keeps that session out of the scan until a later write. Lever remembers
+    the failed read and retries when the file changes. Other sessions
     still appear. If a listed transcript becomes unreadable, opening it
     can be retried without leaving part of its history in the thread.
 
@@ -1457,8 +1463,10 @@ ACP today:
     helper's prompt, answer and acts under the parent turn. Lever uses the
     result's agent ID or a matching `.meta.json` file to find
     `<uuid>/subagents/agent-<id>.jsonl`. Helper files share a separate
-    64 MiB budget. If a helper file is missing or incomplete, Lever keeps
-    the result available in the parent transcript. Opening a thread starts
+    64 MiB budget. If a helper file is missing or incomplete, or the
+    subagents folder has more than 1,024 entries, Lever keeps the result
+    available in the parent transcript. It removes private share blocks
+    even when a marker spans several pieces of text. Opening a thread starts
     no Claude Code session. Sending a follow-up starts Claude Code with
     `--resume=<uuid>` in that folder on the same account. The
     [signed-in check](../docs/development/lever-claude-discovery-2026-12-21.md)
