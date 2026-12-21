@@ -98,6 +98,9 @@ pub(crate) struct Button {
     pub(crate) id: SharedString,
     pub(crate) label: SharedString,
     pub(crate) enabled: bool,
+    /// The colour of the clock a confirm button shows in place of its label
+    /// while text is still being pasted into the comment.
+    pub(crate) ink: Option<u32>,
 }
 
 impl Button {
@@ -107,11 +110,16 @@ impl Button {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            ink: None,
         }
     }
 
     pub(crate) fn enabled(self, enabled: bool) -> Self {
         Self { enabled, ..self }
+    }
+
+    pub(crate) fn ink(self, ink: u32) -> Self {
+        Self { ink: Some(ink), ..self }
     }
 }
 
@@ -501,7 +509,9 @@ impl QuoteCard {
             id,
             label,
             enabled,
+            ink,
         } = button;
+        let waiting = ink.filter(|_| matches!(stop, Stop::Confirm | Stop::Open) && self.pasting(cx));
         let selector = id.clone();
         let button = div()
             .id(id)
@@ -520,7 +530,21 @@ impl QuoteCard {
             .border_1()
             .border_color(transparent_black())
             .focus(tokens::button_focus(p))
-            .child(label);
+            .map(|button| match waiting {
+                None => button.child(label),
+                Some(ink) => button
+                    .aria_description("Pasting text…")
+                    .child(div().opacity(0.).child(label))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("clock", ink, 15.)),
+                    ),
+            });
         if enabled {
             activate(
                 button.track_focus(&self.handle(stop, cx)).cursor_pointer(),
@@ -799,7 +823,9 @@ impl QuoteCard {
             true,
         );
         let confirm = self.action(
-            Button::new(Stop::Confirm, "quote-card-confirm", confirm).enabled(enabled),
+            Button::new(Stop::Confirm, "quote-card-confirm", confirm)
+                .enabled(enabled)
+                .ink(if open.is_some() { p.text } else { p.on_accent }),
             p,
             report,
             cx,
@@ -827,7 +853,9 @@ impl QuoteCard {
                     .child(marked(confirm, "quote-card-confirm").aria_keyshortcuts("Enter"))
                     .children(open.map(|label| {
                         let button = self.action(
-                            Button::new(Stop::Open, "quote-card-open", label).enabled(enabled),
+                            Button::new(Stop::Open, "quote-card-open", label)
+                                .enabled(enabled)
+                                .ink(p.on_accent),
                             p,
                             report,
                             cx,

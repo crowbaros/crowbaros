@@ -145,6 +145,16 @@ fn staging_a_desktop_quote_waits_for_the_comment_paste(cx: &mut TestAppContext) 
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(tree.find(Role::Button, "Stage").unwrap().disabled);
     assert!(tree.find(Role::Status, "Pasting text…").is_some());
+    let waiting = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    for label in ["Stage", "Open draft"] {
+        assert!(
+            waiting
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(label) && n.description() == Some("Pasting text…")),
+            "{label}"
+        );
+    }
     win.executor().advance_clock(Duration::from_secs(3));
     win.run_until_parked();
     assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);

@@ -1186,6 +1186,14 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
         let tree = crowbar_ui::assert_window_tree(win);
         assert!(tree.find(Role::Button, button).unwrap().disabled);
         assert!(tree.find(Role::Button, "Send message").is_none_or(|send| send.disabled));
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(button) && n.description() == Some("Pasting text…")),
+            "{button}"
+        );
         win.executor().advance_clock(Duration::from_secs(3));
         win.run_until_parked();
         assert!(view.read_with(win, |v, _| v.has_quote_popover()));

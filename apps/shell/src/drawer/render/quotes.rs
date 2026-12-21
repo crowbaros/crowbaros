@@ -1097,7 +1097,8 @@ impl AgentSurface {
                             .child(
                                 self.edit_action(
                                     Button::new(Stop::Confirm, "staged-quote-open-save", "Save")
-                                        .enabled(!self.quote_card().pasting(cx)),
+                                        .enabled(!self.quote_card().pasting(cx))
+                                        .ink(field_fill(p)),
                                     p,
                                     &report,
                                     window,
