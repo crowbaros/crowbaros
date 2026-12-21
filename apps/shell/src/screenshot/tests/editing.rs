@@ -227,6 +227,33 @@ fn resize_follows_tool_focus_and_dismissal_never_draws_or_exports(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_label_near_the_bottom_stays_clear_of_the_actions_at_every_text_size(cx: &mut TestAppContext) {
+    use crate::ui::text_sizes;
+
+    let mut win = open(cx);
+    let model = win.update(|w, cx| w.root::<Overlay>().unwrap().unwrap().read(cx).model.clone());
+    fit(&mut win, 640., 400.);
+    win.simulate_keystrokes("t");
+    let mut tops = Vec::new();
+    for pixels in text_sizes::WALK {
+        text_sizes::set(&model, pixels, &mut win);
+        win.simulate_keystrokes("t");
+        win.simulate_click(point(px(300. + f32::from(pixels) * 3.), px(285.)), Default::default());
+        win.run_until_parked();
+        win.simulate_input("Draft");
+        separate(&mut win, &["Finish label", "Cancel label", "Label field"]);
+        let field = bounds(&mut win, "Label field");
+        assert!(
+            field.bottom() <= bounds(&mut win, "Finish label").top(),
+            "{pixels}: {field:?}"
+        );
+        tops.push(field.top());
+        click(&mut win, "Cancel label");
+    }
+    assert!(tops[2] < tops[1], "{tops:?}");
+}
+
+#[gpui::test]
 fn compact_label_styling_returns_to_typing_without_covering_the_actions(cx: &mut TestAppContext) {
     use gpui::Focusable;
     let mut win = open(cx);
