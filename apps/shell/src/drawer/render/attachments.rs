@@ -7,6 +7,8 @@ use super::{
 };
 use crowbar_protocol::lever::TurnDelegate;
 
+const TRAY_LEAST: f32 = 34.;
+
 pub(super) fn has_material(controller: &AgentRenderSnapshot) -> bool {
     !controller.staged_images.is_empty()
         || !controller.staged_documents.is_empty()
@@ -17,11 +19,12 @@ pub(super) fn has_material(controller: &AgentRenderSnapshot) -> bool {
         || controller.draft_save_failed
 }
 
-fn compact_limit(height: f32) -> f32 {
-    (height - 320.).clamp(34., 100.)
+fn compact_limit(height: f32, p: Palette) -> f32 {
+    let grown = |designed: f32| f32::from(p.grow(designed));
+    (height - grown(320.)).clamp(grown(TRAY_LEAST), grown(100.))
 }
 
-pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window) -> Pixels {
+pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
     let height = window.viewport_size().height;
     if has_material(controller)
         && controller
@@ -29,7 +32,7 @@ pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window)
             .as_ref()
             .is_some_and(|a| !matches!(a.kind, agent::PendingAskKind::Question(_)))
     {
-        height - px(compact_limit(height.into()) + 6.)
+        height - px(compact_limit(height.into(), p) + 6.)
     } else {
         height
     }
@@ -44,19 +47,19 @@ impl Tray<'_, '_> {
             this.focus_composer(w, cx);
         })
         .flex_none()
-        .h(px(26.))
         .justify_center()
         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
         .hover(move |s| s.bg(rgb(style::hover_fill(p))))
         .when_else(
             clear,
             |b| {
-                b.px(px(6.))
+                b.h(p.grow(26.))
+                    .px(px(6.))
                     .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.text))
                     .child("Clear files")
             },
-            |b| b.w(px(26.)).child(icon("close", p.muted, 12.)),
+            |b| b.size(px(26.)).child(icon("close", p.muted, 12.)),
         )
     }
 
@@ -94,7 +97,7 @@ impl Tray<'_, '_> {
                             .items_center()
                             .gap(px(5.))
                             .text_size(p.interface.px(style::META))
-                            .line_height(px(15.))
+                            .line_height(p.interface.line(15.))
                             .text_color(rgb(p.muted))
                             .child(icon("robot", p.focus, 13.).flex_none())
                             .child(
@@ -134,7 +137,7 @@ impl Tray<'_, '_> {
                             .truncate()
                             .text_ellipsis_middle()
                             .text_size(p.interface.px(style::SMALL))
-                            .line_height(px(16.))
+                            .line_height(p.interface.line(16.))
                             .text_color(rgb(p.text))
                             .child(style::clipped_text(delegate.model.clone().into(), full.into(), p)),
                     ),
@@ -168,7 +171,7 @@ impl Tray<'_, '_> {
             .child(
                 open.flex_1()
                     .min_w_0()
-                    .h(px(30.))
+                    .h(p.grow(30.))
                     .px(px(7.))
                     .gap(px(6.))
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
@@ -286,14 +289,14 @@ fn warning(id: &'static str, role: Role, message: &str, p: Palette) -> Stateful<
         .items_center()
         .gap(px(6.))
         .pl(px(4.))
-        .min_h(px(24.))
+        .min_h(p.grow(24.))
         .child(icon("alert", p.warning(), 13.).flex_none())
         .child(
             div()
                 .min_w_0()
                 .flex_1()
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(px(16.))
+                .line_height(p.interface.line(16.))
                 .text_color(rgb(p.text))
                 .child(message.to_owned()),
         )
@@ -360,18 +363,20 @@ impl AgentSurface {
         if let Some(delegate) = &controller.staged_delegate {
             rows.push(tray.delegate(delegate).into_any_element());
         }
+        let grown = |designed: f32| f32::from(p.grow(designed));
         let limit = if controller.staged_quotes.is_empty() {
-            188.
+            grown(188.)
         } else {
             tray_height(height, self.quote_editing_id().is_some(), p)
         };
         let tallest = if constrained {
-            compact_limit(height)
+            compact_limit(height, p)
         } else {
-            (height - 232.).clamp(34., limit)
+            (height - grown(232.)).clamp(grown(TRAY_LEAST), limit)
         };
-        let pinned = controller.removed_quotes > 0 && tallest >= style::CONTROL + 38.;
-        let limit = if pinned { tallest - style::CONTROL - 4. } else { tallest };
+        let undo = grown(style::CONTROL) + 4.;
+        let pinned = controller.removed_quotes > 0 && tallest >= undo + grown(TRAY_LEAST);
+        let limit = if pinned { tallest - undo } else { tallest };
         tray.staged_quote_rows(&mut rows, controller, width, limit);
         tray.append_files(&mut rows, controller);
         let footer = match tray.quote_undo(controller.removed_quotes, pinned) {

@@ -906,7 +906,7 @@ impl AgentSurface {
             .use_keyed_state(key.clone(), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
-        let available = attachments::decision_height(controller, window);
+        let available = attachments::decision_height(controller, window, p);
         let compact = available < p.grow(620.);
         let tight = available < p.grow(448.);
         let (choice_gap, tray_bottom, detail_gap) = if tight {

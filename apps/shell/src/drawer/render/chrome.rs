@@ -2375,7 +2375,7 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let available = attachments::decision_height(controller, window);
+        let available = attachments::decision_height(controller, window, p);
         let short = available < p.grow(560.);
         let ask = self.docked_ask(controller);
         let tight = available < p.grow(448.) && ask.is_some_and(|a| !a.collapsed);
