@@ -152,6 +152,7 @@ struct ComposerModel {
     name: String,
     effort: Option<String>,
     has_model: bool,
+    discovering: bool,
     moving: bool,
 }
 
@@ -180,6 +181,11 @@ impl ComposerModel {
             name,
             effort,
             has_model: model.is_some(),
+            discovering: model.is_none()
+                && !moving
+                && state.connected()
+                && !state.offer_known()
+                && state.modes_loading(),
             moving,
         }
     }
@@ -196,6 +202,12 @@ impl ComposerModel {
     }
 
     fn description(&self) -> String {
+        if self.discovering {
+            return self.harness.as_ref().map_or_else(
+                || "Loading Models".into(),
+                |mark| format!("Loading Models for {}", mark.name),
+            );
+        }
         let mut text = self.with_harness(&self.name);
         if let Some(effort) = &self.effort {
             text.push_str(" · ");
@@ -696,7 +708,12 @@ impl AgentSurface {
         let selection = ComposerModel::new(state);
         let runs_on = selection.label(compact, narrow);
         let description = selection.description();
-        let ComposerModel { harness, effort, .. } = selection;
+        let ComposerModel {
+            harness,
+            effort,
+            discovering,
+            ..
+        } = selection;
         let standard = |chip: Stateful<Div>| {
             chip.text_color(rgb(style::mix(p.muted, p.text, 0.72)))
                 .when(live, |c| c.hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text))))
@@ -750,6 +767,7 @@ impl AgentSurface {
                             .debug_selector(|| "composer-model".into())
                             .min_w_0()
                             .truncate()
+                            .when(discovering, |d| d.text_color(rgb(p.muted)))
                             .child(runs_on),
                     )
                     .when_some(effort, |c, label| {
