@@ -1325,7 +1325,7 @@ or a wallpaper never moves it, and it is separate from each display's
 scale. History records it as `text-size` with the size before and after,
 and undo restores the earlier one. Saving it also rewrites foot's
 generated settings, so the next terminal window opens at the matching
-size.
+size, and a linked Ghostty's, which reloads at once.
 
 ### Typography
 

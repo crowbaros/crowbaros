@@ -798,6 +798,83 @@ fn ghostty_starts_with_nullkeel_and_only_its_palette_follows_theme_changes() {
 }
 
 #[test]
+fn ghostty_scales_the_font_size_its_own_configuration_sets_and_keeps_it_at_the_default_text_size() {
+    use crate::typography::TextSize;
+
+    let defaults = include_str!("../../../base/desktop/ghostty/config");
+    let shipped = include_str!("../../../base/desktop/ghostty/ghostty.conf");
+    let without = defaults.replace("font-size = 9\n", "");
+    assert_ne!(without, defaults);
+    for (label, config, own) in [
+        ("Base's starter", defaults.to_owned(), 9.),
+        ("a person's own size", format!("{defaults}\nfont-size = 13\n"), 13.),
+        ("a quoted size", format!("{defaults}\nfont-size = \"10.5\"\n"), 10.5),
+        ("no size", without, 12.),
+        ("an unusable size", format!("{defaults}\nfont-size = huge\n"), 9.),
+    ] {
+        let fx = TestFixture::new("ghostty-text-size");
+        let dir = fx.store.xdg_config_dir().join("ghostty");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config"), &config).unwrap();
+        let palette = dir.join("../crowbaros/ghostty.conf");
+        let mut previous = 0.;
+        for size in TextSize::STOPS {
+            let mut writer = fx.store.lock_appearance().unwrap();
+            let prefs = preferences::AppearancePreferences {
+                text_size: size,
+                ..writer.current().preferences()
+            };
+            writer.commit(&prefs, None, store::WallpaperEdit::Keep).unwrap();
+            writer.project_app_files();
+            drop(writer);
+            let written = fs::read_to_string(&palette).unwrap();
+            let fonts: Vec<_> = written.lines().filter(|line| line.starts_with("font-size")).collect();
+            assert!(written.starts_with(shipped), "{label} at {size}");
+            let points = if size.is_default() {
+                assert_eq!(written, shipped, "{label}");
+                own
+            } else {
+                let [font] = fonts[..] else {
+                    panic!("{label} at {size}: {fonts:?}")
+                };
+                font.strip_prefix("font-size = ").unwrap().parse::<f32>().unwrap()
+            };
+            assert_eq!((points * 2.).fract(), 0., "{label} at {size}");
+            assert!(points > previous, "{label} at {size}");
+            let exact = own * f32::from(size.px()) / 13.;
+            assert!(
+                (points - exact).abs() <= 0.25,
+                "{label} at {size}: {points} for {exact}"
+            );
+            previous = points;
+        }
+        assert_eq!(fs::read_to_string(dir.join("config")).unwrap(), config, "{label}");
+    }
+}
+
+#[test]
+fn foot_and_an_unlinked_ghostty_take_no_ghostty_font_size() {
+    use crate::typography::TextSize;
+
+    let fx = TestFixture::new("ghostty-unlinked");
+    let dir = fx.store.xdg_config_dir().join("ghostty");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("config"), "font-size = 13\n").unwrap();
+    let mut writer = fx.store.lock_appearance().unwrap();
+    let prefs = preferences::AppearancePreferences {
+        text_size: TextSize::new(20).unwrap(),
+        ..writer.current().preferences()
+    };
+    writer.commit(&prefs, None, store::WallpaperEdit::Keep).unwrap();
+    writer.project_app_files();
+    drop(writer);
+    assert!(!fx.store.config_dir().join("ghostty.conf").exists());
+    let foot = fs::read_to_string(fx.store.xdg_config_dir().join("foot/theme.ini")).unwrap();
+    assert!(!foot.contains("font-size"), "{foot}");
+    assert!(foot.contains("font=IBM Plex Mono:size=16"), "{foot}");
+}
+
+#[test]
 fn changing_generated_files_cannot_replace_the_saved_design_or_pixels() {
     let fx = TestFixture::new("authoritative");
     let store = &fx.store;

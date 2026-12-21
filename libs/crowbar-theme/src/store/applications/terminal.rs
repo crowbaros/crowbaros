@@ -2,11 +2,27 @@
 
 use super::{AppSupport, FileStatus, MAX_JSON_BYTES, create, read, stage};
 use crate::store::{SavedAppearance, ThemeStore, revisions::files};
-use crate::{ActiveTheme, generators::render_ghostty, render_foot_ini};
+use crate::{ActiveTheme, generators::render_ghostty, render_foot_ini, typography::TextSize};
 use std::{
+    fmt::Write as _,
     io,
     path::{Path, PathBuf},
 };
+
+const GHOSTTY_CONFIGS: [&str; 2] = ["config", "config.ghostty"];
+const GHOSTTY_FONT_SIZE: &str = "font-size";
+/// Ghostty's own font size, in points, where the person's configuration names none.
+const GHOSTTY_POINTS: f32 = 12.;
+
+/// The last font size a Ghostty configuration sets, in points.
+fn ghostty_points(config: &str) -> Option<f32> {
+    config
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| key.trim() == GHOSTTY_FONT_SIZE)
+        .filter_map(|(_, value)| value.trim().trim_matches('"').parse::<f32>().ok())
+        .rfind(|points| points.is_finite() && (1. ..=255.).contains(points))
+}
 
 pub(super) struct Terminal<'a> {
     store: &'a ThemeStore,
@@ -40,6 +56,32 @@ impl<'a> Terminal<'a> {
         }
     }
 
+    /// The person's own Ghostty font size scaled to a text size, to the half point.
+    /// None at the default text size, where their own setting applies.
+    fn ghostty_font(&self, size: TextSize) -> Option<String> {
+        if self.entry.is_some() || size.is_default() {
+            return None;
+        }
+        let dir = self.store.xdg_config_dir().join("ghostty");
+        let own = GHOSTTY_CONFIGS
+            .iter()
+            .filter_map(|name| read(&dir.join(name)).ok().flatten())
+            .filter_map(|bytes| ghostty_points(&String::from_utf8_lossy(&bytes)))
+            .next_back()
+            .unwrap_or(GHOSTTY_POINTS);
+        let scale = f32::from(size.px()) / f32::from(TextSize::DEFAULT.px());
+        let points = (own * scale * 2.).round() / 2.;
+        Some(format!("{GHOSTTY_FONT_SIZE} = {points}"))
+    }
+
+    fn text(&self, active: &ActiveTheme) -> String {
+        let mut text = (self.render)(active);
+        if let Some(font) = self.ghostty_font(active.text_size) {
+            let _ = writeln!(text, "{font}");
+        }
+        text
+    }
+
     fn integration(&self) -> AppSupport {
         if let Some((path, include)) = &self.entry {
             return match read(path) {
@@ -56,7 +98,7 @@ impl<'a> Terminal<'a> {
         }
         let dir = self.store.xdg_config_dir().join("ghostty");
         let mut status = AppSupport::NotConfigured;
-        for name in ["config", "config.ghostty"] {
+        for name in GHOSTTY_CONFIGS {
             match read(&dir.join(name)) {
                 Ok(None) => continue,
                 Ok(Some(bytes))
@@ -87,8 +129,8 @@ impl<'a> Terminal<'a> {
         Ok(
             (self.entry.is_none() && bytes == render_ghostty(&ActiveTheme::fallback()).as_bytes())
                 || (saved.revision() != 0
-                    && (bytes == (self.render)(&saved.active_without_path()).as_bytes()
-                        || (saved.revision() > 1 && bytes == (self.render)(&saved.previous_desktop()).as_bytes()))),
+                    && (bytes == self.text(&saved.active_without_path()).as_bytes()
+                        || (saved.revision() > 1 && bytes == self.text(&saved.previous_desktop()).as_bytes()))),
         )
     }
 
@@ -116,7 +158,7 @@ impl<'a> Terminal<'a> {
         if support == AppSupport::PersonalConfig {
             return Ok(FileStatus::Personal);
         }
-        let text = (self.render)(active);
+        let text = self.text(active);
         let bytes = text.as_bytes();
         let digest = files::digest(bytes);
         let mut written = false;

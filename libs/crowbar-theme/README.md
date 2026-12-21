@@ -298,6 +298,14 @@ The generated foot settings add a `font` line at any size but the
 default, scaling Base's own 10.5 point to the half point, so a new
 terminal follows it while Base's setting applies unchanged at 13 px.
 
+A linked Ghostty gets a `font-size` line in `crowbaros/ghostty.conf` at
+any size but the default. Ghostty reads an included file after the file
+that includes it, so that line would replace the person's own size. It
+is therefore their own size scaled, to the half point: the last
+`font-size` their `config` or `config.ghostty` sets, or Ghostty's 12
+points where neither sets one. At 13 px the line is left out and their
+setting applies as written.
+
 ### Icons
 
 [Icon settings](src/icons.rs) keep an optional treatment and folder
