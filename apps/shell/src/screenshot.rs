@@ -244,10 +244,11 @@ fn open_with_pin(model: &Entity<Model>, frame: Frame, pin: Option<pins::Referenc
                     let pointer = target.pointer.unwrap_or_else(|| coords(&target, w.mouse_position(), w));
                     (Screen::Pick(Box::new(Picker::new(target, pointer)), frozen), None)
                 }
-                Source::Preview(saved) => (
-                    Screen::Edit(editor(saved.document.clone(), owner.read(cx))),
-                    Some(saved),
-                ),
+                Source::Preview(mut saved) => {
+                    let model = owner.read(cx);
+                    saved.refresh_output(model.screenshots.recent());
+                    (Screen::Edit(editor(saved.document.clone(), model)), Some(saved))
+                }
             };
             cx.new(|cx| Overlay {
                 _output: cx.subscribe(&owner, |view: &mut Overlay, _, status: &OutputStatus, _| {
@@ -394,6 +395,13 @@ impl Saved {
         }
     }
 
+    fn refresh_output(&mut self, live: &[Self]) {
+        if let Some(saved) = live.iter().find(|saved| Arc::ptr_eq(&saved.image, &self.image)) {
+            self.name.clone_from(&saved.name);
+            self.copied = saved.copied;
+        }
+    }
+
     fn copy(&mut self, cx: &mut App) {
         let revision = cx.clipboard_revision();
         cx.write_to_clipboard(ClipboardItem::new_image(&self.image));
@@ -453,10 +461,11 @@ impl Overlay {
                 }
                 view.busy = false;
                 if let Ok(Frame {
-                    source: Source::Preview(saved),
+                    source: Source::Preview(mut saved),
                     preview,
                 }) = result
                 {
+                    saved.refresh_output(view.model.read(cx).screenshots.recent());
                     view.origin = saved.origin;
                     view.edit(saved.document.clone(), preview, w, cx);
                     view.previous = Some(saved);

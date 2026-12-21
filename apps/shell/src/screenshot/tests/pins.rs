@@ -568,6 +568,28 @@ fn exporting_an_unchanged_pin_keeps_a_save_made_while_editing(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn recalling_during_a_pin_save_keeps_the_filename_when_the_editor_finishes_opening(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("recall-saving-pin");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    let saved = model.read_with(cx, |m, _| m.screenshots.recent()[0].clone());
+    let frame = super::Frame::edit(Box::new(saved)).unwrap();
+    let peer = saves_one_png(server);
+    hover(&mut win, "Pinned screenshot 1");
+    click(&mut win, "Save");
+    let png = peer.join().unwrap();
+    cx.update(|cx| super::open(&model, frame, cx).unwrap());
+    window(&model, cx).simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(cx), png);
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent()[0].name.is_some()));
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut view = VisualTestContext::from_window(notice, cx);
+    view.run_until_parked();
+    assert!(view.debug_bounds("Open").is_some());
+}
+
+#[gpui::test]
 fn closing_a_saving_pin_still_marks_the_matching_pin_and_recent_saved(cx: &mut TestAppContext) {
     let (_dir, path) = TempSocketDir::new("pin-save-after-close");
     let server = UnixListener::bind(&path).unwrap();

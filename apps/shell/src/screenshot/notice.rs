@@ -160,7 +160,10 @@ impl Notice {
                         }
                         s.message = Some("Pin unavailable");
                     }
-                    Ok(Outcome::Edit(frame)) => {
+                    Ok(Outcome::Edit(mut frame)) => {
+                        if let super::Source::Preview(previous) = &mut frame.source {
+                            previous.refresh_output(s.saved.as_slice());
+                        }
                         if model.active_popover.is_none() && open(&s.model, *frame, cx).is_ok() {
                             return s.dismiss(w, cx);
                         }
