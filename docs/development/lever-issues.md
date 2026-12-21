@@ -385,6 +385,8 @@ never confirmed from a saved answer or an interrupted parent turn.
   and [terminal choices](../../lever/README.md#recover-tasks). Return
   partial progress and identify what still needs the person's decision.
 
+See the [drawer and terminal recovery check](lever-assignment-recovery-2026-12-21.md).
+
 ### L15. Retry only failures known to be safe
 
 [#1062](https://github.com/crowbaros/crowbaros/issues/1062) · **Needs** [L14](#l14-resume-interrupted-assignments-deliberately) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
