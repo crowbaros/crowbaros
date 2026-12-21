@@ -2,6 +2,7 @@
 //! request is routed to the part of the service that answers it, above every
 //! one of those parts.
 
+mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
@@ -21,6 +22,7 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct PeerState {
     surface_peers: HashSet<u64>,
+    searches: search::Searches,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
@@ -30,6 +32,10 @@ pub(super) struct PeerState {
 }
 
 impl PeerState {
+    pub(super) fn search_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
+        self.searches.fds()
+    }
+
     pub(super) fn event_seq(&self) -> u64 {
         self.event_seq.get()
     }
@@ -231,6 +237,8 @@ impl Service {
             | ClientRequest::Waits { .. }
             | ClientRequest::EndWait { .. }
             | ClientRequest::Resume { .. }
+            | ClientRequest::SearchHistory(_)
+            | ClientRequest::OpenHistory { .. }
             | ClientRequest::ReadTurns { .. }
             | ClientRequest::ReadChanges { .. }
             | ClientRequest::ReadText { .. }
@@ -545,6 +553,11 @@ impl Service {
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
+            ClientRequest::SearchHistory(query) => {
+                let path = self.recorded().history_path();
+                self.peers.searches.start(peer_id, path, query)
+            }
+            ClientRequest::OpenHistory { request, link } => self.open_history(request, link, log),
             ClientRequest::OpenRequest { .. } if from_thread => {
                 error_outcome(ErrorCode::Unauthorized, "Only the drawer can open a waiting request.")
             }
@@ -709,6 +722,7 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
+        self.peers.searches.cancel(peer_id);
         let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
         self.peers.keep_broadcasts(withdrawn);
@@ -773,6 +787,8 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "ask-side"
         | "side-parent"
         | "open-request"
+        | "search-history"
+        | "open-history"
         | "review-parent"
         | "review-evidence"
         | "recheck"

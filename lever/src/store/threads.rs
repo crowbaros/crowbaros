@@ -4,6 +4,7 @@ mod forks;
 mod launches;
 mod projects;
 mod reviews;
+mod search;
 mod sides;
 
 use super::Store;

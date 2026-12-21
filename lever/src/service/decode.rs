@@ -225,6 +225,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::SearchHistory(_)
+        | ClientRequest::OpenHistory { .. }
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::AskSide(_)
         | ClientRequest::SideParent { .. }
@@ -613,6 +615,32 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "search-history" => {
+            let Ok(ClientRequest::SearchHistory(query)) = serde_json::from_value(value.clone()) else {
+                return refused("Enter text to find in saved messages.");
+            };
+            if query.text.chars().count() > crowbar_protocol::lever::HistoryQuery::MAX_CHARS
+                || query.project.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256)
+                || query.cursor.is_some_and(|cursor| cursor.record <= 0)
+            {
+                return refused("Check the project and search text.");
+            }
+            ClientRequest::SearchHistory(query)
+        }
+        "open-history" => {
+            let Ok(ClientRequest::OpenHistory { request, link }) = serde_json::from_value(value.clone()) else {
+                return refused("Choose a thread or message.");
+            };
+            if link.thread.is_empty()
+                || link.project.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256)
+                || link
+                    .point
+                    .is_some_and(|point| point.turn == 0 || i64::try_from(point.turn).is_err())
+            {
+                return refused("Choose a thread or message.");
+            }
+            ClientRequest::OpenHistory { request, link }
+        }
         "open-request" => {
             let Ok(ClientRequest::OpenRequest { link }) = serde_json::from_value(value.clone()) else {
                 return refused("Choose a waiting request.");
@@ -1513,6 +1541,20 @@ mod tests {
                 archived: false,
             },
             ClientRequest::Resume { thread: thread() },
+            ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
+                request: 1,
+                text: "summer".into(),
+                project: some("p-1"),
+                cursor: Some(crowbar_protocol::lever::HistoryCursor { record: 2, part: 1 }),
+            }),
+            ClientRequest::OpenHistory {
+                request: 2,
+                link: crowbar_protocol::lever::HistoryLink {
+                    thread: thread(),
+                    project: None,
+                    point: None,
+                },
+            },
             ClientRequest::OpenRequest {
                 link: crowbar_protocol::lever::RequestLink {
                     thread: thread(),

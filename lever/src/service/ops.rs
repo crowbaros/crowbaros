@@ -2156,6 +2156,33 @@ impl Service {
         }
     }
 
+    pub(super) fn open_history(
+        &self,
+        request: u64,
+        link: crowbar_protocol::lever::HistoryLink,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let source = if self.recorded().history_link_visible(&link) {
+            self.resume_snapshot(&link.thread).unwrap_or_else(|err| {
+                store_failed(log, &err);
+                None
+            })
+        } else {
+            None
+        };
+        RequestOutcome {
+            subscribe: source.as_ref().map(|record| record.thread.clone()),
+            reply: Some(
+                WireReply::HistorySource {
+                    request,
+                    source: source.map(Box::new),
+                }
+                .into(),
+            ),
+            broadcasts: Vec::new(),
+        }
+    }
+
     pub(super) fn handle_open_request(&self, link: RequestLink, log: &mut Log) -> RequestOutcome {
         let live = self
             .recorded()

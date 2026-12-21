@@ -71,6 +71,7 @@ impl Service {
     /// Descriptors that wake Lever for waits, actions and project folder checks.
     pub fn wait_poll_fds(&self) -> Vec<std::os::fd::RawFd> {
         let mut fds = self.wait_source_fds();
+        fds.extend(self.peers.search_fds());
         fds.extend(self.image_gen_wake_fd());
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
@@ -220,6 +221,7 @@ impl Service {
             }
         }
         effects.broadcasts.extend(self.advance_changes(log));
+        self.collect_searches(&mut effects);
         let mut starts = Vec::new();
         let mut delegate_drains = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {

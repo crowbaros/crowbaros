@@ -231,6 +231,52 @@ pub struct ForkPoint {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct HistoryLink {
+    pub thread: String,
+    pub project: Option<String>,
+    pub point: Option<ForkPoint>,
+}
+
+impl HistoryLink {
+    pub fn matches(&self, row: &ThreadSummary) -> bool {
+        !row.archived && self.thread == row.thread && self.project == row.project
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryCursor {
+    pub record: i64,
+    pub part: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    pub request: u64,
+    pub text: String,
+    pub project: Option<String>,
+    pub cursor: Option<HistoryCursor>,
+}
+
+impl HistoryQuery {
+    pub const MAX_CHARS: usize = 128;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryMatch {
+    pub link: HistoryLink,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPage {
+    pub matches: Vec<HistoryMatch>,
+    pub next: Option<HistoryCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ForkThread {
     pub thread: String,
     pub key: String,
