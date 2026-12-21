@@ -166,6 +166,144 @@ fn quiet_commands_and_pending_questions_are_live_until_the_harness_is_lost() {
     );
 }
 
+fn saved_session_without_a_prompt(dir: &Path) -> (RunningLever, String, Value) {
+    let (mut lever, mut peer, parent) = review_parent(dir);
+    std::fs::write(dir.join("defer-rollout"), "").unwrap();
+    let db = store(&lever);
+    crate::common::refuse_writes(&db, "UPDATE OF review_source,state ON turns WHEN OLD.origin='review'");
+    let receipt = call(&mut peer, review(&parent, "first", "Private review"));
+    let child = receipt["child"].as_str().unwrap();
+    wait_until("the session saved before the first prompt", || {
+        db.query_row(
+            "SELECT COALESCE(h.harness_session_id<>'',0) AND c.review_source IS NULL AND c.state='working'
+             FROM threads h JOIN turns c ON c.thread_id=h.id WHERE h.id=?1",
+            [child],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap()
+    });
+    lever.kill_and_wait();
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    (lever, parent, receipt)
+}
+
+#[test]
+fn resuming_an_empty_session_starts_a_fresh_verified_session_without_replaying_a_prompt() {
+    let dir = TempDir::new();
+    let (mut lever, parent, receipt) = saved_session_without_a_prompt(&dir.0);
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = tasks(&mut peer, &parent);
+    assert_eq!(held[0]["recovery"]["state"], "unsent", "{held}");
+    assert!(!dir.0.join("reviews").exists());
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let one = decision(&parent, &held[0], json!({"kind":"resume","task":held[0]["id"]}));
+    assert_eq!(call(&mut peer, one)["reply"], "ok");
+    let task = review_ended(&mut drawer, &receipt);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("review-sessions")).unwrap(),
+        "thread/start\nthread/start\n",
+        "{task}"
+    );
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(report(&mut drawer, &parent, 1)[0]["answer"], "Independent answer");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+}
+
+fn reassign(parent: &str, child: &str, key: &str) -> Value {
+    let mut request = review(parent, key, "Private review");
+    request["op"] = json!("research");
+    request["reuse_child"] = json!(child);
+    request
+}
+
+fn interrupted_reassignment(dir: &Path) -> (RunningLever, UnixStream, String, Value) {
+    let (mut lever, mut peer, parent) = review_parent(dir);
+    std::fs::write(dir.join("defer-rollout"), "").unwrap();
+    let first = call(&mut peer, review(&parent, "first", "Private review"));
+    let child = first["child"].as_str().unwrap();
+    assert_eq!(review_ended(&mut peer, &first)["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    let (mut lever, mut peer) = restart(dir, &mut lever);
+    std::fs::write(dir.join("hold-review"), "").unwrap();
+    let next = call(&mut peer, reassign(&parent, child, "second"));
+    assert_eq!(next["child"], child, "{next}");
+    wait_until("checking the reused session", || dir.join("checking-review").exists());
+    let (lever, mut peer) = restart(dir, &mut lever);
+    std::fs::remove_file(dir.join("hold-review")).unwrap();
+    let held = tasks(&mut peer, &parent);
+    assert_eq!(held[0]["id"], next["task"], "{held}");
+    assert_eq!(held[0]["recovery"]["state"], "unsent", "{held}");
+    (lever, peer, parent, held[0].clone())
+}
+
+#[test]
+fn resuming_a_reassigned_child_preserves_its_earlier_session_and_answer() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = interrupted_reassignment(&dir.0);
+    let child = held["child"]["thread"].as_str().unwrap();
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    std::fs::write(dir.0.join("finding"), "Another answer").unwrap();
+    std::fs::remove_file(dir.0.join("review-sessions")).unwrap();
+    let one = decision(&parent, &held, json!({"kind":"resume","task":held["id"]}));
+    assert_eq!(call(&mut peer, one)["reply"], "ok");
+    assert_eq!(report(&mut drawer, &parent, 2)[0]["answer"], "Another answer");
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][0]["answer"], "Independent answer");
+    assert_eq!(record["turns"][1]["state"], "interrupted");
+    assert_eq!(record["turns"][2]["answer"], "Another answer");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("review-sessions")).unwrap(),
+        "thread/resume\n"
+    );
+}
+
+fn check_withdrawn_choice(drawer: &mut UnixStream, held: &Value, current: &Value) {
+    assert_eq!(current["id"], held["id"]);
+    assert_eq!(current["recovery"]["state"], "held");
+    assert_ne!(current["recovery"]["revision"], held["recovery"]["revision"]);
+    let refresh = read_until(drawer, |event| {
+        event["event"] == "task" && event["task"]["id"] == held["id"]
+    });
+    assert_eq!(&refresh["task"], current);
+}
+
+#[test]
+fn a_new_research_assignment_withdraws_the_older_groups_recovery_choice() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let first = call(&mut peer, review(&parent, "first", "wait"));
+    let child = first["child"].as_str().unwrap();
+    wait_until("the first partial answer", || {
+        resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
+    });
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = tasks(&mut peer, &parent)[0].clone();
+    assert_eq!(held["recovery"]["state"], "uncertain", "{held}");
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let next = call(&mut peer, reassign(&parent, child, "second"));
+    assert_eq!(next["child"], child, "{next}");
+    let current = tasks(&mut peer, &parent)[1].clone();
+    check_withdrawn_choice(&mut drawer, &held, &current);
+    let stale = decision(&parent, &held, json!({"kind":"return-results"}));
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    assert_eq!(current["activity"], "waiting");
+    std::fs::remove_file(hold).unwrap();
+    assert_eq!(review_ended(&mut drawer, &next)["state"], "done");
+    assert_eq!(resume(&mut peer, child)["turns"][0]["answer"], "waiting");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "wait\nPrivate review\n"
+    );
+}
+
 #[test]
 fn a_saved_answer_can_be_reported_once_and_a_claimed_parent_turn_is_never_replayed() {
     let dir = TempDir::new();
@@ -303,6 +441,10 @@ fn the_terminal_requires_a_new_decision_to_repeat_each_uncertain_attempt() {
     assert_eq!(call(&mut peer, stale)["code"], "refused");
     assert_eq!(resume(&mut peer, child)["turns"][0], original);
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\nwait\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("review-sessions")).unwrap(),
+        "thread/start\nthread/resume\n"
+    );
     let mut drawer = handshake(&lever.surface);
     resume(&mut drawer, &parent);
     terminal(
@@ -535,18 +677,42 @@ fn a_second_interruption_never_bundles_an_uncertain_prompt_with_unsent_siblings(
     assert_eq!(prompts.lines().filter(|line| *line == "part 1").count(), 1);
 }
 
-#[test]
-fn an_upgrade_without_dispatch_evidence_keeps_the_person_in_charge_after_another_crash() {
-    let dir = TempDir::new();
-    let (mut lever, _, parent, _) = before_dispatch(&dir.0);
-    let db = store(&lever);
-    lever.kill_and_wait();
+fn before_dispatch_tracking(db: &rusqlite::Connection) {
     db.execute_batch(
         "ALTER TABLE turns DROP COLUMN review_admission;
         ALTER TABLE task_groups DROP COLUMN recovery_version;
         UPDATE meta SET value='46' WHERE key='schema_version';",
     )
     .unwrap();
+}
+
+#[test]
+fn missing_history_on_an_older_session_never_causes_an_automatic_fresh_start() {
+    let dir = TempDir::new();
+    let (mut lever, parent, receipt) = saved_session_without_a_prompt(&dir.0);
+    before_dispatch_tracking(&store(&lever));
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = tasks(&mut peer, &parent);
+    assert_eq!(held[0]["recovery"]["state"], "uncertain", "{held}");
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let one = decision(&parent, &held[0], json!({"kind":"send-again","task":held[0]["id"]}));
+    assert_eq!(call(&mut peer, one)["reply"], "ok");
+    assert_eq!(review_ended(&mut drawer, &receipt)["state"], "failed");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("review-sessions")).unwrap(),
+        "thread/start\nthread/resume\n"
+    );
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn an_upgrade_without_dispatch_evidence_keeps_the_person_in_charge_after_another_crash() {
+    let dir = TempDir::new();
+    let (mut lever, _, parent, _) = before_dispatch(&dir.0);
+    let db = store(&lever);
+    lever.kill_and_wait();
+    before_dispatch_tracking(&db);
     let (mut lever, mut peer) = restart(&dir.0, &mut lever);
     let legacy = tasks(&mut peer, &parent);
     assert!(
@@ -599,6 +765,73 @@ fn a_folder_replacement_blocks_both_a_new_prompt_and_a_partial_report() {
     expect_delivery(&store(&lever), "held");
 }
 
+fn mark_parent_as_subagent(lever: &RunningLever, parent: &str) {
+    store(lever)
+        .execute(
+            "INSERT INTO ignored_sessions (harness_instance,harness_session_id,reason,created_at)
+             VALUES ('fixture',?1,'subagent',1)",
+            [format!("native-{parent}")],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_parent_identified_as_a_subagent_cannot_resume_its_assignments() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    mark_parent_as_subagent(&lever, &parent);
+    for action in [json!({"kind":"resume-remaining"}), json!({"kind":"return-results"})] {
+        let request = decision(&parent, &held[0], action);
+        let response = call(&mut peer, request);
+        assert_eq!(response["code"], "refused", "{response}");
+    }
+    assert_eq!(tasks(&mut peer, &parent), held);
+    assert!(!dir.0.join("reviews").exists());
+}
+
+fn open_live_parent(peer: &mut UnixStream, parent: &str) {
+    let (_, turn) = send(peer, Some(parent), "A new question");
+    turn_events(peer, parent, turn);
+    assert_ne!(resume(peer, parent)["mode"], "read-only+never");
+}
+
+fn change_recorded_mode(lever: &RunningLever, parent: &str) {
+    store(lever)
+        .execute("UPDATE threads SET mode='read-only+never' WHERE id=?1", [parent])
+        .unwrap();
+}
+
+#[test]
+fn losing_parent_ownership_or_live_access_during_recovery_blocks_the_prompt() {
+    for change in ["subagent", "access"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent, _) = before_dispatch(&dir.0);
+        if change == "access" {
+            open_live_parent(&mut peer, &parent);
+        }
+        let held = tasks(&mut peer, &parent);
+        let checking = dir.0.join("checking-review");
+        let hold = dir.0.join("hold-review");
+        std::fs::remove_file(&checking).unwrap();
+        std::fs::write(&hold, "").unwrap();
+        let one = decision(&parent, &held[0], json!({"kind":"resume","task":held[0]["id"]}));
+        let response = call(&mut peer, one);
+        assert_eq!(response["reply"], "ok", "{change} {response}");
+        wait_until("checking the new session", || checking.exists());
+        if change == "access" {
+            change_recorded_mode(&lever, &parent);
+        } else {
+            mark_parent_as_subagent(&lever, &parent);
+        }
+        std::fs::remove_file(hold).unwrap();
+        wait_until("the dispatch decision", || {
+            dir.0.join("reviews").exists() || tasks(&mut peer, &parent)[0]["state"] == "failed"
+        });
+        assert!(!dir.0.join("reviews").exists(), "{change}");
+        expect_delivery(&store(&lever), "held");
+    }
+}
+
 #[test]
 fn a_full_parent_or_unverified_access_cannot_start_a_subset_of_a_group() {
     let dir = TempDir::new();
@@ -621,6 +854,59 @@ fn a_full_parent_or_unverified_access_cannot_start_a_subset_of_a_group() {
     let report = decision(&parent, &held[0], json!({"kind":"return-results"}));
     assert_eq!(call(&mut peer, report)["code"], "refused");
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
+fn a_stale_recorded_mode_cannot_authorize_recovery_over_the_live_parent() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, _) = before_dispatch(&dir.0);
+    open_live_parent(&mut peer, &parent);
+    change_recorded_mode(&lever, &parent);
+    let held = tasks(&mut peer, &parent);
+    let resume = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    let response = call(&mut peer, resume);
+    assert_eq!(response["code"], "refused", "{response}");
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn archiving_an_interrupted_child_withdraws_its_choice_and_invalidates_the_old_batch() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let archive = json!({"op":"archive","thread":held[0]["child"]["thread"],"archived":true});
+    assert_eq!(call(&mut peer, archive)["reply"], "archived");
+    let current = tasks(&mut peer, &parent);
+    check_withdrawn_choice(&mut drawer, &held[0], &current[0]);
+    let stale = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    let finish = decision(&parent, &current[0], json!({"kind":"return-results"}));
+    assert_eq!(call(&mut peer, finish)["reply"], "ok");
+    assert_eq!(report(&mut drawer, &parent, 2)[0]["prompt_may_have_been_sent"], false);
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn deleting_an_interrupted_child_publishes_only_the_current_choices_for_the_remaining_group() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let delete = json!({"op":"delete","thread":held[0]["child"]["thread"]});
+    assert_eq!(call(&mut peer, delete)["reply"], "deleted");
+    let current = tasks(&mut peer, &parent);
+    assert!(current[0]["child"].is_null());
+    check_withdrawn_choice(&mut drawer, &held[0], &current[0]);
+    let stale = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    let rest = decision(&parent, &current[0], json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut peer, rest)["reply"], "ok");
+    wait_until("both remaining prompts", || {
+        dir.0.join("ready-2").exists() && dir.0.join("ready-3").exists()
+    });
+    assert!(!dir.0.join("ready-1").exists());
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
 }
 
@@ -648,6 +934,7 @@ fn a_personal_followup_retires_the_old_prompt_and_a_report_distinguishes_unsent_
     assert_eq!(call(&mut peer, finish)["reply"], "ok");
     let results = report(&mut drawer, &parent, 2);
     assert_eq!(results[0]["prompt_may_have_been_sent"], false);
+    assert_eq!(results[1]["prompt_may_have_been_sent"], false);
     assert_eq!(results[2]["prompt_may_have_been_sent"], false);
     assert!(!json!(results).to_string().contains("Independent answer"));
     assert_eq!(

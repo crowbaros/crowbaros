@@ -1,3 +1,4 @@
+use super::super::thread_access;
 use super::{
     FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, ReviewChoice, ReviewFolder, ReviewFolders,
     ReviewUse, Service, ThreadMeta, factory, refused, storage,
@@ -27,7 +28,13 @@ impl Service {
         )
     }
 
-    fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
+    fn recovery_session_owned(&self, instance: &str, thread: &str, session: &str) -> bool {
+        self.task_session_available(instance, thread, session)
+            && !self.session_owned_or_loading_elsewhere(instance, thread, session)
+            && !self.session_disputed(instance, session)
+    }
+
+    pub(super) fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
         let parent = self.review_parent(thread)?;
         if self.machine_turns_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
             return Err(refused(
@@ -41,6 +48,21 @@ impl Service {
         }
         if !self.is_thread_instance_runnable(thread) || self.recorded().being_deleted(thread) {
             return Err(refused("The parent is unavailable. Check its harness and sign-in."));
+        }
+        let unavailable = || refused("Open the parent and check its session and access before continuing.");
+        let (Some(instance), Some(session)) =
+            (parent.harness_instance.as_deref(), parent.harness_session_id.as_deref())
+        else {
+            return Err(unavailable());
+        };
+        let owned = match self.thread_harness(thread) {
+            Some(harness) => {
+                harness.session_for_thread(thread) == Some(session) && thread_access::live_mode(self, thread, &parent)
+            }
+            None => parent.working_turn.is_none() && self.recovery_session_owned(instance, thread, session),
+        };
+        if parent.session_instance.as_deref() != Some(instance) || !owned {
+            return Err(unavailable());
         }
         Ok(parent)
     }
@@ -75,10 +97,7 @@ impl Service {
             }
         }
         if let Some(session) = &saved.session
-            && (saved.continuation_key.is_none()
-                || !self.task_session_available(&saved.instance, child, session)
-                || self.session_owned_or_loading_elsewhere(&saved.instance, child, session)
-                || self.session_disputed(&saved.instance, session))
+            && (saved.continuation_key.is_none() || !self.recovery_session_owned(&saved.instance, child, session))
         {
             return Err(unavailable());
         }

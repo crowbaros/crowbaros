@@ -746,6 +746,10 @@ impl<'a> Recorded<'a> {
         self.store.task_result(parent, page)
     }
 
+    pub(super) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.recovering_assignment(child, turn)
+    }
+
     pub(super) fn recovery_plan(
         &self,
         request: &crowbar_protocol::lever::RecoverTasks,
@@ -1801,8 +1805,10 @@ impl<'a> Recorder<'a> {
         self.turns.take_session_reset(thread_id);
         Ok(assignments
             .into_iter()
+            .filter(|(_, task)| !task.recovery.is_some_and(|r| r.state.held()))
             .map(|(thread, mut task)| {
                 task.child = None;
+                task.waiting = false;
                 task.independent = false;
                 task.activity = None;
                 task.excerpt = None;

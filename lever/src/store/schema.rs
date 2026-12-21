@@ -824,6 +824,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP VIEW unsent_assignments AS
+         SELECT c.thread_id,c.turn_number,c.mode,c.origin FROM main.turns c
+         WHERE c.state='interrupted' AND c.origin IN ('review','research')
+           AND c.review_admission IN ('initial','resume') AND c.review_source IS NULL
+           AND c.answer='' AND c.continuation_ref IS NULL
+           AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM requests a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM subagents a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM compactions a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM steers a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number);
          CREATE TEMP TRIGGER recovery_delivery AFTER UPDATE OF delivery ON main.task_groups
          WHEN NEW.delivery='held' OR OLD.recovery_version>0
          BEGIN
@@ -835,7 +846,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            OR NEW.archived IS NOT OLD.archived OR NEW.waits_stopped IS NOT OLD.waits_stopped
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1
-             WHERE delivery='held' AND parent_thread=NEW.id;
+             WHERE delivery='held' AND (parent_thread=NEW.id OR id IN (
+                 SELECT group_id FROM tasks WHERE child_thread=NEW.id AND state='interrupted' AND stop_scope IS NULL));
          END;
          CREATE TEMP TRIGGER recovery_promotion AFTER INSERT ON main.promotions
          BEGIN
@@ -843,13 +855,14 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHERE delivery='held' AND id=NEW.group_id;
          END;
          CREATE TEMP TRIGGER recovery_followup AFTER INSERT ON main.turns
-         WHEN NEW.turn_number>1 AND NEW.origin IS NULL
+         WHEN NEW.turn_number>1
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1 WHERE delivery='held'
-             AND id IN (SELECT group_id FROM tasks WHERE child_thread=NEW.thread_id AND state='interrupted');
+             AND id IN (SELECT group_id FROM tasks WHERE child_thread=NEW.thread_id
+                        AND child_turn<NEW.turn_number AND state='interrupted');
          END;
          CREATE TEMP TRIGGER recovery_child AFTER UPDATE OF stop_scope,child_thread ON main.tasks
-         WHEN OLD.state='interrupted' AND (NEW.stop_scope IS NOT OLD.stop_scope OR NEW.child_thread IS NOT OLD.child_thread)
+         WHEN NEW.child_thread IS NOT OLD.child_thread OR (OLD.state='interrupted' AND NEW.stop_scope IS NOT OLD.stop_scope)
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1
              WHERE delivery='held' AND id=OLD.group_id;

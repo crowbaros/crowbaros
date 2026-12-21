@@ -167,19 +167,18 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN g.return_turn IS NOT NULL THEN
                         (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread AND r.turn_number=g.return_turn)
                     END AS return_state,
-                    CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN
-                        (SELECT COALESCE(c.review_admission IN ('initial','resume'),0) AND c.review_source IS NULL AND c.answer=''
-                           AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
-                           AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
-                           AND NOT EXISTS (SELECT 1 FROM requests a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
-                           AND NOT EXISTS (SELECT 1 FROM subagents a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
-                         FROM turns c JOIN threads h ON h.id=c.thread_id
-                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                           AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access
-                           AND NOT h.archived AND NOT h.waits_stopped
-                           AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
-                           AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
-                    END AS unsent,
+                    CASE WHEN t.state='interrupted' THEN EXISTS (
+                        SELECT 1 FROM unsent_assignments c WHERE c.thread_id=t.child_thread
+                          AND c.turn_number=t.child_turn AND c.origin=g.kind AND c.mode=t.access)
+                    ELSE 0 END AS prompt_unsent,
+                    CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
+                        SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
+                        WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                          AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access
+                          AND NOT h.archived AND NOT h.waits_stopped
+                          AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
+                          AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
+                    ELSE 0 END AS eligible_for_recovery,
                     t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
                       AND q.turn_number=t.child_turn AND q.state='waiting') AS waiting_for_person";
 

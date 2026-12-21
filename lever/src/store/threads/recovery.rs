@@ -8,11 +8,14 @@ use rusqlite::{OptionalExtension, params};
 pub(super) fn summary(row: &rusqlite::Row<'_>, independent: bool) -> rusqlite::Result<Option<TaskRecovery>> {
     let revision = row.get::<_, i64>("recovery_version")? as u64;
     let state = match row.get::<_, String>("delivery")?.as_str() {
-        "held" => match row.get::<_, Option<bool>>("unsent")? {
-            Some(true) if !independent => RecoveryState::Unsent,
-            Some(false) if !independent => RecoveryState::Uncertain,
-            _ => RecoveryState::Held,
-        },
+        "held" if !independent && row.get::<_, bool>("eligible_for_recovery")? => {
+            if row.get::<_, bool>("prompt_unsent")? {
+                RecoveryState::Unsent
+            } else {
+                RecoveryState::Uncertain
+            }
+        }
+        "held" => RecoveryState::Held,
         "suppressed" if revision > 0 => RecoveryState::Suppressed,
         "collecting" if revision > 0 => RecoveryState::Resumed,
         "ready" if revision > 0 => RecoveryState::Returning,
@@ -60,6 +63,17 @@ impl Store {
             .execute("DELETE FROM changed_recoveries", [])
             .map_err(failed)?;
         Ok(changes)
+    }
+
+    pub(crate) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(review_admission IN ('resume','send-again'),0)
+                 FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![child, turn as i64],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the assignment's recovery decision: {e}"))
     }
 
     pub(crate) fn recovery_plan(
@@ -112,7 +126,9 @@ impl Store {
                     TaskKind::Other(_) => return Ok(None),
                 };
                 let turn = self.conn.query_row(
-                    "SELECT c.message,c.done_when,c.stop_when,h.harness_session_id,h.session_continuation_key
+                    "SELECT c.message,c.done_when,c.stop_when,h.harness_session_id,h.session_continuation_key,
+                         c.turn_number=(SELECT count(*) FROM unsent_assignments u WHERE u.thread_id=h.id
+                                         AND u.mode=t.access AND u.turn_number BETWEEN 1 AND c.turn_number)
                      FROM tasks t JOIN threads h ON h.id=t.child_thread
                      JOIN turns c ON c.thread_id=h.id AND c.turn_number=t.child_turn
                      WHERE t.id=?1 AND t.access=?2 AND h.mode=t.access AND h.cwd=t.cwd
@@ -136,6 +152,7 @@ impl Store {
                         stop_when: r.get(2)?,
                         session: r.get(3)?,
                         continuation_key: r.get(4)?,
+                        session_empty: r.get(5)?,
                     }),
                 ).optional().map_err(failed)?;
                 let Some(turn) = turn else { return Ok(None) };
@@ -163,6 +180,20 @@ impl Store {
             {
                 return Err(changed.into());
             }
+            let updated = self
+                .conn
+                .execute(
+                    "UPDATE task_groups SET delivery=CASE
+                        WHEN ?3=0 THEN 'ready'
+                        WHEN ?3<(SELECT count(*) FROM tasks WHERE group_id=?1 AND state='interrupted') THEN 'held'
+                        ELSE 'collecting' END
+                     WHERE id=?1 AND delivery='held' AND recovery_version=?2 AND return_turn IS NULL",
+                    params![request.group, request.revision as i64, plan.turns.len() as i64],
+                )
+                .map_err(|e| format!("could not save the recovery decision: {e}"))?;
+            if updated != 1 {
+                return Err(changed.into());
+            }
             for saved in &plan.turns {
                 let child = &saved.child;
                 let turn = self.create_turn(&child.thread, &saved.message, None, Some(saved.origin.clone()), now)?;
@@ -188,20 +219,6 @@ impl Store {
                 if updated != 1 {
                     return Err(changed.into());
                 }
-            }
-            let updated = self
-                .conn
-                .execute(
-                    "UPDATE task_groups SET delivery=CASE
-                    WHEN ?3 THEN 'ready'
-                    WHEN EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND state='interrupted') THEN 'held'
-                    ELSE 'collecting' END
-                 WHERE id=?1 AND delivery='held' AND recovery_version=?2 AND return_turn IS NULL",
-                    params![request.group, request.revision as i64, plan.turns.is_empty()],
-                )
-                .map_err(|e| format!("could not save the recovery decision: {e}"))?;
-            if updated != 1 {
-                return Err(changed.into());
             }
             self.group_tasks(&request.group)
         })

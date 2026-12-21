@@ -755,6 +755,7 @@ impl Service {
     pub(super) fn review_prompt_allowed(
         &self,
         child: &str,
+        turn: u64,
         instance: &str,
         session: &ReviewSession,
         folders: &ReviewFolders,
@@ -789,15 +790,13 @@ impl Service {
         let limits = if source.independent {
             self.review_project_limits(&session.cwd, folders, resolved)?
         } else {
-            let parent = self.review_parent(&source.thread)?;
-            self.review_limits(
-                &source.thread,
-                &parent,
-                &session.cwd,
-                ReviewUse::Continuation,
-                folders,
-                resolved,
-            )?
+            let (parent, usage) =
+                if source.task.is_some() && record.recovering_assignment(child, turn).map_err(storage)? {
+                    (self.recovery_parent(&source.thread)?, ReviewUse::Assignment)
+                } else {
+                    (self.review_parent(&source.thread)?, ReviewUse::Continuation)
+                };
+            self.review_limits(&source.thread, &parent, &session.cwd, usage, folders, resolved)?
         };
         let owner = if !source.independent {
             Some(source.thread.as_str())

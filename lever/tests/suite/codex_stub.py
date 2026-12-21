@@ -383,6 +383,9 @@ for line in sys.stdin:
             assert bridge["args"] == ["mcp-bridge"]
         if method == "thread/resume":
             assert params["threadId"] == sid
+            if review and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():
+                send(id=i, error={"code": -32600, "message": f"no rollout found for thread id {sid}"})
+                continue
             if (home / "busy").exists():
                 send(id=i, error={"code": -32600, "message": "thread already has an active writer"})
                 continue
@@ -475,6 +478,8 @@ for line in sys.stdin:
             assert params["model"] == "fixture" and params["effort"] == "high"
             assert policy == "readOnly" and params["sandboxPolicy"]["networkAccess"] is False
             assert params["approvalPolicy"] == "never"
+            if (home / "defer-rollout").exists():
+                (home / f"{sid}.rollout").touch()
             with (home / "reviews").open("a") as out:
                 print(text, file=out)
         if text == "restart the harness":

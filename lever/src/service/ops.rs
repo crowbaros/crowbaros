@@ -3716,7 +3716,7 @@ impl Service {
                 "The live session does not match the requested read-only settings.",
             ));
         }
-        self.review_prompt_allowed(child, instance, session, folders, result)?;
+        self.review_prompt_allowed(child, active.turn, instance, session, folders, result)?;
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
@@ -3954,7 +3954,7 @@ impl Service {
             message.model = Some(saved.model.clone());
             message.catalog_folder = checked.catalog;
             let target = SendTarget {
-                existing_session_id: saved.session.clone(),
+                existing_session_id: saved.session.clone().filter(|_| !saved.session_empty),
                 effort_required: true,
                 ..SendTarget::read_only(
                     saved.child.thread.clone(),

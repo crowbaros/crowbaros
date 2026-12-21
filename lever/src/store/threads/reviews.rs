@@ -108,7 +108,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     }
     let partial = task.activity.take().filter(|_| task.state == TaskState::Interrupted);
     let prompt_may_have_been_sent = if task.state == TaskState::Interrupted {
-        Some(row.get::<_, Option<bool>>("unsent")? != Some(true))
+        Some(!row.get::<_, bool>("prompt_unsent")?)
     } else {
         None
     };
@@ -282,7 +282,7 @@ impl Store {
                     SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
                     JOIN threads p ON p.id=g.parent_thread JOIN threads c ON c.id=t.child_thread
                     WHERE t.child_thread=?1 AND t.child_turn=?2 AND g.delivery IN ('collecting','held')
-                      AND NOT p.archived AND NOT p.waits_stopped AND NOT c.waits_stopped
+                      AND NOT p.archived AND NOT p.waits_stopped AND NOT c.archived AND NOT c.waits_stopped
                       AND t.stop_scope IS NULL AND t.ended_at IS NULL
                       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)))"),
                 params![

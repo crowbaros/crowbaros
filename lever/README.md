@@ -2297,11 +2297,23 @@ the group in `request`. Read the current summaries before choosing again.
 
 Lever checks the owning parent and verified session, folder identity,
 access, project and delegation limits, Model, effort and free places.
-Finish a pending move first. A changed, stopped or independent child
-cannot resume from the parent. Each selected task keeps its ID and gets
+Finish a pending move first. Each selected task keeps its ID and gets
 a new turn in the same child with the original brief, selected context
-and conditions. Its `started` time is the start of that attempt. Lever records the selected turns together and checks
-access again before sending each prompt.
+and conditions. Its `started` time is the start of that attempt. Lever
+records the selected turns together and checks the parent’s session
+ownership and current access again before sending each prompt.
+
+A harness can issue a session ID before its first message. If every
+turn in the child is known to be unsent, Lever opens a fresh verified
+session for that child. Otherwise it keeps the saved session. It never
+retries a failed resume by sending the assignment to a fresh session.
+
+When you stop, archive, make independent or delete a child, its recovery
+choice goes away. A later turn in the child, including a new research
+assignment, also withdraws that choice. The parent receives the updated
+group revision. The report’s `prompt_may_have_been_sent` describes the
+interrupted turn using its saved evidence, even when the child can no
+longer resume it.
 
 The report stays on hold while any interruption remains unresolved.
 After the last continuation, the group is `resumed` and follows the usual

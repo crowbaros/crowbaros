@@ -180,6 +180,7 @@ pub(crate) struct RecoveryTurn {
     pub stop_when: Option<String>,
     pub session: Option<String>,
     pub continuation_key: Option<String>,
+    pub session_empty: bool,
 }
 
 #[derive(PartialEq, Eq)]
