@@ -107,7 +107,16 @@ impl ProjectCursor {
             let index = self
                 .action
                 .as_deref()
-                .and_then(|action| items.iter().position(|item| item.matches(action)))
+                .and_then(|action| {
+                    let found = items.iter().position(|item| item.matches(action));
+                    if found.is_none() && matches!(action, ThreadAction::SetDestination(Some(_))) {
+                        items
+                            .iter()
+                            .position(|item| item.matches(&ThreadAction::SetDestination(None)))
+                    } else {
+                        found
+                    }
+                })
                 .unwrap_or_else(|| self.index.min(items.len() - 1));
             self.show(items, index);
         }
