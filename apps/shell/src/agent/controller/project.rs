@@ -27,6 +27,9 @@ pub(crate) enum ProjectPanel {
     Destination {
         new_thread: bool,
     },
+    Launch {
+        message: Option<Arc<str>>,
+    },
     Move {
         thread: String,
         excerpt: Option<Arc<str>>,
@@ -129,7 +132,10 @@ impl ProjectFormState {
     }
 
     pub(crate) fn picking_destination(&self) -> bool {
-        matches!(self.panel, ProjectPanel::Destination { .. } | ProjectPanel::Move { .. })
+        matches!(
+            self.panel,
+            ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. }
+        )
     }
 
     pub(crate) fn making(&self) -> bool {

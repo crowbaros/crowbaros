@@ -368,6 +368,7 @@ enum WorkspaceTarget {
 struct ProjectCursor {
     index: usize,
     action: Option<Box<ThreadAction>>,
+    navigated: bool,
     pointer_moved: bool,
     scroll: ScrollHandle,
 }
@@ -376,6 +377,7 @@ impl ProjectCursor {
     fn reset(&mut self) {
         self.index = 0;
         self.action = None;
+        self.navigated = false;
         self.pointer_moved = false;
         self.scroll.set_offset(Point::default());
     }

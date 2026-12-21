@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
+use crowbar_protocol::launcher::ActivationToken;
 use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -12,8 +13,8 @@ use std::{
 
 use super::protocol::{
     Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameReply, Frames, IncomingMessage,
-    IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot,
-    SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
+    IncomingReply, LaunchingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot,
+    Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -303,8 +304,9 @@ impl Adapter for Compositor {
     fn prepare_screenshot(&self) -> Result<Target> {
         Ok(self.request(&ControlRequest::PrepareScreenshot)?.decode::<Target>()?)
     }
-    fn launching(&self) -> Result<()> {
-        self.request(&ControlRequest::Launching).map(drop)
+    fn launching(&self) -> Result<ActivationToken> {
+        let reply = self.request(&ControlRequest::Launching)?;
+        Ok(reply.decode::<LaunchingReply>()?.token)
     }
 
     fn start_screensaver(&self) -> Result<()> {

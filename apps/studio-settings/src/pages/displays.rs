@@ -172,6 +172,9 @@ impl DisplaysData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ApplyFailure {
+    Unread {
+        error: DisplayError,
+    },
     Apply {
         applied: Vec<String>,
         error: DisplayError,
@@ -364,11 +367,18 @@ impl DisplaysState {
                 let status = data.settle_after_unread_failure(&applied, attempted, &error);
                 (error, status)
             }
+            (ApplyFailure::Unread { error }, Some(data)) => {
+                data.needs_refresh = true;
+                (error, "Display changes not applied.".into())
+            }
             (ApplyFailure::Reread { applied, error }, Some(data)) => {
                 let status = data.settle_after_unread_apply(&applied, attempted);
                 (error, status)
             }
-            (ApplyFailure::Apply { error, .. } | ApplyFailure::Reread { error, .. }, _) => (
+            (
+                ApplyFailure::Unread { error } | ApplyFailure::Apply { error, .. } | ApplyFailure::Reread { error, .. },
+                _,
+            ) => (
                 error,
                 "Could not read the displays again to tell which changes took.".into(),
             ),
@@ -978,7 +988,16 @@ fn run_apply_with_fresh_outputs(
     cached_live: &[OutputInfo],
     build_drafts: impl FnOnce(&[OutputInfo]) -> Option<Vec<OutputDraft>>,
 ) -> ApplyOutcome {
-    let live = fulcrum.fetch_outputs().unwrap_or_else(|_| cached_live.to_vec());
+    let live = match fulcrum.fetch_outputs() {
+        Ok(live) => live,
+        Err(error) => {
+            return ApplyOutcome {
+                live: cached_live.to_vec(),
+                attempted: Vec::new(),
+                result: Err(ApplyFailure::Unread { error }),
+            };
+        }
+    };
     let Some(attempted) = build_drafts(&live) else {
         return ApplyOutcome {
             result: Ok((Vec::new(), live.clone())),
@@ -1840,6 +1859,85 @@ mod tests {
                 state.begin_mode_decision(OutputDecision::Revert).unwrap().trial,
                 trial()
             );
+        }
+    }
+
+    struct FullRow(Vec<OutputInfo>);
+
+    impl FulcrumControl for FullRow {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            Ok(self.0.clone())
+        }
+
+        fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+            crate::fulcrum::SocketFulcrumControl::at("/nonexistent/displays").apply_outputs(live, drafts)
+        }
+    }
+
+    #[test]
+    fn a_position_already_taken_by_a_third_screen_is_refused_by_name_and_the_page_keeps_the_layout() {
+        let row = [
+            output("DP-1", 120),
+            at(output("DP-2", 120), 1920),
+            at(output("DP-3", 120), 3840),
+        ];
+        let fulcrum = FullRow(row.to_vec());
+        let mut state = DisplaysState::new();
+        state.finish_refresh(fulcrum.fetch_outputs(), Some("DP-3"));
+        let request = state.begin_apply_position(RelativeSide::Right).unwrap();
+        let outcome = run_apply_with_fresh_outputs(&fulcrum, &request.cached_live, |live| {
+            let mut drafts: Vec<_> = live.iter().map(OutputDraft::from_output).collect();
+            arrange_relative(&mut drafts, 2, request.side);
+            Some(drafts)
+        });
+        let refused = state.finish_immediate_apply(
+            outcome.result,
+            Some(&outcome.live),
+            &outcome.attempted,
+            request.selected_name.as_deref(),
+            "",
+        );
+        assert_eq!(refused, Err("DP-3 would overlap DP-2.".into()));
+        assert_eq!(state.footer_status(), "Display changes not applied.");
+        assert_eq!(state.async_state.value().unwrap().outputs, row);
+    }
+
+    struct UnreadThenWritable;
+
+    impl FulcrumControl for UnreadThenWritable {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            Err(DisplayError::Failed("read timed out".into()))
+        }
+
+        fn apply_outputs(&self, _: &[OutputInfo], _: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+            panic!("a change was sent for displays that were not read")
+        }
+    }
+
+    #[test]
+    fn a_change_is_not_sent_when_the_displays_cannot_be_read_first() {
+        let shown = vec![output("DP-1", 120), at(output("DP-2", 120), 1920)];
+        for position in [true, false] {
+            let mut state = DisplaysState::new();
+            state.finish_refresh(Ok(shown.clone()), Some("DP-2"));
+            let outcome = if position {
+                let request = state.begin_apply_position(RelativeSide::Below).unwrap();
+                run_apply_with_fresh_outputs(&UnreadThenWritable, &request.cached_live, |_| unreachable!())
+            } else {
+                state.begin_apply_scale(1, 180).unwrap().apply(&UnreadThenWritable)
+            };
+            let result = state.finish_immediate_apply(
+                outcome.result,
+                Some(&outcome.live),
+                &outcome.attempted,
+                Some("DP-2"),
+                "",
+            );
+            assert_eq!(result, Err("read timed out".into()));
+            assert_eq!(state.footer_status(), "Display changes not applied.");
+            let data = state.async_state.value().unwrap();
+            assert_eq!(data.outputs, shown);
+            assert!(data.needs_refresh);
         }
     }
 

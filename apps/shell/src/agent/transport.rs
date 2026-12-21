@@ -14,6 +14,7 @@ use crowbar_protocol::lever::{
     ClientRequest, GeneratedImageLaunchStatus, LEVER_SOCKET_ENV, OpenGeneratedImage, Reply, ServerMessage, read_reply,
 };
 use drafts::DraftWriter;
+use project_actions::LaunchControl;
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -438,6 +439,7 @@ pub(super) fn start_with_stream_clone(
     let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
 
     let projects = ProjectActions::new(&path);
+    let launch_projects = projects.clone();
     let catalog = catalog_requests(path.clone(), events.clone());
     let review_targets = review_targets_requests(path.clone(), events.clone());
     let open_image = image_launch_requests(path.clone(), events.clone());
@@ -446,6 +448,7 @@ pub(super) fn start_with_stream_clone(
     let active_for_cmds = active_thread.clone();
     let path_for_cmds = state_path.clone();
     std::thread::spawn(move || {
+        let mut launch = Arc::new(LaunchControl::default());
         for cmd in cmd_rx {
             let selection = match &cmd {
                 AgentCommand::Select { thread } => Some(thread.as_deref()),
@@ -460,6 +463,7 @@ pub(super) fn start_with_stream_clone(
             }
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
+                AgentCommand::Launch(_) => "launch-thread",
                 AgentCommand::ProjectCopies(_) => "project-copies",
                 AgentCommand::CreateProjectCopy(_) => "create-project-copy",
                 AgentCommand::ChooseForkCopy(_) => "choose-fork-copy",
@@ -520,6 +524,20 @@ pub(super) fn start_with_stream_clone(
             };
             let request = match cmd {
                 AgentCommand::Fork(request) => ClientRequest::ForkThread(request),
+                AgentCommand::Launch(request) => {
+                    let Some(key) = request.request_id.clone() else {
+                        continue;
+                    };
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    launch = Arc::new(LaunchControl::default());
+                    let control = launch.clone();
+                    std::thread::spawn(move || {
+                        let outcome = projects.launch(*request, &control, &events);
+                        let _ = events.send(AgentEvent::LaunchFinished { key, outcome });
+                    });
+                    continue;
+                }
                 AgentCommand::ProjectCopies(request) => ClientRequest::ProjectCopies(request),
                 AgentCommand::CreateProjectCopy(request) => ClientRequest::CreateProjectCopy(request),
                 AgentCommand::ChooseForkCopy(request) => ClientRequest::ChooseForkCopy(request),
@@ -774,7 +792,10 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
-                AgentCommand::StopAll => ClientRequest::StopAll,
+                AgentCommand::StopAll => {
+                    launch.stop();
+                    ClientRequest::StopAll
+                }
                 AgentCommand::RefreshStatus => ClientRequest::Status,
                 AgentCommand::EndWait { wait } => ClientRequest::EndWait { wait },
                 AgentCommand::Notified { app } => ClientRequest::Notified { app },

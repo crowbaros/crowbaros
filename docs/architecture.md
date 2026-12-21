@@ -343,18 +343,23 @@ At startup the shell obtains the document from that service and validates
 it before clearing the live rules. It replays one flat request per rule
 over the existing settings bridge, within Fulcrum's 4096-byte request limit.
 
-For resolution and refresh changes, Studio Settings sends `trial_output`
-with the connector and exact mode. Fulcrum switches without saving, starts
-a 15-second timer and replies with the output name and a deadline in
+Studio Settings and the `crowbar displays` actions share one client,
+[`crowbar_actions::displays`](../libs/crowbar-actions/README.md#displays).
+It refuses a place over another display before Fulcrum is asked to change
+anything. `displays configure` also refuses a mode the display lacks.
+
+For resolution and refresh changes, that client sends `trial_output` with
+the connector and exact mode. Fulcrum switches without saving, starts a
+15-second timer and replies with the output name and a deadline in
 nanoseconds on `CLOCK_MONOTONIC`. Settings uses that deadline for its
-countdown and echoes both fields in `confirm_output` or `revert_output`.
-Fulcrum saves the new placement only on confirmation before the deadline.
-It restores the previous mode on Revert or expiry, even if the client
-exits. If the driver repeatedly refuses that mode, Fulcrum tries other
-advertised defaults without saving them or retrying the unconfirmed mode.
-A disconnect ends the trial and the saved layout survives a restart.
-One trial at a time keeps other layout writes from saving a temporary
-placement.
+countdown and `displays configure` returns it as the trial's ID. Both echo
+the two fields in `confirm_output` or `revert_output`. Fulcrum saves the new
+placement only on confirmation before the deadline. It restores the previous
+mode on Revert or expiry, even if the client exits. If the driver repeatedly
+refuses that mode, Fulcrum tries other advertised defaults without saving
+them or retrying the unconfirmed mode. A disconnect ends the trial and the
+saved layout survives a restart. One trial at a time keeps other layout
+writes from saving a temporary placement.
 
 A saved mode takes precedence. On first connection, if the preferred
 mode disagrees with the physical aspect ratio, Fulcrum tries the largest
@@ -551,6 +556,16 @@ that takes no other program's word for who is asking.
 - **A window a thread opens is the thread's.** The thread lists, captures, and
   uses it with no share. Another thread needs a share to reach it, as every
   thread does to reach one of the person's windows.
+- **The person's launch brings the window that answers it.** An app a thread
+  started may answer a launch from the shell. For each launch the shell
+  announces, Fulcrum gives it a token that works once. The shell passes it to
+  the launcher service, which sets it in the app's environment
+  (`XDG_ACTIVATION_TOKEN`), and the app's process that answers presents it
+  through xdg-activation. That window comes to the person's workspace and
+  stays the thread's ([`compositor/src/activation.rs`](../compositor/src/activation.rs)).
+  Fulcrum never matches a window by its app ID. The launcher service takes a
+  token on the shell's socket alone, and one a client asks Fulcrum for
+  activates nothing.
 - **Fulcrum holds every share and allowance and enforces them**
   ([`compositor/src/shares/`](../compositor/src/shares/)).
   The shell asks for one over its control channel, and Fulcrum takes the

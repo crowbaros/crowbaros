@@ -248,6 +248,13 @@ impl AgentController {
                 self.open_side(Some(text), None, effects);
                 return;
             }
+            Run::Launch(message) => {
+                if let Some(why) = self.in_hand.launch.blocker() {
+                    return self.refuse(why.into(), effects);
+                }
+                self.choose_launch_destination(message, effects);
+                return;
+            }
             Run::New => {
                 if typed {
                     self.set_composer_text("", effects);

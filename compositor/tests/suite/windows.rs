@@ -3,7 +3,10 @@
 
 use crate::common;
 
-use common::{Compositor, control::Control};
+use common::{
+    Compositor,
+    control::{Control, launch_token},
+};
 use crowbar_compositor::{NEW_WINDOW_OFFSET, identity::Identity};
 use crowbar_probe::{Client, LayerRequest, Toplevel};
 use fulcrum_wire::{
@@ -444,11 +447,7 @@ fn super_w_asks_only_the_focused_window_to_close() {
         !common::keys_heard(&mut second).contains(&KEY_W),
         "the focused window heard W from Super+W"
     );
-    assert_eq!(
-        control.ask(r#"{"op":"launching"}"#),
-        r#"{"reply":"ok"}"#,
-        "Super+W also sent a launcher event"
-    );
+    launch_token(&control.ask(r#"{"op":"launching"}"#));
     assert_eq!(compositor.with(|state| state.window_rects().len()), 2);
 
     second.request(two.toplevel, xdg_toplevel::Request::Destroy).unwrap();

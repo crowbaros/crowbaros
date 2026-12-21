@@ -11,6 +11,7 @@ use crate::appearance::{
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
+use crate::displays::{DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
 use crate::git::GitCloneArgs;
 use crate::idle_art::{IdleArtDisableArgs, IdleArtGetArgs, IdleArtSetArgs};
 use crate::input::{InputGetArgs, InputSetArgs};
@@ -78,6 +79,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::SpellingAdd | ActionId::SpellingRemove => args_type::<SpellingWordArgs>(),
         ActionId::InputGet => args_type::<InputGetArgs>(),
         ActionId::InputSet => args_type::<InputSetArgs>(),
+        ActionId::DisplaysList => args_type::<DisplaysListArgs>(),
+        ActionId::DisplaysConfigure => args_type::<DisplaysConfigureArgs>(),
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => args_type::<DisplayTrialArgs>(),
         ActionId::PowerGet => args_type::<PowerGetArgs>(),
         ActionId::PowerSet => args_type::<PowerSetArgs>(),
         ActionId::IdleArtGet => args_type::<IdleArtGetArgs>(),

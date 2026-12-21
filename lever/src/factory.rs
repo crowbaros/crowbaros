@@ -275,7 +275,7 @@ fn discoverer_for_harness_inner(
     if let Some(d) = (registration(config.kind).discoverer)(config, keyring.clone(), sensitive_env.clone()) {
         return Some(d);
     }
-    if !config.watch_paths.is_empty() {
+    if config.kind != HarnessKind::ClaudeCode && !config.watch_paths.is_empty() {
         return acp::discoverer(config, keyring, sensitive_env);
     }
     None

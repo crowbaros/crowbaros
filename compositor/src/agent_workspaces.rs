@@ -2,7 +2,8 @@
 //!
 //! A window that a client of a thread's Wayland socket maps is that thread's.
 //! It opens in the thread's Agent's workspace, not on the person's, and never
-//! takes the person's keyboard. The thread sees and uses it with no share,
+//! takes the person's keyboard, unless it answers the person's launch
+//! (`activation.rs`). The thread sees and uses it with no share,
 //! wherever it sits, and goes on doing so while the desktop is locked.
 //!
 //! An Agent's workspace is not one of the nine. It has a size of its own,
@@ -22,7 +23,7 @@
 //! Outside, a window in one is on workspace 0, with its thread named.
 
 pub(crate) use crate::model::agent_workspaces::{AGENT_WORKSPACE_SIZE, is_agent_workspace};
-use crate::{State, geometry::Rect, log, model::ids::SurfaceId};
+use crate::{State, log, model::ids::SurfaceId};
 
 /// The number a window in an Agent's workspace is said to be on, outside
 /// Fulcrum.
@@ -69,14 +70,8 @@ impl State {
         }
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         self.agent_workspaces.set_origin(id, to);
-        let shift = |rect: Rect| Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height);
         for window in self.windows.iter_mut().filter(|window| window.workspace == id) {
-            window.location = (window.location.0 + dx, window.location.1 + dy);
-            window.floating = window.floating.map(shift);
-            window.fitted = window.fitted.map(shift);
-            if let Some(crate::model::windows::ResizeAnchor::Drag { rect, .. }) = &mut window.resize_anchor {
-                *rect = shift(*rect);
-            }
+            window.shift(dx, dy);
         }
     }
 

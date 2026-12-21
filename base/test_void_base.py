@@ -1172,6 +1172,13 @@ class Desktop(BuildFixture):
             self.assertNotIn(f'`{tool}`', entry + software)
             self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)
+        for tool in ('list_projects', 'launch_thread', 'plain_talk', 'request_id', 'link'):
+            self.assertIn(f'`{tool}`', delegation)
+        for phrase in ('native helper', 'Side', 'attached', 'Super+Escape', 'verified project', 'No project'):
+            self.assertIn(phrase, delegation)
+        self.assertIn('A native helper belongs to the harness', delegation)
+        self.assertIn('can keep working after the turn ends', ' '.join(delegation.split()))
+        self.assertIn('Stop on the source reaches its helpers', delegation)
         for phrase in (
             'One named delegation target on a message',
             'ask the person first',
@@ -1228,7 +1235,10 @@ class Desktop(BuildFixture):
              '--expected-appearance', '$appearance', '--json'],
         ])
         for text in ('private draft', 'Never run', 'credits', 'Apply separately only after the person confirms',
-                     'omarchy.org/themes/', 'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
+                     '`omarchy.org/themes/`', '`themes.omarchy.org/themes/`', '`import.path`',
+                     'use that draft instead of importing again', 'even if they asked to set or install it',
+                     'Never rebuild the theme by hand',
+                     'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
                      'crowbar appearance get --json',
                      'Show the desktop roles and bright ANSI order from `import.mapping`',
                      'Never launch Ghostty or change its configuration to import colors.'):
@@ -1250,6 +1260,7 @@ class Desktop(BuildFixture):
         self.assertNotIn('--review', install)
         self.assertEqual(install[install.index('--sha256') + 1], '$sha256')
         self.assertIn('Apply separately', section)
+        self.assertIn('For an Omarchy theme, follow **Importing colors** above.', section)
 
     def test_installed_guides_review_one_release_before_accepting_and_keep_apply_separate(self):
         self.install_skills()
@@ -5262,6 +5273,38 @@ class CrowbarActionsChecks(unittest.TestCase):
             {
                 'thing': 'input',
                 'act': 'set',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'configure',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'keep',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'revert',
                 'mutates': True,
                 'needs_root': False,
                 'input_schema': {'type': 'object'},

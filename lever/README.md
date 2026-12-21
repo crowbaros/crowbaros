@@ -21,9 +21,11 @@ This workspace also holds:
 
 - `crowbar-stub-harness` (`examples/crowbar-stub-harness/`): a scripted ACP v1
   stub harness in Rust for Lever's and `crowbar-agent`'s tests.
-- `crowbar-stub-claude` (`examples/crowbar-stub-claude.rs`): a scripted Claude
-  Code `stream-json` stdio stub for `lever`'s Claude Code integration tests
-  (`tests/suite/claude_code.rs`).
+- [`crowbar-stub-claude`](examples/crowbar-stub-claude.rs) speaks Claude
+  Code's `stream-json` protocol and writes [project transcripts](examples/crowbar-stub-claude/transcript.rs).
+  The [discovery tests](tests/suite/claude_code/discovery.rs) run it in a
+  temporary account outside Lever, then open and continue its session in
+  Lever. These tests use synthetic data and need no sign-in.
 - `crowbar-tree-driver` (`src/bin/tree_driver/`): Lever's tree bridge alone,
   for the lab's compositor check. Only an image built with the lab account
   holds it.
@@ -773,7 +775,11 @@ ACP today:
   subagent it starts, and asks the person nothing. When the record cannot
   take that turn, the harness is stopped. A Stop of one turn leaves
   an older turn's subagent working, with any subagent it launches, and the
-  harness running for them.
+  harness running for them. A nested subagent first reported after its
+  launcher stops belongs to the launcher's turn. Lever stops it too and
+  keeps its requests out of the waiting list. The same Stop applies if the
+  child ran before. A new turn from the person can resume that child.
+  When a launcher resumes, its new children follow the resumed work.
 - **Models and their providers.** The Models are the values of the session
   configuration option of category `model`. A Model's provider is the group
   the harness lists it under. A harness that lists its Models with no groups,
@@ -1502,7 +1508,72 @@ ACP today:
     folder (`~/.gemini` by default) unless the instance has explicit
     `watch_paths`. A change tells Lever to ask the CLI for its sessions
     with `session/list`. Only the CLI reads its conversation databases.
-  - **Listing without keeping the harness running.** After a short debounce
+  - **Claude Code terminal sessions.** Lever watches `projects` and the
+    project folders directly inside it in each enabled instance's Claude
+    Code folder. The instance's `CLAUDE_CONFIG_DIR` takes precedence over
+    `config_dir`. Relative paths and `~` start at the instance's home.
+    The default is `~/.claude`. Additional `watch_paths` can trigger a
+    scan. Only the instance's own `projects` folder supplies transcripts.
+    When the home or config path is kept in the keyring, Lever skips
+    discovery for that instance, even with extra watch paths. For threads
+    started in Lever it saves a fingerprint of the resolved account folder
+    so it can verify the same folder after a restart without recording the
+    private path. An older thread with only a default folder recorded
+    cannot establish which private folder it used. Lever refuses to resume
+    that session even if the private folder has stayed the same.
+
+    A [background scan](src/claude/discovery.rs) reads
+    `projects/<project>/<uuid>.jsonl` without launching Claude Code.
+    It uses the session's folder and timestamps, and prefers the person's
+    title over a generated title, summary or first message. A session needs
+    a message from the person. A slash command counts when Claude Code
+    replies to it. Lever shows the command and arguments and omits the
+    skill expansion. Local commands without a reply, metadata, sidechains,
+    native helpers and sessions Lever started stay out of the list.
+    The same UUID can belong to different accounts. Two projects in one
+    account claiming the same UUID are ambiguous and Lever skips them both.
+
+    A transcript from another folder cannot change the listed thread's
+    title or time. If Claude Code records a move from the listed folder,
+    an unopened thread can follow it within the account. Lever matches
+    the new folder to a project again, including when the original folder
+    had several matches. It keeps the thread in place if the person chose
+    a project or the thread belongs to a managed copy.
+
+    The [reader](src/claude/transcript.rs) accepts regular files up to
+    64 MiB with lines up to 8 MiB. It reads only the length at open and
+    follows no links inside `projects`. Lever logs a count of unreadable
+    or ambiguous files without paths or contents. An unfinished JSON line
+    keeps that session out of the scan until a later write. Lever remembers
+    the failed read and retries when the file changes. Other sessions
+    still appear. If a listed transcript becomes unreadable, opening it
+    can be retried without leaving part of its history in the thread.
+
+    On first open or send, the [history reader](src/claude/history.rs)
+    checks the original account, UUID and working folder. Tool results
+    complete the acts they name. An `Agent` or `Task` call keeps its
+    helper's prompt, answer and acts under the parent turn. Lever uses the
+    result's agent ID or a matching `.meta.json` file to find
+    `<uuid>/subagents/agent-<id>.jsonl`. Helper files share a separate
+    64 MiB budget. Each helper file must match just one call, and each
+    call just one helper file. If the links conflict, a helper file is
+    missing or incomplete, or the subagents folder has more than 1,024
+    entries, Lever keeps the result available in the parent transcript.
+    Lever removes private share blocks even when a marker spans several
+    pieces of text. It hides known session, tool and helper IDs before
+    placing acts in the reply. Lever can index up to 1 MiB of IDs. If
+    the main transcript exceeds this limit, Lever leaves the thread
+    unopened. If a helper exceeds the remaining space, Lever keeps the
+    parent result.
+
+    Lever reads messages in file order. After a rewind, the thread may
+    include replies Claude Code left behind. Input and output from shell
+    mode can appear as separate messages with their original tags.
+    Opening a thread starts no Claude Code session. Sending a follow-up
+    starts Claude Code with `--resume=<uuid>` in that folder on the same
+    account. The [signed-in check](../docs/development/lever-claude-discovery-2026-12-21.md)
+    covers listing and opening one terminal session.
+  - **Listing over ACP.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
     the first change while the store keeps changing), a background worker runs
     a one-shot listing command against the harness and closes it as soon as the
@@ -1563,8 +1634,9 @@ ACP today:
   - **Lazy import on open or send.** A newly discovered session becomes a thread
     in Lever's database with its own `t-...` ID and the folder (`cwd`) it was
     started in, and appears in `list` and live `thread-changes` updates. The first
-    `resume` (or a direct `send` before `resume`) loads the session through ACP
-    `session/load`, records its replayed turns, acts, and subagents atomically
+    `resume` (or a direct `send` before `resume`) asks the adapter to load
+    the session. ACP adapters use `session/load`. Lever records the
+    replayed turns, acts, and subagents atomically
     in Lever's SQLite database, and clears its pending-import flag. Later
     resumes read straight from SQLite without starting the harness, and a
     follow-up message continues the same harness session. When projects
@@ -4081,6 +4153,13 @@ The Crowbar bridge takes `launch_thread` with the same fields and no
 starts turn 1. Omit `message` to leave the thread idle. Omit `title`
 for automatic titling. A launch updates list watchers without subscribing
 the caller to the new conversation or changing the person's last pick.
+
+The [drawer](../apps/shell/README.md) offers `/launch Check the ending`
+and a project picker. From a [terminal](client/README.md), use
+`crowbar-agent launch Book "Check the ending"` or list the IDs and
+folders with `crowbar-agent projects` when names coincide. The Agent
+can [look up its project](#list-projects-and-update-project) with
+`list_projects` before calling `launch_thread`.
 
 Choose exactly one destination.
 

@@ -4,7 +4,11 @@
 
 use crate::common;
 
-use common::{Compositor, control::Control, own_uid};
+use common::{
+    Compositor,
+    control::{Control, launch_token},
+    own_uid,
+};
 use crowbar_compositor::{
     agent::{AGENT_APP_ID, AGENT_NAMESPACE},
     geometry::Rect,
@@ -51,8 +55,7 @@ fn super_l_tells_the_shell_and_no_app_hears_it() {
         !common::keys_heard(&mut app).contains(&KEY_L),
         "an app heard the summon gesture"
     );
-    let next = control.ask(r#"{"op":"launching"}"#);
-    assert_eq!(next, r#"{"reply":"ok"}"#, "the gesture also asked for the launcher");
+    launch_token(&control.ask(r#"{"op":"launching"}"#));
 
     compositor.chord(&[KEY_SUPER]);
     assert_eq!(control.message(), r#"{"event":"launcher"}"#);

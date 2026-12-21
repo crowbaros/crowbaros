@@ -48,6 +48,16 @@ pub(crate) type CaptureFrameId = u64;
 
 pub(crate) type CursorSessionId = u64;
 
+/// A name no client can guess: 128 random bits from the kernel, as hex.
+pub(crate) fn random_handle() -> rustix::io::Result<String> {
+    let mut bytes = [0u8; 16];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        filled += rustix::rand::getrandom(&mut bytes[filled..], rustix::rand::GetRandomFlags::empty())?;
+    }
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// A window's name on the control channel.
 pub fn window_id(surface: SurfaceId) -> String {
     format!("0x{surface:x}")

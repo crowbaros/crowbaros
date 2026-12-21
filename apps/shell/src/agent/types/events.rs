@@ -82,10 +82,21 @@ pub(crate) enum HistoryDelivery {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchOutcome {
+    Started { thread: String, title: String },
+    Refused(String),
+    Unconfirmed,
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEvent {
+    LaunchFinished {
+        key: String,
+        outcome: LaunchOutcome,
+    },
     Forked {
         key: String,
         thread: String,
@@ -437,6 +448,7 @@ pub(crate) enum AgentCommand {
         parent: String,
     },
     Fork(crowbar_protocol::lever::ForkThread),
+    Launch(Box<crowbar_protocol::lever::LaunchThread>),
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
     CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy),
     ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy),

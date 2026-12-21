@@ -22,6 +22,7 @@ pub(crate) mod human_holds;
 pub(crate) mod icons;
 pub(crate) mod idle_inhibit;
 pub(crate) mod ids;
+pub(crate) mod launches;
 pub(crate) mod layer;
 pub(crate) mod limits;
 pub(crate) mod lock;

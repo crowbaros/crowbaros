@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod clone;
 mod drafts;
+mod launch;
 mod moves;
 
 use super::*;

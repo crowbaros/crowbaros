@@ -147,3 +147,12 @@ enum Next {
     Closed,
     Nothing,
 }
+
+/// The token in the reply to `launching`.
+pub(crate) fn launch_token(reply: &str) -> &str {
+    reply
+        .strip_prefix(r#"{"reply":"launching","token":""#)
+        .and_then(|rest| rest.strip_suffix(r#""}"#))
+        .filter(|token| token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap_or_else(|| panic!("not the reply to a launch: {reply}"))
+}

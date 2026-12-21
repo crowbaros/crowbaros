@@ -2,6 +2,15 @@ use super::*;
 use std::collections::HashSet;
 
 #[test]
+fn what_lever_tells_the_agent_of_a_display_mode_says_it_reverts_and_what_saves_it() {
+    let configure = descriptor_for(ActionId::DisplaysConfigure).summary;
+    for part in ["on its own", "15 seconds", "displays keep", "person first", "same turn"] {
+        assert!(configure.contains(part), "{part}: {configure}");
+    }
+    assert!(descriptor_for(ActionId::DisplaysKeep).summary.contains("15 seconds"));
+}
+
+#[test]
 fn a_field_marked_write_only_is_secret_and_no_other_is() {
     let mut with_secret = descriptor_for(ActionId::AppsStart);
     with_secret.input_schema = json!({
@@ -93,6 +102,37 @@ fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
         assert_eq!(desc.output_schema["type"], "object");
         assert_eq!(ActionId::from_parts(&desc.thing, &desc.act), Some(*id));
     }
+}
+
+#[test]
+fn theme_summaries_and_schemas_route_omarchy_themes_to_the_import() {
+    let summary = |id| descriptor_for(id).summary;
+    for id in [ActionId::ThemeInstall, ActionId::ThemeDownload] {
+        let text = summary(id);
+        for part in [
+            "CrowbarOS theme package",
+            "Omarchy",
+            "theme_create",
+            "import.format set to omarchy",
+        ] {
+            assert!(text.contains(part), "{id:?}: {text}");
+        }
+        let help = descriptor_for(id).description;
+        assert!(help.contains("theme create --import omarchy"), "{id:?}: {help}");
+    }
+    let text = summary(ActionId::ThemeCreate);
+    for part in [
+        "Omarchy GitHub URL",
+        "local folder",
+        "themes.omarchy.org/themes/",
+        "import.repository",
+        "before applying",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    let create = descriptor_for(ActionId::ThemeCreate).input_schema;
+    let local = &create["properties"]["import"]["oneOf"][0]["properties"]["path"]["description"];
+    assert!(local.as_str().unwrap().contains("colors.toml"), "{local}");
 }
 
 #[test]

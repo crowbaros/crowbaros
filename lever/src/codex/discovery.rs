@@ -71,6 +71,7 @@ impl ListedThread {
             (!title.is_empty()).then(|| title.chars().take(100).collect())
         });
         Some(ExternalSession {
+            relocated_from: Vec::new(),
             continuation_key: Some(continuation_key.to_string()),
             harness_session_id: self.id,
             cwd: self.cwd,
@@ -264,6 +265,7 @@ impl Turn {
                             state: if kind == "failed" { "failed" } else { "done" }.into(),
                             error: None,
                             prompt: None,
+                            ..ImportedSubagent::default()
                         });
                     }
                     continue;
