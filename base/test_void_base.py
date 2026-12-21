@@ -3251,7 +3251,8 @@ class PortalChecks(unittest.TestCase):
     def good_appearance(self):
         return '\n'.join([
             'had 0', 'initial 1', 'dark 1', 'light 2', 'restored 1', 'signals 2 1 ',
-            'namespaces org.freedesktop.appearance ',
+            'namespaces org.freedesktop.appearance org.gnome.desktop.interface ',
+            'gtk-keys text-scaling-factor ',
             f'backend {self.UID} {boot_checks.BUS_ADDRESS}', 'desktop CrowbarOS:GNOME',
         ]) + '\n'
 
@@ -3290,9 +3291,15 @@ class PortalChecks(unittest.TestCase):
                               ('initial 1', 'initial 2'),
                               ('signals 2 1', 'signals 2'), ('signals 2 1', 'signals 2 2 1'),
                               ('signals 2 1', 'signals '),
-                              ('namespaces org.freedesktop.appearance',
-                               'namespaces org.freedesktop.appearance org.gnome.desktop.interface'),
-                              ('namespaces org.freedesktop.appearance', 'namespaces '),
+                              ('namespaces org.freedesktop.appearance org.gnome.desktop.interface',
+                               'namespaces org.freedesktop.appearance'),
+                              ('namespaces org.freedesktop.appearance org.gnome.desktop.interface',
+                               'namespaces org.freedesktop.appearance org.gnome.desktop.interface '
+                               'org.gnome.desktop.wm.preferences'),
+                              ('namespaces org.freedesktop.appearance org.gnome.desktop.interface', 'namespaces '),
+                              ('gtk-keys text-scaling-factor', 'gtk-keys gtk-theme text-scaling-factor'),
+                              ('gtk-keys text-scaling-factor', 'gtk-keys font-name'),
+                              ('gtk-keys text-scaling-factor', 'gtk-keys '),
                               (f'backend {self.UID}', 'backend 0'),
                               (boot_checks.BUS_ADDRESS, 'unix:path=/tmp/other'),
                               ('desktop CrowbarOS:GNOME', 'desktop GNOME'),

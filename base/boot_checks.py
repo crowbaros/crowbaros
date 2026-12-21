@@ -699,6 +699,11 @@ PORTAL_IN_GUEST = (
 )
 
 
+PORTAL_APPEARANCE_SETTINGS = "org.freedesktop.appearance"
+PORTAL_GTK_SETTINGS = "org.gnome.desktop.interface"
+PORTAL_GTK_TEXT_SCALING = "text-scaling-factor"
+
+
 def changes(schemes):
     """The colour schemes apps are told of as the scheme goes through
     `schemes`: one for each that differs from the one before it."""
@@ -709,19 +714,22 @@ def portal_follows_the_appearance(out):
     """Whether the portal answers the person with the colour scheme of what
     they saved, dark and then light, comes back to what was saved before,
     tells apps of each change once, and serves no settings but ours, so
-    GTK's backend, which would report GNOME's, is not asked; and whether our
-    backend runs as the person, given their session bus, as their bus starts
-    it in the apps' environment."""
+    GTK's backend, which would report GNOME's, is not asked: of GTK's own
+    settings it gives the text scaling factor alone, which follows the
+    person's text size; and whether our backend runs as the person, given
+    their session bus, as their bus starts it in the apps' environment."""
     lines = labelled(out)
     initial, dark, light, restored = (only(lines, label) for label in ("initial", "dark", "light", "restored"))
     had = only(lines, "had")
     signals = (only(lines, "signals") or "").split()
     namespaces = (only(lines, "namespaces") or "").split()
+    gtk_keys = (only(lines, "gtk-keys") or "").split()
     backend = (only(lines, "backend") or "").split()
     return (initial in (DARK, LIGHT) and dark == DARK and light == LIGHT
             and restored == initial and (had == "1" or initial == DARK)
             and signals == changes([initial, dark, light, restored])
-            and namespaces == ["org.freedesktop.appearance"]
+            and namespaces == [PORTAL_APPEARANCE_SETTINGS, PORTAL_GTK_SETTINGS]
+            and gtk_keys == [PORTAL_GTK_TEXT_SCALING]
             and backend == [str(image.PERSON_UID), BUS_ADDRESS]
             and only(lines, "desktop") == DESKTOP_NAMES)
 
@@ -2228,6 +2236,9 @@ CHECKS = [
      "rm -f \"$d/.portal-signals\"; "
      f"echo \"namespaces $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
      "array:string: | grep -o 'string \"org[^\"]*\"' | cut -d'\"' -f2 | sort -u | tr '\\n' ' ')\"; "
+     f"echo \"gtk-keys $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
+     f"array:string:{PORTAL_GTK_SETTINGS} | grep -o 'string \"[^\"]*\"' | cut -d'\"' -f2 "
+     "| grep -v '^org' | sort -u | tr '\\n' ' ')\"; "
      f"echo \"backend $(proc {PORTAL_BACKEND})\"; "
      "echo \"desktop $(tr '\\0' '\\n' < "
      "\"/proc/$(pgrep -u \"$(id -u)\" -x -f /usr/libexec/xdg-desktop-portal | head -n 1)/environ\" "
