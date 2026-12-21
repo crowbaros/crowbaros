@@ -466,7 +466,7 @@ pub(crate) struct AgentSurface {
     _input_sub: Subscription,
     _input_events_sub: Subscription,
     _project_name_sub: Subscription,
-    window_subscriptions: Vec<Subscription>,
+    _release_sub: Subscription,
     _tick: Task<()>,
 }
 
@@ -588,12 +588,12 @@ impl AgentSurface {
             this.update_project_field(AgentIntent::ProjectNameChanged(name), cx);
         });
         let release_sub = cx.on_release(|this, cx| {
-            if this.model.read(cx).agent_window.is_some() {
+            if agent_window(this.model.read(cx)).is_some_and(|window| window.entity(cx).is_err()) {
                 this.remember_place(None, cx);
                 this.remember_list(None, cx);
-            }
-            if reconcile_drawer_window(&this.model, cx) {
-                cx.refresh_windows();
+                if reconcile_drawer_window(&this.model, cx) {
+                    cx.refresh_windows();
+                }
             }
         });
         let tick = cx.spawn(async move |this, cx| {
@@ -659,7 +659,7 @@ impl AgentSurface {
             _input_sub: input_sub,
             _input_events_sub: input_events_sub,
             _project_name_sub: project_name_sub,
-            window_subscriptions: vec![release_sub],
+            _release_sub: release_sub,
             _tick: tick,
         }
     }
@@ -3213,7 +3213,6 @@ impl AgentSurface {
     /// Tears down the surface's tracked state and cached images before its
     /// GPUI window closes.
     pub(crate) fn prepare_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.window_subscriptions.clear();
         self.put_away_quote(window, cx);
         self.remember_place(Some(window), cx);
         self.remember_list(Some(window), cx);
@@ -3238,11 +3237,9 @@ impl AgentSurface {
         let keep = !self.popped && self.model.read(cx).agent_window == Some(window.window_handle());
         self.prepare_put_away(window, cx);
         if keep {
+            window.set_input_region(None);
             window.set_layer_mapped(false);
             window.blur(cx);
-            if self.frame.borrow().behind_file_picker {
-                window.set_input_region(None);
-            }
             window.replace_root(cx, |_, _| EmptyView);
             self.model.update(cx, |m, _| {
                 m.hidden_drawer = Some((self.output.clone(), window.window_handle()));

@@ -135,12 +135,12 @@ fn open_drawer(
     log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
     let build = |window: &mut Window, cx: &mut Context<super::AgentSurface>| {
         let left = (summon.width - width).max(0.);
-        let mut view = super::AgentSurface::new(model.clone(), summon.output.clone(), left, summon.width, false, cx);
-        view.window_subscriptions.extend([
+        let observers = [
             cx.observe_window_display(window, super::AgentSurface::refit_drawer),
             cx.observe_window_bounds(window, super::AgentSurface::refit_drawer),
-        ]);
-        view
+        ];
+        cx.on_release(move |_, _| drop(observers)).detach();
+        super::AgentSurface::new(model.clone(), summon.output.clone(), left, summon.width, false, cx)
     };
     if let Some((output, kept)) = model.update(cx, |m, _| m.hidden_drawer.take())
         && let Some(handle) = kept.downcast::<super::AgentSurface>()
