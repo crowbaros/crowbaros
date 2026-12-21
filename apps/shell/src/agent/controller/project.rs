@@ -318,8 +318,8 @@ impl ProjectFormState {
                 && project.as_ref() == Some(&request.project)
                 && state.showing_project_error()
             {
-                state.clear_error();
                 state.forget_folder_catalog();
+                state.clear_error();
             }
             self.close();
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
@@ -333,7 +333,7 @@ impl ProjectFormState {
         self.name.clone_from(&name);
         if changed {
             self.error = None;
-            state.clear_draft_notice();
+            state.clear_error();
         }
         if let Some(place) = self.place.clone() {
             let offered = join_project_place(&place, &name);
@@ -357,7 +357,7 @@ impl ProjectFormState {
         if changed {
             self.clone_notice = None;
             self.error = None;
-            state.clear_draft_notice();
+            state.clear_error();
         }
         if let Some(place) = self.place.as_deref() {
             let offered = join_project_place(place, &self.name);

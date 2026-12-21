@@ -3382,6 +3382,14 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
         click_drawer_control(&view, win, "choose-draft-destination");
         assert!(control_bounds(&view, win, &format!("destination:{target}")).is_some());
         assert!(!has(win, Role::Alert, warning));
+        let expected = (change != "removed").then(|| target.to_owned());
+        view.read_with(win, |v, _| {
+            assert_eq!(
+                v.project_row.action.as_deref(),
+                Some(&crate::agent::ThreadAction::SetDestination(expected)),
+                "{change}"
+            );
+        });
         win.simulate_keystrokes("escape");
         assert!(has(win, Role::Alert, warning));
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
@@ -3391,7 +3399,11 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
         } else {
             win.simulate_keystrokes("ctrl-shift-p");
         }
-        click_drawer_control(&view, win, &format!("destination:{target}"));
+        if change == "removed" {
+            click_drawer_control(&view, win, &format!("destination:{target}"));
+        } else {
+            win.simulate_keystrokes("enter");
+        }
         deliver(&view, win, models);
         assert!(!has(win, Role::Alert, warning));
         assert!(!has(win, Role::Button, "Choose destination"));

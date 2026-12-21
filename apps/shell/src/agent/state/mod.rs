@@ -1761,13 +1761,19 @@ impl AgentState {
         self.modes_error.as_ref().map(|error| error.message.as_str())
     }
 
+    fn draft_folder_error(&self) -> Option<&str> {
+        if self.thread().is_some() || self.draft_project().is_none() {
+            return None;
+        }
+        self.modes_error
+            .as_ref()
+            .filter(|error| error.project)
+            .map(|error| error.message.as_str())
+    }
+
     pub(crate) fn showing_project_error(&self) -> bool {
-        self.thread().is_none()
-            && self.draft_project().is_some()
-            && self
-                .modes_error
-                .as_ref()
-                .is_some_and(|error| error.project && self.error() == Some(error.message.as_str()))
+        self.draft_folder_error()
+            .is_some_and(|message| self.error() == Some(message))
     }
 
     pub(crate) fn models(&self) -> &[ModelInfo] {
@@ -1829,13 +1835,7 @@ impl AgentState {
     }
 
     pub(crate) fn clear_error(&mut self) {
-        self.error = None;
-    }
-
-    pub(crate) fn clear_draft_notice(&mut self) {
-        if !self.showing_project_error() {
-            self.clear_error();
-        }
+        self.error = self.draft_folder_error().map(str::to_owned);
     }
 
     pub(crate) fn show_error(&mut self, message: impl Into<String>) {

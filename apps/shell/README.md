@@ -1697,7 +1697,9 @@ historical behavior evidence, not a current Fedora workflow.
   or press Enter. To check a saved folder without sending, choose
   **Recover folder** in the warning, then **Try again**. Escape returns
   to the draft. If you locate or change the folder, use **Choose destination**
-  in the warning to confirm where the draft belongs before sending.
+  in the warning to confirm where the draft belongs before sending. The
+  picker highlights the same project at its new location, or **No project**
+  if the project was removed. Type to search for another destination.
   If the folder picker is still waiting for a listing, let it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
   If a project moves in the list, the keyboard highlight follows it.

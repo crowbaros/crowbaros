@@ -563,9 +563,12 @@ impl AgentSurface {
                 .with_submit_cancel_keys(false);
             PROJECT_SEARCH_FIELD.fit(field, ui_palette)
         });
-        let project_search_sub = cx.subscribe(&project_search, |this, _, event, cx| {
+        let project_search_sub = cx.subscribe(&project_search, |this, search, event, cx| {
             if *event == crowbar_ui::TextInputEvent::Changed {
                 this.project_row.reset();
+                if search.read(cx).is_empty() {
+                    this.project_row.action = this.model.read(cx).agent.recovery_destination().map(Box::new);
+                }
                 cx.notify();
             }
         });

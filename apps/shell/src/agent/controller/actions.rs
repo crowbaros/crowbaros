@@ -596,7 +596,7 @@ impl AgentController {
                 };
                 self.shares.close_share_menu();
                 self.fetches.picker_put_away();
-                self.state.clear_draft_notice();
+                self.state.clear_error();
                 self.project.open(panel, effects);
             }
             ThreadAction::OpenProjectFolder {
@@ -617,7 +617,7 @@ impl AgentController {
             ThreadAction::OpenClone => self.project.open_clone(&self.state, effects),
             ThreadAction::CancelMakeProject => {
                 self.project.close();
-                self.state.clear_draft_notice();
+                self.state.clear_error();
                 effects.push(AgentEffect::Focus(
                     if self.state.list_view() || self.state.needs_first_run_card() {
                         FocusTarget::Surface

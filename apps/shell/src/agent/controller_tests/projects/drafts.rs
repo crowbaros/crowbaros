@@ -371,6 +371,17 @@ fn changing_draft_material_keeps_the_folder_warning_until_a_fresh_check() {
         assert_eq!(ctrl.state().error(), Some(warning));
         assert_eq!(ctrl.render_snapshot().draft_recovery.as_ref(), Some(&recovery));
     }
+    no_replay(&act(&mut ctrl, ThreadAction::ToggleShareMenu));
+    assert!(ctrl.render_snapshot().share_menu.is_some());
+    assert_eq!(ctrl.state().error(), Some(warning));
+    no_replay(&act(
+        &mut ctrl,
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Once),
+    ));
+    assert!(ctrl.render_snapshot().share_menu.is_none());
+    assert_eq!(ctrl.state().error(), Some(warning));
+    no_replay(&act(&mut ctrl, ThreadAction::ClearClipboardShare));
+    assert_eq!(ctrl.render_snapshot().draft_recovery.as_ref(), Some(&recovery));
     act(&mut ctrl, ThreadAction::AddProject);
     act(&mut ctrl, ThreadAction::CloneProject);
     ctrl.handle_intent(AgentIntent::ProjectFolderChanged("/other/Edition".into()));
