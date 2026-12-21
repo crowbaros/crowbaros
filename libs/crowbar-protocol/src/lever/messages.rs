@@ -498,6 +498,7 @@ pub enum ClientRequest {
     SetTitleModel {
         titles: TitleModel,
     },
+    AgentHome(super::AgentHomeRequest),
     CapabilityStatus,
     ThreadImageStatus {
         thread: String,
@@ -797,6 +798,7 @@ pub enum Reply {
     TitleModel {
         titles: TitleModel,
     },
+    AgentHome(super::AgentHomeReply),
     CapabilityStatus(CapabilityStatus),
     ThreadImageStatus(ThreadImageStatus),
     GeneratedImage(GeneratedImageResult),

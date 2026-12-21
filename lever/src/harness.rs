@@ -186,6 +186,7 @@ pub struct HarnessLaunchOptions {
     pub review_home: Option<PathBuf>,
     pub image_generation: Option<EphemeralImageSession>,
     pub session_continuation_key: Option<String>,
+    pub sensitive_env: Vec<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
     pub background_compaction: Option<bool>,
@@ -352,6 +353,8 @@ pub struct ExternalSession {
     pub continuation_key: Option<String>,
     pub harness_session_id: String,
     pub cwd: String,
+    /// Folders the harness explicitly records this session moving from.
+    pub relocated_from: Vec<String>,
     pub title: Option<String>,
     pub created: Option<i64>,
     pub updated: Option<i64>,
@@ -376,17 +379,21 @@ pub struct ImportedAct {
 }
 
 /// One imported subagent within a turn read from a harness's history.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedSubagent {
     pub harness_session_id: String,
     pub title: String,
     pub state: String,
     pub error: Option<String>,
     pub prompt: Option<String>,
+    pub answer: String,
+    pub acts: Vec<ImportedAct>,
+    pub at: Option<u64>,
+    pub after_acts: Option<usize>,
 }
 
 /// One imported turn read from a harness's history into Lever's record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedTurn {
     pub reference: Option<String>,
     pub in_progress: bool,

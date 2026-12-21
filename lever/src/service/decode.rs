@@ -284,6 +284,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Commands { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
+        | ClientRequest::AgentHome(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -532,6 +533,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "watch" => ClientRequest::Watch,
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
+        "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
+            Ok(request @ ClientRequest::AgentHome(_)) => request,
+            _ => return refused("Check the definition path, scope and action."),
+        },
         "capability-status" => ClientRequest::CapabilityStatus,
         "thread-image-status" => ClientRequest::ThreadImageStatus { thread: thread(value)? },
         "project-capability-status" | "set-project-capabilities" => {
@@ -2066,6 +2071,7 @@ mod tests {
             ClientRequest::SetTitleModel {
                 titles: TitleModel::default(),
             },
+            ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
             ClientRequest::CapabilityStatus,
             ClientRequest::ThreadImageStatus { thread: "t1".into() },
             ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery::folder("/work".into())),

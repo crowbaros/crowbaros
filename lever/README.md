@@ -21,9 +21,11 @@ This workspace also holds:
 
 - `crowbar-stub-harness` (`examples/crowbar-stub-harness/`): a scripted ACP v1
   stub harness in Rust for Lever's and `crowbar-agent`'s tests.
-- `crowbar-stub-claude` (`examples/crowbar-stub-claude.rs`): a scripted Claude
-  Code `stream-json` stdio stub for `lever`'s Claude Code integration tests
-  (`tests/suite/claude_code.rs`).
+- [`crowbar-stub-claude`](examples/crowbar-stub-claude.rs) speaks Claude
+  Code's `stream-json` protocol and writes [project transcripts](examples/crowbar-stub-claude/transcript.rs).
+  The [discovery tests](tests/suite/claude_code/discovery.rs) run it in a
+  temporary account outside Lever, then open and continue its session in
+  Lever. These tests use synthetic data and need no sign-in.
 - `crowbar-tree-driver` (`src/bin/tree_driver/`): Lever's tree bridge alone,
   for the lab's compositor check. Only an image built with the lab account
   holds it.
@@ -614,6 +616,85 @@ to the shipped skill counts as the same version.
 Lever synchronizes at startup and on a background worker when instance
 settings affecting these paths change.
 
+### Personal instructions and skills
+
+Use [`crowbar-agent home`](client/README.md#personal-instructions-and-skills)
+to manage the Agent's home. Lever makes `~/.crowbar-agent` a private Git
+repository on the first save. Each tracked file holds one definition.
+A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
+The rest is `instructions/NAME.md` or `skills/NAME/SKILL.md`. Use a label
+of your choice for a machine, the harness instance ID and the project ID.
+IDs start with a letter or digit and can contain hyphens and underscores.
+Names use lowercase letters and digits with single hyphens between words.
+Both are ASCII, up to 64 characters.
+
+Each definition holds up to 64 KiB of nonempty UTF-8 Markdown. A skill
+starts with four lines, then its instructions. For `global/skills/check/SKILL.md`
+the name must be `check` and the description fits on one line of up to
+1,024 bytes.
+
+```markdown
+---
+name: check
+description: Check the examples in a guide.
+---
+
+Read each example and report any steps it leaves out.
+```
+
+Only the person can use `agent-home` on the person socket. Lever checks
+the caller and runs one operation at a time off the event loop. There is
+no broadcast. Resolve takes a context with any of `machine`, `harness`
+and `project`. An omitted scope contributes nothing. Global always applies.
+
+```json
+{"op":"agent-home","action":"resolve","context":{"harness":"one","project":"p-a"}}
+```
+
+```json
+{"reply":"agent-home","result":"resolved","revision":null,"definitions":[]}
+```
+
+For each kind and name, `selected` gives the path with the highest priority,
+in order of project, harness, machine, global. Each entry in `shadowed`
+gives a lower-priority `path` and `conflict`, true when its bytes differ
+from the selected file. Read either path at the returned revision to
+compare the sources. An instruction and a skill can share a name.
+
+The other actions use the same `op` and `reply`.
+
+- `list` returns `result: "list"`, the saved `paths` and `revision`.
+  Both list and resolve give a null revision before the first commit.
+- `read` takes a `path` and optional commit ID `at`. It returns
+  `result: "read"`, `path`, `text` and `revision`. A missing file is refused.
+- `edit` takes `path` and `text`. `remove` takes `path`. `recover` takes
+  `path` and the `revision` to read. All three require `expected` to
+  replace or remove a saved file. Omit it to create a file or recover
+  a deleted one. Each returns `result: "saved"`, `path` and `revision`.
+- `history` takes a `path` and returns `result: "history"` and `versions`
+  newest first. Each version has a `revision`, `time` in Unix seconds and
+  `change` of `created`, `edited` or `removed`. A page scans up to 256
+  first-parent commits. Pass the returned `before` to continue even if
+  the page is empty. A null `before` ends the history.
+
+Lever reads saved files on `main`. Revisions are full commit IDs in that
+history. The file at `expected` must still match the saved file. Other
+files can change in the meantime. Lever checks the working file and
+staging area, refuses a local edit to the same path and commits only the
+requested change. Recover copies one version forward. Identical text keeps
+the current revision. The repository holds up to 4,096 definitions.
+
+If a manual commit left an invalid definition, use its revision from
+`history` with `--expect` to recover an earlier valid version. Lever can
+keep up to 1 MiB of the original file for rollback while Git saves the
+change. Repair larger files directly in Git before using Lever again.
+
+Lever never imports a project's guidance or the harness's files here.
+It keeps credentials, local folder associations, permissions, command
+trust and thread records separate. Keep secrets out of names and text.
+Removing a definition leaves its history readable. Inspecting definitions
+runs no commands, grants no access and sends no instructions to a harness.
+
 ## The harness
 
 Lever is the client in ACP and the harness is the agent. What Lever does with
@@ -694,7 +775,11 @@ ACP today:
   subagent it starts, and asks the person nothing. When the record cannot
   take that turn, the harness is stopped. A Stop of one turn leaves
   an older turn's subagent working, with any subagent it launches, and the
-  harness running for them.
+  harness running for them. A nested subagent first reported after its
+  launcher stops belongs to the launcher's turn. Lever stops it too and
+  keeps its requests out of the waiting list. The same Stop applies if the
+  child ran before. A new turn from the person can resume that child.
+  When a launcher resumes, its new children follow the resumed work.
 - **Models and their providers.** The Models are the values of the session
   configuration option of category `model`. A Model's provider is the group
   the harness lists it under. A harness that lists its Models with no groups,
@@ -1423,7 +1508,72 @@ ACP today:
     folder (`~/.gemini` by default) unless the instance has explicit
     `watch_paths`. A change tells Lever to ask the CLI for its sessions
     with `session/list`. Only the CLI reads its conversation databases.
-  - **Listing without keeping the harness running.** After a short debounce
+  - **Claude Code terminal sessions.** Lever watches `projects` and the
+    project folders directly inside it in each enabled instance's Claude
+    Code folder. The instance's `CLAUDE_CONFIG_DIR` takes precedence over
+    `config_dir`. Relative paths and `~` start at the instance's home.
+    The default is `~/.claude`. Additional `watch_paths` can trigger a
+    scan. Only the instance's own `projects` folder supplies transcripts.
+    When the home or config path is kept in the keyring, Lever skips
+    discovery for that instance, even with extra watch paths. For threads
+    started in Lever it saves a fingerprint of the resolved account folder
+    so it can verify the same folder after a restart without recording the
+    private path. An older thread with only a default folder recorded
+    cannot establish which private folder it used. Lever refuses to resume
+    that session even if the private folder has stayed the same.
+
+    A [background scan](src/claude/discovery.rs) reads
+    `projects/<project>/<uuid>.jsonl` without launching Claude Code.
+    It uses the session's folder and timestamps, and prefers the person's
+    title over a generated title, summary or first message. A session needs
+    a message from the person. A slash command counts when Claude Code
+    replies to it. Lever shows the command and arguments and omits the
+    skill expansion. Local commands without a reply, metadata, sidechains,
+    native helpers and sessions Lever started stay out of the list.
+    The same UUID can belong to different accounts. Two projects in one
+    account claiming the same UUID are ambiguous and Lever skips them both.
+
+    A transcript from another folder cannot change the listed thread's
+    title or time. If Claude Code records a move from the listed folder,
+    an unopened thread can follow it within the account. Lever matches
+    the new folder to a project again, including when the original folder
+    had several matches. It keeps the thread in place if the person chose
+    a project or the thread belongs to a managed copy.
+
+    The [reader](src/claude/transcript.rs) accepts regular files up to
+    64 MiB with lines up to 8 MiB. It reads only the length at open and
+    follows no links inside `projects`. Lever logs a count of unreadable
+    or ambiguous files without paths or contents. An unfinished JSON line
+    keeps that session out of the scan until a later write. Lever remembers
+    the failed read and retries when the file changes. Other sessions
+    still appear. If a listed transcript becomes unreadable, opening it
+    can be retried without leaving part of its history in the thread.
+
+    On first open or send, the [history reader](src/claude/history.rs)
+    checks the original account, UUID and working folder. Tool results
+    complete the acts they name. An `Agent` or `Task` call keeps its
+    helper's prompt, answer and acts under the parent turn. Lever uses the
+    result's agent ID or a matching `.meta.json` file to find
+    `<uuid>/subagents/agent-<id>.jsonl`. Helper files share a separate
+    64 MiB budget. Each helper file must match just one call, and each
+    call just one helper file. If the links conflict, a helper file is
+    missing or incomplete, or the subagents folder has more than 1,024
+    entries, Lever keeps the result available in the parent transcript.
+    Lever removes private share blocks even when a marker spans several
+    pieces of text. It hides known session, tool and helper IDs before
+    placing acts in the reply. Lever can index up to 1 MiB of IDs. If
+    the main transcript exceeds this limit, Lever leaves the thread
+    unopened. If a helper exceeds the remaining space, Lever keeps the
+    parent result.
+
+    Lever reads messages in file order. After a rewind, the thread may
+    include replies Claude Code left behind. Input and output from shell
+    mode can appear as separate messages with their original tags.
+    Opening a thread starts no Claude Code session. Sending a follow-up
+    starts Claude Code with `--resume=<uuid>` in that folder on the same
+    account. The [signed-in check](../docs/development/lever-claude-discovery-2026-12-21.md)
+    covers listing and opening one terminal session.
+  - **Listing over ACP.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
     the first change while the store keeps changing), a background worker runs
     a one-shot listing command against the harness and closes it as soon as the
@@ -1517,8 +1667,9 @@ ACP today:
   - **Lazy import on open or send.** A newly discovered session becomes a thread
     in Lever's database with its own `t-...` ID and the folder (`cwd`) it was
     started in, and appears in `list` and live `thread-changes` updates. The first
-    `resume` (or a direct `send` before `resume`) loads the session through ACP
-    `session/load`, records its replayed turns, acts, and subagents atomically
+    `resume` (or a direct `send` before `resume`) asks the adapter to load
+    the session. ACP adapters use `session/load`. Lever records the
+    replayed turns, acts, and subagents atomically
     in Lever's SQLite database, and clears its pending-import flag. Later
     resumes read straight from SQLite without starting the harness, and a
     follow-up message continues the same harness session. When projects
