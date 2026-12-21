@@ -128,6 +128,8 @@ pub fn run() -> ExitCode {
         Command::HarnessesReset { id } => commands::harnesses_reset(&mut lever, id),
         Command::Lifecycle { op, thread } => commands::lifecycle(&mut lever, op, thread),
         Command::List => commands::list(&mut lever),
+        Command::Projects => commands::projects(&mut lever),
+        Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread),
         Command::Modes { instance } => commands::modes(&mut lever, instance.as_deref()),
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),

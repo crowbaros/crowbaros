@@ -21,6 +21,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
+| [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -183,6 +184,22 @@ Run `lab/void/desktop_check.py --only windows`. Read the numbered
 | 10–12 | Snap Terminal left and choose it in the open-window picker. The summary reads 50% × 100%. Reset leaves the Editor override and the opt-out switch takes focus. |
 | 13–16 | At 300% check the default, guide, picker and app controls for readable labels, visible focus and separation from the footer. |
 | 17–18 | After restarting the shell, restarting Fulcrum and rebooting, Editor uses the same fractions on a second display at 100% and 125%. |
+
+### Review a project launch
+
+Run `lab/void/desktop_check.py --only project-launch` with the disposable
+account and scripted Model. Inspect `drawer-launch-*.png` in order.
+
+| Input | Frame | What to check |
+| --- | --- | --- |
+| Enter `/launch Check the ending`, search for Books and press Enter | 01 | Two projects with distinct folders stay open for a choice. |
+| Pick the second folder and type in the source | 02 | The link fits above the message box. Focus and the draft stay in the source. |
+| Open the link and go Back | 03, 04 | The chosen folder has the message. Back restores the draft. |
+| Start another thread, search for Garden and press Enter | 05, 06 | A single keyboard choice starts independent work. The source stays in front. |
+
+With the drawer closed, the terminal tries the ambiguous name and launches
+in Garden twice with one key. Check for one new thread, the same link on
+both attempts, and focus in the same terminal.
 
 ### Review a drawer change
 
