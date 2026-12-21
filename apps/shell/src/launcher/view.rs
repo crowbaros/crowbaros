@@ -457,7 +457,7 @@ impl Launcher {
                 (false, true) => item.kind.label().to_owned(),
                 (false, false) => item.subtitle.clone(),
             })
-            .when_some(description, |d, description| d.aria_description(description))
+            .when_some(description, gpui::StatefulInteractiveElement::aria_description)
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
             .flex_none()
