@@ -824,9 +824,15 @@ fn lever_settings_can_supply_a_global_frame_but_cannot_have_an_override(cx: &mut
         })
         .unwrap();
     query(&mut win, ">default for focused app");
-    assert!(handle.read_with(cx, |v, _| {
-        !v.items.iter().any(|entry| entry.kind == ItemKind::Command(Command::AppPlacement))
-    }).unwrap());
+    assert!(
+        handle
+            .read_with(cx, |v, _| {
+                !v.items
+                    .iter()
+                    .any(|entry| entry.kind == ItemKind::Command(Command::AppPlacement))
+            })
+            .unwrap()
+    );
     query(&mut win, "#leversettings");
     win.simulate_keystrokes("tab");
     win.run_until_parked();

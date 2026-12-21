@@ -111,6 +111,10 @@ fn windows_has_a_keyboard_path_to_capture_toggle_and_reset_on_a_compact_display(
     visible(cx, Role::Button, guide);
     keypress(cx, "right");
     focused(cx, Role::Button, pick);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Add app override…");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, pick);
     keypress(cx, "enter");
     let window = "Field notes · Writer · Workspace 3";
     focused(cx, Role::Button, window);
@@ -185,6 +189,12 @@ fn add_opt_out_and_remove_an_app_without_changing_the_global_default(cx: &mut Te
     let settings = placement::load_saved(&storage).unwrap().unwrap();
     assert_eq!(settings.apps["org.example.Writer"], placement::AppRule::AppDefault {});
     assert_eq!(settings.global, Some(rect));
+    keypress(cx, "space");
+    focused(cx, Role::Button, "Set with guide window… for Writer");
+    assert!(placement::load_saved(&storage).unwrap().unwrap().apps.is_empty());
+    keypress(cx, "end");
+    keypress(cx, "up");
+    keypress(cx, "space");
     keypress(cx, "end");
     focused(cx, Role::Button, "Remove override for Writer");
     keypress(cx, "enter");
@@ -299,6 +309,8 @@ fn guide_reports_its_frame_and_returns_focus_after_cancel_or_save(cx: &mut TestA
     cx.run_until_parked();
     let updated = placement::load_saved(&storage).unwrap().unwrap();
     assert!(!updated.global.unwrap().apply_size);
+    visible(cx, Role::Label, "Position only · Left 20% · Top 10%");
+    visible(cx, Role::Label, "Left 200 · Top 80 px");
     focused(cx, Role::Button, open);
 }
 
@@ -348,12 +360,18 @@ fn a_compact_guide_edits_only_the_named_override_and_the_row_stays_reachable(cx:
     let saved = placement::load_saved(&storage).unwrap().unwrap();
     assert!(saved.global.is_none());
     assert_eq!(saved.placement(Some("org.example.Writer")).unwrap().width_bp, 6000);
+    keypress(cx, "end");
+    keypress(cx, "up");
+    keypress(cx, "space");
+    keypress(cx, "space");
+    assert_eq!(placement::load_saved(&storage).unwrap().unwrap(), saved);
     for (width, height) in [(423., 214.), (316., 152.), (213., 133.)] {
         resize(cx, width, height);
         keypress(cx, "end");
         focused(cx, Role::Button, "Remove override for Writer");
         keypress(cx, "up");
         focused(cx, Role::Switch, "Let app choose its own size & place for Writer");
+        visible(cx, Role::Status, "Writer");
         keypress(cx, "up");
         focused(cx, Role::Switch, "Apply default size for Writer");
         keypress(cx, "up");

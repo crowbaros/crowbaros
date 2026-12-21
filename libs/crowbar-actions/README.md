@@ -832,6 +832,8 @@ and fit within 10,000 basis points on both axes. Size applies by default.
 Changing just `--apply-size` keeps the saved rectangle. Capturing another
 frame keeps the target's saved size switch. The `app_default`
 mode takes only the app ID. Removing that override restores inheritance.
+Lever Settings and placement guides manage their own placement and do
+not accept app overrides.
 
 Each answer contains `settings` and `live`. Schema 1 in
 `$XDG_CONFIG_HOME/crowbaros/windows.json` (normally under `~/.config`)

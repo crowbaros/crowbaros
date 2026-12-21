@@ -419,7 +419,7 @@ impl Settings {
         let notice = match self.page {
             PageId::Appearance => self.pages.appearance.state.compact_notice(),
             PageId::Displays => self.pages.displays.state.compact_notice(),
-            PageId::Windows => None,
+            PageId::Windows => self.pages.windows.focused_app(window),
             PageId::Network => self.pages.network.state.compact_notice(),
             PageId::Storage => self.pages.storage.compact_notice(window),
             PageId::Sound => self

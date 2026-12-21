@@ -197,7 +197,16 @@ impl View<'_> {
             .role(Role::Switch)
             .aria_label(name)
             .aria_toggled(toggled(checked))
-            .child(div().flex_1().min_w_0().child(label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(p.interface.emphasis())
+                    .child(label),
+            )
+            .when(!choices::stacked(self.w), |d| {
+                d.child(div().text_color(rgb(p.muted)).child(if checked { "On" } else { "Off" }))
+            })
             .child(toggle_pill(checked, p));
         choices::activate(switch, enabled, self.cx, move |this, w, cx| {
             this.navigation.browsing = false;
@@ -243,7 +252,11 @@ impl View<'_> {
             .gap_1()
             .font_family(crowbar_ui::FONT_MONO)
             .text_size(p.mono.px(TEXT_SUPPORTING));
-        let label = rect.map_or_else(|| "CrowbarOS default".into(), summary);
+        let label = match rect {
+            Some(r) if !r.apply_size => format!("Position only · Left {} · Top {}", percent(r.x_bp), percent(r.y_bp)),
+            Some(r) => summary(r),
+            None => "CrowbarOS default".into(),
+        };
         text = text.child(
             div()
                 .id("placement-summary")
@@ -255,12 +268,13 @@ impl View<'_> {
             let resolve = |n: i32, bp: u16| ((i64::from(n) * i64::from(bp) + 5000) / 10000) as i32;
             let w = resolve(width, rect.width_bp).max(1);
             let h = resolve(height, rect.height_bp).max(1);
-            let px = pixels(
-                resolve(width, rect.x_bp).min(width - w),
-                resolve(height, rect.y_bp).min(height - h),
-                w,
-                h,
-            );
+            let x = resolve(width, rect.x_bp).min(width - w);
+            let y = resolve(height, rect.y_bp).min(height - h);
+            let px = if rect.apply_size {
+                pixels(x, y, w, h)
+            } else {
+                format!("Left {x} · Top {y} px")
+            };
             text = text.child(
                 div()
                     .id("placement-pixels")
@@ -300,6 +314,7 @@ impl View<'_> {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .items_center()
                     .justify_between()
@@ -309,7 +324,7 @@ impl View<'_> {
             )
     }
 
-    fn override_row(&self, app: String, rule: Option<&AppRule>) -> Div {
+    fn override_row(&self, app: String, rule: Option<&AppRule>) -> Stateful<Div> {
         let target = Some(app.clone());
         let p = self.p;
         let name = self.page.desktop.name(&app).to_owned();
@@ -336,14 +351,11 @@ impl View<'_> {
                     ),
             );
         card(p)
+            .id(gpui::SharedString::from(format!("placement-app-{app}")))
+            .role(Role::Group)
+            .aria_label(format!("{name} · {state}"))
             .when(Layout::fit(self.w) != Layout::Sidebar, |d| d.p_2().gap_1())
-            .child(
-                div()
-                    .id(gpui::SharedString::from(format!("placement-app-{app}")))
-                    .role(Role::Group)
-                    .aria_label(format!("{name} · {state}"))
-                    .child(header),
-            )
+            .child(header)
             .child(self.actions(target.clone()))
             .child(self.switch(
                 Control::ApplySize(target.clone()),

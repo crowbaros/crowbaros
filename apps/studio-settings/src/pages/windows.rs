@@ -3,10 +3,7 @@
 mod guide;
 mod view;
 
-use super::{
-    PageId, SettingsPage,
-    common::{scope_label, tab_focus},
-};
+use super::{PageId, SettingsPage, common::scope_label};
 use crate::{Settings, async_state::AsyncState, theme::Palette};
 use crowbar_actions::{
     apps,
@@ -158,6 +155,7 @@ pub(crate) struct WindowsPage {
     desktop: Desktop,
     picker: Option<Picker>,
     adding: Option<String>,
+    paused: HashMap<String, placement::Placement>,
     focus: HashMap<Control, FocusHandle>,
     order: Vec<Control>,
     restore: Option<Control>,
@@ -186,6 +184,7 @@ impl WindowsPage {
             desktop: Desktop::default(),
             picker: None,
             adding: None,
+            paused: HashMap::new(),
             focus: HashMap::new(),
             order: Vec::new(),
             restore: None,
@@ -268,7 +267,22 @@ impl WindowsPage {
         }
     }
 
-    fn move_focus(&self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Settings>) {
+    pub(crate) fn focused_app(&self, w: &Window) -> Option<&str> {
+        if self.state.is_in_flight() || self.guide.is_some() {
+            return None;
+        }
+        let key = self.focus.iter().find(|(_, f)| f.is_focused(w))?.0;
+        match key {
+            Control::Guide(Some(app))
+            | Control::Pick(Some(app))
+            | Control::ApplySize(Some(app))
+            | Control::AppDefault(app)
+            | Control::Reset(Some(app)) => Some(self.desktop.name(app)),
+            _ => None,
+        }
+    }
+
+    fn move_focus(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Settings>) {
         if event.keystroke.modifiers.modified() {
             return;
         }
@@ -289,6 +303,7 @@ impl WindowsPage {
             _ => return,
         };
         w.focus(stops[next], cx);
+        self.clear_transient_status();
         cx.stop_propagation();
         cx.notify();
     }
@@ -323,8 +338,7 @@ impl WindowsPage {
             }
             Control::App(app) => {
                 self.picker = None;
-                self.adding = Some(app.clone());
-                self.restore = Some(Control::Guide(Some(app)));
+                self.edit_app(app);
             }
             Control::Window(window) => {
                 let Some(Picker::Windows(app_id)) = self.picker.clone() else {
@@ -347,14 +361,19 @@ impl WindowsPage {
             }
             Control::AppDefault(app) => {
                 if report.settings.apps.get(&app) == Some(&AppRule::AppDefault {}) {
-                    self.save(
-                        Change::Reset(PlacementResetArgs {
-                            app_id: Some(app),
+                    if let Some(saved) = self.paused.get(&app).copied() {
+                        self.save(Change::Set(PlacementSetArgs::custom(Some(app), saved)), cx);
+                    } else {
+                        let reset = PlacementResetArgs {
+                            app_id: Some(app.clone()),
                             all: false,
-                        }),
-                        cx,
-                    );
+                        };
+                        self.save_then_edit(Change::Reset(reset), Some(app), cx);
+                    }
                 } else {
+                    if let Some(saved) = report.settings.placement(Some(&app)) {
+                        self.paused.insert(app.clone(), saved);
+                    }
                     self.save(
                         Change::Set(PlacementSetArgs {
                             app_id: Some(app),
@@ -379,10 +398,14 @@ impl WindowsPage {
         cx.notify();
     }
 
-    fn saved(&mut self, report: PlacementReport) {
-        if let Some(Picker::Windows(app)) = self.picker.take() {
-            self.restore = Some(Control::Pick(app));
-        }
+    fn edit_app(&mut self, app: String) {
+        self.adding = Some(app.clone());
+        self.restore = Some(Control::Guide(Some(app)));
+    }
+
+    fn sync_overrides(&mut self, report: &PlacementReport) {
+        self.paused
+            .retain(|app, _| report.settings.apps.get(app) == Some(&AppRule::AppDefault {}));
         if self
             .adding
             .as_ref()
@@ -390,10 +413,21 @@ impl WindowsPage {
         {
             self.adding = None;
         }
+    }
+
+    fn saved(&mut self, report: PlacementReport) {
+        if let Some(Picker::Windows(app)) = self.picker.take() {
+            self.restore = Some(Control::Pick(app));
+        }
+        self.sync_overrides(&report);
         self.state.finish_mutation_ok(report, "Window placement saved.");
     }
 
     fn save(&mut self, change: Change, cx: &mut Context<Settings>) {
+        self.save_then_edit(change, None, cx);
+    }
+
+    fn save_then_edit(&mut self, change: Change, edit: Target, cx: &mut Context<Settings>) {
         if !self.state.begin_mutation("Saving window placement…") {
             return;
         }
@@ -404,7 +438,14 @@ impl WindowsPage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.windows;
                 match result {
-                    Ok(report) => page.saved(report),
+                    Ok(report) => {
+                        page.saved(report);
+                        if this.page == PageId::Windows
+                            && let Some(app) = edit
+                        {
+                            page.edit_app(app);
+                        }
+                    }
                     Err(error) => page.state.finish_mutation_err(error, "Placement could not be saved."),
                 }
                 cx.notify();
@@ -423,6 +464,7 @@ impl SettingsPage for WindowsPage {
         self.dismiss_guide(cx);
         self.picker = None;
         self.adding = None;
+        self.paused.clear();
         self.restore = None;
     }
 
@@ -444,7 +486,10 @@ impl SettingsPage for WindowsPage {
         self.order = self.controls();
         let mut previous = std::mem::take(&mut self.focus);
         for key in &self.order {
-            let focus = previous.remove(key).unwrap_or_else(|| tab_focus(cx));
+            let focus = previous
+                .remove(key)
+                .unwrap_or_else(|| cx.focus_handle())
+                .tab_stop(self.enabled(key));
             self.focus.insert(key.clone(), focus);
         }
         if let Some(key) = self.restore.take() {
@@ -493,17 +538,10 @@ impl SettingsPage for WindowsPage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.windows;
                 page.desktop = desktop;
-                if let Ok(report) = &report
-                    && page
-                        .adding
-                        .as_ref()
-                        .is_some_and(|app| report.settings.apps.contains_key(app))
-                {
-                    page.adding = None;
-                }
                 match report {
                     Ok(report) => {
                         log::info!("STUDIO event=windows-loaded live={}", report.live);
+                        page.sync_overrides(&report);
                         page.state.finish_ready(report);
                     }
                     Err(error) => page.state.finish_load_failed(error),
@@ -539,6 +577,8 @@ impl SettingsPage for WindowsPage {
             "Saving window placement…".into()
         } else if self.guide.is_some() {
             "Move and resize the guide window.".into()
+        } else if !self.state.status.is_empty() {
+            self.state.status.clone()
         } else if let Some(report) = self.state.value() {
             scope_label(report.live).into()
         } else {
@@ -548,6 +588,12 @@ impl SettingsPage for WindowsPage {
 
     fn error(&self) -> Option<String> {
         self.state.error().map(str::to_owned)
+    }
+
+    fn clear_transient_status(&mut self) {
+        if !self.state.is_in_flight() {
+            self.state.status.clear();
+        }
     }
 
     fn render(&self, p: Palette, w: &Window, cx: &Context<Settings>) -> Div {

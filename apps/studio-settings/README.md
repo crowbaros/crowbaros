@@ -675,7 +675,8 @@ percentages of the usable display and in logical pixels.
 
 Choose **Set with guide window…**. Move and resize the guide on the
 display you want to use. **Enter** saves its outer frame and returns to
-Settings. **Escape** or closing the guide cancels. **Use an open window…**
+Settings. **Escape**, closing the guide or leaving the Windows page
+cancels an unsaved guide. **Use an open window…**
 can take the same measurements from a floating or snapped window.
 Turn off **Apply default size** to keep the position and let each app
 choose its size. Saving another frame keeps that choice.
@@ -683,7 +684,10 @@ choose its size. Saving another frame keeps that choice.
 
 Choose **Add app override…** for an installed or open app. Save a guide,
 use one of that app's open windows, or turn on **Let app choose its own
-size & place**. **Remove override** returns the app to the global rule.
+size & place**. Turning the switch back off on the same visit restores
+that app's custom frame if it had one. Otherwise the row stays open
+while you choose a frame. **Remove override** returns the app to the global
+rule. Lever Settings always opens beside the drawer and has no override.
 Tab or use the arrow keys to move through controls, Home and End to reach
 the first or last, Enter or Space to choose and Escape to leave a picker.
 F5 refreshes the placement and available windows.

@@ -523,7 +523,10 @@ mod tests {
         let clear = r#"{"op":"clear_window_placement","all":true}"#;
         let (adapter, peer) = scripted(vec![
             (clear, &[r#"{"reply":"ok"}"#]),
-            (contract!("configure_window_default.request"), &[contract!("configure_window_default.reply")]),
+            (
+                contract!("configure_window_default.request"),
+                &[contract!("configure_window_default.reply")],
+            ),
             (
                 r#"{"op":"configure_window_app","app_id":"foot","mode":"app_default"}"#,
                 &[r#"{"reply":"error","message":"rejected"}"#],
