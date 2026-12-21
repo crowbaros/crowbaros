@@ -101,12 +101,14 @@ pub(crate) fn run(home: &Path, request: Request) -> Result<Answer> {
             paths: history::catalog(head.as_ref())?.into_keys().collect(),
         }),
         Request::Resolve { context } => {
-            let definitions = context.resolve(&history::catalog(head.as_ref())?).map_err(invalid)?;
-            if let (Some(repo), Some(head)) = (repo, head.as_ref()) {
+            let catalog = history::catalog(head.as_ref())?;
+            let definitions = context.resolve(&catalog).map_err(invalid)?;
+            if let Some(repo) = repo {
                 for definition in &definitions {
                     let others = definition.shadowed.iter().map(|source| &source.path);
                     for path in std::iter::once(&definition.selected).chain(others) {
-                        history::read(repo, head, path)
+                        let id = catalog.get(path).ok_or_else(|| refused(MISSING))?;
+                        history::read_blob(repo, path, *id)
                             .map_err(|error| refused(format!("Check {path}. {}", error.message)))?;
                     }
                 }

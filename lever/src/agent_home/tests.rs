@@ -376,6 +376,38 @@ fn a_context_keeps_other_projects_and_instances_out_and_kinds_separate() {
 }
 
 #[test]
+fn a_full_home_can_resolve_every_source_and_replace_but_not_add_a_definition() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Start small.");
+    let repo = home.repo();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = parent.author();
+    let mut update = git2::build::TreeUpdateBuilder::new();
+    let id = repo.blob(b"Check the examples.").unwrap();
+    for n in 1..MAX_DEFINITIONS {
+        update.upsert(format!("global/instructions/item-{n}.md"), id, git2::FileMode::Blob);
+    }
+    let tree = repo
+        .find_tree(update.create_updated(&repo, &parent.tree().unwrap()).unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "More instructions", &tree, &[&parent])
+        .unwrap();
+    let Answer::Resolved { definitions, .. } = home
+        .request(Request::Resolve {
+            context: DefinitionContext::default(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(definitions.len(), MAX_DEFINITIONS);
+    assert!(home.request(edit(SKILL, None, CHECK)).is_err());
+    assert!(!home.root().join(SKILL).exists());
+    home.save(STYLE, Some(&first), "Read first.");
+    assert_eq!(home.read(STYLE, None), "Read first.");
+}
+
+#[test]
 fn a_manually_committed_invalid_skill_is_never_selected_or_recovered() {
     let home = Home::new();
     let path = "project/p-a/skills/style/SKILL.md";

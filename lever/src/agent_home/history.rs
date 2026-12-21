@@ -68,6 +68,10 @@ pub(super) fn entry(commit: &Commit<'_>, path: &DefinitionPath) -> Result<Option
 
 pub(super) fn read(repo: &Repository, commit: &Commit<'_>, path: &DefinitionPath) -> Result<String> {
     let id = entry(commit, path)?.ok_or_else(|| refused(MISSING))?;
+    read_blob(repo, path, id)
+}
+
+pub(super) fn read_blob(repo: &Repository, path: &DefinitionPath, id: Oid) -> Result<String> {
     let (size, kind) = repo.odb()?.read_header(id)?;
     if size > MAX_DEFINITION_BYTES || kind != ObjectType::Blob {
         return Err(refused("Choose a saved Markdown definition of up to 64 KiB."));
