@@ -926,9 +926,10 @@ impl Service {
             }
             match self.store.thread_by_harness_session_for_peers(&peer_refs, &ck, &sid) {
                 Ok(Some((tid, cur_title, cur_updated, needs_history))) => {
-                    if let Some(expected) = &session.continuation_key {
+                    if let Some(expected) = ck_opt.filter(|_| needs_history || session.continuation_key.is_some()) {
                         match self.store.thread_session_scope(&tid) {
-                            Ok((_, saved)) if saved.as_ref() == Some(expected) => {}
+                            Ok((_, Some(saved))) if saved == expected => {}
+                            Ok((_, None)) if session.continuation_key.is_none() => {}
                             Ok(_) => continue,
                             Err(err) => {
                                 store_failed(log, &err);

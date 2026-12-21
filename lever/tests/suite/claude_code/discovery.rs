@@ -138,7 +138,11 @@ fn watches_new_and_existing_project_folders_and_only_lists_terminal_roots_on_the
         (&personal, "claude-code", "Personal notes"),
         (&work, "office", "Office notes"),
     ] {
-        fs::write(session(root, &cwd, FIRST), dialogue(&cwd, FIRST, text, "Unopened")).unwrap();
+        fs::write(
+            session(root, &cwd, FIRST),
+            dialogue(&cwd, FIRST, text, &format!("Unopened on {instance}")),
+        )
+        .unwrap();
         let event = read_until(&mut watcher, |v| {
             v["event"] == "thread-changes" && v["threads"][0]["title"] == text
         });
@@ -149,6 +153,12 @@ fn watches_new_and_existing_project_folders_and_only_lists_terminal_roots_on_the
     }
     let rows = list(&mut peer, 2);
     assert_ne!(rows[0]["thread"], rows[1]["thread"]);
+    for row in &rows {
+        let loaded = resume(&mut peer, row["thread"].as_str().unwrap());
+        let instance = row["instance"].as_str().unwrap();
+        assert_eq!(loaded["turns"][0]["message"], row["title"], "{loaded}");
+        assert_eq!(loaded["turns"][0]["answer"], format!("Unopened on {instance}"));
+    }
     fs::write(
         session(&work, &cwd, SECOND),
         dialogue(&cwd, SECOND, "A later session", "Another answer"),
@@ -401,4 +411,102 @@ fn sending_to_an_unopened_session_imports_before_continuing_and_lever_sessions_s
     let rows = list(&mut peer, 2);
     assert!(rows.iter().any(|r| r["thread"] == own && r["turns"] == 1));
     assert!(rows.iter().any(|r| r["thread"] == thread && r["turns"] == 2));
+}
+
+fn start_instance(dir: &Path, instance: Value) -> (RunningLever, UnixStream) {
+    let settings = write_claude_settings(dir, json!([instance]));
+    let lever = RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            settings.display().to_string(),
+            "--discovery-debounce-ms".into(),
+            "30".into(),
+        ],
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    wait_for_instance_state(&mut peer, "claude-code", "signed-in");
+    (lever, peer)
+}
+
+#[test]
+fn discovery_and_resume_resolve_the_same_account_under_the_instances_home() {
+    for (configured, explicit, expected) in [
+        (None, None, ".claude"),
+        (Some("~/work"), None, "work"),
+        (Some("/ignored"), Some("team/one"), "team/one"),
+        (None, Some("~/team/two"), "team/two"),
+        (Some("/ignored"), Some(""), ".claude"),
+    ] {
+        let dir = TempDir::new();
+        let home = dir.0.join("profile");
+        let cwd = dir.0.join("work");
+        let config = home.join(expected);
+        fs::create_dir(&cwd).unwrap();
+        write_stub_account(&config, "example@example.org");
+        fs::write(
+            session(&config, &cwd, FIRST),
+            dialogue(&cwd, FIRST, "Right account", "History"),
+        )
+        .unwrap();
+        let script = common::write_script(&dir.0, &json!({}));
+        let mut instance = claude_instance_json("claude-code", "Claude Code", &script, None, configured.map(Path::new));
+        instance["env"] = json!({"HOME":home});
+        if let Some(value) = explicit {
+            instance["env"]["CLAUDE_CONFIG_DIR"] = json!(value);
+        }
+        let (_lever, mut peer) = start_instance(&dir.0, instance);
+        let rows = list(&mut peer, 1);
+        let thread = rows[0]["thread"].as_str().unwrap();
+        let (_, n) = send_to(&mut peer, Some(thread), None, "Follow up", &cwd);
+        assert_eq!(n, 2);
+        let events = turn_events(&mut peer, thread, n);
+        assert_eq!(text_of(&events), "Stub reply (prior=1): Follow up", "{events:?}");
+    }
+}
+
+#[test]
+fn changing_an_instances_account_cannot_replace_an_unopened_sessions_title_or_history() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("notes");
+    fs::create_dir(&cwd).unwrap();
+    let original = dir.0.join("account");
+    let other = dir.0.join("other");
+    fs::write(
+        session(&original, &cwd, FIRST),
+        dialogue(&cwd, FIRST, "Original notes", "First account"),
+    )
+    .unwrap();
+    let (lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let thread = rows[0]["thread"].as_str().unwrap();
+    drop(lever);
+
+    write_stub_account(&other, "other@example.org");
+    fs::write(
+        session(&other, &cwd, FIRST),
+        dialogue(&cwd, FIRST, "Private notes", "Different account"),
+    )
+    .unwrap();
+    fs::write(
+        session(&other, &cwd, SECOND),
+        dialogue(&cwd, SECOND, "Other session", "Another reply"),
+    )
+    .unwrap();
+    let script = common::write_script(&dir.0, &json!({}));
+    let instance = claude_instance_json("claude-code", "Claude Code", &script, None, Some(&other));
+    let (lever, mut peer) = start_instance(&dir.0, instance);
+    let rows = list(&mut peer, 2);
+    let saved = rows.iter().find(|row| row["thread"] == thread).unwrap();
+    assert_eq!(saved["title"], "Original notes");
+    let reply = resume(&mut peer, thread);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    assert_no_claude_internals(&reply, &[FIRST, "Private notes", "Different account"]);
+    drop(lever);
+
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    assert_eq!(resume(&mut peer, thread)["turns"][0]["answer"], "First account");
 }

@@ -507,6 +507,14 @@ impl HarnessInstanceConfig {
     }
 
     pub fn codex_home(&self, home: &Path) -> PathBuf {
+        self.profile_dir(home, CODEX_HOME_ENV, ".codex")
+    }
+
+    pub fn claude_home(&self, home: &Path) -> PathBuf {
+        self.profile_dir(home, CLAUDE_CONFIG_DIR_ENV, ".claude")
+    }
+
+    fn profile_dir(&self, home: &Path, key: &str, default: &str) -> PathBuf {
         let home = self
             .env
             .get("HOME")
@@ -515,12 +523,12 @@ impl HarnessInstanceConfig {
             .unwrap_or(home);
         let dir = self
             .env
-            .get(CODEX_HOME_ENV)
+            .get(key)
             .map(String::as_str)
             .or(self.config_dir.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(".codex");
+            .unwrap_or(default);
         home.join(expand_tilde_from(dir, Some(home.as_os_str())))
     }
 
@@ -543,10 +551,11 @@ impl HarnessInstanceConfig {
     ///   them. `default_opencode_config_dir` is where OpenCode looks when
     ///   nothing tells it otherwise, as the caller resolves it; `None` means
     ///   the caller knows no default, so every directory counts as custom.
-    /// - A Claude Code instance gets `CLAUDE_CONFIG_DIR` set to the directory.
+    /// - A Claude Code instance resolves `CLAUDE_CONFIG_DIR` or `config_dir`
+    ///   from its own home, so changing projects keeps the same account.
     /// - An Agent Client Protocol command gets nothing from `config_dir`.
     ///
-    /// A variable the instance names in `env` is never replaced. Values kept
+    /// A variable the instance names in `env` takes precedence. Values kept
     /// in the keyring (`sensitive_env`) are not part of the result.
     pub fn effective_env(&self, default_opencode_config_dir: Option<&Path>) -> Vec<(String, String)> {
         self.effective_env_from(std::env::var_os("HOME").as_deref(), default_opencode_config_dir)
@@ -564,6 +573,17 @@ impl HarnessInstanceConfig {
             env.push((CODEX_HOME_ENV.to_owned(), dir.to_string_lossy().into_owned()));
             return env;
         }
+        if self.kind == HarnessKind::ClaudeCode
+            && let Some((_, value)) = env.iter_mut().find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV)
+        {
+            if !value.trim().is_empty() {
+                *value = self
+                    .claude_home(Path::new(home.unwrap_or_default()))
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            return env;
+        }
         let Some(raw_dir) = self.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
             return env;
         };
@@ -576,7 +596,10 @@ impl HarnessInstanceConfig {
                 ("XDG_STATE_HOME", dir.join("state")),
                 ("XDG_CACHE_HOME", dir.join("cache")),
             ],
-            HarnessKind::ClaudeCode => vec![(CLAUDE_CONFIG_DIR_ENV, dir)],
+            HarnessKind::ClaudeCode => vec![(
+                CLAUDE_CONFIG_DIR_ENV,
+                self.claude_home(Path::new(home.unwrap_or_default())),
+            )],
             HarnessKind::Acp | HarnessKind::Codex | HarnessKind::Antigravity => Vec::new(),
         };
         for (key, value) in derived {

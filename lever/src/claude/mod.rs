@@ -91,14 +91,15 @@ fn claude_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_con
     Some(base.join("skills"))
 }
 
-fn config_dir(home: &Path, raw: Option<&str>) -> PathBuf {
-    let raw = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".claude");
-    home.join(crowbar_protocol::lever::expand_tilde_from(raw, Some(home.as_os_str())))
-}
-
 fn configured_dir(config: &HarnessConfig) -> PathBuf {
-    let raw = config.env.iter().rev().find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV);
-    config_dir(&config.home_dir(), raw.map(|(_, value)| value.as_str()))
+    config
+        .env
+        .iter()
+        .rev()
+        .find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV)
+        .map(|(_, value)| value.trim())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| config.home_dir().join(".claude"), PathBuf::from)
 }
 
 fn store_key(dir: &Path) -> String {
@@ -107,9 +108,7 @@ fn store_key(dir: &Path) -> String {
 }
 
 fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
-    let home = crate::harness::instance_home_dir(instance, home_dir);
-    let configured = instance.env.get(CLAUDE_CONFIG_DIR_ENV).or(instance.config_dir.as_ref());
-    store_key(&config_dir(&home, configured.map(String::as_str)))
+    store_key(&instance.claude_home(home_dir))
 }
 
 /// Description of the Claude Code harness kind.
