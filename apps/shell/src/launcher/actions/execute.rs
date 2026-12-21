@@ -16,6 +16,7 @@ impl Command {
     fn surface(self) -> Option<Event> {
         match self {
             Self::Screenshot => Some(Event::Screenshot),
+            Self::EditLastScreenshot => Some(Event::EditLastScreenshot),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::QuickThemes => Some(Event::ThemeSwitcher),

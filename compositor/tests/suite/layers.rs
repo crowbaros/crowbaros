@@ -645,8 +645,9 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
     });
     let mut control = common::control::Control::connect(&compositor);
     let mut shell = compositor.shell();
-    compositor.pointer(1300, 30);
+    compositor.with(|state| state.pointer_moved(1300.25, 30.5));
     let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
+    assert!(reply.contains(r#""pointer":[20.25,30.5]"#), "{reply}");
     assert!(
         reply.contains(r#""output":"TEST-2","width":720,"height":480,"scale_120":150"#),
         "{reply}"

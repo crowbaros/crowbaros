@@ -184,6 +184,20 @@ where the client has no input. The
 [design system](../DESIGN.md#window-titlebar-and-controls) gives
 the measurements.
 
+### Screenshot
+
+On the unlocked desktop Fulcrum sends the shell a `screenshot` event for
+a new capture or `edit_last_screenshot` for Shift+Print or Super+Shift+E.
+The shell uses [`prepare_screenshot`](../compositor/tests/fixtures/shell-control/README.md)
+to place the overlay on the pointer’s display. Its reply includes the
+pointer and window bounds in output-local logical pixels. For a new capture
+the shell freezes that output once. The guides, loupe, color sample and
+final crop all use that frame’s native pixels.
+
+The shell keeps five editable captures in memory. Only an explicit output
+action or quick capture exports a flattened picture. Locking clears the
+recent captures and last region. Recall never opens a file.
+
 ### The sockets
 
 Every arrow goes from the program that connects to the program that listens.

@@ -88,6 +88,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
+            Event::EditLastScreenshot => screenshot::edit_last(model, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);

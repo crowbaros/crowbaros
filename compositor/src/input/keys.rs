@@ -4,8 +4,8 @@ use crate::{
     State,
     model::{human_holds::HumanInput, shares::InputSource},
     seat::{
-        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_M,
-        KEY_PRINT, KEY_Q, KEY_R, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_T, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER,
+        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_DOWN, KEY_E, KEY_ESC, KEY_F, KEY_L, KEY_LEFT,
+        KEY_M, KEY_PRINT, KEY_Q, KEY_R, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_T, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER,
         media_key_event,
     },
 };
@@ -141,13 +141,22 @@ impl State {
             }
             return;
         }
+        let edit_last = ((key == KEY_PRINT && !held(&SUPER)) || (key == KEY_E && held(&SUPER)))
+            && held(&SHIFT)
+            && !held(&CTRL)
+            && !held(&ALT);
         if pressed
-            && (key == KEY_PRINT
+            && (edit_last
+                || key == KEY_PRINT
                 || (key == KEY_S && held(&SUPER) && held(&SHIFT))
                 || (key == KEY_C && held(&SUPER) && held(&CTRL) && held(&ALT) && !held(&SHIFT)))
         {
             if self.seat.withhold_key(key) && source == InputSource::Human && !self.locked() {
-                self.control_event("screenshot");
+                self.control_event(if edit_last {
+                    "edit_last_screenshot"
+                } else {
+                    "screenshot"
+                });
             }
             return;
         }

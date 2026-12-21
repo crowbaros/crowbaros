@@ -136,6 +136,7 @@ pub(crate) struct Target {
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) scale_120: u32,
+    pub(crate) pointer: Option<(f64, f64)>,
     pub(crate) windows: Vec<[i32; 4]>,
 }
 
@@ -208,6 +209,7 @@ impl IncomingEvent {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum WireEvent {
     Screenshot,
+    EditLastScreenshot,
     ClipboardChanged,
     Clipboard,
     Characters,
@@ -248,6 +250,7 @@ impl WireEvent {
     fn into_event(self) -> Option<Event> {
         match self {
             Self::Screenshot => Some(Event::Screenshot),
+            Self::EditLastScreenshot => Some(Event::EditLastScreenshot),
             Self::ClipboardChanged => Some(Event::ClipboardChanged),
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
@@ -569,6 +572,7 @@ pub(crate) enum Event {
     AppearanceSettings,
     ResetAppearance,
     Screenshot,
+    EditLastScreenshot,
     Picker(Kind),
     ClipboardChanged,
     Summon(Summon),

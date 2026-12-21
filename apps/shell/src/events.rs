@@ -13,6 +13,7 @@ pub(crate) enum Event {
     AppearanceSettings,
     ResetAppearance,
     Screenshot,
+    EditLastScreenshot,
     Picker(crate::compositor::Kind),
     ClipboardChanged,
     /// The person made the summon gesture.
@@ -117,6 +118,7 @@ impl From<crate::compositor::Event> for Event {
             Told::AppearanceSettings => Event::AppearanceSettings,
             Told::ResetAppearance => Event::ResetAppearance,
             Told::Screenshot => Event::Screenshot,
+            Told::EditLastScreenshot => Event::EditLastScreenshot,
             Told::Picker(kind) => Event::Picker(kind),
             Told::ClipboardChanged => Event::ClipboardChanged,
             Told::Summon(summon) => Event::Summon(summon),
