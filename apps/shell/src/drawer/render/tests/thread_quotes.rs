@@ -1734,7 +1734,7 @@ fn quoted_words_read_at_four_and_a_half_to_one_on_every_surface_in_every_theme()
     eprintln!("lowest {:.2} on {}", lowest.0, lowest.1);
 }
 
-fn drawn_excerpts(win: &mut VisualTestContext) -> Vec<(String, crate::quote_card::excerpt_shown::Shown, usize, usize)> {
+fn drawn_excerpts(win: &mut VisualTestContext) -> Vec<(String, crate::quote_card::drawn::Shown, usize, usize)> {
     crate::quote_card::drawn::take();
     win.update(|w, _| w.refresh());
     win.update(gpui::Window::simulate_next_frame);
