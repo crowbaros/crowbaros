@@ -429,10 +429,12 @@ fn dispatch(
         Request::OpenUrl { url } => {
             crowbar_protocol::launcher::web_url_host(&url).ok_or("Use an HTTP or HTTPS link with a valid host.")?;
             runner.launch(
-                app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
-                    .arg("open")
-                    .arg("--")
-                    .arg(url),
+                app::app_command(
+                    "/usr/local/bin/xdg-open",
+                    person,
+                    &app::system_locale(Path::new(app::LOCALE)),
+                )
+                .arg(url),
             )?;
             Ok(done())
         }
@@ -2425,8 +2427,14 @@ mod tests {
             assert_eq!(reply["ok"], valid, "{url:?}");
             assert_eq!(runner.launched.len(), usize::from(valid));
             if let Some(command) = runner.launched.first() {
-                assert_eq!(command.program, "/usr/bin/gio");
-                assert_eq!(command.args, ["open", "--", url]);
+                assert_eq!(command.program, "/usr/local/bin/xdg-open");
+                assert_eq!(command.args, [url]);
+                assert!(
+                    command
+                        .env
+                        .iter()
+                        .any(|(k, v)| k == "WAYLAND_DISPLAY" && v.as_deref().is_some_and(|s| !s.is_empty()))
+                );
                 assert!(
                     command
                         .env
