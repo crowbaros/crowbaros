@@ -255,6 +255,43 @@ impl LeverSettingsState {
         })
     }
 
+    /// Whether every Model the harness lists is hidden, or `None` when it lists
+    /// none. Models added by ID are left out, as **Disable all** leaves them.
+    pub(crate) fn all_listed_models_hidden(&self, instance_id: &str) -> Option<bool> {
+        let mut listed = self
+            .resolved_models_for(instance_id)
+            .into_iter()
+            .filter(|row| !row.added)
+            .peekable();
+        listed.peek()?;
+        Some(listed.all(|row| row.hidden))
+    }
+
+    /// Hides every Model the harness lists, or shows them all again when all are
+    /// hidden. Models added by ID keep their own choice.
+    pub(crate) fn toggle_all_models_hidden(&mut self, instance_id: &str, backend: &dyn LeverBackend) -> bool {
+        let Some(all_hidden) = self.all_listed_models_hidden(instance_id) else {
+            return false;
+        };
+        let listed: Vec<String> = self
+            .resolved_models_for(instance_id)
+            .into_iter()
+            .filter(|row| !row.added)
+            .map(|row| row.id)
+            .collect();
+        self.mutate_models(instance_id, backend, |models| {
+            if all_hidden {
+                models.hidden.retain(|m| !listed.contains(m));
+            } else {
+                for id in listed {
+                    if !models.hidden.contains(&id) {
+                        models.hidden.push(id);
+                    }
+                }
+            }
+        })
+    }
+
     pub(crate) fn toggle_model_starred(
         &mut self,
         instance_id: &str,

@@ -514,7 +514,15 @@ fn model_preferences(
             cx.notify();
         }),
     );
-    let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(button);
+    let header = div()
+        .w_full()
+        .pr(px(16.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(button)
+        .when_some(toggle_all_models(view, state, id, palette, window, cx), Div::child);
+    let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(header);
     if !expanded {
         return section;
     }
@@ -545,6 +553,54 @@ fn model_preferences(
         section = section.child(compaction_row(view, inst, enabled, palette, window, cx));
     }
     section
+}
+
+fn toggle_all_models(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    id: &str,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Option<gpui::Stateful<Div>> {
+    if state.chooses_own_model(id) {
+        return None;
+    }
+    let all_hidden = state.all_listed_models_hidden(id)?;
+    let label = if all_hidden { "Enable all" } else { "Disable all" };
+    let enabled = state.connected;
+    let key = format!("models-toggle-all-{id}");
+    let focus = view.focus_for(&key, cx);
+    let instance = id.to_owned();
+    Some(attach_activation(
+        div()
+            .id(key)
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .h(px(28.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(palette.muted))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
+            })
+            .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+            .child(label),
+        &focus,
+        focus.is_focused(window),
+        enabled,
+        false,
+        palette,
+        view.action_cb(cx, move |this, _, cx| {
+            this.state.toggle_all_models_hidden(&instance, this.backend.as_ref());
+            cx.notify();
+        }),
+    ))
 }
 
 fn compaction_setting(inst: &HarnessInstanceStatus) -> Option<bool> {

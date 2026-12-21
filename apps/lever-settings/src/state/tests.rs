@@ -3116,3 +3116,67 @@ fn page_ids_have_one_to_one_parity_with_shared_settings_registry() {
         })
     );
 }
+
+#[test]
+fn toggling_all_models_flips_every_listed_model_and_keeps_other_choices() {
+    let listed = ["openai/gpt-5", "anthropic/claude-sonnet"];
+    for mask in 0..1u8 << (listed.len() + 1) {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        state.preload_selected_models(&backend);
+        assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", &backend));
+        let added_hidden = mask & 1 != 0;
+        let mut snap = backend.instances().unwrap();
+        let models = &mut snap.instances[0].config.models;
+        models.hidden = std::iter::once("stale/gone")
+            .chain(added_hidden.then_some("local/qwen"))
+            .chain(
+                listed
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & 2 << i != 0)
+                    .map(|(_, id)| *id),
+            )
+            .map(String::from)
+            .collect();
+        models.starred = vec!["openai/gpt-5".into()];
+        let before = models.clone();
+        backend.inner.lock().unwrap().snapshot = snap.clone();
+        state.apply_snapshot(snap);
+
+        let all_hidden = listed.iter().all(|id| before.hidden.iter().any(|h| h == id));
+        assert_eq!(
+            state.all_listed_models_hidden("opencode"),
+            Some(all_hidden),
+            "mask {mask}"
+        );
+        assert!(state.toggle_all_models_hidden("opencode", &backend), "mask {mask}");
+
+        let after = state.instance("opencode").unwrap().config.models.clone();
+        for row in state.resolved_models_for("opencode") {
+            let expected = if row.added { added_hidden } else { !all_hidden };
+            assert_eq!(row.hidden, expected, "mask {mask} {}", row.id);
+        }
+        assert!(after.hidden.iter().any(|h| h == "stale/gone"), "mask {mask}");
+        assert_eq!(after.starred, before.starred);
+        assert_eq!(after.order, before.order);
+        assert_eq!(after.added, before.added);
+        assert_eq!(state.all_listed_models_hidden("opencode"), Some(!all_hidden));
+    }
+}
+
+#[test]
+fn toggling_all_models_does_nothing_when_the_harness_lists_none() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    backend.inner.lock().unwrap().offers.clear();
+    state.preload_selected_models(&backend);
+    assert!(state.add_custom_model("opencode", "local/qwen", "Local Qwen", &backend));
+    let writes = backend.inner.lock().unwrap().writes;
+    assert_eq!(state.all_listed_models_hidden("opencode"), None);
+    assert!(!state.toggle_all_models_hidden("opencode", &backend));
+    assert_eq!(backend.inner.lock().unwrap().writes, writes);
+    assert!(state.instance("opencode").unwrap().config.models.hidden.is_empty());
+}
