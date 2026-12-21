@@ -1460,7 +1460,9 @@ ACP today:
     64 MiB budget. If a helper file is missing or incomplete, Lever keeps
     the result available in the parent transcript. Opening a thread starts
     no Claude Code session. Sending a follow-up starts Claude Code with
-    `--resume=<uuid>` in that folder on the same account.
+    `--resume=<uuid>` in that folder on the same account. The
+    [signed-in check](../docs/development/lever-claude-discovery-2026-12-21.md)
+    covers listing and opening one terminal session.
   - **Listing over ACP.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
     the first change while the store keeps changing), a background worker runs
