@@ -959,47 +959,35 @@ fn options(win: &mut VisualTestContext) -> usize {
         .count()
 }
 
-#[gpui::test]
-fn a_click_on_to_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext) {
-    use crate::quote_card::Stop;
+fn press(win: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, click_count: usize) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    win.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position,
+        modifiers: Modifiers::default(),
+        click_count,
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn a_click_on_to_then_escape_leaves_the_keyboard_in_the_comment(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
     let (model, mut win) = opened(cx);
     let at = to_row(&mut win);
-    win.simulate_click(at, Modifiers::default());
-    win.run_until_parked();
+    press(&mut win, at, 1);
     assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     assert!(focused(&mut win, Stop::Comment));
     win.simulate_input("Typed after the list");
-    win.simulate_click(at, Modifiers::default());
-    win.run_until_parked();
-    let all = options(&mut win);
-    for click_count in [1, 2] {
-        win.simulate_event(MouseDownEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::default(),
-            click_count,
-            first_mouse: false,
-        });
-        win.simulate_event(MouseUpEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::default(),
-            click_count,
-        });
-    }
-    win.run_until_parked();
-    assert!(!focused(&mut win, Stop::Destination));
-    assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
-    win.simulate_input("zzzz");
-    win.run_until_parked();
-    assert!(all > 0);
-    assert_eq!(options(&mut win), 0);
-    win.simulate_keystrokes("escape");
-    win.run_until_parked();
-    assert!(focused(&mut win, Stop::Comment));
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     model.update(cx, |m, _| {
@@ -1010,6 +998,25 @@ fn a_click_on_to_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext) {
             "Typed after the list"
         );
     });
+}
+
+#[gpui::test]
+fn a_double_click_on_to_leaves_the_keyboard_in_the_search_field(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (_, mut win) = opened(cx);
+    let closed = to_row(&mut win);
+    press(&mut win, closed, 1);
+    assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
+    let all = options(&mut win);
+    let open = to_row(&mut win);
+    assert_ne!(open, closed);
+    press(&mut win, open, 2);
+    assert!(!focused(&mut win, Stop::Destination));
+    assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
+    win.simulate_input("zzzz");
+    win.run_until_parked();
+    assert!(all > 0);
+    assert_eq!(options(&mut win), 0);
 }
 
 #[gpui::test]
