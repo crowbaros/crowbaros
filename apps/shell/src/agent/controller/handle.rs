@@ -84,6 +84,9 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        if let AgentEvent::History(delivery) = event {
+            return vec![AgentEffect::History(delivery)];
+        }
         let selection_changed = matches!(
             event,
             AgentEvent::Threads { .. }
@@ -276,6 +279,29 @@ impl AgentController {
         }
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::RefreshWindows]);
         effects
+    }
+
+    fn return_history(
+        &mut self,
+        source: Option<Box<super::super::types::ResumedThread>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let Some((_, place)) = self.in_hand.before_visit.as_ref() else {
+            return;
+        };
+        let Some(source) = source.filter(|s| self.history_return().is_some_and(|link| link.thread == s.thread)) else {
+            self.apply_action(ThreadAction::List, effects);
+            self.in_hand.before_list = None;
+            return;
+        };
+        if let Some(place) = *place {
+            self.in_hand.remember(source.thread.clone(), place);
+        }
+        self.project.close();
+        self.show_thread(source.thread.clone(), true, effects);
+        self.asks.choose(None);
+        effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+        effects.extend(self.update_event(AgentEvent::Resumed(*source)));
     }
 
     fn update_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
@@ -934,6 +960,24 @@ impl AgentController {
     }
 
     fn update_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        if matches!(
+            intent,
+            AgentIntent::DraftChanged(_)
+                | AgentIntent::BrowseCommands
+                | AgentIntent::Enter
+                | AgentIntent::PickerOpened
+                | AgentIntent::Pick(_)
+                | AgentIntent::Action(
+                    ThreadAction::Open(_)
+                        | ThreadAction::OpenDraft(_)
+                        | ThreadAction::New
+                        | ThreadAction::NewInProject(_)
+                        | ThreadAction::SetDestination(_)
+                        | ThreadAction::LauncherPrompt { .. }
+                )
+        ) {
+            self.fetches.reading_history = false;
+        }
         if !matches!(
             intent,
             AgentIntent::RememberPlace { .. }
@@ -1564,6 +1608,24 @@ impl AgentController {
                     crate::agent::slash::Run::SetFreeModels { instance, enabled },
                     &mut effects,
                 );
+            }
+            AgentIntent::VisitHistory { link, source } => {
+                if self.drawer_up
+                    && self.can_open_from_launcher()
+                    && self.state.connected()
+                    && link.thread == source.thread
+                    && self.state.threads().iter().any(|row| link.matches(row))
+                {
+                    self.fetches.reading_history = true;
+                    self.visit_history(link, &mut effects);
+                    effects.extend(self.update_event(AgentEvent::Resumed(*source)));
+                }
+            }
+            AgentIntent::ReturnHistory(source) => {
+                if self.drawer_up && self.can_open_from_launcher() {
+                    self.fetches.reading_history = true;
+                    self.return_history(source, &mut effects);
+                }
             }
             AgentIntent::MenuOpened => {
                 self.unfolded.header_menu = false;

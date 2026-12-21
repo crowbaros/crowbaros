@@ -12,8 +12,8 @@ use crowbar_protocol::lever::{
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, Note, Queued, Request, RequestState, ResumedThread,
-    ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn, TurnState, calm_turn_error,
+    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, HistoryDelivery, Note, Queued, Request, RequestState,
+    ResumedThread, ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn, TurnState, calm_turn_error,
 };
 
 /// Protocol version spoken on Lever's surface socket.
@@ -203,6 +203,13 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Text(slice) if matches!(slice.text, TurnText::Act | TurnText::SubagentAct) => {
             Some(AgentEvent::ActSlice(slice))
         }
+        WireReply::HistoryResults { request, page } => {
+            Some(AgentEvent::History(HistoryDelivery::Results { request, page }))
+        }
+        WireReply::HistorySource { request, source } => Some(AgentEvent::History(HistoryDelivery::Source {
+            request,
+            source: source.map(|s| Box::new(resumed_from_wire(*s))),
+        })),
         WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {
             link,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),

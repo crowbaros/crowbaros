@@ -4,6 +4,7 @@ mod mark;
 mod menu;
 mod moves;
 mod organization;
+mod search;
 
 use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
 use crate::{

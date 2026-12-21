@@ -466,6 +466,8 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Select { .. } => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
                 AgentCommand::RememberThread(_) => continue,
+                AgentCommand::SearchHistory(_) => "search-history",
+                AgentCommand::OpenHistory { .. } => "open-history",
                 AgentCommand::OpenRequest(_) => "open-request",
                 AgentCommand::OpenGeneratedImage { .. } => "open-generated-image",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
@@ -589,6 +591,8 @@ pub(super) fn start_with_stream_clone(
                     open_image(request, started);
                     continue;
                 }
+                AgentCommand::SearchHistory(query) => ClientRequest::SearchHistory(query),
+                AgentCommand::OpenHistory { request, link } => ClientRequest::OpenHistory { request, link },
                 AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },
                 AgentCommand::RememberThread(_) | AgentCommand::Select { thread: None } => continue,
                 AgentCommand::Select { thread: Some(thread) } => ClientRequest::Resume { thread },

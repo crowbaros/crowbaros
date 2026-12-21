@@ -418,7 +418,13 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(div().flex_none().child(icon("search", p.muted, 14.)))
+            .child(crate::drawer::focus::activate_button(
+                style::icon_button("open-search", "search", "Find work or a command (Ctrl+K)", true, p)
+                    .aria_keyshortcuts("Control+K")
+                    .child(tracked(&self.frame, "open-search".into(), false)),
+                Self::open_commands,
+                cx,
+            ))
             .child(div().flex_1().min_w_0().child(self.filter_input.clone()))
             .child(tracked(&self.frame, "filter".into(), false))
     }
@@ -591,6 +597,9 @@ impl AgentSurface {
             ThreadAction::List => ("Threads", "threads", "Threads"),
             ThreadAction::Open(_) => ("Back", "review-back", "Back to parent thread"),
             ThreadAction::BackFromSide => ("Back", "side-back", "Back to parent thread"),
+            ThreadAction::BackFromVisit if self.navigation().visiting_search(self.model.read(cx).agent.state()) => {
+                ("Back", "search-back", "Back to results")
+            }
             ThreadAction::BackFromVisit => ("Back", "request-back", "Back to where you left off"),
             ThreadAction::BackFromList => ("Back", "list-back", "Back to where you left off"),
             _ => ("Back", "back", "Back"),
@@ -603,7 +612,9 @@ impl AgentSurface {
             .aria_label(description)
             .when(shortcut, |b| b.aria_keyshortcuts("Alt+ArrowLeft"))
             .when(shortcut || !show_label, |b| {
-                let tip = if shortcut {
+                let tip = if action == "search-back" {
+                    "Back to results (Alt+Left)"
+                } else if shortcut {
                     "Back to where you left off (Alt+Left)"
                 } else {
                     description

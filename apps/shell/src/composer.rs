@@ -337,6 +337,20 @@ impl Composer {
         self.state.cursor_offset()
     }
 
+    pub(crate) fn selection(&self) -> (usize, usize) {
+        let range = self.state.selected_range();
+        if self.state.selection_reversed() {
+            (range.end, range.start)
+        } else {
+            (range.start, range.end)
+        }
+    }
+
+    pub(crate) fn restore_selection(&mut self, (anchor, head): (usize, usize), cx: &mut Context<Self>) {
+        self.move_to(anchor, cx);
+        self.select_to(head, cx);
+    }
+
     /// Puts `text` in the box, with the caret after it.
     pub(crate) fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = text.into();

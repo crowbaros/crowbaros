@@ -1,0 +1,87 @@
+from desktop_session import AGENT_SUMMON
+from scenarios import drafts, project_timing
+from scenarios.agent_threads import StubModelSession
+
+
+PASSAGE = 'The blue heron rests by the water.'
+MATCH = 'search-message:timing-0000:turn-2-reply'
+OTHER = 'search-message:timing-0001:turn-1-reply'
+
+
+def seed_script(database, folders, rows):
+    base = project_timing.seed_script(database, folders, rows, answers={'timing-0001': 'Another blue heron.'})
+    return base + f"""
+with closing(sqlite3.connect({('file:' + database + '?mode=rw')!r}, uri=True)) as db, db:
+    for number in range(2, {project_timing.LONG_TURNS + 1}):
+        answer = {PASSAGE!r} if number == 2 else f'Page {{number}}'
+        db.execute('''INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+                      VALUES ('timing-0000',?,?,?,'done',?,?)''',
+                   (number, f'Read page {{number}}', answer, {rows[0][3]}, {rows[0][3] + 1}))
+"""
+
+
+def verify(threads, rows, projects):
+    project_timing.verify_threads(threads[:1], rows[:1], projects, project_timing.LONG_TURNS)
+    project_timing.verify_threads(threads[1:], rows[1:], projects)
+
+
+def run(session):
+    folders, rows = project_timing.fixture('small')
+    with StubModelSession(session, tmp=project_timing.ROOT, seed_clipboard=False) as stub:
+        stub.write_opencode_cfg(include_spare=False)
+        projects, threads = project_timing.seed_store(stub, folders, lambda db: seed_script(db, folders, rows))
+        verify(threads, rows, projects)
+        session.key(*AGENT_SUMMON)
+        session.wait('the drawer has both projects and the completed threads',
+                     lambda: (v := session.agent_view()) and v['drawer_up'] and v['state']['connected']
+                     and v['state']['threads'] == threads and len(v.get('projects', [])) == 2)
+        stub.refresh_lever_models()
+        session.wait('only the scripted Model is available', lambda: (s := session.agent_view()['state'])
+                     and s['models_chosen'] and [m['id'] for m in s['models']] == ['stub/stub-1'])
+        exercise(stub, folders[0], projects[folders[0]])
+
+
+def exercise(stub, folder, project):
+    session = stub.session
+    starts = project_timing.harness_starts(stub)
+    calls = stub.stub_requests()
+    note = 'Keep the last paragraph'
+
+    def expect(name, check):
+        return session.wait(name, lambda: (v := session.agent_view()) and v['drawer_up'] and v['state']['connected']
+                            and check(v) and v)
+
+    def results(view, other):
+        return stub.control(view, MATCH) and bool(stub.control(view, OTHER)) == other and view['draft'] == note
+
+    session.key('ctrl', 'n')
+    drafts.composer(session, '')
+    session.key('ctrl', 'l')
+    expect('the thread list is open', lambda v: v['state']['list_view'])
+    stub.click_control('new-thread-in:' + project, click=session.click)
+    drafts.composer(session, '', folder)
+    session.type(note)
+    drafts.composer(session, note, folder)
+    session.key('ctrl', 'k')
+    session.type('heron')
+    expect('each project has a matching message', lambda v: results(v, True))
+    session.capture('search-01-global')
+    session.key('tab')
+    expect('only the older passage in this project remains', lambda v: results(v, False))
+    session.capture('search-02-project')
+    session.key('ret')
+    expect('the drawer reads back to the second reply', lambda v: stub.control(v, 'search-back')
+           and v['state']['thread'] == 'timing-0000'
+           and any(t['turn'] == 2 and t.get('answer') == PASSAGE for t in v['state']['turns']))
+    session.capture('search-03-passage')
+    session.key('alt', 'left')
+    expect('Back restores the project result', lambda v: results(v, False))
+    session.capture('search-04-return')
+    session.key('tab')
+    expect('the keyboard can still widen the search', lambda v: results(v, True))
+    session.key('esc')
+    session.type(' here')
+    drafts.composer(session, note + ' here', folder)
+    session.capture('search-05-draft')
+    session.check('Search, opening an older message and returning start no harness or Model request',
+                  project_timing.harness_starts(stub) == starts and stub.stub_requests() == calls)

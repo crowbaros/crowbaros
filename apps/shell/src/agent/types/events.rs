@@ -69,6 +69,18 @@ pub(crate) struct ReviewTargetsKey {
     pub(crate) parent_mode: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryDelivery {
+    Results {
+        request: u64,
+        page: Option<crowbar_protocol::lever::HistoryPage>,
+    },
+    Source {
+        request: u64,
+        source: Option<Box<ResumedThread>>,
+    },
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +131,7 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    History(HistoryDelivery),
     RequestSource {
         link: RequestLink,
         source: Option<Box<ResumedThread>>,
@@ -472,6 +485,11 @@ pub(crate) enum AgentCommand {
     EarlierTurns {
         thread: String,
         before: u64,
+    },
+    SearchHistory(crowbar_protocol::lever::HistoryQuery),
+    OpenHistory {
+        request: u64,
+        link: crowbar_protocol::lever::HistoryLink,
     },
     OpenRequest(RequestLink),
     RemoveProject(String),

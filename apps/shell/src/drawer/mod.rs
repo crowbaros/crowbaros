@@ -454,8 +454,6 @@ pub(crate) struct AgentSurface {
     /// What the person typed to narrow the list of threads.
     pub(crate) filter_input: Entity<crowbar_ui::TextInput>,
     _filter_sub: Subscription,
-    /// The menu of a thread's row, where the person asked for it.
-    pub(crate) thread_menu: Option<thread_list::ThreadMenu>,
     /// The thread whose title the person is typing over, in its row.
     pub(crate) renaming: Option<thread_list::Rename>,
     /// The title the field opened with: left as it is, it names nothing.
@@ -656,7 +654,6 @@ impl AgentSurface {
             picker_closed: None,
             filter_input,
             _filter_sub: filter_sub,
-            thread_menu: None,
             renaming: None,
             rename_was: String::new(),
             rename_input,
@@ -699,6 +696,7 @@ impl AgentSurface {
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
         self.quotes.card.set_palette(p, cx);
+        self.navigation().set_search_palette(ui_p, cx);
         self.project_folder_input.set_palette(ui_p, cx);
         if let Some(form) = self.decision_focus().and_then(|focus| focus.secret.as_ref()) {
             form.set_palette(ui_p, cx);
@@ -1188,7 +1186,8 @@ impl AgentSurface {
             self.navigation_mut().settings_return = None;
         }
         let leaving = match &intent {
-            AgentIntent::Action(
+            AgentIntent::ReturnHistory(_)
+            | AgentIntent::Action(
                 ThreadAction::Open(_)
                 | ThreadAction::VisitActivity(_)
                 | ThreadAction::BackFromSide
@@ -1325,6 +1324,20 @@ impl AgentSurface {
             });
         }
         match effect {
+            ViewEffect::History(delivery) => {
+                let agent = &self.model.read(cx).agent;
+                let input = self.input.read(cx);
+                if let Some(w) = window
+                    && let Some(intent) = self.navigation_mut().receive_history(delivery, agent, input)
+                {
+                    let returning = matches!(intent, AgentIntent::ReturnHistory(_));
+                    self.dispatch_intent(intent, w, cx);
+                    if returning {
+                        self.finish_search_return(w, cx);
+                    }
+                }
+                cx.notify();
+            }
             ViewEffect::SetComposerText(text) => {
                 if self.input.read(cx).text() != text {
                     self.input.update(cx, |input, cx| input.set_text(text, cx));
@@ -1351,6 +1364,7 @@ impl AgentSurface {
                     input.rail_open = rail_open;
                 });
             }
+            ViewEffect::Focus(_) if self.navigation().search_open() => {}
             ViewEffect::Focus(target) => {
                 if self.project_step == ProjectStep::Clone {
                     self.project_folder_input.review_scroll.set_offset(Point::default());
@@ -1473,6 +1487,17 @@ impl AgentSurface {
             window.focus(&self.project_search.focus_handle(cx), cx);
         }
         let back = matches!(action, ThreadAction::BackFromVisit);
+        let agent = &self.model.read(cx).agent;
+        let returning = back && self.navigation().visiting_search(agent.state());
+        if returning && let Some(effect) = self.navigation_mut().request_return(agent) {
+            if agent.state().connected() {
+                self.apply_effects(vec![effect], Some(window), cx);
+            } else {
+                self.dispatch_intent(AgentIntent::ReturnHistory(None), window, cx);
+                self.finish_search_return(window, cx);
+            }
+            return;
+        }
         let scope = match &action {
             ThreadAction::FocusProject(id) => Some(id.clone()),
             _ => None,
@@ -1488,6 +1513,19 @@ impl AgentSurface {
         if back && self.model.read(cx).agent.state().list_view() {
             let place = self.model.read(cx).agent.list_place();
             self.navigation_mut().restore_position(place);
+        }
+        if returning {
+            self.finish_search_return(window, cx);
+        }
+    }
+
+    fn finish_search_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.model.read(cx).agent.visiting_activity()
+            && let Some((draft, selection)) = self.navigation_mut().return_to_search(window, cx)
+            && self.input.read(cx).text() == draft
+        {
+            self.input
+                .update(cx, |input, cx| input.restore_selection(selection, cx));
         }
     }
 

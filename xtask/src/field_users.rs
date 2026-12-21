@@ -424,7 +424,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("apps/shell/src/drawer", "AgentSurface", "share_menu_row", "render"),
     ("apps/shell/src/drawer", "AgentSurface", "share_menu_scroll", "render"),
     ("apps/shell/src/drawer", "AgentSurface", "share_menu_seen", "render"),
-    ("apps/shell/src/drawer", "AgentSurface", "thread_menu", "thread_list"),
     ("apps/shell/src/drawer", "AgentSurface", "unwrapped_code", "mod"),
     ("apps/shell/src/drawer", "AgentSurface", "unwrapped_code", "render"),
     ("apps/shell/src/drawer/render", "AgentSurface", "act_chars", "mod"),

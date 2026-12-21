@@ -493,6 +493,12 @@ impl AgentController {
                 let Some((previous, place)) = self.in_hand.before_visit.clone() else {
                     return false;
                 };
+                if matches!(previous, ThreadAction::List) {
+                    let before_list = self.in_hand.before_list.take();
+                    let listed = self.apply_action(ThreadAction::List, effects);
+                    self.in_hand.before_list = before_list;
+                    return listed;
+                }
                 let Some(previous) = self.previous_destination(&previous) else {
                     let listed = self.apply_action(ThreadAction::List, effects);
                     self.in_hand.before_list = None;
@@ -1512,6 +1518,40 @@ impl AgentController {
             .before_visit
             .clone()
             .unwrap_or_else(|| (self.current_destination(), self.in_hand.place(&self.state)))
+    }
+
+    pub(super) fn visit_history(&mut self, link: crowbar_protocol::lever::HistoryLink, effects: &mut Vec<AgentEffect>) {
+        let list = self.state.list_view();
+        let before_list = self.in_hand.before_list.take();
+        let previous = if list {
+            ThreadAction::List
+        } else {
+            self.current_destination()
+        };
+        let place = self.in_hand.place(&self.state);
+        self.project.close();
+        self.show_thread(link.thread.clone(), true, effects);
+        self.in_hand.before_list = before_list;
+        self.in_hand.before_visit = Some((previous, place));
+        self.asks.choose(None);
+        if let Some(point) = link.point {
+            self.read_turn(link.thread, point.turn, Some(point.message), effects);
+        } else {
+            effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+        }
+    }
+
+    pub(crate) fn history_return(&self) -> Option<crowbar_protocol::lever::HistoryLink> {
+        let (previous, _) = self.in_hand.before_visit.as_ref()?;
+        let ThreadAction::Open(thread) = self.previous_destination(previous)? else {
+            return None;
+        };
+        let row = self.state.threads().iter().find(|row| row.thread == thread)?;
+        Some(crowbar_protocol::lever::HistoryLink {
+            thread,
+            project: row.project.clone(),
+            point: None,
+        })
     }
 
     pub(super) fn open_thread(

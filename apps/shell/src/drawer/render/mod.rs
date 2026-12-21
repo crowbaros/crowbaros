@@ -145,6 +145,10 @@ impl AgentSurface {
     /// Tab or Shift+Tab: to the request chooser first, then an open menu or
     /// quote, then the header menu, and otherwise along the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigation().search_open() {
+            self.switch_search_scope(window, cx);
+            return;
+        }
         if self.request_key(if forward { "down" } else { "up" }, window, cx) || self.thread_menu_open() {
             return;
         }
@@ -233,6 +237,8 @@ impl Render for AgentSurface {
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         let state = &controller.state;
         self.track_list_target(&previous, state.list_revision(), window, cx);
+        let agent = &self.model.read(cx).agent;
+        self.navigation_mut().check_search(agent);
         self.reachable = state.configured() && state.connected();
         let shimmer_phase = self.reachable.then(|| self.shimmer_phase(reduced_motion)).flatten();
         self.home.clone_from(&controller.project.browse_home);
@@ -1163,7 +1169,7 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &composer::Outdent, w, cx| this.tab_step(false, w, cx)))
             // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                if this.navigation().choosing_request() || this.thread_menu.is_some() {
+                if this.navigation().choosing_request() || this.navigation().thread_menu.is_some() {
                     cx.propagate();
                 } else if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);
@@ -1175,7 +1181,7 @@ impl Render for AgentSurface {
                 if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) {
                     return;
                 }
-                if this.thread_menu.is_some() {
+                if this.navigation().thread_menu.is_some() {
                     this.thread_menu_key("escape", w, cx);
                 } else if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
@@ -1241,10 +1247,22 @@ impl Render for AgentSurface {
                     }
                     return;
                 }
-                if this.thread_menu.is_some() {
+                if this.navigation().thread_menu.is_some() {
+                    if this.navigation().search_open()
+                        && modifiers.control
+                        && modifiers.shift
+                        && !modifiers.alt
+                        && key == "l"
+                    {
+                        this.dismiss_search(w, cx);
+                        this.list_key(event, w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     let chord = modifiers.control || modifiers.alt || modifiers.platform;
                     if !chord
-                        && ((event.is_held && matches!(key, "enter" | "space")) || this.thread_menu_key(key, w, cx))
+                        && ((event.is_held && (key == "enter" || key == "space" && !this.navigation().search_open()))
+                            || this.thread_menu_key(key, w, cx))
                     {
                         cx.stop_propagation();
                     }

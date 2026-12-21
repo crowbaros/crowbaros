@@ -64,11 +64,11 @@ impl AgentController {
             self.slash_menu.last_menu_kind = menu_kind;
         }
 
-        self.fetches.prefetch_offer(&mut self.state, effects);
-
-        self.fetches.ask_for_open_picker(&mut self.state, effects);
-
-        self.fetches.ask_for_menu(&mut self.state, menu.as_ref(), effects);
+        if !self.fetches.reading_history {
+            self.fetches.prefetch_offer(&mut self.state, effects);
+            self.fetches.ask_for_open_picker(&mut self.state, effects);
+            self.fetches.ask_for_menu(&mut self.state, menu.as_ref(), effects);
+        }
 
         let list_open = menu.is_some();
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());

@@ -362,7 +362,7 @@ impl Reading {
         self.height = height;
         #[cfg(test)]
         self.built.set(0);
-        if let Some(place) = restore.filter(|p| !p.at_bottom) {
+        if let Some(place) = restore.filter(|p| !p.at_bottom && first <= p.turn) {
             if switching && !use_list {
                 self.align = self
                     .turns

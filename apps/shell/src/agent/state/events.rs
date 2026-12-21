@@ -201,7 +201,8 @@ impl AgentState {
             } => self.update_threads(threads, Some(removed), finished, drawer_up),
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
-            AgentEvent::RequestSource { .. }
+            AgentEvent::History(_)
+            | AgentEvent::RequestSource { .. }
             | AgentEvent::Changes { .. }
             | AgentEvent::ReviewEvidence { .. }
             | AgentEvent::DraftStorage { .. }
