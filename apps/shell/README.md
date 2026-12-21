@@ -2195,8 +2195,10 @@ finished text appears in the picture, with no spelling marks or menus.
 You can still finish the label, copy the picture and save it if checking
 or saving a dictionary word fails.
 
-Below 360 pixels wide or 250 pixels high, the controls share one row
-below the picture. **Finish** (`O`) offers **Ask Agent**, **Copy**, **Save**,
+On very small displays, the controls share one row below the picture.
+This happens below 360 pixels wide, below 192 pixels high or when the
+display is both narrower than 640 pixels and shorter than 250 pixels.
+**Finish** (`O`) offers **Ask Agent**, **Copy**, **Save**,
 **Copy and save** and **Discard**. Choose an action by clicking it, or move with the arrow
 keys or Tab and press Enter. The menu opens without a choice. Escape
 or the same menu key closes a menu and leaves the picture open.
