@@ -53,10 +53,6 @@ while reply and not answered and time.monotonic() < end:
 WIDTH, HEIGHT = 1280, 960
 # Luminance thresholds between libadwaita's light (~0.9) and dark (~0.15) window backgrounds.
 LIGHT, DARK = 0.6, 0.35
-# The factor the portal gives GTK at the largest text size, 20 px: 17 of its 11 points.
-LARGEST_TEXT = 17 / 11
-# The least share of a window's pixels that moves when its text is laid out at another size.
-TEXT_CHANGE = 0.02
 
 
 def luminance(pixels):
@@ -315,17 +311,6 @@ def appearance(session):
     again = _window_luminance(session, app['class'], area, 'portal-06-dark-live')
     session.check('and dark again when Dark is saved, with no restart', again < DARK,
                   f'mean luminance {again:.2f} inside its window, against {light:.2f} light')
-    plain = crop(_display(session, 'portal-06a-text-13'), WIDTH, area)
-    try:
-        session.run(session.appearance_command('set', '--text-size', '20'))
-        session.wait('the portal reports larger text',
-                     lambda: abs((text_scaling(session) or 0) - LARGEST_TEXT) < 0.001)
-        larger = changed_share(plain, crop(_display(session, 'portal-06b-text-20-live'), WIDTH, area))
-        session.check('the running app lays out its text again when the text size becomes 20 px',
-                      larger > TEXT_CHANGE, f'{larger:.1%} of its window changed')
-    finally:
-        session.run(session.appearance_command('set', '--text-size', '13'))
-    session.wait('the portal reports the default text size again', lambda: text_scaling(session) == 1.0)
     after = _app_pid(session)
     session.check('the app ran as one process throughout', bool(pid) and after == pid,
                   f'{pid or "none"} then {after or "none"}')

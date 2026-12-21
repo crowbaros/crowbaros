@@ -15,7 +15,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell
+from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell, text_size
 import stub_model
 import test_guest
 
@@ -1479,6 +1479,15 @@ class PortalScenario(unittest.TestCase):
 
     def test_only_portal_runs_the_portal_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
+
+    def test_only_text_size_runs_the_text_size_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['text-size'], desktop_check.run_text_size)
+
+    def test_foot_font_lines_are_read_from_the_generated_settings(self):
+        theme = '[main]\ninitial-color-theme=dark\nfont=IBM Plex Mono:size=16\n\n[colors-dark]\nbackground=080d12\n'
+        self.assertEqual(text_size.foot_font(theme), ['font=IBM Plex Mono:size=16'])
+        self.assertEqual(text_size.foot_font('[main]\ninitial-color-theme=dark\n'), [])
+        self.assertEqual(text_size.foot_font(''), [])
 
     def test_only_lever_settings_install_runs_the_install_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['lever-settings-install'], desktop_check.run_lever_settings_install)
