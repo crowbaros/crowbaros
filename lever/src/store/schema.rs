@@ -503,9 +503,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )?;
     ensure_column(
         &migration,
-        "tasks",
-        "admission",
-        "TEXT CHECK(admission IN ('initial','resume','send-again'))",
+        "turns",
+        "review_admission",
+        "TEXT CHECK(review_admission IN ('initial','resume','send-again'))",
     )?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
     ensure_column(&migration, "task_groups", "folder_id", "TEXT")?;

@@ -318,7 +318,7 @@ pub(super) struct TurnTracker {
     active_thoughts: HashMap<(String, u64), (u64, Option<String>)>,
     live_act_output: HashMap<(String, String), String>,
     pending_act_output: HashMap<(String, String), String>,
-    last_task_activity: HashMap<String, Option<String>>,
+    last_task_activity: HashMap<String, (Option<String>, bool)>,
     child_thought_bytes: HashMap<String, usize>,
     pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
@@ -542,7 +542,7 @@ impl TurnTracker {
         let already_full = self
             .last_task_activity
             .get(child_thread)
-            .and_then(|v| v.as_deref())
+            .and_then(|(text, _)| text.as_deref())
             .is_some_and(|s| s.chars().count() >= 160);
         if already_full {
             return false;
@@ -557,9 +557,9 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn note_child_task_activity(&mut self, child_thread: &str, activity: Option<&str>) -> bool {
-        let next = activity.map(str::to_string);
-        if next.is_none() && !self.last_task_activity.contains_key(child_thread) {
+    pub(super) fn note_child_task_activity(&mut self, child_thread: &str, task: &TaskSummary) -> bool {
+        let next = (task.activity.clone(), task.waiting);
+        if next == (None, false) && !self.last_task_activity.contains_key(child_thread) {
             return false;
         }
         if self.last_task_activity.get(child_thread) == Some(&next) {

@@ -20,6 +20,15 @@ pub enum RecoveryAction {
 }
 
 impl RecoveryAction {
+    pub fn for_task(task: &TaskSummary) -> Option<Self> {
+        let action = match task.recovery?.state {
+            RecoveryState::Unsent => Self::Resume { task: task.id.clone() },
+            RecoveryState::Uncertain => Self::SendAgain { task: task.id.clone() },
+            _ => return None,
+        };
+        action.selects(task).then_some(action)
+    }
+
     pub fn task(&self) -> Option<&str> {
         match self {
             Self::Resume { task } | Self::SendAgain { task } => Some(task),
@@ -68,3 +77,78 @@ impl RecoveryAction {
 }
 
 pub const REPEAT_WARNING: &str = "The Model may already have received this assignment. Check the child’s work first. Sending it again could repeat an action or charge.";
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    use crate::lever::{TaskChild, TaskRecovery};
+
+    /// A batch can select only an unsent interruption. Uncertain work requires
+    /// Send again for that task. An independent, missing or unfinished child
+    /// can never be selected. Covers every task and recovery state, absent
+    /// recovery, all attachment and ending flags, and matching or different
+    /// single-byte IDs. Other metadata is fixed. No assumptions or stubs.
+    #[kani::proof]
+    fn each_recovery_choice_only_selects_its_own_interrupted_work() {
+        let state = match kani::any::<u8>() {
+            0 => TaskState::Starting,
+            1 => TaskState::Working,
+            2 => TaskState::Done,
+            3 => TaskState::Failed,
+            4 => TaskState::Stopped,
+            5 => TaskState::Interrupted,
+            6 => TaskState::Refused,
+            _ => TaskState::Other(String::new()),
+        };
+        let recovery = match kani::any::<u8>() {
+            0 => Some(RecoveryState::Unsent),
+            1 => Some(RecoveryState::Uncertain),
+            2 => Some(RecoveryState::Held),
+            3 => Some(RecoveryState::Resumed),
+            4 => Some(RecoveryState::Returning),
+            5 => Some(RecoveryState::Claimed { turn: 3 }),
+            6 => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
+            7 => Some(RecoveryState::Suppressed),
+            _ => None,
+        };
+        let attached: bool = kani::any();
+        let ended: bool = kani::any();
+        let independent: bool = kani::any();
+        let same: bool = kani::any();
+        let eligible = attached && ended && !independent && matches!(state, TaskState::Interrupted);
+        let task = TaskSummary {
+            recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            waiting: false,
+            independent,
+            kind: TaskKind::Review,
+            id: "a".into(),
+            group: String::new(),
+            group_purpose: None,
+            purpose: None,
+            turn: 1,
+            position: 0,
+            state,
+            instance: String::new(),
+            model: String::new(),
+            effort: None,
+            child: attached.then(|| TaskChild {
+                thread: String::new(),
+                turn: 1,
+            }),
+            started: 1,
+            ended: ended.then_some(2),
+            error: None,
+            activity: None,
+            excerpt: None,
+            at: None,
+            seq: None,
+        };
+        let id = if same { "a" } else { "b" };
+        let unsent = eligible && matches!(recovery, Some(RecoveryState::Unsent));
+        let uncertain = eligible && matches!(recovery, Some(RecoveryState::Uncertain));
+        assert!(RecoveryAction::ResumeRemaining {}.selects(&task) == unsent);
+        assert!(RecoveryAction::Resume { task: id.into() }.selects(&task) == (same && unsent));
+        assert!(RecoveryAction::SendAgain { task: id.into() }.selects(&task) == (same && uncertain));
+        assert!(!RecoveryAction::ReturnResults {}.selects(&task));
+    }
+}

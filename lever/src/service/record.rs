@@ -2105,10 +2105,7 @@ impl<'a> Recorder<'a> {
                 return None;
             }
         };
-        if !self
-            .turns
-            .note_child_task_activity(child_thread, task.activity.as_deref())
-        {
+        if !self.turns.note_child_task_activity(child_thread, &task) {
             return None;
         }
         Some(task_event(parent, task))
@@ -2766,10 +2763,12 @@ impl<'a> Recorder<'a> {
                 (waiting.thread_id, waiting.turn, record)
             }
         };
-        vec![Broadcast {
+        let mut events = vec![Broadcast {
             thread_id: thread_id.clone(),
             message: request_event(&thread_id, turn, &record),
-        }]
+        }];
+        events.extend(self.child_task_activity(&thread_id, log));
+        events
     }
 
     pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {

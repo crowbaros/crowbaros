@@ -249,6 +249,28 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(super) fn record_assignment(
+        &self,
+        thread: &str,
+        turn: i64,
+        admission: &str,
+        done_when: Option<&str>,
+        stop_when: Option<&str>,
+    ) -> Result<(), String> {
+        let saved = self
+            .conn
+            .execute(
+                "UPDATE turns SET review_admission=?3,done_when=?4,stop_when=?5
+             WHERE thread_id=?1 AND turn_number=?2 AND state='working' AND review_admission IS NULL",
+                params![thread, turn, admission, done_when, stop_when],
+            )
+            .map_err(|e| format!("could not save the assignment conditions: {e}"))?;
+        if saved != 1 {
+            return Err("This assignment no longer matches the turn.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn record_review_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
         let saved = self
             .conn
@@ -256,13 +278,13 @@ impl Store {
                 &format!("{REVIEW_THREADS}
                  UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
                  AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1 AND access=turns.mode)
-                 AND NOT EXISTS (
+                 AND (review_admission IS NULL OR review_admission='initial' OR EXISTS (
                     SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
                     JOIN threads p ON p.id=g.parent_thread JOIN threads c ON c.id=t.child_thread
-                    WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.admission IN ('resume','send-again') AND
-                    (g.delivery NOT IN ('collecting','held') OR p.archived OR p.waits_stopped OR c.waits_stopped
-                     OR t.stop_scope IS NOT NULL OR t.ended_at IS NOT NULL
-                     OR EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)))"),
+                    WHERE t.child_thread=?1 AND t.child_turn=?2 AND g.delivery IN ('collecting','held')
+                      AND NOT p.archived AND NOT p.waits_stopped AND NOT c.waits_stopped
+                      AND t.stop_scope IS NULL AND t.ended_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)))"),
                 params![
                     thread,
                     turn as i64,
@@ -488,21 +510,22 @@ impl Store {
                     }
                     ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
                 };
-                if child.is_some() && choice.has_conditions() {
-                    self.conn
-                        .execute(
-                            "UPDATE turns SET done_when=?3,stop_when=?4 WHERE thread_id=?1 AND turn_number=?2",
-                            params![child, turn, choice.done_when, choice.stop_when],
-                        )
-                        .map_err(|e| format!("could not save the assignment conditions: {e}"))?;
+                if let (Some(child), Some(turn)) = (child, turn) {
+                    self.record_assignment(
+                        child,
+                        turn,
+                        "initial",
+                        choice.done_when.as_deref(),
+                        choice.stop_when.as_deref(),
+                    )?;
                 }
                 let task_at = self.turn_answer_bytes(&request.thread, request.turn)?;
                 let task_seq = self.next_activity_seq(&request.thread)?;
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                        child_thread,child_turn,ended_at,error,purpose,at,seq,admission)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,'initial')",
+                                        child_thread,child_turn,ended_at,error,purpose,at,seq)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                         params![
                             id,
                             group,

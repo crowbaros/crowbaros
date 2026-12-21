@@ -144,7 +144,10 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
 )";
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind,
+                    t.child_thread,t.child_turn,COALESCE(
+                        (SELECT c.created_at FROM turns c WHERE c.review_admission IN ('resume','send-again')
+                         AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn), t.created_at),
+                    t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind,
                     EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
                     CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
@@ -165,7 +168,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread AND r.turn_number=g.return_turn)
                     END AS return_state,
                     CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN
-                        (SELECT COALESCE(t.admission IN ('initial','resume'),0) AND c.review_source IS NULL AND c.answer=''
+                        (SELECT COALESCE(c.review_admission IN ('initial','resume'),0) AND c.review_source IS NULL AND c.answer=''
                            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
                            AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
                            AND NOT EXISTS (SELECT 1 FROM requests a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -180,6 +183,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
                       AND q.turn_number=t.child_turn AND q.state='waiting') AS waiting_for_person";
 
+const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
 fn first_line_preview(raw: Option<String>) -> Option<String> {
@@ -492,8 +496,11 @@ impl Store {
         self.conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-                 FROM (SELECT DISTINCT group_id FROM tasks WHERE ended_at IS NULL) active
-                 CROSS JOIN task_groups g ON g.id=active.group_id
+                 FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
+                       UNION SELECT id FROM (SELECT id FROM task_groups
+                         WHERE parent_thread=?1 AND parent_turn<?2 AND delivery='held'
+                         ORDER BY seq DESC LIMIT {TASK_HISTORY_GROUPS})) pending
+                 CROSS JOIN task_groups g ON g.id=pending.group_id
                  JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND g.parent_turn<?2
                  ORDER BY g.parent_turn,g.seq,t.position"
@@ -543,7 +550,6 @@ impl Store {
     }
 
     pub(crate) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<TaskHistory, String> {
-        const GROUPS: i64 = 16;
         let parent = self.task_parent(thread)?;
         let failed = |e| format!("could not read task history: {e}");
         let mut stmt = self
@@ -562,7 +568,7 @@ impl Store {
             .query(params![
                 thread,
                 before.and_then(|n| i64::try_from(n).ok()).unwrap_or(i64::MAX),
-                GROUPS + 1
+                TASK_HISTORY_GROUPS + 1
             ])
             .map_err(failed)?;
         let mut page = TaskHistory {
@@ -577,7 +583,7 @@ impl Store {
         while let Some(row) = rows.next().map_err(failed)? {
             let seq = row.get::<_, i64>(0).map_err(failed)? as u64;
             if last != Some(seq) {
-                if groups == GROUPS {
+                if groups == TASK_HISTORY_GROUPS {
                     page.before = last;
                     break;
                 }

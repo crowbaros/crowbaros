@@ -2278,6 +2278,12 @@ fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_unce
                 });
                 let group = std::slice::from_ref(&task);
                 let eligible = attached && !independent && state == "interrupted";
+                let offer = RecoveryAction::for_task(&task);
+                assert_eq!(offer.is_some(), eligible && matches!(status, Unsent | Uncertain));
+                if let Some(action) = offer {
+                    assert_eq!(matches!(action, SendAgain { .. }), status == Uncertain);
+                    assert!(action.request("parent", group).is_some());
+                }
                 for (action, allowed) in [
                     (Resume { task: "check".into() }, eligible && status == Unsent),
                     (ResumeRemaining {}, eligible && status == Unsent),

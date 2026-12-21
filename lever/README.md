@@ -2152,7 +2152,7 @@ If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
 automatic return. It sends no prompt during recovery. The same hold
 applies when Lever observes the loss of a working child's harness.
-A quiet command remains active. A pending request sets `waiting` to true.
+A quiet command remains active. A pending request sets `waiting` to true and updates the parent.
 Elapsed time alone never marks a task interrupted.
 
 A child's `list` entry and `resumed` reply carry the same `parent` link.
@@ -2160,7 +2160,8 @@ A list watch carries only thread metadata. It never subscribes to the
 child's messages. On the parent, each turn in `resumed` and `turns` carries
 its `tasks` in group and position order. If a group on an older page still
 has work in progress, `resumed` includes the whole group in `earlier_tasks`.
-Opening that page gives the same rows on their turn. Empty lists are omitted.
+It also includes up to 16 of the most recent held groups on older pages.
+Opening those pages gives the same rows on their turns. Empty lists are omitted.
 
 A `task` event on the parent carries one complete summary. Match it by
 task ID. A summary may include `at` (how many bytes of the parent turn's answer
@@ -2180,8 +2181,9 @@ child has been deleted, so the link is absent.
 #### `recover-tasks`
 
 After an interruption, open the parent in the drawer or run
-`crowbar-agent tasks THREAD`. Read the child before deciding whether to
-repeat work. Opening a thread with `resume` only reads it and subscribes
+`crowbar-agent tasks THREAD`. The terminal lists each available recovery
+command beside the work it affects. Read the child before deciding whether
+to repeat work. Opening a thread with `resume` only reads it and subscribes
 to updates. Only the person can choose to continue an assignment or
 release a held report, through the person or surface socket.
 
@@ -2219,7 +2221,7 @@ access, project and delegation limits, Model, effort and free places.
 Finish a pending move first. A changed, stopped or independent child
 cannot resume from the parent. Each selected task keeps its ID and gets
 a new turn in the same child with the original brief, selected context
-and conditions. Lever records the selected turns together and checks
+and conditions. Its `started` time is the start of that attempt. Lever records the selected turns together and checks
 access again before sending each prompt.
 
 The report stays on hold while any interruption remains unresolved.

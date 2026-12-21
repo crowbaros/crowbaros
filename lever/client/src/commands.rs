@@ -938,18 +938,38 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         if let Some(activity) = page.parent_activity {
             println!("{}", activity.label());
         }
-        let mut group = None;
-        for task in &page.tasks {
-            if group != Some(&task.group) {
-                if let Some(purpose) = &task.group_purpose {
-                    print!("{} · ", plain(purpose));
-                }
-                println!("{} · turn {}", plain(&task.group), task.turn);
-                group = Some(&task.group);
+        for tasks in page.tasks.chunk_by(|a, b| a.group == b.group) {
+            let first = &tasks[0];
+            let group = plain(&first.group);
+            if let Some(purpose) = &first.group_purpose {
+                print!("{} · ", plain(purpose));
             }
-            println!("  {}", task_line(task));
-            if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
-                println!("    {}", plain(activity));
+            println!("{group} · turn {}", first.turn);
+            for task in tasks {
+                println!("  {}", task_line(task));
+                if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
+                    println!("    {}", plain(activity));
+                }
+                if let Some(answer) = task.excerpt.as_deref().filter(|_| task.recovery.is_some()) {
+                    println!("    {}", plain(answer));
+                }
+                if let Some(action) = RecoveryAction::for_task(task)
+                    && action.request(thread, tasks).is_some()
+                {
+                    let flag = if matches!(action, RecoveryAction::SendAgain { .. }) {
+                        "--send-again"
+                    } else {
+                        "--task"
+                    };
+                    println!("    crowbar-agent recover {} {flag} {}", plain(thread), plain(&task.id));
+                }
+            }
+            let remaining = RecoveryAction::ResumeRemaining {};
+            if tasks.iter().filter(|t| remaining.selects(t)).count() > 1 && remaining.request(thread, tasks).is_some() {
+                println!("  crowbar-agent recover {} --remaining {group}", plain(thread));
+            }
+            if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
+                println!("  crowbar-agent recover {} --return {group}", plain(thread));
             }
         }
         let Some(cursor) = page.before else {

@@ -1714,8 +1714,10 @@ from what [Lever supports today](../lever/README.md#review).
   turn, task ID, brief and condition. Only the assigned turn can advance,
   on the same attached child with no later work. Keep completed answers
   fixed. Check the live restricted session before each dispatch.
-- **Record the boundary before sending.** Each new assignment records
-  its admission. Lever saves the source observation before it calls the
+- **Record the boundary before sending.** Each assigned turn records
+  how the person or parent started it. Recovery requires a live, attached
+  assignment at dispatch, even if the former parent has gone away.
+  Lever saves the source observation before it calls the
   harness with a prompt. Only a known unsent attempt with no evidence
   of work can join a group continuation. Missing admission history or
   any earlier uncertain attempt requires a separate confirmation. The

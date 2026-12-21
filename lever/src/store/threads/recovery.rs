@@ -166,22 +166,23 @@ impl Store {
             for saved in &plan.turns {
                 let child = &saved.child;
                 let turn = self.create_turn(&child.thread, &saved.message, None, Some(saved.origin.clone()), now)?;
-                self.conn
-                    .execute(
-                        "UPDATE turns SET done_when=?3,stop_when=?4 WHERE thread_id=?1 AND turn_number=?2",
-                        params![child.thread, turn as i64, saved.done_when, saved.stop_when],
-                    )
-                    .map_err(|e| format!("could not save assignment conditions: {e}"))?;
                 let admission = match request.action {
                     RecoveryAction::SendAgain { .. } => "send-again",
                     _ => "resume",
                 };
+                self.record_assignment(
+                    &child.thread,
+                    turn as i64,
+                    admission,
+                    saved.done_when.as_deref(),
+                    saved.stop_when.as_deref(),
+                )?;
                 let updated = self
                     .conn
                     .execute(
-                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,admission=?5
+                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL
                      WHERE id=?1 AND child_thread=?2 AND child_turn=?3 AND state='interrupted' AND stop_scope IS NULL",
-                        params![saved.task, child.thread, child.turn as i64, turn as i64, admission],
+                        params![saved.task, child.thread, child.turn as i64, turn as i64],
                     )
                     .map_err(|e| format!("could not resume the assignment: {e}"))?;
                 if updated != 1 {
