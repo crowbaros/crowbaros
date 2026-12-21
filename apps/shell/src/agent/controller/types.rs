@@ -1114,7 +1114,10 @@ pub(crate) enum AgentIntent {
         image_id: u64,
     },
     /// Remove a staged quote card from the current thread.
-    RemoveQuote(u64),
+    RemoveQuote {
+        id: u64,
+        comment: Option<String>,
+    },
     /// Remove all staged quote cards from the current thread.
     ClearQuotes,
     /// Put back the staged quotes removed last, each where it was.

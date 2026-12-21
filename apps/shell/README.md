@@ -821,20 +821,36 @@ historical behavior evidence, not a current Fedora workflow.
   the drawer keeps it and asks you to paste again. A new question cannot
   take the paste. Answers accept text, including paths. Wait for a paste
   to finish before adding a quote, saving a comment or submitting an answer.
-  Canceling a comment drops any paste still on the way.
+  A clock replaces **Add** or **Save** while a comment is pasting.
+  You can keep typing in the comment. Canceling drops any paste still
+  on the way.
 - Quotes, attached files and the selected delegate scroll together above
   the message. Tab or Shift+Tab to a file to open it or to its remove
   button to leave it out. Enter and Space activate the focused button.
   Focus a quote to edit its comment with Enter. In the comment, press
   Enter to save or Escape to cancel. Tab and Shift+Tab move between
-  the comment and its actions, and, for a quote from a thread, the link
-  to its message, which Enter opens after saving the comment. While a
-  paste into the comment is on the way the link waits with Save.
-  Leaving the card saves the edit.
+  the comment, its actions and the link to the original message for a
+  quote from a thread. Enter on the link saves the comment and opens
+  the message. The link and Save wait for any paste to finish.
+  Leaving the card saves the edit, including when you hide the drawer,
+  go to **Threads** or select another passage.
+  If a paste is still in progress, finish it or cancel before switching threads.
+  You can keep writing your message while you wait. A successful paste
+  saves the comment without moving the keyboard. If the paste fails,
+  Send waits for you to review the quote. Tab or Enter from the
+  message returns to the comment so you can try again, save the words
+  you have or cancel. The source stays visible as text until you
+  edit or save the comment. If you put the drawer away during a paste or
+  after a failure, the comment reopens with the same thread.
+  Ctrl+O moves the open quote between the drawer and a separate window.
+  Keep typing at the same spot without saving first.
   Adding a quote from a reply returns the keyboard to the message.
+  If a question is waiting, you can keep drafting. Choose **Answer**
+  to return to the question before sending the message.
   **Clear quotes** removes all the quotes.
   After removing one or more quotes, Shift+Tab from the message reaches
-  **Undo** for six seconds. It stays available while focused.
+  **Undo** for six seconds. It stays available while focused and restores
+  the quotes in order, including the comment you were editing.
   **Clear files** removes the images and documents. The text, quotes
   and delegate stay in the draft. Removing a file or quote returns the
   keyboard to the message. You can dismiss a skipped file notice.
@@ -1035,8 +1051,12 @@ historical behavior evidence, not a current Fedora workflow.
   between the comment, **Cancel**, **Add** and **Close quote** in the
   title row. Enter adds the quote. Escape or **Close quote** cancels it.
   A long comment scrolls inside its field.
-  Clicking outside closes an empty comment. Once you type, the comment
-  stays open even if you click outside or the linked thread changes name.
+  Clicking outside closes an empty comment unless a paste is in progress
+  or needs another try. Once you type, the comment stays open even if
+  you click outside or the linked thread changes name. Hide the drawer
+  or visit another thread from the launcher. When you return, each thread
+  keeps its own unfinished comment and caret until you add it, cancel it
+  or end the thread. Unfinished comments last only while Shell is running.
   Escape cancels the comment. Escape on a selection clears it and puts
   the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies

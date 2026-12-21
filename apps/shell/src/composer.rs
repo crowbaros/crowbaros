@@ -634,7 +634,7 @@ impl Composer {
         if self.pasting_comment() {
             Some("Pasting text…")
         } else {
-            self.comment_paste_failed.then_some("Couldn’t paste here.")
+            self.comment_paste_failed.then_some("Paste failed. Try again.")
         }
     }
 
@@ -1486,7 +1486,7 @@ mod tests {
         window.run_until_parked();
         input.update(window, |input, cx| {
             assert_eq!(input.text(), "On Friday");
-            assert_eq!(input.comment_paste_status(), Some("Couldn’t paste here."));
+            assert_eq!(input.comment_paste_status(), Some("Paste failed. Try again."));
             input.paste_text(".", cx);
             assert_eq!(input.comment_paste_status(), None);
         });
@@ -1555,7 +1555,7 @@ mod tests {
                     assert_eq!(input.text(), "For François\nand you");
                     assert_eq!(input.cursor_offset(), "For François\nand ".len());
                 } else {
-                    assert_eq!(input.comment_paste_status(), Some("Couldn’t paste here."));
+                    assert_eq!(input.comment_paste_status(), Some("Paste failed. Try again."));
                     assert_eq!(input.text(), "For you");
                     assert_eq!(input.state.selected_range(), 0..7);
                 }

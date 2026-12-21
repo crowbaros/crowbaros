@@ -642,7 +642,14 @@ fn a_quote_removed_among_files_offers_undo_beside_the_message(cx: &mut TestAppCo
         }
         win.update(|w, cx| {
             view.update(cx, |v, cx| {
-                v.remove_staged_quotes(AgentIntent::RemoveQuote(ids[5]), w, cx);
+                v.remove_staged_quotes(
+                    AgentIntent::RemoveQuote {
+                        id: ids[5],
+                        comment: None,
+                    },
+                    w,
+                    cx,
+                );
             });
         });
         win.update(gpui::Window::simulate_next_frame);
@@ -680,7 +687,14 @@ fn focusing_pinned_undo_leaves_the_visible_files_in_place(cx: &mut TestAppContex
     let ids = passages(&view, win, 4);
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
-            v.remove_staged_quotes(AgentIntent::RemoveQuote(ids[1]), w, cx);
+            v.remove_staged_quotes(
+                AgentIntent::RemoveQuote {
+                    id: ids[1],
+                    comment: None,
+                },
+                w,
+                cx,
+            );
         });
     });
     win.run_until_parked();
@@ -733,7 +747,14 @@ fn undo_waits_for_the_keyboard_and_never_redirects_enter_to_send(cx: &mut TestAp
         let ids = passages(&view, win, 2);
         win.update(|w, cx| {
             view.update(cx, |v, cx| {
-                v.remove_staged_quotes(AgentIntent::RemoveQuote(ids[1]), w, cx);
+                v.remove_staged_quotes(
+                    AgentIntent::RemoveQuote {
+                        id: ids[1],
+                        comment: None,
+                    },
+                    w,
+                    cx,
+                );
             });
         });
         win.run_until_parked();
@@ -1233,6 +1254,35 @@ fn clicking_cancel_on_a_quote_discards_the_edit_and_leaves_the_message_ready(cx:
         assert!(snap.staged_quotes[0].comment.is_empty());
         assert!(!snap.state.sending());
     });
+}
+
+#[gpui::test]
+fn undo_recovers_the_comment_visible_when_removing_quotes(cx: &mut TestAppContext) {
+    for (button, retained) in [("staged-quote-open-remove", 1), ("staged-quotes-clear", 0)] {
+        let (view, win) = composer(cx, 0);
+        win.update(|w, _| w.activate_window());
+        win.run_until_parked();
+        click_drawer_control(&view, win, "dismiss-attachment-notice");
+        let ids = passages(&view, win, 2);
+        click_drawer_control(&view, win, &format!("staged-quote:{}", ids[0]));
+        win.simulate_input("Keep the title short.");
+        click_drawer_control(&view, win, button);
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes.len(), retained, "{button}");
+            assert_eq!(snap.removed_quotes, 2 - retained);
+        });
+        click_drawer_control(&view, win, "staged-quotes-undo");
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes.len(), 2);
+            assert_eq!(snap.staged_quotes[0].comment, "Keep the title short.", "{button}");
+            assert_ne!(snap.staged_quotes[0].id, ids[0]);
+            assert_eq!(snap.staged_quotes[1].id, ids[1]);
+            assert_eq!(snap.draft, "Review ");
+            assert!(!snap.state.sending());
+        });
+    }
 }
 
 #[gpui::test]

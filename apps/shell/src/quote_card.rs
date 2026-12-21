@@ -271,6 +271,10 @@ impl QuoteCard {
             composer.trap_tab = true;
             composer
         });
+        Self::with_comment(comment, cx)
+    }
+
+    pub(crate) fn with_comment<T: 'static>(comment: Entity<Composer>, cx: &mut Context<T>) -> Self {
         let comment_changed = cx.observe(&comment, |_, _, cx| cx.notify());
         Self {
             comment,
@@ -315,6 +319,17 @@ impl QuoteCard {
     /// the confirm action back until it lands.
     pub(crate) fn pasting(&self, cx: &App) -> bool {
         self.comment.read(cx).pasting_comment()
+    }
+
+    pub(crate) fn hint_ink(&self, p: Palette, fill: u32, cx: &App) -> u32 {
+        let field = self.comment.read(cx);
+        if field.pasting_comment() {
+            crowbar_theme::ensure_contrast(p.text, fill, 4.5)
+        } else if field.comment_paste_status().is_some() {
+            crowbar_theme::ensure_contrast(p.warning(), fill, 4.5)
+        } else {
+            p.muted
+        }
     }
 
     pub(crate) fn comment_focused(&self, window: &Window, cx: &App) -> bool {
@@ -681,7 +696,9 @@ impl QuoteCard {
                         .max_h(px(fit.comment + fit.field_frame()))
                         .rounded(px(tokens::RADIUS_M)),
                 )
-                .when(hint_apart, |body| body.child(hint(actions.hint.clone(), true, p)))
+                .when(hint_apart, |body| {
+                    body.child(hint(actions.hint.clone(), true, self.hint_ink(p, p.elevated(), cx)))
+                })
                 .child(self.footer(actions, mark.as_ref(), p, &report, cx));
         }
         self.keys(body, keys, report, window, cx)
@@ -694,13 +711,16 @@ impl QuoteCard {
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(6.))
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(tokens::UI))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
@@ -708,6 +728,8 @@ impl QuoteCard {
                     )
                     .children(code_language.map(|language| {
                         div()
+                            .min_w_0()
+                            .text_ellipsis()
                             .px(px(5.))
                             .py(px(1.))
                             .rounded(px(tokens::RADIUS_S))
@@ -725,6 +747,7 @@ impl QuoteCard {
                     .aria_label("Close quote")
                     .track_focus(&self.close)
                     .on_mouse_down(MouseButton::Left, keyboard_only)
+                    .flex_none()
                     .size(px(fit::HEADER))
                     .rounded(px(tokens::RADIUS_S))
                     .border_1()
@@ -934,7 +957,9 @@ impl QuoteCard {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .when(!apart, |row| row.child(hint(words, false, p)))
+            .when(!apart, |row| {
+                row.child(hint(words, false, self.hint_ink(p, p.elevated(), cx)))
+            })
             .when(apart, Styled::justify_end)
             .child(
                 div()
@@ -959,7 +984,7 @@ impl QuoteCard {
     }
 }
 
-fn hint(words: SharedString, apart: bool, p: Palette) -> Stateful<Div> {
+fn hint(words: SharedString, apart: bool, ink: u32) -> Stateful<Div> {
     div()
         .id("quote-card-hint")
         .debug_selector(|| "quote-card-hint".into())
@@ -970,7 +995,7 @@ fn hint(words: SharedString, apart: bool, p: Palette) -> Stateful<Div> {
         .when(!apart, |hint| hint.flex_1().line_clamp(2).text_ellipsis())
         .text_size(px(tokens::META))
         .line_height(px(fit::HINT_LINE))
-        .text_color(rgb(p.muted))
+        .text_color(rgb(ink))
         .child(words)
 }
 

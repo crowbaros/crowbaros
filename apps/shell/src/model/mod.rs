@@ -123,6 +123,18 @@ pub(crate) fn agent_surface_moved(model: &Entity<Model>, cx: &mut App) {
     moved(model, cx);
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct QuotePopoverState {
+    pub(crate) target: Arc<str>,
+    pub(crate) editing_id: Option<u64>,
+    pub(crate) place: Option<crate::agent::quote_place::QuotePlace>,
+    pub(crate) preview: String,
+    pub(crate) markdown: String,
+    pub(crate) is_code: bool,
+    pub(crate) code_language: Option<String>,
+    pub(crate) anchor: Option<Bounds<Pixels>>,
+}
+
 pub(crate) struct Model {
     pub(crate) snapshot: compositor::Snapshot,
     focus_order: Vec<String>,
@@ -162,6 +174,7 @@ pub(crate) struct Model {
     pub(crate) lock: Option<AnyWindowHandle>,
     /// The Agent's surface, while it is up.
     pub(crate) agent_window: Option<AnyWindowHandle>,
+    pub(crate) drawer_quotes: Vec<(QuotePopoverState, AnyView)>,
     pub(crate) drawer_pointer_on_close: Option<(String, Point<Pixels>)>,
     /// Where the Agent's surface shows, and how wide.
     pub(crate) drawer_place: drawer_place::DrawerPlace,
@@ -257,6 +270,7 @@ impl Model {
             timer: quick_timer::QuickTimer::default(),
             lock: None,
             agent_window: None,
+            drawer_quotes: Vec::new(),
             drawer_pointer_on_close: None,
             drawer_place: drawer_place::DrawerPlace::default(),
             drawer_columns: drawer_place::DrawerColumns::default(),

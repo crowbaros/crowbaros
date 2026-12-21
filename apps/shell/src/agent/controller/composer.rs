@@ -58,7 +58,7 @@ pub(super) struct Composer {
     /// they were staged on and the place each held, so they can be put back.
     removed_quotes: Option<(String, Vec<(usize, StagedQuote)>)>,
     next_quote_id: u64,
-    pending_quote: Option<Weak<str>>,
+    pending_quotes: HashMap<String, Weak<str>>,
     pending_intake: Vec<(Weak<str>, DraftIntake)>,
     pub(super) file_picker: Option<Weak<str>>,
     next_image_id: u64,
@@ -93,7 +93,7 @@ impl Composer {
             sticky_quote_target: None,
             removed_quotes: None,
             next_quote_id: 1,
-            pending_quote: None,
+            pending_quotes: HashMap::new(),
             pending_intake: Vec::new(),
             file_picker: None,
             next_image_id: 1,
@@ -107,8 +107,19 @@ impl Composer {
 
     pub(super) fn track_quote(&mut self, state: &AgentState) -> Arc<str> {
         let target = Arc::<str>::from(self.active_key(state));
-        self.pending_quote = Some(Arc::downgrade(&target));
+        self.pending_quotes.retain(|_, quote| quote.strong_count() > 0);
+        self.pending_quotes.insert(target.to_string(), Arc::downgrade(&target));
         target
+    }
+
+    pub(super) fn tracks_quote(&self, target: &Arc<str>) -> bool {
+        self.pending_quotes
+            .get(target.as_ref())
+            .is_some_and(|quote| quote.ptr_eq(&Arc::downgrade(target)))
+    }
+
+    pub(super) fn forget_quote(&mut self, key: &str) {
+        self.pending_quotes.remove(key);
     }
 
     pub(super) fn writing_follow_up(&self, state: &AgentState) -> bool {
@@ -116,10 +127,10 @@ impl Composer {
             || self.has_current_content(state)
             || self.intake_progress(state).is_some()
             || self
-                .pending_quote
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|target| self.matches_draft_target(state, &target))
+                .pending_quotes
+                .values()
+                .filter_map(Weak::upgrade)
+                .any(|target| self.matches_draft_target(state, &target))
     }
 
     pub(super) fn track_intake(&mut self, key: &str, source: DraftIntake) -> Arc<str> {
@@ -700,21 +711,16 @@ impl Composer {
         }
     }
 
-    pub(super) fn update_quote(&mut self, state: &AgentState, id: u64, comment: String) -> bool {
+    pub(super) fn update_quote(&mut self, state: &AgentState, id: u64, comment: String) -> Option<u64> {
         let key = self.active_key(state);
-        let Some(list) = self.quotes.get_mut(&key) else {
-            return false;
-        };
-        let Some(quote) = list.iter_mut().find(|q| q.id == id) else {
-            return false;
-        };
+        let quote = self.quotes.get_mut(&key)?.iter_mut().find(|q| q.id == id)?;
         if quote.comment == comment {
-            return false;
+            return None;
         }
         quote.id = self.next_quote_id;
         self.next_quote_id += 1;
         quote.comment = comment;
-        true
+        Some(quote.id)
     }
 
     pub(super) fn remove_quote_image(&mut self, state: &AgentState, quote_id: u64, image_id: u64) -> bool {
@@ -740,7 +746,10 @@ impl Composer {
         true
     }
 
-    pub(super) fn remove_quote(&mut self, state: &AgentState, id: u64) -> bool {
+    pub(super) fn remove_quote(&mut self, state: &AgentState, id: u64, comment: Option<String>) -> bool {
+        let id = comment
+            .and_then(|text| self.update_quote(state, id, text))
+            .unwrap_or(id);
         let key = self.active_key(state);
         let Some(list) = self.quotes.get_mut(&key) else {
             return false;
@@ -854,6 +863,7 @@ impl Composer {
         }
         let before = self.unsent_threads.len();
         self.retired_unsent.insert(id.to_string());
+        self.forget_quote(id);
         self.unsent_threads.retain(|d| d.id != id);
         self.drafts.remove(id);
         self.ignored.remove(id);

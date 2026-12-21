@@ -355,6 +355,10 @@ impl AgentController {
         self.composer.track_quote(&self.state)
     }
 
+    pub(crate) fn tracks_quote(&self, target: &std::sync::Arc<str>) -> bool {
+        self.composer.tracks_quote(target)
+    }
+
     pub(crate) fn matches_draft_target(&self, target_key: &str) -> bool {
         self.composer.matches_draft_target(&self.state, target_key)
     }

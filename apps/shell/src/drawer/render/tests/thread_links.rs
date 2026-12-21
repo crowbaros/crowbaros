@@ -767,6 +767,80 @@ fn selected_link(cx: &mut TestAppContext, width: f32, height: f32) -> (Entity<Ag
     (view, win)
 }
 
+#[gpui::test]
+fn a_drag_from_either_inside_edge_of_a_message_selects_the_whole_passage(cx: &mut TestAppContext) {
+    for text in [
+        "Where are the dates?",
+        "Départ at dawn\nKeep the map",
+        "At the lighthouse a visitor carrying a lantern sees the last of the boats returning to the harbour.",
+    ] {
+        for reverse in [false, true] {
+            let (view, win) = drawer_with_turn(
+                cx,
+                json!({
+                    "turn":1, "state":"done", "message":text, "answer":"Friday."
+                }),
+            );
+            let (left, right) = view.read_with(win, |v, _| {
+                let frame = v.quotes.last_frame.borrow();
+                let lines = frame.scope_segments("turn-user-1");
+                let first = lines[0];
+                let last = lines.last().unwrap();
+                let left = gpui::point(
+                    first.bounds.left() - px(7.),
+                    first.bounds.top() + first.layout.line_height() / 2.,
+                );
+                let right = gpui::point(
+                    last.bounds.right() + px(7.),
+                    last.bounds.bottom() - last.layout.line_height() / 2.,
+                );
+                (left, right)
+            });
+            let (start, end) = if reverse { (right, left) } else { (left, right) };
+            win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+            win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            win.run_until_parked();
+            let selected = view.read_with(win, |v, _| v.selection_pill_snapshot().map(|p| p.extracted.plain));
+            assert_eq!(selected.as_deref(), Some(text), "reverse={reverse}");
+            assert!(super::projects::control_bounds(&view, win, "selection-quote").is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn the_margin_of_a_message_never_follows_a_link_or_reaches_another_row(cx: &mut TestAppContext) {
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({
+            "turn":1, "state":"done", "message":"crowbar-thread://t-abc\n\nSecond line", "answer":"Friday."
+        }),
+    );
+    let (one, two) = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let lines = frame.scope_segments("turn-user-1");
+        (lines[0].bounds, lines[1].bounds)
+    });
+    for x in [one.left() - px(7.), one.right() + px(7.)] {
+        win.simulate_click(gpui::point(x, one.center().y), Default::default());
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(!v.has_selection());
+            assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+        });
+    }
+    for start in [
+        gpui::point(one.left() - px(17.), one.center().y),
+        gpui::point(one.left() - px(7.), (one.bottom() + two.top()) / 2.),
+    ] {
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(two.center(), MouseButton::Left, Default::default());
+        win.simulate_mouse_up(two.center(), MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert!(!view.read_with(win, |v, _| v.has_selection()));
+    }
+}
+
 fn select_schedule(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
     let bounds = view.read_with(win, |v, _| {
         v.frame
@@ -837,6 +911,14 @@ fn question_while_quoting(cx: &mut TestAppContext, before_comment: bool) {
     }
     win.run_until_parked();
     assert!(super::projects::control_bounds(&view, win, "answer-question").is_some());
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(
+            agent.render_snapshot().send_blocker(),
+            Some("Answer the question first")
+        );
+        assert_eq!(agent.composer_placeholder(), "Write a follow-up");
+    });
     win.simulate_input("Keep my note");
     win.run_until_parked();
     view.read_with(win, |v, cx| {
@@ -922,6 +1004,35 @@ fn a_click_behind_an_empty_comment_dismisses_it_without_sending(cx: &mut TestApp
         assert!(v.has_non_empty_selection());
         let snap = v.model.read(cx).agent.render_snapshot();
         assert!(snap.staged_quotes.is_empty());
+        assert_eq!(snap.draft, "Keep this draft");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn a_click_outside_a_failed_paste_keeps_the_quote_and_retry_available(cx: &mut TestAppContext) {
+    let (view, win) = selected_link(cx, 342., 320.);
+    let send = super::projects::control_bounds(&view, win, "send").unwrap().center();
+    start_comment(win);
+    let field = view.read_with(win, |v, _| v.quote_comment_entity());
+    field.update(win, |field, cx| {
+        field.receive_comment_paste(gpui::Task::ready(None), cx);
+    });
+    win.run_until_parked();
+    assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+    win.simulate_click(send, Default::default());
+    win.run_until_parked();
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+    field.update(win, |field, cx| {
+        field.receive_comment_paste(gpui::Task::ready(Some("The dates".into())), cx);
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.staged_quotes[0].comment, "The dates");
         assert_eq!(snap.draft, "Keep this draft");
         assert!(!snap.state.sending());
     });
@@ -1149,9 +1260,14 @@ fn selection_actions_copy_both_formats_and_quote_from_the_keyboard(cx: &mut Test
 }
 
 fn quote_exhibition_link(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
-    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
     let source = format!("[{}](https://example.org)", "Notes for the exhibition. ".repeat(12));
     let (view, win) = drawer(cx, &source);
+    quote_first_reply(&view, win);
+    (view, win)
+}
+
+fn quote_first_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
@@ -1175,7 +1291,6 @@ fn quote_exhibition_link(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut
         });
     });
     win.run_until_parked();
-    (view, win)
 }
 
 #[gpui::test]
@@ -1207,6 +1322,30 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
         let tree = crowbar_ui::assert_window_tree(win);
         assert!(tree.find(Role::Button, button).unwrap().disabled);
         assert!(tree.find(Role::Button, "Send message").is_none_or(|send| send.disabled));
+        assert!(tree.find(Role::Status, "Pasting text…").is_some(), "{button}");
+        if button == "Save" {
+            view.read_with(win, |v, cx| {
+                assert_eq!(v.model.read(cx).agent.composer_placeholder(), "Add an optional message");
+            });
+        } else {
+            win.simulate_click(gpui::point(px(5.), px(5.)), Default::default());
+            win.run_until_parked();
+            assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+        }
+        let target = if button == "Save" {
+            "staged-quote-open-save"
+        } else {
+            "quote-card-confirm"
+        };
+        let center = win.debug_bounds(target).unwrap().center();
+        win.simulate_mouse_move(center, None, Default::default());
+        super::projects::show_tip(win);
+        let enter_hint = win.debug_bounds("Tip: Enter").is_some();
+        win.simulate_click(center, Default::default());
+        win.run_until_parked();
+        assert!(win.update(|w, cx| field.focus_handle(cx).is_focused(w)), "{button}");
+        assert!(!enter_hint, "{button}");
+        assert!(view.read_with(win, |v, _| v.has_quote_popover()));
         assert!(
             crowbar_ui::capture_window_tree(win)
                 .unwrap()
@@ -1215,9 +1354,13 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
                 .any(|(_, n)| n.label() == Some(button) && n.description() == Some("Pasting text…")),
             "{button}"
         );
+        win.simulate_mouse_down(center, MouseButton::Left, Default::default());
         win.executor().advance_clock(Duration::from_secs(3));
         win.run_until_parked();
+        win.simulate_mouse_up(center, MouseButton::Left, Default::default());
+        win.run_until_parked();
         assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+        assert!(!super::projects::has(win, Role::Status, "Pasting text…"));
         win.simulate_keystrokes("enter");
         win.run_until_parked();
         view.read_with(win, |v, cx| {
@@ -1228,6 +1371,541 @@ fn adding_and_editing_a_quote_wait_for_its_comment_paste(cx: &mut TestAppContext
             assert!(!snap.state.sending());
         });
     }
+}
+
+#[gpui::test]
+fn leaving_a_quote_edit_keeps_the_whole_comment_before_changing_threads(cx: &mut TestAppContext) {
+    for paste in [false, true] {
+        let (view, win) = editing_schedule(cx, paste);
+        click_drawer_control(&view, win, "threads");
+        if paste {
+            assert!(view.read_with(win, |v, cx| !v.model.read(cx).agent.state().list_view()));
+            assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+            win.executor().advance_clock(std::time::Duration::from_secs(3));
+            win.run_until_parked();
+            click_drawer_control(&view, win, "threads");
+        }
+        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().list_view()));
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert_schedule_saved(&view, win);
+    }
+}
+
+fn editing_schedule(cx: &mut TestAppContext, paste: bool) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    let (view, win) = selected_link(cx, 380., 800.);
+    win.update(|w, _| w.activate_window());
+    win.run_until_parked();
+    start_comment(win);
+    win.simulate_input("See");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let id = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().staged_quotes[0].id
+    });
+    click_drawer_control(&view, win, &format!("staged-quote:{id}"));
+    win.simulate_input(" page ");
+    if paste {
+        let field = view.read_with(win, |v, _| v.quote_comment_entity());
+        field.update(win, |field, cx| {
+            let delay = cx.background_executor().timer(std::time::Duration::from_secs(2));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Some("three".into())
+            });
+            field.receive_comment_paste(read, cx);
+        });
+    } else {
+        win.simulate_input("three");
+    }
+    win.run_until_parked();
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    (view, win)
+}
+
+fn assert_schedule_saved(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(!agent.state().list_view());
+        assert_eq!(agent.state().thread(), Some("parent"));
+        assert!(!v.has_quote_popover());
+        assert_eq!(agent.render_snapshot().staged_quotes[0].comment, "See page three");
+        assert_eq!(agent.current_draft(), "Keep this draft");
+        assert!(!agent.state().sending());
+    });
+}
+
+#[gpui::test]
+fn putting_away_the_drawer_saves_a_staged_comment_with_its_own_draft(cx: &mut TestAppContext) {
+    let (view, win) = editing_schedule(cx, false);
+    let model = put_away(view, win);
+    model.read_with(cx, |m, _| {
+        let snap = m.agent.render_snapshot();
+        assert_eq!(snap.staged_quotes[0].comment, "See page three");
+        assert_eq!(m.agent.draft_for("parent"), Some("Keep this draft"));
+        assert!(!snap.state.sending());
+    });
+    let (view, win) = reopen(cx, model, false);
+    assert_schedule_saved(&view, win);
+    win.simulate_input(" here");
+    assert_eq!(
+        view.read_with(win, |v, cx| v.input.read(cx).text()),
+        "Keep this draft here"
+    );
+}
+
+fn put_away(view: Entity<AgentSurface>, win: &mut VisualTestContext) -> Entity<crate::model::Model> {
+    win.update(|w, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| m.agent_window = Some(w.window_handle()));
+        view.update(cx, |v, cx| v.put_away(w, cx));
+        model
+    })
+}
+
+fn reopen(
+    cx: &mut TestAppContext,
+    model: Entity<crate::model::Model>,
+    popped: bool,
+) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    let width = if popped { 960. } else { 380. };
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, popped, cx));
+    win.simulate_resize(size(px(width), px(800.)));
+    win.update(|w, cx| {
+        w.activate_window();
+        model.update(cx, |m, _| m.agent_window = Some(w.window_handle()));
+        view.update(cx, |v, cx| v.dispatch_intent(AgentIntent::DrawerOpened, w, cx));
+    });
+    win.run_until_parked();
+    (view, win)
+}
+
+#[gpui::test]
+fn the_pop_out_shortcut_keeps_the_quote_field_and_its_place_on_return(cx: &mut TestAppContext) {
+    for editing in [true, false] {
+        pop_out_quote(cx, editing);
+    }
+}
+
+fn pop_out_quote(cx: &mut TestAppContext, editing: bool) {
+    let (view, win) = if editing {
+        editing_schedule(cx, false)
+    } else {
+        quote_exhibition_link(cx)
+    };
+    let model = win.update(|w, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| m.agent_window = Some(w.window_handle()));
+        model
+    });
+    let mut window = model.read_with(cx, |m, _| m.agent_window.unwrap());
+    for popped in [true, false] {
+        let mut win = VisualTestContext::from_window(window, cx);
+        win.simulate_keystrokes("ctrl-o");
+        win.run_until_parked();
+        win.executor().advance_clock(std::time::Duration::from_millis(60));
+        win.run_until_parked();
+        window = model.read_with(cx, |m, _| {
+            assert_eq!(m.drawer_place.popped, popped);
+            let staged = m.agent.render_snapshot().staged_quotes;
+            if editing {
+                assert_eq!(staged[0].comment, "See");
+            } else {
+                assert!(staged.is_empty());
+            }
+            assert_eq!(m.agent.current_draft(), "Keep this draft");
+            m.agent_window.unwrap()
+        });
+        let mut win = VisualTestContext::from_window(window, cx);
+        win.simulate_resize(size(px(if popped { 980. } else { 380. }), px(800.)));
+        win.run_until_parked();
+        window
+            .downcast::<AgentSurface>()
+            .unwrap()
+            .update(cx, |v, w, cx| {
+                assert!(v.has_quote_popover());
+                assert!(v.quote_comment_focused(w, cx));
+                if popped {
+                    let expected = if editing { "See page three" } else { "" };
+                    assert_eq!(v.quote_comment_entity().read(cx).text(), expected);
+                }
+            })
+            .unwrap();
+        if popped {
+            win.simulate_keystrokes("ctrl-a");
+            win.simulate_input("Notes here");
+            win.simulate_keystrokes("left left left left");
+        }
+    }
+    let mut win = VisualTestContext::from_window(window, cx);
+    win.simulate_input("go ");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        let snap = m.agent.render_snapshot();
+        assert_eq!(snap.staged_quotes.len(), 1);
+        assert_eq!(snap.staged_quotes[0].comment, "Notes go here");
+        assert_eq!(snap.draft, "Keep this draft");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn reopening_a_quote_before_adding_it_returns_to_the_unsent_comment(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    win.simulate_input("Check the dates");
+    let model = put_away(view, win);
+    let (view, win) = reopen(cx, model, true);
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    win.simulate_input(" again");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.quote_comment_entity().read(cx).text(), "Check the dates again");
+        assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
+    });
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    let model = put_away(view, win);
+    let (view, win) = reopen(cx, model, false);
+    view.read_with(win, |v, cx| {
+        assert!(!v.has_quote_popover());
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_quotes.is_empty());
+        assert_eq!(snap.draft, "Keep this draft");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn a_reopened_comment_only_adds_its_quote_once_and_only_to_its_own_thread(cx: &mut TestAppContext) {
+    for switched in [false, true] {
+        let (view, win) = quote_exhibition_link(cx);
+        win.simulate_input("Check the dates");
+        let model = put_away(view, win);
+        if switched {
+            model.update(cx, |m, _| {
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::Open("t-abc".into())));
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"resumed", "thread":"t-abc", "turns":[]
+                    }))
+                    .unwrap(),
+                );
+            });
+        }
+        let (view, win) = reopen(cx, model, false);
+        assert_eq!(view.read_with(win, |v, _| v.has_quote_popover()), !switched);
+        if !switched {
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+        }
+        let model = put_away(view, win);
+        let (view, win) = reopen(cx, model, true);
+        view.read_with(win, |v, cx| {
+            assert!(!v.has_quote_popover());
+            let agent = &v.model.read(cx).agent;
+            let snap = agent.render_snapshot();
+            assert!(!snap.state.sending());
+            assert_eq!(agent.draft_for("parent"), Some("Keep this draft"));
+            if switched {
+                assert_eq!(snap.state.thread(), Some("t-abc"));
+                assert!(snap.staged_quotes.is_empty());
+            } else {
+                assert_eq!(snap.staged_quotes.len(), 1);
+                assert_eq!(snap.staged_quotes[0].comment, "Check the dates");
+                assert!(snap.staged_quotes[0].markdown.contains("https://example.org"));
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn visiting_another_thread_keeps_an_unfinished_comment_with_its_own_passage(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    win.simulate_input("Check dates");
+    win.simulate_keystrokes("left left left left left");
+    let model = put_away(view, win);
+    let (view, win) = reopen(cx, model, false);
+    let visit = |thread: &str, win: &mut VisualTestContext| {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx)));
+        win.run_until_parked();
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":thread,"turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":thread}
+            ]}),
+        );
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.state.thread(), Some(thread));
+            assert!(!snap.state.sending());
+            assert!(snap.staged_quotes.is_empty());
+        });
+    };
+    visit("t-abc", win);
+    assert!(!view.read_with(win, |v, _| v.has_quote_popover()));
+    win.simulate_input("Separate note");
+    quote_first_reply(&view, win);
+    win.simulate_input("See table");
+    visit("parent", win);
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    win.simulate_input("the ");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        let snap = agent.render_snapshot();
+        assert_eq!(snap.staged_quotes.len(), 1);
+        assert_eq!(snap.staged_quotes[0].comment, "Check the dates");
+        assert!(snap.staged_quotes[0].markdown.contains("https://example.org"));
+        assert_eq!(snap.draft, "Keep this draft");
+        assert_eq!(agent.draft_for("t-abc"), Some("Separate note"));
+        assert!(!snap.state.sending());
+    });
+    visit("t-abc", win);
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    win.simulate_input(" two");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.staged_quotes.len(), 1);
+        assert_eq!(snap.staged_quotes[0].comment, "See table two");
+        assert_eq!(snap.staged_quotes[0].markdown, "t-abc");
+        assert_eq!(snap.draft, "Separate note");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn reopening_a_drawer_does_not_restore_a_removed_quote_or_stage_an_empty_comment(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    let model = put_away(view, win);
+    let (view, win) = reopen(cx, model, false);
+    assert!(!view.read_with(win, |v, _| v.has_quote_popover()));
+    assert!(view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty()
+    }));
+
+    let (view, win) = editing_schedule(cx, true);
+    let model = put_away(view, win);
+    model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::ClearQuotes));
+    let (view, win) = reopen(cx, model, false);
+    win.executor().advance_clock(std::time::Duration::from_secs(3));
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(!v.has_quote_popover());
+        assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
+        assert_eq!(v.input.read(cx).text(), "Keep this draft");
+    });
+}
+
+#[gpui::test]
+fn a_failed_quote_paste_needs_review_even_after_blur_or_reopening(cx: &mut TestAppContext) {
+    for hide in [false, true] {
+        let (view, win) = editing_schedule(cx, true);
+        win.simulate_keystrokes("ctrl-a");
+        win.executor().advance_clock(std::time::Duration::from_secs(3));
+        win.run_until_parked();
+        assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+        let (view, win) = if hide {
+            let model = put_away(view, win);
+            reopen(cx, model, false)
+        } else {
+            (view, win)
+        };
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+        assert!(
+            crowbar_ui::assert_window_tree(win)
+                .find(Role::Button, "Send message")
+                .unwrap()
+                .disabled
+        );
+        click_drawer_control(&view, win, "threads");
+        assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert!(!snap.state.list_view());
+            assert!(!snap.state.sending());
+            assert_eq!(snap.staged_quotes[0].comment, "See");
+            assert_eq!(snap.draft, "Keep this draft");
+        });
+        win.simulate_input("See page three");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_schedule_saved(&view, win);
+    }
+}
+
+#[gpui::test]
+fn hiding_a_quote_with_a_pending_paste_keeps_the_transfer_with_the_comment(cx: &mut TestAppContext) {
+    for hidden in [true, false] {
+        let (view, win) = editing_schedule(cx, true);
+        let model = put_away(view, win);
+        if hidden {
+            cx.executor().advance_clock(std::time::Duration::from_secs(3));
+            cx.run_until_parked();
+        }
+        let (view, win) = reopen(cx, model, !hidden);
+        assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+        assert_eq!(super::projects::has(win, Role::Status, "Pasting text…"), !hidden);
+        win.executor().advance_clock(std::time::Duration::from_secs(3));
+        win.run_until_parked();
+        assert_eq!(
+            view.read_with(win, |v, cx| v.quote_comment_entity().read(cx).text()),
+            "See page three"
+        );
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        assert_schedule_saved(&view, win);
+    }
+}
+
+#[gpui::test]
+fn selecting_text_while_editing_a_quote_keeps_the_comment(cx: &mut TestAppContext) {
+    let (view, win) = editing_schedule(cx, false);
+    select_schedule(&view, win);
+    assert_schedule_saved(&view, win);
+}
+
+#[gpui::test]
+fn leaving_a_quote_edit_in_the_middle_of_a_paste_saves_it_when_complete(cx: &mut TestAppContext) {
+    let (view, win) = editing_schedule(cx, true);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.has_quote_popover()));
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.executor().advance_clock(std::time::Duration::from_secs(3));
+    win.run_until_parked();
+    assert_schedule_saved(&view, win);
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn returning_to_a_quote_before_the_paste_finishes_keeps_it_editable(cx: &mut TestAppContext) {
+    for (cancel, key) in [(true, "shift-tab"), (false, "tab")] {
+        let (view, win) = editing_schedule(cx, true);
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+        if cancel {
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+        }
+        win.executor().advance_clock(std::time::Duration::from_secs(3));
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.has_quote_popover(), !cancel);
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_quotes[0].comment, "See");
+            assert_eq!(snap.draft, "Keep this draft");
+            assert!(!snap.state.sending());
+        });
+        if !cancel {
+            assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            assert_schedule_saved(&view, win);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_paste_that_cannot_replace_a_new_selection_leaves_the_comment_for_review(cx: &mut TestAppContext) {
+    for key in ["tab", "enter"] {
+        let (view, win) = editing_schedule(cx, true);
+        win.simulate_keystrokes("ctrl-a");
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+        assert_eq!(view.read_with(win, |v, cx| v.input.read(cx).text()), "Keep this draft");
+        win.executor().advance_clock(std::time::Duration::from_secs(3));
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(v.has_quote_popover());
+            let field = v.quote_comment_entity();
+            assert_eq!(field.read(cx).comment_paste_status(), Some("Paste failed. Try again."));
+            assert_eq!(field.read(cx).text(), "See page ");
+            assert_eq!(v.model.read(cx).agent.render_snapshot().staged_quotes[0].comment, "See");
+        });
+        assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+        assert!(!super::projects::has(win, Role::Status, "Pasting text…"));
+        assert!(super::projects::has(win, Role::Label, "Source, This thread"));
+        view.read_with(win, |v, cx| {
+            for (name, p) in crate::theme::nullkeel_palettes() {
+                for fill in [p.elevated(), super::super::quotes::open_quote_fill(p)] {
+                    let ink = v.quote_card().hint_ink(p, fill, cx);
+                    assert_eq!(ink, crowbar_theme::ensure_contrast(p.warning(), fill, 4.5), "{name}");
+                    assert!(crowbar_theme::contrast_ratio(ink, fill) >= 4.5, "{name}");
+                }
+            }
+        });
+        assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+        let tree = crowbar_ui::assert_window_tree(win);
+        let send = tree.find(Role::Button, "Send message").unwrap();
+        assert!(send.disabled);
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Send message")
+                    && n.description() == Some("Review the quote before sending"))
+        );
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+        assert_eq!(view.read_with(win, |v, cx| v.input.read(cx).text()), "Keep this draft");
+        win.simulate_input("See page three");
+        win.run_until_parked();
+        assert!(!super::projects::has(win, Role::Status, "Paste failed. Try again."));
+        assert!(super::projects::has(win, Role::Label, "Source, This thread"));
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_schedule_saved(&view, win);
+        assert!(
+            !crowbar_ui::assert_window_tree(win)
+                .find(Role::Button, "Send message")
+                .unwrap()
+                .disabled
+        );
+    }
+}
+
+#[gpui::test]
+fn confirming_a_quote_after_the_destination_changes_never_stages_it_elsewhere(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    win.simulate_input("For the exhibition");
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.model.update(cx, |m, _| {
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::Open("t-abc".into())));
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"resumed", "thread":"t-abc", "turns":[]
+                    }))
+                    .unwrap(),
+                );
+            });
+            assert!(v.has_quote_popover());
+            v.confirm_quote_popover(w, cx);
+            assert!(!v.has_quote_popover());
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().thread(), Some("t-abc"));
+            assert!(agent.render_snapshot().staged_quotes.is_empty());
+            assert!(agent.current_draft().is_empty());
+            assert_eq!(agent.draft_for("parent"), Some("Keep this draft"));
+        });
+    });
 }
 
 #[gpui::test]
@@ -1244,6 +1922,71 @@ fn adding_a_quote_keeps_typing_in_the_original_message(cx: &mut TestAppContext) 
         assert_eq!(snap.draft, "Keep this draft and continue");
         assert!(!snap.state.sending());
     });
+}
+
+#[gpui::test]
+fn a_long_code_language_keeps_close_and_paste_feedback_in_reach(cx: &mut TestAppContext) {
+    let language = "language".repeat(32);
+    for width in [320., 360.] {
+        let (view, win) = drawer(cx, &format!("```{language}\nReview the dates\n```"));
+        win.simulate_resize(size(px(width), px(640.)));
+        win.run_until_parked();
+        let line = view.read_with(win, |v, _| {
+            v.quotes
+                .last_frame
+                .borrow()
+                .segments
+                .iter()
+                .find(|s| s.display_text == "Review the dates")
+                .unwrap()
+                .bounds
+        });
+        let left = gpui::point(line.left() + px(1.), line.center().y);
+        let right = gpui::point(line.right() - px(1.), line.center().y);
+        win.simulate_mouse_down(left, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(right, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(right, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        click_drawer_control(&view, win, "selection-quote");
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let tree = crowbar_ui::assert_window_tree(win);
+        let close = tree.find(Role::Button, "Close quote").unwrap().bounds.unwrap();
+        assert!(
+            close.x1 <= f64::from(width) * scale && close.x1 - close.x0 >= 20. * scale,
+            "{close:?}"
+        );
+        win.simulate_input("Check this");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let id = view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            let quote = &snap.staged_quotes[0];
+            assert_eq!(quote.code_language.as_ref(), Some(&language));
+            assert!(quote.markdown.contains(&language));
+            quote.id
+        });
+        click_drawer_control(&view, win, &format!("staged-quote:{id}"));
+        let tree = crowbar_ui::assert_window_tree(win);
+        let source = tree.find(Role::Label, "Source, This thread").unwrap().bounds.unwrap();
+        assert!(source.x1 - source.x0 >= 40. * scale, "{source:?}");
+        let field = view.read_with(win, |v, _| v.quote_comment_entity());
+        field.update(win, |field, cx| {
+            field.receive_comment_paste(gpui::Task::ready(None), cx);
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        let warning = tree
+            .find(Role::Status, "Paste failed. Try again.")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let source = tree.find(Role::Label, "Source, This thread").unwrap().bounds.unwrap();
+        assert!(
+            warning.x0 >= 0. && warning.x1 <= source.x0 && source.x1 <= f64::from(width) * scale,
+            "{warning:?} {source:?}"
+        );
+        assert!(source.x1 - source.x0 >= 40. * scale, "{source:?}");
+    }
 }
 
 #[gpui::test]

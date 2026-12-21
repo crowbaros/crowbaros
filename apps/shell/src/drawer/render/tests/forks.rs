@@ -262,6 +262,69 @@ fn messages_share_the_right_gutter_and_keep_more_in_the_footer(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn selecting_words_replaces_whole_message_hover_actions_without_moving_the_footer(cx: &mut TestAppContext) {
+    use super::projects::control_bounds;
+    let (view, win) = drawer(cx, 427., "t-source", Some(2));
+    receive(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"t-source","title":"Choose a day","cwd":"/work/site","project":"site","turns":1,"last_reply":1}
+        ]}),
+    );
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"t-source","turns":[
+            {"turn":1,"message":"Check Monday morning","started":1,"answer":"Friday","ended":2,"state":"done","steered":[
+                {"text":"Check Tuesday too","at":2,"created_at":2}
+            ]}
+        ]}),
+    );
+    for (text, key, point, other, stamp) in [
+        ("Check Monday morning", "1", "message", "1:steer-0", "message-time-1"),
+        (
+            "Check Tuesday too",
+            "1:steer-0",
+            "steer-0",
+            "1",
+            "message-time-1:steer-0",
+        ),
+    ] {
+        let actions = ["edit", "copy", "link"].map(|action| format!("message-{action}:{key}"));
+        let positions = |win: &mut VisualTestContext| actions.each_ref().map(|id| control_bounds(&view, win, id));
+        let before = positions(win);
+        assert!(before.iter().all(Option::is_some), "{before:?}");
+        let menu = format!("message-menu:1:{point}");
+        let at = control_bounds(&view, win, &menu).unwrap();
+        let time = win.debug_bounds(stamp).unwrap();
+        let line = view.read_with(win, |v, _| {
+            v.quotes
+                .last_frame
+                .borrow()
+                .segments
+                .iter()
+                .find(|s| s.display_text == text)
+                .unwrap()
+                .bounds
+        });
+        let start = gpui::point(line.left() + px(1.), line.center().y);
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(line.center(), MouseButton::Left, Default::default());
+        win.simulate_mouse_up(line.center(), MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert!(control_bounds(&view, win, "selection-copy").is_some());
+        assert_eq!(positions(win), [None; 3]);
+        assert!(control_bounds(&view, win, &format!("message-copy:{other}")).is_some());
+        assert_eq!(control_bounds(&view, win, &menu), Some(at));
+        assert_eq!(win.debug_bounds(stamp), Some(time));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert_eq!(positions(win), before);
+    }
+}
+
+#[gpui::test]
 fn taking_back_a_queued_message_leaves_the_draft_ready_for_typing(cx: &mut TestAppContext) {
     for keyboard in [false, true] {
         let (view, win) = drawer(cx, 428., "source", Some(2));

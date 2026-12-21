@@ -7,7 +7,7 @@ use crate::agent::state::AgentState;
 use crate::agent::types::{Request, RequestQuestion, RequestView, ShareRequest, request_view, share_request_view};
 
 const DEFAULT_COMPOSER_PLACEHOLDER: &str = "Ask the Agent. / for commands";
-const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add a message, or send what you quoted…";
+const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add an optional message";
 
 #[derive(Debug)]
 pub(super) struct Asks {
@@ -224,7 +224,9 @@ impl Asks {
         if state.task_parent().is_some_and(|task| task.kind.is_review()) && !has_quotes {
             return "Message this reviewer".to_owned();
         }
-        if has_quotes {
+        if self.question_prompt(state).is_some() {
+            "Write a follow-up".into()
+        } else if has_quotes {
             QUOTES_COMPOSER_PLACEHOLDER.to_string()
         } else if state.queues_follow_up() {
             "Queue a follow-up".into()

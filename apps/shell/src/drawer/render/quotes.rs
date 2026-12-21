@@ -194,6 +194,10 @@ pub(super) fn tray_fill(p: Palette, strength: f32) -> u32 {
     style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
 }
 
+pub(super) fn open_quote_fill(p: Palette) -> u32 {
+    tray_fill(p, 0.07)
+}
+
 impl AgentSurface {
     /// Tab or Shift+Tab while a quote's card is open but the keyboard is
     /// elsewhere: back to its comment, unless a picture covers the card.
@@ -213,11 +217,14 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let card = self.quote_card();
-        let handle = card.handle(button.stop, cx);
+        let handle = button.enabled.then(|| card.handle(button.stop, cx));
         let id = button.id.clone();
         let button = card
             .action(button, p, report, cx)
             .child(self.visible_control(id.into()));
+        let Some(handle) = handle else {
+            return button.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default());
+        };
         let (button, focus) = track_picker_focus_with(button, Some(&handle), window, cx);
         button.when(focus.reveal, |d| {
             d.child(reveal_picker_row(&[&self.quote_tray_scroll()]))
@@ -523,7 +530,7 @@ impl AgentSurface {
             w.prevent_default();
             cx.stop_propagation();
             let field = this.quote_comment_entity();
-            if field.read(cx).text().is_empty() && !field.read(cx).pasting_comment() {
+            if field.read(cx).text().is_empty() && field.read(cx).comment_paste_status().is_none() {
                 this.cancel_quote_popover(w, cx);
             } else {
                 w.focus(&field.focus_handle(cx), cx);
@@ -801,7 +808,14 @@ impl Tray<'_, '_> {
                 format!("staged-quote-remove-{q_id}"),
                 format!("Remove quote {number}"),
                 move |this, w, cx| {
-                    this.remove_staged_quotes(AgentIntent::RemoveQuote(q_id), w, cx);
+                    this.remove_staged_quotes(
+                        AgentIntent::RemoveQuote {
+                            id: q_id,
+                            comment: None,
+                        },
+                        w,
+                        cx,
+                    );
                 },
             )
             .aria_description(description)
@@ -899,18 +913,20 @@ impl AgentSurface {
         let place = quote.source.as_ref().and_then(|source| source.thread.as_ref());
         let from = match place {
             Some(place) => self.quote_source_link(place, q_id, p, window, cx),
-            None => div()
-                .min_w_0()
-                .text_ellipsis()
-                .text_size(px(style::SMALL))
-                .text_color(rgb(p.muted))
-                .child(
-                    quote
-                        .source
-                        .as_ref()
-                        .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label),
-                )
-                .into_any_element(),
+            None => {
+                let label = quote
+                    .source
+                    .as_ref()
+                    .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label);
+                div()
+                    .id("staged-quote-source")
+                    .role(Role::Label)
+                    .aria_label(format!("Source, {label}"))
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(label)
+                    .into_any_element()
+            }
         };
         let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
         let beside = height >= 100.
@@ -1047,11 +1063,13 @@ impl AgentSurface {
         };
 
         let report = self.quote_card_report(cx);
+        let paste_status = self.quote_comment_entity().read(cx).comment_paste_status();
+        let language = quote.code_language.as_ref().filter(|_| paste_status.is_none());
+        let fill = open_quote_fill(p);
         let parts = Parts {
-            source: !self.quote_card().pasting(cx)
-                && place
-                    .and_then(|place| self.quote_source_target(place, cx))
-                    .is_some_and(|(_, opens)| opens),
+            source: place
+                .and_then(|place| self.quote_source_target(place, cx))
+                .is_some_and(|(_, opens)| opens),
             remove: true,
             disabled: self.quote_card().pasting(cx),
             ..Parts::default()
@@ -1067,7 +1085,7 @@ impl AgentSurface {
             .mx(px(OPEN_MARGIN))
             .p(px(OPEN_INSET))
             .rounded(px(style::RADIUS_M))
-            .bg(rgb(tray_fill(p, 0.07)))
+            .bg(rgb(fill))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -1078,30 +1096,32 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .when_some(
-                            self.quote_comment_entity().read(cx).comment_paste_status(),
-                            |row, status| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(style::SMALL))
-                                        .text_color(rgb(p.muted))
-                                        .child(format!("{status} ·")),
-                                )
-                            },
-                        )
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .children(paste_status.map(|status| {
+                            div()
+                                .id("staged-quote-paste")
+                                .role(Role::Status)
+                                .aria_label(status)
+                                .flex_none()
+                                .text_color(rgb(self.quote_card().hint_ink(p, fill, cx)))
+                                .child(status)
+                        }))
+                        .when(paste_status.is_some(), |row| row.child("·"))
                         .child(from)
-                        .when_some(quote.code_language.clone(), |row, language| {
+                        .when_some(language, |row, language| {
                             row.child(
                                 div()
-                                    .flex_none()
+                                    .max_w(relative(0.5))
+                                    .min_w_0()
+                                    .text_ellipsis()
                                     .px(px(5.))
                                     .rounded(px(4.))
                                     .bg(rgb(tray_fill(p, 0.14)))
                                     .font(literal_font(p.mono))
                                     .text_size(p.mono.px(style::META))
                                     .text_color(rgb(p.muted))
-                                    .child(language),
+                                    .child(language.clone()),
                             )
                         }),
                 ),
@@ -1181,7 +1201,7 @@ impl AgentSurface {
                             .child(
                                 self.edit_action(
                                     Button::new(Stop::Confirm, "staged-quote-open-save", "Save")
-                                        .enabled(!self.quote_card().pasting(cx))
+                                        .enabled(!parts.disabled)
                                         .ink(field_fill(p)),
                                     p,
                                     &report,
@@ -1193,8 +1213,10 @@ impl AgentSurface {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(field_fill(p)))
                                 .focus(move |s| s.border_dashed().border_color(rgb(field_fill(p))))
-                                .hover(|s| s.opacity(0.9))
-                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into()),
+                                .when(!parts.disabled, |b| {
+                                    b.hover(|s| s.opacity(0.9))
+                                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into())
+                                }),
                             ),
                     ),
             );
@@ -1232,8 +1254,14 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .into_any_element();
         };
-        if !opens || self.quote_card().pasting(cx) {
-            return named(name, None).text_color(rgb(p.muted)).into_any_element();
+        if !opens {
+            let label = format!("Source, {name}");
+            return named(name, None)
+                .id("staged-quote-source")
+                .role(Role::Label)
+                .aria_label(label)
+                .text_color(rgb(p.muted))
+                .into_any_element();
         }
         let id = format!("staged-quote-source-{q_id}");
         let label = format!("Open {name}");
