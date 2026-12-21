@@ -1843,11 +1843,21 @@ fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_ne
 
 #[test]
 fn a_resumed_launcher_can_ask_and_launch_children_before_or_after_its_report() {
-    for finished in [false, true] {
+    for (was_nested, finished) in [(false, false), (false, true), (true, false), (true, true)] {
         let dir = TempDir::new();
         let launch = json!({ "kind": "subagent_start", "id": "ses_outer", "title": "Outer", "prompt": "Outer" });
+        let mut initial = vec![launch.clone()];
+        let mut ends = vec![json!({"kind":"subagent_stall","subagent":"ses_outer"})];
+        if was_nested {
+            initial[0]["launched_by"] = json!("ses_first");
+            initial.insert(
+                0,
+                json!({"kind":"subagent_start", "id":"ses_first", "title":"First", "prompt":"First"}),
+            );
+            ends.push(json!({"kind":"subagent_stall","subagent":"ses_first"}));
+        }
         let mut steps = vec![
-            launch.clone(),
+            launch,
             json!({ "kind": "subagent_ask", "subagent": "ses_outer", "id": "call_outer", "tool_kind": "read",
                 "title": "Read outer", "raw_input": { "path": "/tmp/outer" }, "output": "outer" }),
         ];
@@ -1863,7 +1873,7 @@ fn a_resumed_launcher_can_ask_and_launch_children_before_or_after_its_report() {
         let script = write_script(
             &dir.0,
             &json!({"turns":[
-                {"match":"Start", "steps":[launch], "after":[{"kind":"subagent_stall","subagent":"ses_outer"}]},
+                {"match":"Start", "steps":initial, "after":ends},
                 {"match":"Resume", "steps":steps}
             ]}),
         );
@@ -1877,14 +1887,19 @@ fn a_resumed_launcher_can_ask_and_launch_children_before_or_after_its_report() {
             ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":turn}))["reply"],
             "ok"
         );
-        read_until(&mut peer, |f| f["event"] == "subagent" && f["state"] == "stopped");
+        for _ in &ends {
+            read_until(&mut peer, |f| f["event"] == "subagent" && f["state"] == "stopped");
+        }
         send(&mut peer, Some(&thread), "Resume");
         for title in ["Read outer", "Read nested"] {
             let event = read_until(&mut peer, |f| {
                 (f["event"] == "request" && f["state"] == "waiting")
                     || (f["event"] == "subagent" && f["state"] == "stopped")
             });
-            assert_eq!(event["title"], title, "finished={finished}: {event}");
+            assert_eq!(
+                event["title"], title,
+                "was_nested={was_nested}, finished={finished}: {event}"
+            );
             assert_eq!(event["state"], "waiting");
             assert_eq!(
                 ask_lever(
@@ -1945,6 +1960,25 @@ fn a_nested_subagent_of_an_older_turns_subagent_is_not_stopped_with_a_newer_turn
         "the newer Stop cancelled an older turn's nested subagent: {got}"
     );
     assert_eq!(got["turn"], turn);
+    let mut inspector = handshake(&lever.person);
+    let saved = resume(&mut inspector, &thread);
+    let older = &saved["turns"][0];
+    assert_eq!(older["turn"], turn);
+    assert!(
+        older["subagents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|sub| sub["title"] == "Nested" && sub["state"] == "working")
+    );
+    assert!(
+        older["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| request["request"] == got["request"] && request["state"] == "waiting")
+    );
+    assert_eq!(saved["turns"][1]["turn"], newer);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

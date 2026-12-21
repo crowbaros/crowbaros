@@ -669,9 +669,12 @@ impl<'a> Recorded<'a> {
         }
     }
 
-    pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, turn: u64) -> Option<Instant> {
+    pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {
         if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
             return launcher.stop_asked;
+        }
+        if self.turns.has_subagent_run(thread_id, child) {
+            return self.stop_over_new_subagent(thread_id, turn);
         }
         if self.turns.stop_held(thread_id) {
             return Some(Instant::now());
@@ -2535,6 +2538,7 @@ impl<'a> Recorder<'a> {
         turn: u64,
         record: &SubagentRecord,
         stop_asked: bool,
+        launcher: Option<&str>,
     ) -> bool {
         let was_working = self.turns.take_working_subagent(&record.id).is_some();
         self.turns.note_subagent_end(
@@ -2542,6 +2546,7 @@ impl<'a> Recorder<'a> {
             patch.harness_session_id,
             turn,
             record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
+            launcher,
         );
         if was_working {
             self.turns.heard_from(patch.thread_id);

@@ -62,7 +62,9 @@ impl Service {
         recorded_turn: u64,
     ) -> Option<Instant> {
         match self.launcher_session(thread_id, harness_subagent_id) {
-            Some(session) => self.recorded().stop_over_launcher(thread_id, session, recorded_turn),
+            Some(session) => self
+                .recorded()
+                .stop_over_launcher(thread_id, session, harness_subagent_id, recorded_turn),
             None => self.recorded().stop_over_new_subagent(thread_id, recorded_turn),
         }
     }
@@ -263,9 +265,14 @@ impl Service {
         let tracked_changed = if record.state == SubagentState::Working {
             self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, stop_asked)
         } else {
-            let was_working =
-                self.record()
-                    .subagent_stopped_working(&patch, recorded_turn, &record, stop_asked.is_some());
+            let launcher = self.launcher_session(thread_id, harness_subagent_id).map(str::to_owned);
+            let was_working = self.record().subagent_stopped_working(
+                &patch,
+                recorded_turn,
+                &record,
+                stop_asked.is_some(),
+                launcher.as_deref(),
+            );
             broadcasts.extend(
                 self.record()
                     .flush_subagent_text(thread_id, recorded_turn, &record.id, None, log),

@@ -1145,16 +1145,30 @@ impl TurnTracker {
         false
     }
 
-    pub(super) fn note_subagent_end(&mut self, thread_id: &str, session: &str, turn: u64, stopped: bool) {
+    pub(super) fn has_subagent_run(&self, thread_id: &str, session: &str) -> bool {
+        self.harness_children
+            .get(thread_id)
+            .and_then(|children| children.get(session))
+            .is_some_and(Option::is_some)
+    }
+
+    pub(super) fn note_subagent_end(
+        &mut self,
+        thread_id: &str,
+        session: &str,
+        turn: u64,
+        stopped: bool,
+        launcher: Option<&str>,
+    ) {
+        let stopped = stopped
+            .then_some(true)
+            .or_else(|| launcher.and_then(|id| self.launcher_stopped(thread_id, id)));
         if let Some(run) = self
             .harness_children
             .get_mut(thread_id)
             .and_then(|children| children.get_mut(session))
         {
-            run.get_or_insert(SubagentRun {
-                turn,
-                stopped: stopped.then_some(true),
-            });
+            run.get_or_insert(SubagentRun { turn, stopped });
         }
     }
 
@@ -3122,14 +3136,21 @@ mod tests {
                 tracker.hold_working_subagent("subagent".into(), subagent());
                 tracker.take_working_subagent("subagent");
                 tracker.ask_subagents_to_stop("thread", Some(5), Instant::now());
-                tracker.note_subagent_end("thread", "session", 4, true);
+                tracker.note_subagent_end("thread", "session", 4, true, None);
                 assert_eq!(tracker.launcher_stopped("thread", "session"), Some(false));
+                let nested = format!("nested-{scope:?}");
+                assert!(tracker.insert_harness_child("thread", &nested));
+                assert!(!tracker.has_subagent_run("thread", &nested));
+                tracker.note_subagent_end("thread", &nested, 4, false, Some("session"));
+                assert!(tracker.has_subagent_run("thread", &nested));
+                assert_eq!(tracker.launcher_stopped("thread", &nested), Some(false));
                 assert!(
                     tracker
                         .ask_subagents_to_stop("thread", scope, Instant::now())
                         .is_empty()
                 );
                 assert_eq!(tracker.launcher_stopped("thread", "session"), Some(true));
+                assert_eq!(tracker.launcher_stopped("thread", &nested), Some(true));
             }
             if delete {
                 tracker.forget_subagent_thread("thread");
@@ -3165,10 +3186,15 @@ mod tests {
                 VALUES ('sub','thread',1,'launcher','Launcher','done',1,1);",
         )
         .unwrap();
-        let stopped = |service: &Service| service.recorded().stop_over_launcher("thread", "launcher", 2).is_some();
+        let stopped = |service: &Service| {
+            service
+                .recorded()
+                .stop_over_launcher("thread", "launcher", "child", 2)
+                .is_some()
+        };
         assert!(stopped(&service));
         assert!(service.turns.insert_harness_child("thread", "launcher"));
-        service.turns.note_subagent_end("thread", "launcher", 1, false);
+        service.turns.note_subagent_end("thread", "launcher", 1, false, None);
         assert!(stopped(&service));
         db.execute("UPDATE turns SET state='working' WHERE turn_number=1", [])
             .unwrap();
