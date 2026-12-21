@@ -1804,7 +1804,7 @@ pub(crate) fn extract_from_segments(
     let multi_segment = selected.len() > 1;
     let mut md = String::new();
     let mut has_markdown = false;
-    let mut open_code: Option<(String, Option<String>, Vec<String>)> = None;
+    let mut open_code: Option<(String, Option<String>, String)> = None;
     struct PendingTable {
         table_ix: usize,
         headed: bool,
@@ -1815,13 +1815,13 @@ pub(crate) fn extract_from_segments(
     let mut open_table: Option<PendingTable> = None;
 
     let flush_code =
-        |open_code: &mut Option<(String, Option<String>, Vec<String>)>, md: &mut String, has_markdown: &mut bool| {
-            if let Some((_, language, lines)) = open_code.take() {
+        |open_code: &mut Option<(String, Option<String>, String)>, md: &mut String, has_markdown: &mut bool| {
+            if let Some((_, language, code)) = open_code.take() {
                 *has_markdown = true;
                 if !md.is_empty() {
                     md.push_str("\n\n");
                 }
-                md.push_str(&format_fenced_code(language.as_deref(), &lines.join("\n")));
+                md.push_str(&format_fenced_code(language.as_deref(), &code));
             }
         };
 
@@ -1898,10 +1898,13 @@ pub(crate) fn extract_from_segments(
             flush_table(&mut open_table, &mut md, &mut has_markdown);
             let line = seg.display_text[range.clone()].to_string();
             match &mut open_code {
-                Some((cur_id, _, lines)) if cur_id == block_id => lines.push(line),
+                Some((cur_id, _, code)) if cur_id == block_id => {
+                    code.push_str(seg.join_markdown);
+                    code.push_str(&line);
+                }
                 _ => {
                     flush_code(&mut open_code, &mut md, &mut has_markdown);
-                    open_code = Some((block_id.clone(), language.clone(), vec![line]));
+                    open_code = Some((block_id.clone(), language.clone(), line));
                 }
             }
             continue;
@@ -2260,6 +2263,45 @@ mod tests {
             extracted.markdown,
             "## Setup\n\nRun **this** first.\n\n```sh\ncargo test\n```"
         );
+    }
+
+    #[test]
+    fn a_diff_in_a_longer_selection_keeps_its_signs_on_their_lines() {
+        let code = BlockKind::CodeLine {
+            block_id: "patch".into(),
+            language: Some("diff".into()),
+        };
+        let segments = [
+            ("Edit", &BlockKind::Plain, ""),
+            ("-", &code, "\n\n"),
+            ("old", &code, ""),
+            ("+", &code, "\n"),
+            ("new", &code, ""),
+        ];
+        let segments: Vec<_> = segments
+            .into_iter()
+            .enumerate()
+            .map(|(segment_ix, (display_text, block_kind, join))| SegmentContent {
+                segment_ix,
+                display_text,
+                spans: &[],
+                block_kind,
+                join_plain: join,
+                join_markdown: join,
+            })
+            .collect();
+        let selected = ThreadSelection {
+            scope: "s".into(),
+            anchor: SelectionPoint { segment: 0, offset: 0 },
+            head: SelectionPoint { segment: 4, offset: 3 },
+            granularity: SelectionGranularity::Char,
+            anchor_word: 0..0,
+            anchor_snippet: None,
+            tail_snippet: None,
+        };
+        let quote = extract_from_segments(&segments, &selected).unwrap();
+        assert_eq!(quote.plain, "Edit\n\n-old\n+new");
+        assert_eq!(quote.markdown, "Edit\n\n```diff\n-old\n+new\n```");
     }
 
     #[test]
