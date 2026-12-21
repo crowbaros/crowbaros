@@ -18,6 +18,28 @@ pub(in crate::launcher) enum Status {
 }
 
 impl Status {
+    pub(in crate::launcher) fn from_search(phrase: &str) -> Option<Self> {
+        if phrase == "waiting" {
+            return Some(Self::Waiting);
+        }
+        [
+            Self::Ask,
+            Self::Waiting,
+            Self::Working,
+            Self::Stopping,
+            Self::Queued,
+            Self::Failed,
+            Self::Interrupted,
+            Self::Result("Updating"),
+            Self::Result("Done"),
+            Self::Result("Stopped"),
+            Self::Result("Idle"),
+            Self::Result("Unknown"),
+        ]
+        .into_iter()
+        .find(|status| status.label().eq_ignore_ascii_case(phrase))
+    }
+
     pub(in crate::launcher) fn active(self) -> bool {
         matches!(
             self,

@@ -890,6 +890,8 @@ impl Launcher {
             let prompt = match math {
                 Some(true) => "Calculator",
                 Some(false) => "Edit the expression to try again",
+                None if self.query.trim_start().starts_with('@') && !layout.holds(286.) => "Try @ on its own",
+                None if self.query.trim_start().starts_with('@') => "Type @ to browse threads and projects",
                 None if !layout.holds(286.) => "Try a shorter name",
                 None => "Try a shorter name or clear your search",
             };

@@ -1176,7 +1176,7 @@ fn a_renamed_thread_or_project_cannot_silently_select_the_next_result(cx: &mut T
         win.run_until_parked();
         handle
             .read_with(cx, |v, _| {
-                assert_eq!(v.selected_item().unwrap().title, "Ferry schedule")
+                assert_eq!(v.selected_item().unwrap().title, "Ferry schedule");
             })
             .unwrap();
     }
@@ -1202,7 +1202,7 @@ fn removing_the_selected_thread_requires_a_fresh_choice(cx: &mut TestAppContext)
             win.run_until_parked();
             handle
                 .read_with(cx, |v, _| {
-                    assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a")
+                    assert_eq!(v.selected_item().unwrap().id, "crowbaros:thread/a");
                 })
                 .unwrap();
         }
@@ -1225,6 +1225,91 @@ fn removing_the_selected_thread_requires_a_fresh_choice(cx: &mut TestAppContext)
     win.simulate_keystrokes("down enter");
     win.run_until_parked();
     model.read_with(cx, |m, _| assert_eq!(m.agent.state().thread(), Some("b")));
+}
+
+#[gpui::test]
+fn empty_activity_searches_cannot_send_the_status_as_a_question(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for query in [
+        "@working",
+        "@Waiting",
+        "@ Waiting   for you ",
+        "@ask pending",
+        "@queued",
+        "@stopping",
+        "@stopped",
+        "@failed",
+        "@interrupted",
+        "@done",
+        "@idle",
+        "@unknown",
+        "@updating",
+    ] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input(query);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert!(tree.find(Role::Status, "No results found").is_some(), "{query}");
+        assert!(tree.find(Role::Status, "Enter send").is_none(), "{query}");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(!m.agent.state().sending(), "{query}");
+            assert!(m.agent_window.is_none() && m.popover::<Launcher>().is_some(), "{query}");
+        });
+        handle
+            .read_with(cx, |v, _| assert!(v.selected_item().is_none(), "{query}"))
+            .unwrap();
+    }
+    win.simulate_keystrokes("ctrl-enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| assert!(m.agent.state().sending()));
+}
+
+#[gpui::test]
+fn an_activity_search_puts_live_work_ahead_of_a_matching_title(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Working","state":"done"},
+                {"thread":"b","title":"Waiting","state":"done"},
+                {"thread":"c","title":"Ferry schedule","state":"working"},
+                {"thread":"d","title":"Pier map","state":"working"}
+            ]}))
+            .unwrap(),
+        );
+        m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["c".into(), "d".into()],
+            waiting: vec!["d".into()],
+        });
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for (query, ids) in [
+        ("@working", ["c", "a"]),
+        ("@waiting", ["d", "b"]),
+        ("working", ["a", "c"]),
+    ] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input(query);
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                let threads: Vec<_> = v
+                    .matches
+                    .iter()
+                    .filter_map(|hit| match &v.items[hit.index].kind {
+                        crate::launcher::ItemKind::Thread { id, .. } => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(threads, ids, "{query}");
+            })
+            .unwrap();
+    }
 }
 
 #[gpui::test]
