@@ -558,12 +558,11 @@ impl ExportWork {
             self.unstamped_quiet.clear();
             return;
         };
-        let now = Instant::now();
         for state in self.unstamped_quiet.values_mut() {
             if let QuietExport::Rechecked(started) = state
                 && *started >= held.started
             {
-                *state = QuietExport::Checked(now);
+                *state = QuietExport::Checked(*started);
             }
         }
     }

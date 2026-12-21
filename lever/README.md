@@ -1647,14 +1647,13 @@ ACP today:
 
     Lever records empty and archived sessions in its database until their
     stamps change. Without a stamp, it remembers them only while working
-    through a listing. A write after an export starts can bring one
-    recheck of that session. An interruption leaves the recheck due.
-    A recheck that runs in the background counts until the remaining
-    exports finish, so two slow exports cannot keep restarting each
-    other. Once the foreground work finishes, a later write can bring
-    a new check of a session rechecked there, even if an older export
-    is still running. Writes during background exports use the same
-    debounce and keep the limit on follow-ups that list the same sessions.
+    through a listing. A write after an export starts can bring a
+    recheck, even if it arrives during a foreground recheck while an
+    older export is still running. Those writes use the same debounce
+    and limit on follow-ups that list the same sessions. An interruption
+    leaves the recheck due. A session that completes a background
+    recheck waits until the remaining exports finish, so two slow
+    exports cannot keep restarting each other.
 
     An unarchived session becomes a thread only when its export has messages
     and no parent. Only an export that names a parent marks it a subagent.

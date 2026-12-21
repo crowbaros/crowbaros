@@ -520,10 +520,17 @@ fn a_store_write_after_a_foreground_recheck_can_reveal_the_first_message() {
     let listings = dir.0.join("listings");
     let before = count_lines(&listings);
     fs::remove_file(&empty).unwrap();
-    fs::write(&empty, NONEMPTY).unwrap();
+    fs::write(&empty, EMPTY).unwrap();
     recheck.write_all(EMPTY).unwrap();
     drop(recheck);
     wait_until("the listing after the recheck", || count_lines(&listings) > before);
+    let exports = dir.0.join("exports.log");
+    std::thread::sleep(Duration::from_millis(600));
+    let settled = count_lines(&exports);
+    assert!((3..=6).contains(&settled), "ran {settled} exports");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count_lines(&exports), settled);
+    fs::write(&empty, NONEMPTY).unwrap();
     write_sessions_file(&db, &sessions);
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "empty", None);
@@ -531,6 +538,20 @@ fn a_store_write_after_a_foreground_recheck_can_reveal_the_first_message() {
 
 #[test]
 fn a_first_message_during_its_own_export_is_seen_before_a_stalled_export_ends() {
+    first_message_during_export(StoreWrite::Database);
+}
+
+#[test]
+fn a_first_message_during_the_recheck_is_seen_before_a_stalled_export_ends() {
+    first_message_during_export(StoreWrite::DatabaseAfterStartup);
+}
+
+#[test]
+fn a_first_message_in_the_wal_during_the_recheck_is_seen_before_a_stalled_export_ends() {
+    first_message_during_export(StoreWrite::WalAfterStartup);
+}
+
+fn first_message_during_export(write: StoreWrite) {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let held = hold_export(&dir.0, "empty");
@@ -538,9 +559,19 @@ fn a_first_message_during_its_own_export_is_seen_before_a_stalled_export_ends() 
     let sessions = json!([session("old", 1), unstamped("empty")]);
     write_sessions_file(&db, &sessions);
     let mut stale = wait_for_reader(&held);
+    let wal = dir.0.join("opencode.db-wal");
+    if !matches!(write, StoreWrite::Database) {
+        fs::write(&wal, b"startup").unwrap();
+        stale.write_all(EMPTY).unwrap();
+        drop(stale);
+        stale = wait_for_attempt(&held, 3);
+    }
     fs::remove_file(&held).unwrap();
     fs::write(&held, NONEMPTY).unwrap();
-    write_sessions_file(&db, &sessions);
+    match write {
+        StoreWrite::Database | StoreWrite::DatabaseAfterStartup => write_sessions_file(&db, &sessions),
+        StoreWrite::WalAfterStartup => fs::write(&wal, b"first message").unwrap(),
+    }
     std::thread::sleep(Duration::from_millis(180));
     stale.write_all(EMPTY).unwrap();
     drop(stale);
@@ -627,13 +658,13 @@ fn a_store_write_invalidates_a_delayed_export_without_an_update_stamp() {
 
 #[test]
 fn an_archive_early_in_an_unstamped_confirmation_invalidates_the_whole_export() {
-    archive_during_confirmation(ArchiveWrite::Database);
-    archive_during_confirmation(ArchiveWrite::DatabaseAfterStartup);
+    archive_during_confirmation(StoreWrite::Database);
+    archive_during_confirmation(StoreWrite::DatabaseAfterStartup);
 }
 
 #[test]
 fn a_second_wal_write_during_confirmation_invalidates_an_unstamped_export() {
-    archive_during_confirmation(ArchiveWrite::WalAfterStartup);
+    archive_during_confirmation(StoreWrite::WalAfterStartup);
 }
 
 #[test]
@@ -683,13 +714,13 @@ fn archive_in_the_wal_during_listing(second: bool) {
     assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
 }
 
-enum ArchiveWrite {
+enum StoreWrite {
     Database,
     DatabaseAfterStartup,
     WalAfterStartup,
 }
 
-fn archive_during_confirmation(archive: ArchiveWrite) {
+fn archive_during_confirmation(archive: StoreWrite) {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let wal = dir.0.join("opencode.db-wal");
@@ -700,22 +731,22 @@ fn archive_during_confirmation(archive: ArchiveWrite) {
     let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     let mut first = wait_for_reader(&held);
-    if !matches!(archive, ArchiveWrite::Database) {
+    if !matches!(archive, StoreWrite::Database) {
         fs::write(&wal, b"startup").unwrap();
     }
     std::thread::sleep(Duration::from_millis(650));
     first.write_all(NONEMPTY).unwrap();
     drop(first);
     let mut stale = wait_for_attempt(&held, 2);
-    if matches!(archive, ArchiveWrite::WalAfterStartup) {
+    if matches!(archive, StoreWrite::WalAfterStartup) {
         fs::write(&wal, b"startup").unwrap();
     }
     std::thread::sleep(Duration::from_millis(100));
     fs::remove_file(&held).unwrap();
     fs::write(&held, ARCHIVED).unwrap();
     match archive {
-        ArchiveWrite::Database | ArchiveWrite::DatabaseAfterStartup => write_sessions_file(&db, &json!([old])),
-        ArchiveWrite::WalAfterStartup => fs::write(&wal, b"archive").unwrap(),
+        StoreWrite::Database | StoreWrite::DatabaseAfterStartup => write_sessions_file(&db, &json!([old])),
+        StoreWrite::WalAfterStartup => fs::write(&wal, b"archive").unwrap(),
     }
     std::thread::sleep(Duration::from_millis(600));
     stale.write_all(NONEMPTY).unwrap();
