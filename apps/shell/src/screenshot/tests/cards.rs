@@ -345,3 +345,38 @@ fn letting_go_of_alt_over_the_recent_captures_puts_the_loupe_away(cx: &mut TestA
     click(&mut win, "Close recents");
     assert!(win.debug_bounds("Pixel loupe").is_none());
 }
+
+#[gpui::test]
+fn a_press_and_release_before_the_editors_first_frame_leave_no_drag(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    let at = point(px(400.), px(300.));
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        view.update(cx, |v, cx| {
+            let preview = v.preview.clone();
+            v.edit(draft().document, preview, w, cx);
+        });
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Middle,
+                ..press(at, 1)
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Middle,
+                ..release(at, 1)
+            }),
+            cx,
+        );
+    });
+    let view = editing(&mut win);
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(editor) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(!editor.dragging());
+    });
+}

@@ -55,6 +55,13 @@ impl Render for Overlay {
                 }
             }))
             .on_any_mouse_down(cx.listener(Self::down))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                s.motion(e.position, e.modifiers, None, w, cx);
+            }))
+            .capture_any_mouse_up(cx.listener(Self::release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
+            .on_scroll(cx.listener(Self::wheel))
             .map(|el| match &self.screen {
                 Screen::Pick(picker) => {
                     let around = Around {
@@ -68,13 +75,6 @@ impl Render for Overlay {
                     .when(!matches!(self.sheet, Some(Sheet::Edit { cursor: Some(_), .. })), |el| {
                         el.track_focus(&self.focus)
                     })
-                    .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
-                        s.motion(e.position, e.modifiers, None, w, cx);
-                    }))
-                    .capture_any_mouse_up(cx.listener(Self::release))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
-                    .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
-                    .on_scroll(cx.listener(Self::wheel))
                     .child(self.editor(editor, p, size, cx))
                     .children(editing)
                     .when_some(message, |el, message| el.child(status(message, size, p))),

@@ -93,12 +93,15 @@ impl Picker {
             }))
             .capture_any_mouse_up(cx.listener(release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(release))
-            .on_scroll(cx.listener(|host: &mut H, event: &ScrollEvent, w, cx| {
-                act(host, w, cx, |picker, _| {
-                    let lines = position(event.delta.pixel_delta(px(24.))).y / 24.;
-                    picker.aim.loupe.scroll(lines);
-                    None
-                });
+            .on_scroll(cx.listener(|host: &mut H, event: &ScrollEvent, _, cx| {
+                let lines = position(event.delta.pixel_delta(px(24.))).y / 24.;
+                if host.ready()
+                    && let Some(picker) = host.picker()
+                    && !picker.has_sheet()
+                    && picker.aim.loupe.scroll(lines)
+                {
+                    cx.notify();
+                }
             }))
             .children(self.scene(around.aside, covered, p, size, cx))
             .when_some(around.status, |el, message| {
