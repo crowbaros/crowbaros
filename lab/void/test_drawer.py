@@ -552,6 +552,8 @@ class FocusedDrawer(unittest.TestCase):
                  view(error='Model spare/spare-1 unavailable'), view('draft-destination', draft=anchor, cwd=book),
                  *pick('other', other), warning, warning, warning, recover, warning, warning, recover,
                  view('draft-destination', draft=anchor, cwd=other),
+                 view(error='Model spare/spare-1 unavailable'),
+                 view('draft-destination', draft=anchor, cwd=other, models=models[:1]),
                  home, *pick('repo', repo), answer(0), active, view('stop', thread='0')]
         for index in range(1, 4):
             views.append(active)
@@ -579,7 +581,7 @@ class FocusedDrawer(unittest.TestCase):
             drawer.exercise_project_starts(stub, 'terminal')
         self.assertEqual([c.args[1] for c in capture.call_args_list],
                          ['10-folded', '10a-checkout', '11-project', '12-model', '13-unavailable',
-                          '13a-recover', '13b-returned', '14-working',
+                          '13a-recover', '13b-returned', '13c-rechecked', '14-working',
                           '15-concurrent', '15a-expanded', '16-complete', '17-no-project', '18-closed'])
         self.assertEqual(s.key.call_args_list.count(call('down')), 7)
         self.assertEqual(s.key.call_args_list.count(call('ctrl', 'shift', 'p')), 3)

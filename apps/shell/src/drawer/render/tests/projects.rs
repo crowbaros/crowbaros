@@ -3389,6 +3389,27 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
     }
 }
 
+fn deliver_catalog(view: &Entity<AgentSurface>, win: &mut VisualTestContext, reply: AgentEvent) {
+    let scope = view.read_with(win, |v, cx| v.model.read(cx).agent.state().catalog_scope());
+    deliver_event(
+        view,
+        win,
+        AgentEvent::Catalog {
+            scope,
+            instance: Some("opencode".into()),
+            reply: Box::new(reply),
+        },
+    );
+}
+
+fn catalog_error(code: &str, message: &str) -> AgentEvent {
+    AgentEvent::Error {
+        code: code.into(),
+        message: message.into(),
+        request: None,
+    }
+}
+
 #[gpui::test]
 fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mut TestAppContext) {
     use crowbar_theme::typography::{FontEdits, Size};
@@ -3408,20 +3429,7 @@ fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mu
     win.simulate_keystrokes("enter");
     let message = "The project folder was replaced or redirected. Choose Recover folder to review it.";
     for code in ["harness-error", "project-error"] {
-        let scope = model.read_with(win, |m, _| m.agent.state().catalog_scope());
-        deliver_event(
-            &view,
-            win,
-            AgentEvent::Catalog {
-                scope,
-                instance: Some("opencode".into()),
-                reply: Box::new(AgentEvent::Error {
-                    code: code.into(),
-                    message: message.into(),
-                    request: None,
-                }),
-            },
-        );
+        deliver_catalog(&view, win, catalog_error(code, message));
         assert!(has(win, Role::Alert, message));
         assert_eq!(has(win, Role::Button, "Recover folder"), code == "project-error");
     }
@@ -3490,6 +3498,62 @@ fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mu
 }
 
 #[gpui::test]
+fn a_restored_project_shows_the_check_and_refuses_an_unavailable_pick(cx: &mut TestAppContext) {
+    use crate::agent::slash::Run;
+
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let mut list = projects();
+    list["projects"][1]["folder_identities"] = json!({"/other/Books":"original"});
+    deliver(&view, win, list);
+    model.update(win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Pick(Run::PickModel("zen/big-pickle".into())));
+    });
+    win.simulate_input("Keep the draft");
+    win.simulate_keystrokes("ctrl-shift-p");
+    click_drawer_control(&view, win, "destination:two");
+    win.simulate_keystrokes("enter");
+    deliver_catalog(&view, win, catalog_error("project-error", "The folder is missing."));
+    click_drawer_control(&view, win, "recover-draft-folder");
+    click_drawer_control(&view, win, "confirm-recovery");
+    deliver_event(&view, win, AgentEvent::ProjectSaved(Some("two".into())));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.state().error().is_none());
+        assert!(!m.agent.state().sending());
+        assert_eq!(m.agent.state().pending_model(), Some("zen/big-pickle"));
+        assert_eq!(m.agent.current_draft(), "Keep the draft");
+    });
+    assert_send_action(win, "Check & send", true, "Check folder and send · Enter");
+    win.simulate_keystrokes("enter");
+    assert_send(win, false, "Checking choices for this folder…");
+    deliver_catalog(
+        &view,
+        win,
+        parse_agent_event(&json!({"reply":"models","instance":"opencode","supported":true,
+                "models":[{"id":"acme/small","name":"Small"}],"default":"acme/small"}))
+        .unwrap(),
+    );
+    assert_send(win, false, "Check the choices for this folder");
+    model.read_with(win, |m, _| {
+        assert!(
+            m.agent
+                .state()
+                .error()
+                .is_some_and(|message| message.contains("zen/big-pickle"))
+        );
+        assert!(!m.agent.state().sending());
+        assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
+        assert_eq!(m.agent.current_draft(), "Keep the draft");
+    });
+}
+
+#[gpui::test]
 fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut TestAppContext) {
     bind(cx);
     cx.update(crowbar_ui::load_fonts);
@@ -3504,20 +3568,7 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
     win.simulate_keystrokes("enter");
     assert_send(win, false, "Checking choices for this folder…");
     let message = "The project folder is missing. Check its location.";
-    let scope = model.read_with(win, |m, _| m.agent.state().catalog_scope());
-    deliver_event(
-        &view,
-        win,
-        AgentEvent::Catalog {
-            scope,
-            instance: Some("opencode".into()),
-            reply: Box::new(AgentEvent::Error {
-                code: "project-error".into(),
-                message: message.into(),
-                request: None,
-            }),
-        },
-    );
+    deliver_catalog(&view, win, catalog_error("project-error", message));
     assert_send_action(win, "Check & send", true, "Check folder and send · Enter");
     assert!(has(win, Role::Alert, message));
     assert!(!has(win, Role::Button, "Recover folder"));
