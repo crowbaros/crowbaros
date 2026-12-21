@@ -184,7 +184,8 @@ def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, p
     session.key('ctrl', 'p')
     session.type(TITLE if thread else 'new thread in ' + folder.rsplit('/', 1)[1])
     session.key('ret')
-    session.type('Review the ' + app + ' reference')
+    comment = 'Review the ' + app + ' reference'
+    session.type(comment)
     capture(session, stage + 'a-destination')
     session.key('ctrl', 'ret')
     reviewed = session.wait('one quote is staged for the chosen destination',
@@ -215,7 +216,7 @@ def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, p
                   len(requests) == 1 and f'app_id: com.crowbaros.{app}' in message
                   and f'window id: {source}' in message
                   and (app != 'Editor' or f'file: {NOTES}:' in message)
-                  and quoted_only(message, excerpt)
+                  and quoted_only(message, excerpt) and message.partition('\n\n')[2] == comment
                   and message in requests[0]['prompt'] and not sent['state']['turns'][-1].get('shares'))
     return sent['state']['thread']
 
