@@ -16,6 +16,9 @@ and checks. This file adds what holds only for the compositor.
   [architecture guide](../docs/architecture.md), in the same pull request as
   the code or before it.
 - Write with the terms in the [glossary](../GLOSSARY.md).
+- What Fulcrum draws, such as titlebars, Fjord and the ask card, follows the
+  [design system](../DESIGN.md) and the
+  [craft guide](../docs/design-craft.md).
 - Dated records in [`docs/`](docs/) stay as written. New results get a new
   record.
 - Keep the binary named `crowbar-compositor` until CrowbarOS's services change
