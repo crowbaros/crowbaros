@@ -245,6 +245,18 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                       [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::DisplaysList => format!("Usage: crowbar displays list [--json]\n\n{}\n", desc.description),
+        ActionId::DisplaysConfigure => format!(
+            "Usage: crowbar displays configure <name> [--mode <width>x<height>[@<hz>]] \\\n\
+             \x20                                 [--place <x>,<y>] [--scale <100..300>] \\\n\
+             \x20                                 [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => format!(
+            "Usage: crowbar displays {} <name> <deadline_ns> [--json] [--input <json|->]\n\n{}\n",
+            id.act(),
+            desc.description
+        ),
         ActionId::PowerGet => format!("Usage: crowbar power get [--json]\n\n{}\n", desc.description),
         ActionId::PowerSet => format!(
             "Usage: crowbar power set [--lock-after-secs <0..7200>] \\\n\

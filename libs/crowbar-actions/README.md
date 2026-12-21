@@ -87,6 +87,10 @@ conventions:
        strictly against Fulcrum's bounds, applies live via Fulcrum's settings
        bridge when configured, and saves `input.json` atomically under
        `input.lock`.
+   - [Display actions](#displays) go to Fulcrum and need no root.
+     `displays list` reads each connected display. `displays configure`
+     sets one display's mode, place or scale. `displays keep` and
+     `displays revert` end a mode's trial.
    - [Spelling](#spelling) needs no root. `spelling get` reads the
      preference. `spelling set`, `spelling add` and `spelling remove`
      save an explicit choice.
@@ -240,6 +244,7 @@ conventions:
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `apps_list`, `apps_start`, `git_clone`,
+     `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -529,6 +534,48 @@ atomically under `input.lock` / `power.lock`).
   `CROWBAR_DISPLAY_SOCKET=""` forces offline mode). Changes are staged in a
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
+
+## Displays
+
+Fulcrum owns the layout of displays and keeps it by monitor, so these
+actions ([`src/displays.rs`](src/displays.rs)) read and write no file. They
+speak to it over the same settings bridge as [input and
+power](#input-and-power-files-and-fulcrums-settings-bridge) and fail
+`unavailable` without it.
+
+```sh
+crowbar displays list
+crowbar displays configure DP-1 --scale 150
+crowbar displays configure DP-2 --place 2560,0
+crowbar displays configure DP-1 --mode 1920x1080@59.951
+crowbar displays keep DP-1 DEADLINE_NS
+```
+
+`displays list` gives each display's connector and monitor, its mode, place
+and scale, the desktop it covers at that scale and the modes it has.
+`refresh` is in millihertz. `scale_percent` runs from 100 to 300 in steps
+of 5. Places and the desktop a display covers are in logical pixels.
+
+`displays configure` changes the fields it is given and leaves the rest. It
+reads the displays first. A display that is not connected, a mode the
+display does not have, a scale between steps or a place that would overlap
+another display is `invalid-input` and Fulcrum hears no change. If Fulcrum
+itself refuses, as when the display has just been unplugged or a trial is
+running, the error is `conflict`. A place or a scale is saved at once.
+`changed` is false when the display already had what was asked.
+
+A new size or rate starts Fulcrum's 15-second trial and saves nothing. A
+size without a rate takes its highest one. Send a mode on its own, since a
+trial restores only the mode. The answer's `trial` has the `deadline_ns`
+that `displays keep` and `displays revert` take with the display's name.
+Without a keep in time, Fulcrum restores the old mode, even if the caller
+has gone. A trial that ran out or lost its display cannot be kept.
+
+Studio Settings' Displays page calls the same functions, so it refuses an
+overlap in the same words. It can move several displays at once, and
+`apply_outputs` judges where they all end up before it sends the first.
+Fulcrum accepts any place, so the overlap rule holds for callers of this
+library. The shell's own scale controls set no place.
 
 ## Services
 
@@ -922,8 +969,7 @@ when a variant has no rule in `COVERED_SURFACES` or a rule names an action
 that is no variant. `xtask` links no crate of the desktop, so the rules read
 this crate and never build it.
 
-When a later slice moves another page or app onto `crowbar-actions` (displays,
-default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
+When a later slice moves another page or app onto `crowbar-actions` (default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
 or software):
 
 1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,
