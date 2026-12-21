@@ -239,6 +239,9 @@ impl Render for AgentSurface {
         self.track_list_target(&previous, state.list_revision(), window, cx);
         let agent = &self.model.read(cx).agent;
         self.navigation_mut().check_search(agent);
+        if let Some(effect) = self.navigation_mut().continue_search(agent) {
+            cx.defer_in(window, move |this, _, cx| this.apply_effects(vec![effect], None, cx));
+        }
         self.reachable = state.configured() && state.connected();
         let shimmer_phase = self.reachable.then(|| self.shimmer_phase(reduced_motion)).flatten();
         self.home.clone_from(&controller.project.browse_home);
@@ -705,7 +708,9 @@ impl Render for AgentSurface {
                     let state = &controller.state;
                     let last = range.end == state.turns().len();
                     let mut body = column_body(range.start == 0, last);
-                    let sel_ctx = surface.selection_render_ctx(state, &surface.scroll.active.handle, p, cx);
+                    let sel_ctx = surface
+                        .selection_render_ctx(state, &surface.scroll.active.handle, p, cx)
+                        .with_search(surface.navigation().search_hit(state), &surface.scroll.active);
                     let turn_view = TurnView {
                         reading: &surface.scroll.active,
                         log_size: controls::log_size(column, window.viewport_size().height, p),

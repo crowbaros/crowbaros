@@ -14,7 +14,8 @@ struct Job {
     peer: u64,
     request: u64,
     wake: UnixStream,
-    result: mpsc::Receiver<Option<HistoryPage>>,
+    result: mpsc::Receiver<HistoryPage>,
+    resume: mpsc::Sender<UnixStream>,
     cancelled: Arc<AtomicBool>,
     next: Option<HistoryQuery>,
 }
@@ -26,18 +27,43 @@ impl Job {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancelled);
         let request = query.request;
+        let (resume, more) = mpsc::channel();
         std::thread::Builder::new().name("lever-search".into()).spawn(move || {
-            let _ = tx.send(Store::search_history(&path, &query, || stop.load(Ordering::Relaxed)).ok());
-            drop(signal);
+            let mut signal = Some(signal);
+            let _ = Store::search_history(
+                &path,
+                &query,
+                || stop.load(Ordering::Relaxed),
+                |page| {
+                    let paused = page.next.is_some();
+                    if tx.send(page).is_err() {
+                        return false;
+                    }
+                    drop(signal.take());
+                    if paused {
+                        signal = more.recv().ok();
+                    }
+                    signal.is_some()
+                },
+            );
         })?;
         Ok(Self {
             peer,
             request,
             wake,
             result,
+            resume,
             cancelled,
             next: None,
         })
+    }
+
+    fn advance(&mut self) -> bool {
+        let Ok((wake, signal)) = UnixStream::pair() else {
+            return false;
+        };
+        self.wake = wake;
+        self.resume.send(signal).is_ok()
     }
 }
 
@@ -90,30 +116,36 @@ impl Searches {
 
 impl Service {
     pub(in super::super) fn collect_searches(&mut self, effects: &mut wire::Effects) {
-        let mut ready = Vec::new();
-        self.peers.searches.0.retain_mut(|job| {
-            let page = match job.result.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => return true,
-                Err(mpsc::TryRecvError::Disconnected) => None,
-                Ok(page) => page,
-            };
-            if !job.cancelled.load(Ordering::Relaxed) || job.next.is_some() {
-                ready.push((job.peer, job.request, page, job.next.take()));
-            }
-            false
-        });
-        for (peer, request, mut page, next) in ready {
-            let outcome = if let Some(query) = next {
-                let path = self.recorded().history_path();
-                self.peers.searches.start(peer, path, query)
-            } else {
-                if let Some(page) = &mut page {
-                    let record = self.recorded();
-                    page.matches.retain(|hit| record.history_link_visible(&hit.link));
+        for mut job in std::mem::take(&mut self.peers.searches.0) {
+            let mut page = match job.result.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.peers.searches.0.push(job);
+                    continue;
                 }
-                results(request, page)
+                Err(mpsc::TryRecvError::Disconnected) => None,
+                Ok(page) => Some(page),
             };
-            effects.push_outcome(Some(peer), outcome);
+            let peer = job.peer;
+            if let Some(query) = job.next.take() {
+                let path = self.recorded().history_path();
+                effects.push_outcome(Some(peer), self.peers.searches.start(peer, path, query));
+                continue;
+            }
+            if job.cancelled.load(Ordering::Relaxed) {
+                continue;
+            }
+            if let Some(batch) = &mut page {
+                let record = self.recorded();
+                batch.matches.retain(|hit| record.history_passage(&hit.link).is_some());
+                if batch.matches.is_empty() && batch.next.is_some() {
+                    if job.advance() {
+                        self.peers.searches.0.push(job);
+                        continue;
+                    }
+                    page = None;
+                }
+            }
+            effects.push_outcome(Some(peer), results(job.request, page));
         }
     }
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::types::{AgentCommand, HistoryDelivery, ThreadSummary};
+use crate::drawer::reading::SearchHit;
 use crowbar_protocol::lever::{HistoryCursor, HistoryLink, HistoryPage, HistoryQuery, ProjectSummary};
 use crowbar_ui::{TextInput, TextInputEvent};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +34,7 @@ struct Visit {
     thread: String,
     draft: String,
     selection: (usize, usize),
+    hit: Option<SearchHit>,
 }
 
 pub(in crate::drawer::thread_list) struct Search {
@@ -40,6 +42,7 @@ pub(in crate::drawer::thread_list) struct Search {
     _changes: Subscription,
     previous: Option<FocusHandle>,
     row: Option<String>,
+    from_list: bool,
     project: Option<String>,
     scoped: bool,
     names: usize,
@@ -49,9 +52,12 @@ pub(in crate::drawer::thread_list) struct Search {
     opening: Option<(u64, HistoryLink)>,
     selected: Option<Target>,
     unavailable: bool,
+    disconnected: bool,
+    busy: bool,
     stale: bool,
     scroll: ScrollHandle,
     visit: Option<Visit>,
+    pub(super) suspended: Option<Box<Search>>,
 }
 
 fn project_folder<'a>(project: &'a ProjectSummary, text: &str) -> Option<&'a str> {
@@ -83,6 +89,48 @@ impl Search {
             && state.threads().iter().any(|row| link.matches(row))
     }
 
+    fn names<'a>(&'a self, agent: &'a agent::AgentController, query: &'a str) -> impl Iterator<Item = Target> + 'a {
+        let scope = self.scope();
+        let projects = agent
+            .project()
+            .saved
+            .iter()
+            .filter(move |p| scope.is_none_or(|id| p.id == id) && project_folder(p, query).is_some())
+            .map(|p| Target::Project(p.id.clone()));
+        let threads = agent
+            .state()
+            .threads()
+            .iter()
+            .filter(move |row| {
+                !row.archived
+                    && scope.is_none_or(|id| row.project.as_deref() == Some(id))
+                    && style::thread_matches(&row.title, &row.cwd, query)
+            })
+            .map(|row| {
+                Target::Work(HistoryLink {
+                    thread: row.thread.clone(),
+                    project: row.project.clone(),
+                    position: None,
+                    point: None,
+                })
+            });
+        projects.chain(threads)
+    }
+
+    fn scan(&mut self, text: String) -> AgentCommand {
+        let request = next_request();
+        self.pending = Some(request);
+        self.unavailable = false;
+        self.disconnected = false;
+        self.page = HistoryPage::default();
+        AgentCommand::SearchHistory(HistoryQuery {
+            request,
+            text,
+            project: self.scope().map(str::to_owned),
+            cursor: self.cursors.last().copied().flatten(),
+        })
+    }
+
     fn targets(&self, menu: &ThreadMenu, agent: &agent::AgentController) -> Vec<Target> {
         if self.missing_project() {
             return Vec::new();
@@ -108,32 +156,10 @@ impl Search {
         if query.is_empty() {
             return targets;
         }
-        let scope = self.scope();
-        let projects = agent
-            .project()
-            .saved
-            .iter()
-            .filter(|p| scope.is_none_or(|id| p.id == id) && project_folder(p, query).is_some())
-            .map(|p| Target::Project(p.id.clone()));
-        let threads = state
-            .threads()
-            .iter()
-            .filter(|row| {
-                !row.archived
-                    && scope.is_none_or(|id| row.project.as_deref() == Some(id))
-                    && style::thread_matches(&row.title, &row.cwd, query)
-            })
-            .map(|row| {
-                Target::Work(HistoryLink {
-                    thread: row.thread.clone(),
-                    project: row.project.clone(),
-                    point: None,
-                })
-            });
         if self.names > 0 {
             targets.push(Target::Names(self.names - 1));
         }
-        let mut names = projects.chain(threads).skip(self.names * NAMES);
+        let mut names = self.names(agent, query).skip(self.names * NAMES);
         targets.extend(names.by_ref().take(NAMES));
         if names.next().is_some() {
             targets.push(Target::Names(self.names + 1));
@@ -142,7 +168,7 @@ impl Search {
             targets.push(Target::Messages(self.cursors[self.cursors.len() - 2]));
         }
         targets.extend(self.page.matches.iter().map(|hit| Target::Work(hit.link.clone())));
-        if let Some(next) = self.page.next {
+        if let Some(next) = self.page.next.filter(|_| !self.page.matches.is_empty()) {
             targets.push(Target::Messages(Some(next)));
         }
         targets
@@ -154,6 +180,7 @@ impl Search {
         self.cursors.push(None);
         self.scroll.set_offset(Point::default());
         self.stale = false;
+        self.busy = false;
         self.unavailable = false;
         self.selected = None;
         self.opening = None;
@@ -197,7 +224,8 @@ impl AgentSurface {
             .filter(|id| agent.project().get(id).is_some())
             .map(str::to_owned);
         let previous = w.focused(cx);
-        if state.list_view() {
+        let from_list = state.list_view();
+        if from_list {
             self.remember_list(Some(w), cx);
         } else {
             self.remember_place(Some(w), cx);
@@ -223,11 +251,18 @@ impl AgentSurface {
             menu.from_row = from_row;
         }
         w.focus(&field.focus_handle(cx), cx);
+        let suspended = self
+            .navigation_mut()
+            .search
+            .take()
+            .filter(|s| s.visit.is_some())
+            .map(Box::new);
         self.navigation_mut().search = Some(Search {
             field,
             _changes: changes,
             previous,
             row,
+            from_list,
             project,
             scoped,
             names: 0,
@@ -238,6 +273,9 @@ impl AgentSurface {
             selected: None,
             stale: false,
             unavailable: false,
+            disconnected: false,
+            busy: false,
+            suspended,
             scroll: ScrollHandle::new(),
             visit: None,
         });
@@ -249,6 +287,11 @@ impl AgentSurface {
         if let Some(search) = &self.navigation().search {
             if let Some(row) = &search.row {
                 self.restore_row(row, w, cx);
+            } else if !search.from_list && self.model.read(cx).agent.state().list_view() {
+                self.close_thread_menu(cx);
+                self.navigation_mut().focus_first = true;
+                self.focus_list_start(w, cx);
+                return;
             } else {
                 w.focus(search.previous.as_ref().unwrap_or(&self.focus), cx);
             }
@@ -267,18 +310,11 @@ impl AgentSurface {
         let text = search.field.read(cx).text().trim().to_owned();
         let scan = !text.is_empty() && connected && !search.missing_project();
         search.page = HistoryPage::default();
-        search.unavailable = !connected;
+        search.disconnected = !connected;
         let cancel = search.pending.take().is_some();
         if scan {
-            let request = next_request();
-            search.pending = Some(request);
-            let query = HistoryQuery {
-                request,
-                text,
-                project: search.scope().map(str::to_owned),
-                cursor: search.cursors.last().copied().flatten(),
-            };
-            self.send_search(AgentCommand::SearchHistory(query), cx);
+            let command = search.scan(text);
+            self.send_search(command, cx);
         } else if cancel {
             self.cancel_scan(cx);
         }
@@ -339,6 +375,7 @@ impl AgentSurface {
                     if let Some(search) = &mut self.navigation_mut().search {
                         search.opening = None;
                         search.stale = false;
+                        search.busy = false;
                     }
                     cx.notify();
                 }
@@ -367,8 +404,13 @@ impl AgentSurface {
                 self.action(ThreadAction::FocusProject(Some(id)), w, cx);
             }
             Target::Work(link) => {
-                if !search.accepts(&link, agent.state()) || !agent.can_open_from_launcher() {
-                    search.unavailable = true;
+                if !search.accepts(&link, agent.state()) {
+                    search.stale = true;
+                    cx.notify();
+                    return;
+                }
+                if !agent.can_open_from_launcher() {
+                    search.busy = true;
                     cx.notify();
                     return;
                 }
@@ -460,8 +502,11 @@ impl Navigation {
                 search.stale = true;
             }
         }
+        if agent.can_open_from_launcher() {
+            search.busy = false;
+        }
         if !state.connected() {
-            search.unavailable = true;
+            search.disconnected = true;
             search.pending = None;
             search.opening = None;
             search.page = HistoryPage::default();
@@ -471,26 +516,62 @@ impl Navigation {
                 .matches
                 .retain(|hit| state.threads().iter().any(|row| hit.link.matches(row)));
         }
-        if open && search.selected.is_some() {
-            let targets = self.search_targets(agent);
-            let Some(search) = &mut self.search else { return };
-            let index = search
-                .selected
-                .as_ref()
-                .and_then(|key| targets.iter().position(|t| t == key));
-            if index.is_none() && search.selected.take().is_some() {
-                search.stale = true;
-                search.opening = None;
-            }
-            if let Some(menu) = &mut self.thread_menu {
-                if menu.row != index
-                    && let Some(i) = index
-                {
-                    search.scroll.scroll_to_item(i);
-                }
-                menu.row = index;
+        if !open {
+            return;
+        }
+        let Some(menu) = &mut self.thread_menu else { return };
+        let Some(key) = &search.selected else { return };
+        let mut index = search.targets(menu, agent).iter().position(|t| t == key);
+        if index.is_none()
+            && !search.missing_project()
+            && matches!(key, Target::Project(_) | Target::Work(HistoryLink { point: None, .. }))
+        {
+            let query = menu.query.as_deref().unwrap_or_default().trim();
+            let position = search.names(agent, query).position(|name| name == *key);
+            if let Some(position) = position {
+                search.names = position / NAMES;
+                index = search.targets(menu, agent).iter().position(|t| t == key);
             }
         }
+        let waiting = matches!(key, Target::Work(HistoryLink { point: Some(_), .. }))
+            && (search.disconnected
+                || search.pending.is_some()
+                || (search.page.matches.is_empty() && search.page.next.is_some()));
+        if index.is_none() && !waiting {
+            search.selected = None;
+            search.stale = true;
+            search.opening = None;
+        }
+        if menu.row != index
+            && let Some(i) = index
+        {
+            search.scroll.scroll_to_item(i);
+        }
+        menu.row = index;
+    }
+
+    pub(in crate::drawer) fn continue_search(&mut self, agent: &agent::AgentController) -> Option<AgentEffect> {
+        let text = self.thread_menu.as_ref()?.query.as_deref()?.trim();
+        let search = self.search.as_mut()?;
+        if !agent.state().connected() || search.pending.is_some() || search.missing_project() {
+            return None;
+        }
+        if search.disconnected {
+            search.disconnected = false;
+            if text.is_empty() {
+                return None;
+            }
+        } else if search.page.matches.is_empty() {
+            let next = search.page.next.take()?;
+            let current = search.cursors.last_mut()?;
+            if current.is_some_and(|c| c.record < next.record || (c.record == next.record && c.part >= next.part)) {
+                return None;
+            }
+            *current = Some(next);
+        } else {
+            return None;
+        }
+        Some(AgentEffect::SendLeverCommand(search.scan(text.to_owned())))
     }
 
     pub(in crate::drawer) fn receive_history(
@@ -511,7 +592,11 @@ impl Navigation {
                 page.matches
                     .retain(|hit| search.accepts(&hit.link, state) && hit.link.point.is_some());
                 search.page = page;
-                if open && search.selected.is_none() && !search.stale {
+                if open
+                    && search.selected.is_none()
+                    && !search.stale
+                    && !(search.page.matches.is_empty() && search.page.next.is_some())
+                {
                     let later = search.cursors.len() > 1;
                     let targets = self.search_targets(agent);
                     let first = later
@@ -524,9 +609,11 @@ impl Navigation {
                     self.select_index(&targets, first.or_else(|| targets.iter().position(Target::enabled)));
                 }
             }
-            HistoryDelivery::Source { request, source }
-                if search.opening.as_ref().is_some_and(|(id, _)| *id == request) =>
-            {
+            HistoryDelivery::Source {
+                request,
+                source,
+                passage,
+            } if search.opening.as_ref().is_some_and(|(id, _)| *id == request) => {
                 let (_, link) = search.opening.take()?;
                 if !open {
                     let visit = search.visit.as_ref()?;
@@ -537,19 +624,26 @@ impl Navigation {
                         source.thread == link.thread && agent.history_return().as_ref() == Some(&link)
                     })));
                 }
+                let hit = SearchHit::new(&link, passage);
                 let Some(source) = source.filter(|source| {
                     source.thread == link.thread
                         && search.accepts(&link, state)
                         && agent.drawer_up()
-                        && agent.can_open_from_launcher()
+                        && (link.position.is_none() || hit.is_some())
                 }) else {
                     search.page.matches.retain(|hit| hit.link != link);
                     search.selected = None;
                     search.stale = true;
                     return None;
                 };
+                if !agent.can_open_from_launcher() {
+                    search.busy = true;
+                    return None;
+                }
                 let menu = self.thread_menu.take()?;
+                search.suspended = None;
                 search.visit = Some(Visit {
+                    hit,
                     menu,
                     thread: link.thread.clone(),
                     draft: input.text(),
@@ -560,6 +654,15 @@ impl Navigation {
             _ => {}
         }
         None
+    }
+
+    pub(in crate::drawer) fn search_hit(&self, state: &agent::AgentState) -> Option<&SearchHit> {
+        let search = self.search.as_ref()?;
+        let visit = search
+            .visit
+            .as_ref()
+            .or_else(|| search.suspended.as_ref()?.visit.as_ref())?;
+        visit.hit.as_ref().filter(|_| state.thread() == Some(&visit.thread))
     }
 
     pub(in crate::drawer) fn visiting_search(&self, state: &agent::AgentState) -> bool {

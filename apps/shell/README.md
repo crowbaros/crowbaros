@@ -1501,10 +1501,14 @@ historical behavior evidence, not a current Fedora workflow.
   Archived threads stay out of the results.
 - Each matching message shows an excerpt, the turn, the thread and the
   project. **More messages** reaches the next page. Open an excerpt to
-  read the message in context. **Back to results** or `Alt+Left` returns
-  to the same result. Escape closes search and puts the keyboard back
-  where you started. It keeps your draft and text selection. If a result
-  moves or disappears, choose another result or edit the search.
+  see the matching words highlighted in the thread. If the message is
+  cut short or Markdown hides those words, the drawer shows a passage
+  from the saved text in that turn.
+- **Back to results** or `Alt+Left` returns to the same result. Escape
+  closes search and puts the keyboard back where you started. It keeps
+  your draft and text selection. If a result moves or disappears, choose
+  another result or edit the search. When Lever reconnects, the drawer
+  repeats the current search.
 - You can search and read saved messages without starting a Model.
   This leaves [what the Agent can read](../../lever/README.md#who-can-read-a-thread)
   unchanged. **Stop all** and the waiting count stay available during a search.

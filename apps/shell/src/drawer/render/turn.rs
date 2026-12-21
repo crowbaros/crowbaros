@@ -1762,6 +1762,15 @@ impl AgentSurface {
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
         } else if let Some(kind) = assignment {
+            let scope = format!("assignment-{}", turn.turn);
+            sel.mark_message(
+                &scope,
+                controller.state.thread(),
+                ForkPoint {
+                    turn: turn.turn,
+                    message: ForkMessage::Message,
+                },
+            );
             let title = format!("{} brief", kind.label());
             let warning = "You can’t recall the brief or files sent to a Model.";
             let brief = div()
@@ -1784,7 +1793,7 @@ impl AgentSurface {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
-                .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), ""));
+                .child(sel.selectable_plain(&scope, turn.message.clone(), ""));
             turn_col = turn_col.child(
                 div().w_full().flex().flex_col().gap(px(4.)).child(brief).child(
                     div()
@@ -2132,14 +2141,12 @@ impl AgentSurface {
                         format!("md-{}-{prose_idx}", turn.turn)
                     };
                     prose_idx += 1;
-                    sel.mark_message(
-                        &prefix,
-                        controller.state.thread(),
-                        ForkPoint {
-                            turn: turn.turn,
-                            message: ForkMessage::Reply,
-                        },
-                    );
+                    let point = ForkPoint {
+                        turn: turn.turn,
+                        message: ForkMessage::Reply,
+                    };
+                    sel.mark_message(&prefix, controller.state.thread(), point);
+                    sel.mark_prose(&prefix, point, &turn.answer, text);
                     let answer = answer_blocks(
                         &prefix,
                         markdown::answer_part(text, &mut fence),
@@ -2162,6 +2169,33 @@ impl AgentSurface {
             turn_col = emit_requests_and_answer_heading(turn_col);
         }
 
+        if let Some((point, text)) = sel.unmatched_passage(turn.turn) {
+            let label = match point.message {
+                ForkMessage::Reply => "Match in the saved reply",
+                ForkMessage::Message => "Match in the saved message",
+                ForkMessage::Steer(_) => "Match in the saved follow-up",
+            };
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::block_fill(p)))
+                    .p(px(10.))
+                    .child(
+                        div()
+                            .id(("passage", turn.turn))
+                            .role(Role::Label)
+                            .aria_label(label)
+                            .text_size(p.interface.px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child(label),
+                    )
+                    .child(text),
+            );
+        }
         if turn.next_answer_offset().is_some()
             && controller.state.task_parent().is_some()
             && let Some(thread) = controller.state.thread()

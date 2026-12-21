@@ -176,6 +176,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             link: crowbar_protocol::lever::HistoryLink {
                 thread: thread(),
                 project: None,
+                position: None,
                 point: None,
             },
         },

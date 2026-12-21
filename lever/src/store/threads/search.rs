@@ -1,34 +1,57 @@
 use super::Store;
 use crowbar_protocol::lever::{
-    ForkMessage, ForkPoint, HistoryCursor, HistoryLink, HistoryMatch, HistoryPage, HistoryQuery,
+    ForkMessage, ForkPoint, HistoryCursor, HistoryLink, HistoryMatch, HistoryPage, HistoryPassage, HistoryPosition,
+    HistoryQuery,
 };
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
 const PAGE_SIZE: usize = 32;
 
-fn excerpt(text: &str, needle: &str) -> Option<String> {
+fn match_bytes(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    let index = text.to_lowercase().find(needle)?;
+    let end = index + needle.len();
+    if text.is_ascii() {
+        return Some(index..end);
+    }
+    let mut folded = 0;
+    let mut start = 0;
+    for (at, ch) in text.char_indices() {
+        if folded <= index {
+            start = at;
+        }
+        folded += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if folded >= end {
+            return Some(start..at + ch.len_utf8());
+        }
+    }
+    None
+}
+
+fn excerpt(text: &str, needle: &str) -> Option<(String, HistoryPosition)> {
     const BEFORE: usize = 12;
     const AFTER: usize = 52;
-    let index = text.to_lowercase().find(needle)?;
-    let tail = needle.chars().count() + AFTER;
-    let (left, right) = if text.chars().nth(BEFORE + tail).is_none() {
+    let matched = match_bytes(text, needle)?;
+    let position = HistoryPosition {
+        offset: matched.start as u64,
+        text: text[matched.clone()].to_owned(),
+    };
+    let (left, right) = if text
+        .chars()
+        .nth(BEFORE + position.text.chars().count() + AFTER)
+        .is_none()
+    {
         (0, text.len())
     } else {
-        let start = if text.is_ascii() {
-            index
-        } else {
-            let mut folded = 0;
-            text.char_indices().find_map(|(at, ch)| {
-                folded += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-                (folded > index).then_some(at)
-            })?
-        };
-        let left = text[..start].char_indices().rev().nth(BEFORE - 1).map_or(0, |(i, _)| i);
-        let right = text[start..]
+        let left = text[..matched.start]
             .char_indices()
-            .nth(tail)
-            .map_or(text.len(), |(i, _)| start + i);
+            .rev()
+            .nth(BEFORE - 1)
+            .map_or(0, |(i, _)| i);
+        let right = text[matched.end..]
+            .char_indices()
+            .nth(AFTER)
+            .map_or(text.len(), |(i, _)| matched.end + i);
         (left, right)
     };
     let mut excerpt = String::new();
@@ -43,7 +66,27 @@ fn excerpt(text: &str, needle: &str) -> Option<String> {
     if right < text.len() {
         excerpt.push('…');
     }
-    Some(excerpt)
+    Some((excerpt, position))
+}
+
+fn passage(position: &HistoryPosition, start: u64, bytes: u64, slice: &[u8]) -> Option<HistoryPassage> {
+    let skip = slice.iter().position(|b| !matches!(b, 0x80..=0xbf))?;
+    let slice = &slice[skip..];
+    let text = match std::str::from_utf8(slice) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&slice[..e.valid_up_to()]).ok()?,
+        Err(_) => return None,
+    };
+    let offset = start + skip as u64;
+    let at = position.offset.checked_sub(offset)? as usize;
+    if !text.get(at..)?.starts_with(&position.text) {
+        return None;
+    }
+    Some(HistoryPassage {
+        offset,
+        text: text.to_owned(),
+        bytes,
+    })
 }
 
 impl Store {
@@ -51,15 +94,18 @@ impl Store {
         path: &Path,
         query: &HistoryQuery,
         cancelled: impl Fn() -> bool,
-    ) -> rusqlite::Result<HistoryPage> {
+        mut deliver: impl FnMut(HistoryPage) -> bool,
+    ) -> rusqlite::Result<()> {
         let mut page = HistoryPage::default();
         let needle = query.text.trim().to_lowercase();
         if needle.is_empty() {
-            return Ok(page);
+            deliver(page);
+            return Ok(());
         }
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let mut statements = conn.prepare(
-            "SELECT r.id, r.thread_id, t.project_id, r.turn_number, r.message, r.answer
+            "SELECT r.id, r.thread_id, t.project_id, r.turn_number,
+                    CASE WHEN r.origin NOT IN ('wait','harness','task-result') OR r.origin IS NULL THEN r.message END, r.answer
              FROM turns r JOIN threads t ON t.id=r.thread_id
              WHERE r.id<=?1 AND NOT r.import_pending AND NOT t.archived
                AND (?2 IS NULL OR t.project_id=?2)
@@ -69,7 +115,7 @@ impl Store {
         let mut turns = statements.query(params![query.cursor.map_or(i64::MAX, |c| c.record), query.project])?;
         while let Some(row) = turns.next()? {
             if cancelled() {
-                return Ok(HistoryPage::default());
+                return Ok(());
             }
             let record = row.get(0)?;
             let thread = row.get_ref(1)?.as_str()?;
@@ -78,17 +124,20 @@ impl Store {
                 if query.cursor.is_some_and(|c| c.record == record && part < c.part) {
                     return Ok(false);
                 }
-                let Some(excerpt) = excerpt(text, &needle) else {
+                let Some((excerpt, position)) = excerpt(text, &needle) else {
                     return Ok(false);
                 };
                 if page.matches.len() == PAGE_SIZE {
                     page.next = Some(HistoryCursor { record, part });
-                    return Ok(true);
+                    if !deliver(std::mem::take(&mut page)) {
+                        return Ok(true);
+                    }
                 }
                 page.matches.push(HistoryMatch {
                     link: HistoryLink {
                         thread: thread.to_owned(),
                         project: row.get(2)?,
+                        position: Some(position),
                         point: Some(ForkPoint {
                             turn: turn as u64,
                             message,
@@ -98,47 +147,60 @@ impl Store {
                 });
                 Ok(false)
             };
-            if add(0, ForkMessage::Message, row.get_ref(4)?.as_str()?)?
-                || add(1, ForkMessage::Reply, row.get_ref(5)?.as_str()?)?
+            if add(
+                0,
+                ForkMessage::Message,
+                row.get_ref(4)?.as_str_or_null()?.unwrap_or_default(),
+            )? || add(1, ForkMessage::Reply, row.get_ref(5)?.as_str()?)?
             {
-                break;
+                return Ok(());
             }
             let mut messages = steers.query(params![thread, turn])?;
             let mut index = 0;
             while let Some(steer) = messages.next()? {
                 if cancelled() {
-                    return Ok(HistoryPage::default());
+                    return Ok(());
                 }
                 if add(index + 2, ForkMessage::Steer(index), steer.get_ref(0)?.as_str()?)? {
-                    return Ok(page);
+                    return Ok(());
                 }
                 index += 1;
             }
         }
-        Ok(page)
+        deliver(page);
+        Ok(())
     }
 
     pub(crate) fn history_link_visible(&self, link: &HistoryLink) -> rusqlite::Result<bool> {
-        let steer = link.point.and_then(|point| match point.message {
-            ForkMessage::Steer(index) => Some(index),
-            _ => None,
-        });
         self.conn
-            .prepare_cached(
-                "SELECT EXISTS(
-                SELECT 1 FROM threads WHERE id=?1 AND project_id IS ?2 AND NOT archived
-                  AND (?3 IS NULL OR EXISTS(
-                      SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?3 AND NOT import_pending
-                  ))
-                  AND (?4 IS NULL OR EXISTS(
-                      SELECT 1 FROM steers WHERE thread_id=?1 AND turn_number=?3 LIMIT 1 OFFSET coalesce(?4,0)
-                  ))
-             )",
-            )?
-            .query_row(
-                params![link.thread, link.project, link.point.map(|p| p.turn as i64), steer],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND project_id IS ?2 AND NOT archived)")?
+            .query_row(params![link.thread, link.project], |r| r.get(0))
+    }
+
+    pub(crate) fn history_passage(&self, link: &HistoryLink) -> rusqlite::Result<Option<HistoryPassage>> {
+        let (Some(point), Some(position)) = (link.point, &link.position) else {
+            return Ok(None);
+        };
+        let part = match point.message {
+            ForkMessage::Message => 0,
+            ForkMessage::Reply => 1,
+            ForkMessage::Steer(index) => 2 + i64::from(index),
+        };
+        let start = position.offset.saturating_sub(192);
+        let count = (position.offset - start) as usize + position.text.len() + 512;
+        self.conn.prepare_cached(
+            "WITH original(body) AS (
+              SELECT CASE ?3
+                WHEN 0 THEN message
+                WHEN 1 THEN answer
+                ELSE (SELECT text FROM steers WHERE thread_id=?1 AND turn_number=?2 ORDER BY id LIMIT 1 OFFSET max(?3-2,0))
+              END
+              FROM turns WHERE thread_id=?1 AND turn_number=?2 AND NOT import_pending
+                AND (?3!=0 OR origin IS NULL OR origin NOT IN ('wait','harness','task-result'))
+            ) SELECT length(CAST(body AS BLOB)), substr(CAST(body AS BLOB),?4,?5) FROM original WHERE body IS NOT NULL"
+        )?.query_row(params![link.thread,point.turn as i64,part,(start+1) as i64,count as i64],|row| {
+            Ok(passage(position,start,row.get::<_,i64>(0)? as u64,row.get_ref(1)?.as_blob()?))
+        }).optional().map(Option::flatten)
     }
 }
 
@@ -149,12 +211,14 @@ mod tests {
     #[test]
     fn excerpts_keep_the_literal_match_and_bound_context_at_character_boundaries() {
         let reply = "Another blue heron.";
-        assert_eq!(excerpt(reply, "heron").as_deref(), Some(reply));
+        assert_eq!(excerpt(reply, "heron").unwrap().0, reply);
         for sample in ["a", "字", "İ", "Ⱥ", "K", "🙂", "Σ"] {
             for left in 0..=65 {
                 for right in 0..=65 {
                     let text = format!("{}BÉTA_100%\n{}", sample.repeat(left), sample.repeat(right));
-                    let found = excerpt(&text, "béta_100%").unwrap();
+                    let (found, position) = excerpt(&text, "béta_100%").unwrap();
+                    assert_eq!(position.text, "BÉTA_100%");
+                    assert_eq!(position.offset as usize, sample.len() * left);
                     assert!(found.contains("BÉTA_100% "));
                     if left + 1 + right <= 64 {
                         assert_eq!(found, text.replace('\n', " "));

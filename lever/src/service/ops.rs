@@ -2162,7 +2162,9 @@ impl Service {
         link: crowbar_protocol::lever::HistoryLink,
         log: &mut Log,
     ) -> RequestOutcome {
-        let source = if self.recorded().history_link_visible(&link) {
+        let record = self.recorded();
+        let passage = link.point.and_then(|_| record.history_passage(&link));
+        let source = if passage.is_some() || (link.point.is_none() && record.history_link_visible(&link)) {
             self.resume_snapshot(&link.thread).unwrap_or_else(|err| {
                 store_failed(log, &err);
                 None
@@ -2175,6 +2177,7 @@ impl Service {
             reply: Some(
                 WireReply::HistorySource {
                     request,
+                    passage: source.as_ref().and(passage),
                     source: source.map(Box::new),
                 }
                 .into(),

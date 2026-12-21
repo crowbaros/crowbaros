@@ -1,0 +1,174 @@
+use super::*;
+
+const NEEDLE: &str = "blue heron";
+const FILLER: &str = "Take the path around the lake, past the old wooden footbridge. ";
+
+pub(super) fn visible(view: &Entity<AgentSurface>, win: &mut VisualTestContext, expected_scope: Option<&str>) {
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        let area = v.scroll.active.bounds();
+        let frame = v.quotes.last_frame.borrow();
+        let (line, at) = frame
+            .segments
+            .iter()
+            .find_map(|s| s.display_text.find(NEEDLE).map(|at| (s, at)))
+            .expect("the matching text is rendered");
+        if let Some(scope) = expected_scope {
+            assert!(line.scope.starts_with(scope), "{}", line.scope);
+        }
+        let rows = crate::drawer::selection::selection_rects(&line.layout, at..at + NEEDLE.len());
+        assert!(
+            !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| r.top() >= area.top() && r.bottom() <= area.bottom()),
+            "{rows:?} in {area:?}"
+        );
+    });
+}
+
+fn visit(cx: &mut TestAppContext, state: &str, before: &str, after: &str, split: bool, cut: bool) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("end shift-left ctrl-k");
+    win.simulate_input(NEEDLE);
+    let answer = format!("{before}{EXCERPT}{after}");
+    let at = answer.find(NEEDLE).unwrap();
+    let mut hit = old();
+    hit["link"]["position"] = json!({"offset":at,"text":NEEDLE});
+    let start = at.saturating_sub(192);
+    let end = answer.len().min(at + NEEDLE.len() + 512);
+    let passage = json!({"offset":start,"text":&answer[start..end],"bytes":answer.len()});
+    let page = results(query(&commands).request, &[hit]);
+    deliver(&view, win, page);
+    let title = selected(win);
+    win.simulate_keystrokes("enter");
+    let (request, link) = open(&commands);
+    assert_eq!(
+        link.point,
+        Some(ForkPoint {
+            turn: 2,
+            message: ForkMessage::Reply
+        })
+    );
+    let mut data = turns(1, if state == "working" { 2 } else { 10 });
+    let t = &mut data[1];
+    t["state"] = json!(state);
+    if state == "working" {
+        t.as_object_mut().unwrap().remove("ended");
+    }
+    t["answer"] = json!(answer);
+    if split {
+        t["acts"] = json!([{"act":"act-read","kind":"read","title":"Read the notes","state":"done","at":EXCERPT.len(),"seq":1}]);
+    }
+    if cut {
+        t["answer"] = json!(format!("{}…", &answer[..64 * 1024]));
+        t["cut"] = json!([{"text":"answer","bytes":answer.len()}]);
+        let mut reply = source(request);
+        reply["passage"] = passage;
+        deliver(&view, win, reply);
+        let sent: Vec<_> = commands.try_iter().collect();
+        assert!(
+            sent.iter()
+                .any(|cmd| matches!(cmd, AgentCommand::EarlierTurns { before: 97, .. }))
+        );
+        no_harness(&sent);
+        data.extend(turns(11, 96));
+        deliver(
+            &view,
+            win,
+            json!({"reply":"turns","thread":"old","turns":data,"more":false}),
+        );
+    } else {
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,"passage":passage,"source":{
+            "thread":"old","cwd":"/studio/Books","working":state=="working","turns":data}}),
+        );
+    }
+    visible(&view, win, Some(if cut { "search-passage-2" } else { "md-2" }));
+    assert_eq!(has(win, Role::Label, "Match in the saved reply"), cut);
+    assert!(has(win, Role::Button, "Back to results"));
+    assert_ne!(focused(win), "Find work or a command");
+    no_harness(&commands.try_iter().collect::<Vec<_>>());
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert_eq!(selected(win), title);
+    assert_eq!(focused(win), "Find work or a command");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let input = &view.read(cx).input;
+        assert!(input.focus_handle(cx).is_focused(w));
+        assert_eq!(input.read(cx).text(), DRAFT);
+        assert_eq!(input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+    });
+}
+
+#[gpui::test]
+fn the_first_prose_before_a_tool_is_visible_instead_of_the_last_prose(cx: &mut TestAppContext) {
+    visit(
+        cx,
+        "done",
+        "",
+        &format!("{}\n\nFinal answer.", FILLER.repeat(120)),
+        true,
+        false,
+    );
+}
+
+#[gpui::test]
+fn a_match_many_screens_down_the_same_paragraph_is_in_view(cx: &mut TestAppContext) {
+    visit(cx, "done", &FILLER.repeat(90), &FILLER.repeat(40), false, false);
+}
+
+#[gpui::test]
+fn a_match_in_an_incomplete_reply_is_in_view(cx: &mut TestAppContext) {
+    for state in ["stopped", "failed", "interrupted", "working"] {
+        visit(cx, state, &FILLER.repeat(90), &FILLER.repeat(40), false, false);
+    }
+}
+
+#[gpui::test]
+fn an_older_reply_with_its_only_match_past_the_text_cutoff_opens_at_that_passage(cx: &mut TestAppContext) {
+    visit(cx, "done", &FILLER.repeat(2400), &FILLER.repeat(50), false, true);
+}
+
+#[gpui::test]
+fn markdown_that_hides_the_literal_opens_at_a_labelled_slice_of_the_message(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    let literal = "**blue heron**";
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input(literal);
+    let text = format!("Read the {literal} notes.");
+    let mut hit = hit("old", "one", 2, &text);
+    hit["link"]["position"] = json!({"offset":9,"text":literal});
+    deliver(&view, win, results(query(&commands).request, &[hit]));
+    win.simulate_keystrokes("enter");
+    let (request, _) = open(&commands);
+    let mut data = turns(1, 8);
+    data[1]["answer"] = json!(text);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"history-source","request":request,"passage":{
+        "text":text,"offset":0,"bytes":text.len()},"source":{"thread":"old","turns":data}}),
+    );
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(has(win, Role::Label, "Match in the saved reply"));
+    view.read_with(win, |v, _| {
+        let area = v.scroll.active.bounds();
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame.segments.iter().find(|s| s.scope == "search-passage-2").unwrap();
+        assert_eq!(segment.display_text, text);
+        assert!(segment.bounds.top() >= area.top() && segment.bounds.bottom() <= area.bottom());
+    });
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(selected(win).contains(literal));
+}

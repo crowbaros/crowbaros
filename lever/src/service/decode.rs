@@ -633,6 +633,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             };
             if link.thread.is_empty()
                 || link.project.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256)
+                || link.position.is_some() != link.point.is_some()
+                || link.position.as_ref().is_some_and(|position| {
+                    position.text.is_empty()
+                        || position.text.len() > 4 * crowbar_protocol::lever::HistoryQuery::MAX_BYTES
+                        || i64::try_from(position.offset).is_err()
+                })
                 || link
                     .point
                     .is_some_and(|point| point.turn == 0 || i64::try_from(point.turn).is_err())
@@ -1552,6 +1558,7 @@ mod tests {
                 link: crowbar_protocol::lever::HistoryLink {
                     thread: thread(),
                     project: None,
+                    position: None,
                     point: None,
                 },
             },

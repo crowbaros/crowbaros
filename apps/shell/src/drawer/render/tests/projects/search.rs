@@ -1,3 +1,5 @@
+mod passages;
+mod persistence;
 mod timing;
 use super::*;
 use crate::agent::{CommandSender, ThreadAction, types::AgentCommand};
@@ -368,6 +370,7 @@ fn projects_folders_titles_and_side_threads_are_reachable_from_the_list(cx: &mut
         HistoryLink {
             thread: "route".into(),
             project: Some("two".into()),
+            position: None,
             point: None
         }
     );

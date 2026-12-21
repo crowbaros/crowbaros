@@ -235,6 +235,22 @@ pub struct HistoryLink {
     pub thread: String,
     pub project: Option<String>,
     pub point: Option<ForkPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<HistoryPosition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryPosition {
+    pub offset: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPassage {
+    pub offset: u64,
+    pub text: String,
+    pub bytes: u64,
 }
 
 impl HistoryLink {

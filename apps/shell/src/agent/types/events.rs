@@ -78,6 +78,7 @@ pub(crate) enum HistoryDelivery {
     Source {
         request: u64,
         source: Option<Box<ResumedThread>>,
+        passage: Option<crowbar_protocol::lever::HistoryPassage>,
     },
 }
 

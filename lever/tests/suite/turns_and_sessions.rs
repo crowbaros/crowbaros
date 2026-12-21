@@ -1571,8 +1571,9 @@ fn lever_speaks_every_message_documented_in_readme() {
         source["source"]["turns"][0]["message"],
         hits["page"]["matches"][0]["excerpt"]
     );
+    assert_eq!(source["passage"], json!({"offset":0,"text":"Ask first","bytes":9}));
     record(hits, &mut seen_replies, &mut seen_events);
-    record(source, &mut seen_replies, &mut seen_events);
+    record(stale, &mut seen_replies, &mut seen_events);
     for op in ["add-provider", "set-capabilities"] {
         let result = ask_lever(&mut person, example(op));
         assert_eq!(result["reply"], "capability-status", "{result}");

@@ -4516,8 +4516,9 @@ Only the drawer's surface socket accepts these operations. The
 [Agent's history tools](#who-can-read-a-thread) keep their own scope.
 Ctrl+K matches names and folders in the drawer. Lever searches the
 person's saved messages, follow-ups and replies, including
-completed work and Side threads. It skips archived threads and
-incomplete imports.
+completed work and Side threads. It skips archived threads, incomplete
+imports and the hidden instructions for waits, harness events and task
+results. Their visible replies remain searchable.
 
 ```json
 {"op":"search-history","request":7,"text":"ask first","project":"p-books"}
@@ -4535,22 +4536,33 @@ A null page means search is unavailable. An empty list of matches with
 no next page means the search reached the end.
 
 ```json
-{"reply":"history-results","request":7,"page":{"matches":[{"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"}},"excerpt":"Ask first"}],"next":null}}
+{"reply":"history-results","request":7,"page":{"matches":[{"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"},"position":{"offset":0,"text":"Ask first"}},"excerpt":"Ask first"}],"next":null}}
 ```
 
-Send the whole link. For a thread title, omit the message `point`.
+Send the whole link. The `position` holds the zero-based UTF-8 byte
+offset and matching words as stored, before the drawer renders Markdown.
+For a thread title, omit both `point` and `position`.
 
 ```json
-{"op":"open-history","request":8,"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"}}}
+{"op":"open-history","request":8,"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"},"position":{"offset":0,"text":"Ask first"}}}
 ```
 
 Lever scans a read-only SQLite snapshot outside the service loop.
-It checks the thread's current project, archive status and message
-before sending an excerpt and again before opening the link.
+It checks the thread's current project, archive status and matching
+bytes before sending an excerpt and again before opening a link.
+If every match on a page disappears, the scan continues from its cursor
+before replying.
 The `history-source` reply echoes `request`. When the link is current,
 `source` contains the saved [thread record](#resume) and Lever subscribes
-the connection. The drawer reads [earlier turns](#read-turns) until the
-chosen message is in view. Neither operation loads a session from a harness.
+the connection. For a matching message, `passage` contains its text
+around the match, the starting byte `offset` of that text and the full
+message size in `bytes`. It holds at most 192 bytes before and 512 bytes
+after the matching words, ending on character boundaries.
+
+The drawer reads [earlier turns](#read-turns) and brings the matching
+line into view. If the words fall beyond a cut or Markdown hides them,
+the drawer shows the passage within that turn. Neither operation loads
+a session from a harness.
 
 A stale link adds no subscription and returns a null `source`.
 

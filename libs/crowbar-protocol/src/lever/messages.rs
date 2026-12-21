@@ -22,10 +22,10 @@ use super::serde_helpers::{
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
     ActWire, ChangeSummary, ChangedFile, CompactionWire, DirListing, DocumentAttachmentWire, ForkOrigin, ForkThread,
-    HistoryLink, HistoryPage, HistoryQuery, ImageAttachmentWire, NoteWire, PendingMoveWire, ProjectSummary, QueuedWire,
-    RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage, SteerWire, SubagentEventWire,
-    TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire,
-    WorkingFolderIdentity,
+    HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, NoteWire, PendingMoveWire,
+    ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage,
+    SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
+    TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -644,6 +644,8 @@ pub enum Reply {
     HistorySource {
         request: u64,
         source: Option<Box<ResumedWire>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passage: Option<HistoryPassage>,
     },
     RequestSource {
         link: RequestLink,

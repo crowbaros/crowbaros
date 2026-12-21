@@ -206,8 +206,13 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::HistoryResults { request, page } => {
             Some(AgentEvent::History(HistoryDelivery::Results { request, page }))
         }
-        WireReply::HistorySource { request, source } => Some(AgentEvent::History(HistoryDelivery::Source {
+        WireReply::HistorySource {
             request,
+            source,
+            passage,
+        } => Some(AgentEvent::History(HistoryDelivery::Source {
+            request,
+            passage,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
         })),
         WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {

@@ -36,6 +36,97 @@ fn search(svc: &mut Service, log: &mut Log, request: Value) -> Value {
 }
 
 #[test]
+fn generated_prompts_are_hidden_but_their_replies_are_searchable() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    fixture(&db);
+    for origin in ["wait", "harness", "task-result"] {
+        db.execute(
+            "UPDATE turns SET origin=?1, message='Call end_wait', answer='The clock rang.' WHERE thread_id='t-route'",
+            [origin],
+        )
+        .unwrap();
+        let lookup = |text: &str| json!({"op":"search-history","request":1,"text":text});
+        let hidden = search(&mut svc, &mut log, lookup("end_wait"));
+        assert_eq!(hidden["matches"], json!([]), "{origin}");
+        let visible = search(&mut svc, &mut log, lookup("clock rang"));
+        assert_eq!(visible["matches"].as_array().unwrap().len(), 1);
+        let mut link = visible["matches"][0]["link"].clone();
+        assert_eq!(link["point"]["message"], "reply");
+        link["point"]["message"] = json!("message");
+        link["position"] = json!({"offset":5,"text":"end_wait"});
+        let stale = svc.handle_request(
+            3,
+            false,
+            false,
+            &json!({"op":"open-history","request":2,"link":link}),
+            &mut log,
+        );
+        assert!(stale.subscribe.is_none());
+        assert_eq!(
+            stale.reply.unwrap(),
+            json!({"reply":"history-source","request":2,"source":null})
+        );
+    }
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn opening_an_older_cut_reply_reads_only_a_bounded_passage_at_the_original_utf8_offset() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    fixture(&db);
+    let before = "大İ🙂".repeat(36_001);
+    let after = "🌲文".repeat(40_000);
+    let answer = format!("{before}The Blue HERON rests.{after}");
+    db.execute(
+        "UPDATE turns SET answer=?1 WHERE thread_id='t-book' AND turn_number=2",
+        [&answer],
+    )
+    .unwrap();
+    let page = search(
+        &mut svc,
+        &mut log,
+        json!({"op":"search-history","request":1,"text":"blue heron rests"}),
+    );
+    let link = &page["matches"][0]["link"];
+    let at = before.len() + 4;
+    assert_eq!(link["position"], json!({"offset":at,"text":"Blue HERON rests"}));
+    let open = json!({"op":"open-history","request":2,"link":link});
+    let reply = svc.handle_request(3, false, false, &open, &mut log).reply.unwrap();
+    let part = &reply["passage"];
+    let offset = part["offset"].as_u64().unwrap() as usize;
+    let text = part["text"].as_str().unwrap();
+    assert_eq!(part["bytes"], answer.len());
+    assert!(text.len() <= 2048);
+    assert_eq!(text, &answer[offset..offset + text.len()]);
+    assert!(text.contains("The Blue HERON rests."));
+    assert_eq!(text.find("Blue HERON rests"), Some(at - offset));
+    let first = reply["source"]["turns"][0]["turn"].as_u64().unwrap();
+    assert!(first > 2);
+    let read = json!({"op":"read-turns","thread":"t-book","before":first});
+    let earlier = svc.handle_request(3, false, false, &read, &mut log).reply.unwrap();
+    let cut = earlier["turns"][1]["answer"].as_str().unwrap();
+    assert!(!cut.contains("HERON"));
+    assert!(cut.len() <= 64 * 1024 + '…'.len_utf8());
+    db.execute(
+        "UPDATE turns SET answer='replaced' WHERE thread_id='t-book' AND turn_number=2",
+        [],
+    )
+    .unwrap();
+    let stale = svc.handle_request(3, false, false, &open, &mut log);
+    assert!(stale.subscribe.is_none());
+    assert_eq!(
+        stale.reply.unwrap(),
+        json!({"reply":"history-source","request":2,"source":null})
+    );
+    assert_eq!(handle.spawns(), 0);
+    assert!(handle.take_calls().is_empty());
+}
+
+#[test]
 fn global_and_project_search_open_stored_messages_without_loading_a_session() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
@@ -52,7 +143,8 @@ fn global_and_project_search_open_stored_messages_without_loading_a_session() {
     let link = &hits[1]["link"];
     assert_eq!(
         link,
-        &json!({"thread":"t-book","project":"p-books","point":{"turn":2,"message":"reply"}})
+        &json!({"thread":"t-book","project":"p-books","point":{"turn":2,"message":"reply"},
+            "position":{"offset":"İ · The BLUE ".len(),"text":"heron"}})
     );
     assert!(hits[1]["excerpt"].as_str().unwrap().contains("BLUE heron rests"));
     let opened = svc.handle_request(
@@ -140,6 +232,83 @@ fn a_cursor_visits_each_matching_message_once_across_page_and_turn_boundaries() 
     assert_eq!(handle.spawns(), 0);
 }
 
+fn finish_scan(svc: &mut Service, log: &mut Log, query: &Value) {
+    let before = svc.wait_poll_fds();
+    assert!(svc.handle_request(3, false, false, query, log).reply.is_none());
+    let fd = svc.wait_poll_fds().into_iter().find(|fd| !before.contains(fd)).unwrap();
+    let mut worker = [libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert_eq!(crowbar_lever::sys::poll(&mut worker, 3000).unwrap(), 1);
+}
+
+#[test]
+fn stale_pages_never_leave_an_empty_page_with_only_a_cursor() {
+    for (older, project) in [
+        (false, None),
+        (true, None),
+        (false, Some("p-books")),
+        (true, Some("p-books")),
+    ] {
+        for change in [
+            "UPDATE threads SET project_id='p-routes' WHERE id='t-book'",
+            "UPDATE threads SET archived=1 WHERE id='t-book'",
+            "DELETE FROM threads WHERE id='t-book'",
+        ] {
+            let dir = TempDir::new();
+            let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+            let db = Connection::open(path).unwrap();
+            fixture(&db);
+            if older {
+                db.execute("UPDATE turns SET answer='Otters' WHERE thread_id='t-side'", [])
+                    .unwrap();
+            }
+            db.execute_batch(
+                "WITH RECURSIVE n(i) AS (VALUES(161) UNION ALL SELECT i+1 FROM n WHERE i<236)
+                INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
+                SELECT 't-book',i,'Read','Otters','done',i,i FROM n;",
+            )
+            .unwrap();
+            let query = json!({"op":"search-history","request":42,"text":"otters","project":project});
+            finish_scan(&mut svc, &mut log, &query);
+            db.execute(change, []).unwrap();
+            let reply = project_reply(&mut svc, &mut log, 3);
+            assert_eq!(reply["request"], 42);
+            let page = &reply["page"];
+            assert!(page["next"].is_null(), "{page} after {change}");
+            assert_eq!(page["matches"].as_array().unwrap().len(), usize::from(older));
+            if older {
+                assert_eq!(page["matches"][0]["link"]["thread"], "t-side");
+            }
+            assert_eq!(handle.spawns(), 0);
+        }
+    }
+}
+
+#[test]
+fn the_reader_sees_committed_messages_while_a_writer_is_active() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    fixture(&db);
+    db.execute_batch("BEGIN IMMEDIATE; UPDATE turns SET answer='Revised' WHERE thread_id='t-book' AND turn_number=2;")
+        .unwrap();
+    let query = |text: &str| json!({"op":"search-history","request":1,"text":text});
+    assert_eq!(
+        search(&mut svc, &mut log, query("rests"))["matches"][0]["link"]["thread"],
+        "t-book"
+    );
+    assert_eq!(search(&mut svc, &mut log, query("Revised"))["matches"], json!([]));
+    db.execute_batch("COMMIT;").unwrap();
+    assert_eq!(
+        search(&mut svc, &mut log, query("Revised"))["matches"][0]["link"]["thread"],
+        "t-book"
+    );
+    assert_eq!(handle.spawns(), 0);
+}
+
 #[test]
 fn movement_archive_and_deletion_invalidate_a_completed_scan_and_its_links() {
     for change in [
@@ -153,21 +322,16 @@ fn movement_archive_and_deletion_invalidate_a_completed_scan_and_its_links() {
         fixture(&db);
         let query = json!({"op":"search-history","request":1,"text":"rests"});
         let hit = search(&mut svc, &mut log, query.clone())["matches"][0].clone();
-        let before = svc.wait_poll_fds();
-        assert!(svc.handle_request(3, false, false, &query, &mut log).reply.is_none());
-        let fd = svc.wait_poll_fds().into_iter().find(|fd| !before.contains(fd)).unwrap();
-        let mut worker = [libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        }];
-        assert_eq!(crowbar_lever::sys::poll(&mut worker, 3000).unwrap(), 1);
+        finish_scan(&mut svc, &mut log, &query);
         db.execute(change, []).unwrap();
         let page = project_reply(&mut svc, &mut log, 3);
         assert_eq!(page["page"]["matches"], json!([]), "{change}");
         for point in [hit["link"]["point"].clone(), Value::Null] {
             let mut link = hit["link"].clone();
             link["point"] = point;
+            if link["point"].is_null() {
+                link.as_object_mut().unwrap().remove("position");
+            }
             let outcome = svc.handle_request(
                 3,
                 false,

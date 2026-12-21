@@ -943,6 +943,16 @@ impl<'a> Recorded<'a> {
             && self.store.history_link_visible(link) == Ok(true)
     }
 
+    pub(super) fn history_passage(
+        &self,
+        link: &crowbar_protocol::lever::HistoryLink,
+    ) -> Option<crowbar_protocol::lever::HistoryPassage> {
+        if !self.history_link_visible(link) {
+            return None;
+        }
+        self.store.history_passage(link).ok().flatten()
+    }
+
     pub(super) fn agent_history_access(&self, caller: &str, target: &str) -> Option<crate::store::HistoryAccess> {
         if self.being_deleted(caller) || self.being_deleted(target) || self.holds_old_session(target) {
             return None;

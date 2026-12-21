@@ -1550,6 +1550,7 @@ impl AgentController {
         Some(crowbar_protocol::lever::HistoryLink {
             thread,
             project: row.project.clone(),
+            position: None,
             point: None,
         })
     }

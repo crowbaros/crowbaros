@@ -1,0 +1,365 @@
+use super::*;
+
+#[gpui::test]
+fn activity_moves_the_selected_title_across_pages_without_removing_it(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    let mut rows: Vec<_> = (1..=11)
+        .map(|n| json!({"thread":format!("copy-{n}"), "title":"Draft text","project":"one","cwd":"/studio/Books","started":n,"turns":1}))
+        .collect();
+    let list = |rows: &[Value]| json!({"event":"threads","threads":rows});
+    deliver(&view, win, list(&rows));
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("Draft text");
+    deliver(&view, win, results(query(&commands).request, &[]));
+    for _ in 0..9 {
+        win.simulate_keystrokes("down");
+    }
+    win.run_until_parked();
+    let title = selected(win);
+    assert!(title.contains("#10"), "{title}");
+    rows[10]["updated"] = json!(1234);
+    rows.rotate_right(1);
+    deliver(&view, win, list(&rows));
+    assert!(!has(win, Role::Status, "That result is no longer available."));
+    assert_eq!(selected(win), title);
+    assert_eq!(focused(win), "Find work or a command");
+    let row = control_bounds(&view, win, "search-thread:copy-10").unwrap();
+    assert!(row.top() > px(100.) && row.bottom() < px(760.), "{row:?}");
+    win.simulate_keystrokes("enter");
+    assert_eq!(open(&commands).1.thread, "copy-10");
+    rows.pop();
+    deliver(&view, win, list(&rows));
+    assert!(has(win, Role::Status, "That result is no longer available."));
+    win.simulate_keystrokes("enter");
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+    );
+}
+
+#[gpui::test]
+fn reconnect_repeats_the_scoped_query_and_cursor_without_a_keystroke(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k tab");
+    win.simulate_input("heron");
+    let first = query(&commands);
+    let mut page = results(first.request, &[old()]);
+    page["page"]["next"] = json!({"record":8,"part":1});
+    deliver(&view, win, page);
+    win.simulate_keystrokes("down enter");
+    let pending = query(&commands);
+    assert!(pending.cursor.is_some());
+    deliver_event(&view, win, AgentEvent::Disconnected);
+    assert!(has(
+        win,
+        Role::Status,
+        "Saved messages are unavailable on this machine."
+    ));
+    deliver_event(&view, win, connected_before_first_model());
+    deliver(&view, win, threads());
+    let repeated = query(&commands);
+    assert_ne!(repeated.request, pending.request);
+    assert_eq!(repeated.project.as_deref(), Some("one"));
+    assert_eq!(repeated.cursor, pending.cursor);
+    assert_eq!(repeated.text, "heron");
+    deliver(&view, win, results(pending.request, &[]));
+    assert!(has(win, Role::Status, "Searching saved messages…"));
+    deliver(&view, win, results(repeated.request, &[old()]));
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(selected(win).contains(EXCERPT));
+    assert!(!has(
+        win,
+        Role::Status,
+        "Saved messages are unavailable on this machine."
+    ));
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+}
+
+#[gpui::test]
+fn a_busy_drawer_keeps_the_result_until_it_can_be_opened(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("heron");
+    deliver(&view, win, results(query(&commands).request, &[old()]));
+    win.update(|_, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+            assert!(!m.agent.can_open_from_launcher());
+        });
+    });
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(!has(
+        win,
+        Role::Status,
+        "Saved messages are unavailable on this machine."
+    ));
+    assert!(has(win, Role::Status, "The drawer is busy. Try again in a moment."));
+    assert!(selected(win).contains(EXCERPT));
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+    );
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","turns":turns(1,1)}),
+    );
+    assert!(!has(win, Role::Status, "The drawer is busy. Try again in a moment."));
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+    );
+    win.simulate_keystrokes("enter");
+    assert_eq!(open(&commands).1.thread, "old");
+}
+
+#[gpui::test]
+fn dismissing_another_palette_inside_a_visit_keeps_back_to_the_original_results(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("end shift-left ctrl-k tab");
+    win.simulate_input("blue heron");
+    deliver(&view, win, results(query(&commands).request, &[old()]));
+    let title = selected(win);
+    win.simulate_keystrokes("enter");
+    let (request, link) = open(&commands);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"history-source","request":request,
+        "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
+    );
+    assert!(has(win, Role::Button, "Back to results"));
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("other");
+    let nested = query(&commands);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(has(win, Role::Button, "Back to results"));
+    deliver(&view, win, results(nested.request, &[other()]));
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Find work or a command");
+    assert_eq!(selected(win), title);
+    assert!(has(win, Role::Button, "Books · This machine"));
+    win.simulate_keystrokes("enter");
+    assert_eq!(open(&commands).1, link);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.input.read(cx).text(), DRAFT);
+        assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+    });
+}
+
+#[gpui::test]
+fn a_page_of_invisible_matches_is_skipped_before_and_after_delivery(cx: &mut TestAppContext) {
+    for before_delivery in [true, false] {
+        for older in [false, true] {
+            let model = model(cx);
+            let (view, win, commands) = setup(cx, model, 360.);
+            win.simulate_keystrokes("ctrl-k");
+            win.simulate_input("heron");
+            let hits: Vec<_> = (9..=40)
+                .rev()
+                .map(|n| hit("old", "one", n, &format!("heron {n}")))
+                .collect();
+            let mut page = results(query(&commands).request, &hits);
+            let cursor = json!({"record":8,"part":1});
+            page["page"]["next"] = cursor.clone();
+            let mut rows = threads();
+            rows["threads"][1]["archived"] = json!(true);
+            if before_delivery {
+                deliver(&view, win, rows);
+                deliver(&view, win, page);
+            } else {
+                deliver(&view, win, page);
+                assert!(selected(win).contains("heron 40"));
+                deliver(&view, win, rows);
+            }
+            assert!(control_bounds(&view, win, "search-older").is_none());
+            let next = query(&commands);
+            assert_eq!(serde_json::to_value(next.cursor).unwrap(), cursor);
+            let remaining = if older { vec![other()] } else { Vec::new() };
+            deliver(&view, win, results(next.request, &remaining));
+            assert_eq!(focused(win), "Find work or a command");
+            assert!(control_bounds(&view, win, "search-newer").is_none());
+            if before_delivery {
+                if older {
+                    assert!(selected(win).contains("Another blue heron."));
+                } else {
+                    assert!(has(win, Role::Status, "No matches on this machine"));
+                }
+            } else {
+                assert!(has(win, Role::Status, "That result is no longer available."));
+                win.simulate_keystrokes("enter");
+                assert!(
+                    !commands
+                        .try_iter()
+                        .any(|c| matches!(c, AgentCommand::OpenHistory { .. }))
+                );
+                if older {
+                    win.simulate_keystrokes("down enter");
+                    assert_eq!(open(&commands).1.thread, "route");
+                }
+            }
+        }
+    }
+}
+
+fn from_thread(cx: &mut TestAppContext, thread: &str) -> Entity<crate::model::Model> {
+    let model = model(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
+        let turns = if thread == "old" { turns(97, 160) } else { turns(1, 1) };
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":thread,
+            "cwd":"/studio/Books","turns":turns,"more":thread=="old"}))
+            .unwrap(),
+        );
+        m.agent.handle_intent(AgentIntent::DraftChanged(DRAFT.into()));
+    });
+    model
+}
+
+#[gpui::test]
+fn returning_after_the_original_thread_disappears_focuses_the_mounted_list(cx: &mut TestAppContext) {
+    for (archived, before_back) in [(true, false), (false, false), (true, true), (false, true)] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        win.simulate_keystrokes("ctrl-k");
+        win.simulate_input("heron");
+        deliver(&view, win, results(query(&commands).request, &[old()]));
+        win.simulate_keystrokes("enter");
+        let (request, _) = open(&commands);
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,
+            "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
+        );
+        let mut rows = threads();
+        if archived {
+            rows["threads"][0]["archived"] = json!(true);
+        } else {
+            rows["threads"].as_array_mut().unwrap().remove(0);
+        }
+        if before_back {
+            deliver(&view, win, rows);
+            win.simulate_keystrokes("alt-left");
+            win.run_until_parked();
+            assert!(
+                !commands
+                    .try_iter()
+                    .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+            );
+        } else {
+            win.simulate_keystrokes("alt-left");
+            let (request, link) = open(&commands);
+            assert_eq!(link.thread, "parent");
+            deliver(&view, win, rows);
+            deliver(
+                &view,
+                win,
+                json!({"reply":"history-source","request":request,"source":null}),
+            );
+        }
+        assert_eq!(focused(win), "Find work or a command");
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.model.read(cx).agent.state().list_view());
+            assert!(!v.input.focus_handle(cx).is_focused(w));
+            assert!(v.focus.contains_focused(w, cx));
+        });
+        win.simulate_keystrokes("home down");
+        win.run_until_parked();
+        assert!(!focused(win).is_empty());
+    }
+}
+
+#[gpui::test]
+fn opening_older_work_in_the_current_thread_requests_each_earlier_page_once(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "old");
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("heron");
+    deliver(&view, win, results(query(&commands).request, &[old()]));
+    win.simulate_keystrokes("enter");
+    let (request, _) = open(&commands);
+    deliver(&view, win, source(request));
+    for (first, before) in [(33, 97), (1, 33)] {
+        let sent: Vec<_> = commands.try_iter().collect();
+        no_harness(&sent);
+        assert_eq!(
+            sent.iter()
+                .filter(|c| matches!(c, AgentCommand::EarlierTurns { .. }))
+                .collect::<Vec<_>>(),
+            vec![&AgentCommand::EarlierTurns {
+                thread: "old".into(),
+                before
+            }]
+        );
+        deliver(
+            &view,
+            win,
+            json!({"reply":"turns","thread":"old","turns":turns(first,before-1),"more":first>1}),
+        );
+    }
+    old_visible(&view, win);
+    assert!(
+        !commands
+            .try_iter()
+            .any(|c| matches!(c, AgentCommand::EarlierTurns { .. }))
+    );
+}
+
+#[gpui::test]
+fn dismissing_search_from_the_list_filter_returns_to_that_field(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-l");
+    win.run_until_parked();
+    click_drawer_control(&view, win, "filter");
+    win.simulate_input("Manu");
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("heron");
+    deliver(&view, win, results(query(&commands).request, &[old()]));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).filter_input.focus_handle(cx).is_focused(w)));
+    win.simulate_input("script");
+    view.read_with(win, |v, cx| assert_eq!(v.filter_input.read(cx).text(), "Manuscript"));
+}
+
+#[gpui::test]
+fn a_reply_missing_the_saved_match_cannot_open_a_different_passage(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("blue heron");
+    let mut hit = old();
+    hit["link"]["position"] = json!({"text":"blue heron","offset":4});
+    deliver(&view, win, results(query(&commands).request, &[hit]));
+    win.simulate_keystrokes("enter");
+    let (request, _) = open(&commands);
+    let mut reply = source(request);
+    reply["passage"] = json!({"text":"The swan.","offset":0,"bytes":9});
+    deliver(&view, win, reply);
+    assert!(has(win, Role::Status, "That result is no longer available."));
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(control_bounds(&view, win, OLD_ROW).is_none());
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+}

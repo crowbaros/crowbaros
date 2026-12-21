@@ -267,13 +267,11 @@ impl AgentSurface {
     }
 
     pub(super) fn end_search(&mut self, cx: &mut Context<Self>) {
-        if self
-            .navigation_mut()
-            .search
-            .take()
-            .is_some_and(|search| search.pending.is_some())
-        {
-            self.cancel_scan(cx);
+        if let Some(search) = self.navigation_mut().search.take() {
+            self.navigation_mut().search = search.suspended.map(|visit| *visit);
+            if search.pending.is_some() {
+                self.cancel_scan(cx);
+            }
         }
     }
 
