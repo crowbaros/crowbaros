@@ -661,7 +661,6 @@ impl AgentSurface {
             true,
             p,
         )
-        .track_focus(&self.workspace_focus)
         .aria_keyshortcuts("Control+Shift+W")
         .tooltip(move |_, _| tip.clone().into())
         .on_mouse_down(MouseButton::Left, |_, w, cx| {
@@ -936,11 +935,15 @@ impl AgentSurface {
                 view == View::List && (width >= 420. || (width >= 340. && state.connected() && !state.no_harness()));
             bar = bar.child(self.new_thread_button(free, labeled, p, cx));
         }
+        let workspace_focus = window
+            .use_keyed_state("agent-workspace-focus", cx, |_, cx| cx.focus_handle().tab_stop(true))
+            .read(cx)
+            .clone();
         if let Some(button) = workspace {
-            bar = bar.child(button);
-        } else if self.workspace_focus.is_focused(window) {
-            cx.defer_in(window, |this, w, cx| {
-                if this.workspace_focus.is_focused(w) {
+            bar = bar.child(button.track_focus(&workspace_focus));
+        } else if workspace_focus.is_focused(window) {
+            cx.defer_in(window, move |this, w, cx| {
+                if workspace_focus.is_focused(w) {
                     this.focus_composer(w, cx);
                 }
             });

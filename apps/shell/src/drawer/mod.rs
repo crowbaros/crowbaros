@@ -372,7 +372,6 @@ fn project_search_hint(project: &agent::controller::ProjectFormState) -> &'stati
 pub(crate) struct AgentSurface {
     pub(crate) model: Entity<Model>,
     pub(crate) focus: FocusHandle,
-    workspace_focus: FocusHandle,
     pub(crate) input: Entity<Composer>,
     pub(crate) project_name_input: Entity<crowbar_ui::TextInput>,
     project_folder_input: project_folder::ProjectFolderInput,
@@ -624,7 +623,6 @@ impl AgentSurface {
         Self {
             model,
             focus,
-            workspace_focus: cx.focus_handle().tab_stop(true),
             input,
             project_name_input,
             project_folder_input,
