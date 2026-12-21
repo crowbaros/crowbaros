@@ -113,7 +113,8 @@ pub(crate) fn fitted(place: &QuotePlace, words: &str, code: bool, fit: Fit, p: P
 /// system in the fonts it is drawn in, as [`arrange`] decides.
 pub(crate) fn fit_excerpt(place: &QuotePlace, words: &str, code: bool, fit: Fit, p: Palette, window: &Window) -> Shown {
     let (face, words_face) = faces(code, p);
-    let room = (fit.lines as f32 * fit.width.max(1.) / (0.2 * f32::from(fit.size).max(1.))).ceil() as usize + 1;
+    let room = ((fit.lines as f32 * fit.width.max(1.) / (0.2 * f32::from(fit.size).max(1.))).ceil() as usize)
+        .saturating_add(1);
     arrange(place.shown_before(), words, place.shown_after(), room, |shown| {
         let (text, runs) = excerpt(shown, p, fit.ground, face.clone(), words_face.clone());
         window
@@ -134,8 +135,9 @@ struct Ends {
 impl Ends {
     fn of(words: &str, room: usize) -> Self {
         let room = room.max(1);
-        let start = folded(words.chars(), 2 * room + 1);
-        if start.len() <= 2 * room + 1 {
+        let limit = room.saturating_mul(2).saturating_add(1);
+        let start = folded(words.chars(), limit);
+        if start.len() <= limit {
             return Self {
                 head: start,
                 tail: Vec::new(),
@@ -202,8 +204,10 @@ fn folded(chars: impl Iterator<Item = char>, limit: usize) -> Vec<char> {
 /// shorter than the words, keeping at least one character of each; or else
 /// their least form with the text around them giving way from its far
 /// ends, down to an ellipsis for each side that had text, even when that
-/// does not fit. `room` bounds how many characters could ever be shown, so
-/// a long selection costs no more than a short one.
+/// does not fit. `room` bounds how many characters could ever be shown:
+/// what is kept and shaped stays within it however long the selection is,
+/// while a run of whitespace before that limit is scanned in full, without
+/// allocating.
 pub(crate) fn arrange(before: String, words: &str, after: String, room: usize, fits: impl Fn(&Shown) -> bool) -> Shown {
     let ends = Ends::of(words, room);
     let shown = |before: &str, words: String, after: &str| Shown {
@@ -221,7 +225,7 @@ pub(crate) fn arrange(before: String, words: &str, after: String, room: usize, f
     if most >= 2 && fits(&shown(&before, ends.cut(2), &after)) {
         let (mut low, mut high) = (2, most);
         while low < high {
-            let middle = (low + high).div_ceil(2);
+            let middle = low + (high - low).div_ceil(2);
             if fits(&shown(&before, ends.cut(middle), &after)) {
                 low = middle;
             } else {
@@ -231,8 +235,8 @@ pub(crate) fn arrange(before: String, words: &str, after: String, room: usize, f
         return shown(&before, ends.cut(low), &after);
     }
     let least = ends.least();
-    let before_text: Vec<char> = before.trim_start_matches('…').chars().collect();
-    let after_text: Vec<char> = after.trim_end_matches('…').chars().collect();
+    let before_text: Vec<char> = before.strip_prefix('…').unwrap_or(&before).chars().collect();
+    let after_text: Vec<char> = after.strip_suffix('…').unwrap_or(&after).chars().collect();
     let side = |kept: usize| {
         let before = match before_text.len() - kept.min(before_text.len()) {
             0 => before.clone(),
@@ -248,7 +252,7 @@ pub(crate) fn arrange(before: String, words: &str, after: String, room: usize, f
     let widest = before_text.len().max(after_text.len());
     let (mut low, mut high) = (0, widest);
     while low < high {
-        let middle = (low + high).div_ceil(2);
+        let middle = low + (high - low).div_ceil(2);
         let (b, a) = side(middle);
         if fits(&shown(&b, least.clone(), &a)) {
             low = middle;
@@ -414,41 +418,97 @@ mod tests {
                 "[a-zé😀][a-zé😀 ]{0,3}[a-zé😀]",
                 spaced(),
             ],
-            before in "…?[a-z ]{0,32}",
-            after in "[a-z ]{0,32}…?",
+            before in prop_oneof!["", "…{1,3}", "…{0,3}[a-z ]{0,32}"],
+            after in prop_oneof!["", "…{1,3}", "[a-z ]{0,32}…{0,3}"],
             room in 0usize..200,
             budget in 0usize..200,
         ) {
             let fits = |shown: &Shown| total(shown) <= budget.min(room);
             let shown = arrange(before.clone(), &words, after.clone(), room, fits);
+            let all: Vec<char> = folded(&words).chars().collect();
             prop_assert!(start_and_end(&words, &shown.words), "{:?} from {words:?}", shown.words);
             prop_assert_ne!(shown.words.as_str(), "…");
+            let before_kept = kept(&before, &shown.before, Front);
+            let after_kept = kept(&after, &shown.after, Back);
+            prop_assert!(before_kept.is_some() && after_kept.is_some(), "{shown:?}");
             let whole = Shown { before: before.clone(), words: folded(&words), after: after.clone() };
             let surrounded = Shown { before: before.clone(), words: least_form(&words), after: after.clone() };
             if fits(&whole) {
                 prop_assert_eq!(&shown, &whole);
             } else if fits(&surrounded) {
                 prop_assert!(fits(&shown) && shown.before == before && shown.after == after, "{shown:?}");
+                let longest = (2..=all.len() - 2).rev().find(|&k| cut(&all, k) == shown.words);
+                prop_assert!(longest.is_some(), "{shown:?}");
+                let longest = longest.unwrap_or_default();
+                let more = Shown { words: cut(&all, longest + 1), ..shown.clone() };
+                prop_assert!(longest == all.len() - 2 || !fits(&more), "{shown:?} but {more:?} fits");
             } else {
                 prop_assert_eq!(&shown.words, &least_form(&words), "{:?}", shown);
-                prop_assert!(
-                    shown.before == before
-                        || (shown.before.starts_with('…')
-                            && before.ends_with(shown.before.trim_start_matches('…'))),
-                    "{shown:?}"
-                );
-                prop_assert!(
-                    shown.after == after
-                        || (shown.after.ends_with('…') && after.starts_with(shown.after.trim_end_matches('…'))),
-                    "{shown:?}"
-                );
-                let dropped = |side: &str| if side.is_empty() { "" } else { "…" };
-                prop_assert!(
-                    fits(&shown) || (shown.before == dropped(&before) && shown.after == dropped(&after)),
-                    "{shown:?}"
-                );
+                let cuts: Vec<usize> = [before_kept, after_kept].into_iter().flatten().flatten().collect();
+                if let Some(&most) = cuts.iter().max() {
+                    prop_assert!(cuts.iter().all(|&k| k == most), "{shown:?}");
+                    prop_assert!(own(&before, Front).chars().count() <= most || before_kept == Some(Some(most)), "{shown:?}");
+                    prop_assert!(own(&after, Back).chars().count() <= most || after_kept == Some(Some(most)), "{shown:?}");
+                    let more = Shown {
+                        before: side(&before, most + 1, Front),
+                        words: shown.words.clone(),
+                        after: side(&after, most + 1, Back),
+                    };
+                    prop_assert!(
+                        if fits(&shown) { !fits(&more) } else { most == 0 },
+                        "{shown:?} against {more:?}"
+                    );
+                }
             }
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum End {
+        Front,
+        Back,
+    }
+    use End::{Back, Front};
+
+    fn own(side: &str, end: End) -> &str {
+        match end {
+            Front => side.strip_prefix('…'),
+            Back => side.strip_suffix('…'),
+        }
+        .unwrap_or(side)
+    }
+
+    fn side(text: &str, kept: usize, end: End) -> String {
+        let own: Vec<char> = own(text, end).chars().collect();
+        if kept >= own.len() {
+            return text.to_string();
+        }
+        match end {
+            Front => format!("…{}", own[own.len() - kept..].iter().collect::<String>()),
+            Back => format!("{}…", own[..kept].iter().collect::<String>()),
+        }
+    }
+
+    fn kept(text: &str, shown: &str, end: End) -> Option<Option<usize>> {
+        if shown == text {
+            return Some(None);
+        }
+        let rest = match end {
+            Front => shown.strip_prefix('…')?,
+            Back => shown.strip_suffix('…')?,
+        };
+        let own = own(text, end);
+        let inside = match end {
+            Front => own.ends_with(rest),
+            Back => own.starts_with(rest),
+        };
+        (!text.is_empty() && inside && rest.chars().count() < own.chars().count()).then_some(Some(rest.chars().count()))
+    }
+
+    fn cut(all: &[char], kept: usize) -> String {
+        let head: String = all[..kept.div_ceil(2)].iter().collect();
+        let tail: String = all[all.len() - kept / 2..].iter().collect();
+        format!("{}…{}", head.trim_end(), tail.trim_start())
     }
 
     fn within(limit: usize) -> impl Fn(&Shown) -> bool {
@@ -495,6 +555,29 @@ mod tests {
         assert!(
             " the text after".starts_with(shown.after.trim_end_matches('…')),
             "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn a_side_of_only_ellipses_gives_way_to_one() {
+        let shown = arrange("……".into(), "abcd", String::new(), 1000, |_: &Shown| false);
+        assert_eq!(
+            shown,
+            Shown {
+                before: "…".into(),
+                words: "a…d".into(),
+                after: String::new()
+            }
+        );
+        let side = "…".repeat(31);
+        let shown = arrange(side.clone(), "WWW", side, 1000, within(5));
+        assert_eq!(
+            shown,
+            Shown {
+                before: "…".into(),
+                words: "WWW".into(),
+                after: "…".into()
+            }
         );
     }
 
