@@ -353,6 +353,8 @@ pub struct ExternalSession {
     pub continuation_key: Option<String>,
     pub harness_session_id: String,
     pub cwd: String,
+    /// Folders the harness explicitly records this session moving from.
+    pub relocated_from: Vec<String>,
     pub title: Option<String>,
     pub created: Option<i64>,
     pub updated: Option<i64>,

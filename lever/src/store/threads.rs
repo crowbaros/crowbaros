@@ -1869,6 +1869,31 @@ impl Store {
         })
     }
 
+    pub(crate) fn relocate_discovered_thread(
+        &self,
+        thread: &str,
+        key: &str,
+        previous: &[String],
+        cwd: &str,
+    ) -> Result<bool, String> {
+        let folders = serde_json::to_string(previous).map_err(|e| e.to_string())?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE threads SET cwd=?4, project_state='pending'
+             WHERE id=?1 AND session_continuation_key=?2 AND cwd<>?4
+               AND cwd IN (SELECT value FROM json_each(?3))
+               AND needs_history=1 AND needs_handoff=0 AND archived=0
+               AND project_id IS NULL AND copy_id IS NULL AND project_choices IS NULL
+               AND project_state NOT IN ('opening','chosen') AND access_cwd IS NULL
+               AND session_instance=harness_instance AND pre_move_harness_name IS NULL
+               AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?1)",
+                params![thread, key, folders, cwd],
+            )
+            .map_err(|e| format!("could not update a discovered thread's folder: {e}"))?;
+        Ok(changed != 0)
+    }
+
     /// Updates the title or timestamp of an unopened discovered thread when
     /// newer metadata arrives from the harness store. Returns `true` if the row
     /// changed.

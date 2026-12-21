@@ -967,3 +967,48 @@ fn even_empty_helper_files_count_toward_the_read_limit() {
         "Parent result"
     );
 }
+
+#[test]
+fn an_explicit_relocation_updates_an_unopened_thread_and_resumes_in_its_new_folder() {
+    let dir = TempDir::new();
+    let original = dir.0.join("original");
+    let moved = dir.0.join("moved");
+    let other = dir.0.join("other");
+    for folder in [&original, &moved, &other] {
+        fs::create_dir(folder).unwrap();
+    }
+    let config = dir.0.join("account");
+    let source = session(&config, &original, FIRST);
+    let contents = dialogue(&original, FIRST, "Read the draft", "Draft read");
+    fs::write(&source, &contents).unwrap();
+    let (_lever, mut peer) =
+        configured_parent_with_args(&dir.0, json!({}), &["--discovery-debounce-ms".into(), "30".into()]);
+    let rows = list(&mut peer, 1);
+    let thread = rows[0]["thread"].as_str().unwrap();
+    let marker = json!({"type":"relocated","sessionId":FIRST,"relocatedCwd":moved});
+    fs::write(&source, format!("{contents}{marker}\n")).unwrap();
+    fs::write(
+        session(&config, &other, SECOND),
+        dialogue(&other, SECOND, "A later write", "Later"),
+    )
+    .unwrap();
+    let rows = list(&mut peer, 2);
+    let pending = rows.iter().find(|row| row["thread"] == thread).unwrap();
+    assert_eq!(pending["cwd"], json!(moved));
+    assert_eq!(pending["turns"], 0);
+
+    let target = session(&config, &moved, FIRST);
+    fs::rename(&source, &target).unwrap();
+    let loaded = resume(&mut peer, thread);
+    assert_eq!(loaded["turns"][0]["answer"], "Draft read");
+    let (_, turn) = send_to(&mut peer, Some(thread), None, "Keep reading", &moved);
+    let events = turn_events(&mut peer, thread, turn);
+    assert_eq!(text_of(&events), "Stub reply (prior=1): Keep reading");
+    let log = live_log_entries(&dir.0.join("log"));
+    let launch = log
+        .iter()
+        .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+        .unwrap();
+    assert_eq!(launch["cwd"], json!(moved));
+    assert_eq!(launch["session_id"], FIRST);
+}

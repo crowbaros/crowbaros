@@ -1922,6 +1922,48 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
 }
 
 #[test]
+fn a_relocation_applies_only_to_an_unopened_unassigned_thread_from_that_folder_and_store() {
+    let store = store_in_temp("relocation");
+    store
+        .create_discovered_thread_with_key(&NewDiscoveredThread {
+            id: "t-disc",
+            title: "External",
+            cwd: "/first",
+            harness_instance: Some("claude-code"),
+            session_continuation_key: Some("store-a"),
+            harness_name: Some("Claude Code"),
+            harness_session_id: "session",
+            mode: STARTING_MODE,
+            created: 1,
+            updated: 1,
+        })
+        .unwrap();
+    let relocate = |key: &str, previous: &str, cwd: &str| {
+        store
+            .relocate_discovered_thread("t-disc", key, &[previous.into()], cwd)
+            .unwrap()
+    };
+    assert!(!relocate("store-b", "/first", "/second"));
+    assert!(!relocate("store-a", "/unrelated", "/second"));
+    assert!(relocate("store-a", "/first", "/second"));
+    assert!(!relocate("store-a", "/first", "/second"));
+    store
+        .conn
+        .execute("UPDATE threads SET project_state='chosen' WHERE id='t-disc'", [])
+        .unwrap();
+    assert!(!relocate("store-a", "/second", "/third"));
+    store
+        .conn
+        .execute("UPDATE threads SET project_state='matched' WHERE id='t-disc'", [])
+        .unwrap();
+    store
+        .import_thread_history("t-disc", &SessionHistory::default(), None, 2)
+        .unwrap();
+    assert!(!relocate("store-a", "/second", "/third"));
+    assert_eq!(store.thread_meta("t-disc").unwrap().unwrap().cwd, "/second");
+}
+
+#[test]
 fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
     use crowbar_protocol::lever::HarnessKind;
 

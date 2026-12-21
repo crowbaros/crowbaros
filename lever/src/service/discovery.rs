@@ -938,6 +938,33 @@ impl Service {
                             }
                         }
                     }
+                    if needs_history
+                        && !session.relocated_from.is_empty()
+                        && !self.thread_busy(&tid)
+                        && let Some(key) = ck_opt
+                    {
+                        match self
+                            .store
+                            .relocate_discovered_thread(&tid, key, &session.relocated_from, &session.cwd)
+                        {
+                            Ok(true) => {
+                                self.schedule_project_matches();
+                                broadcasts.push(thread_updated(
+                                    &tid,
+                                    ThreadChange {
+                                        cwd: Some(session.cwd.clone()),
+                                        ..ThreadChange::default()
+                                    },
+                                ));
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                store_failed(log, &err);
+                                create_failed = true;
+                                continue;
+                            }
+                        }
+                    }
                     let refresh = session.continuation_key.is_some()
                         && !live_own.contains(&sid)
                         && session.updated.is_some_and(|updated| updated >= cur_updated)

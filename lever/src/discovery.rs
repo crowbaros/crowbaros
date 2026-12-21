@@ -408,13 +408,22 @@ impl DiscoverySchedule {
     }
 }
 
-/// A fingerprint of a listing: each session's ID, folder, title, and the
-/// harness's own `updated` stamp, in any order.
+/// A fingerprint of each session's ID, account, folder history, title and
+/// update stamp, independent of the order of the listing.
 pub fn listing_fingerprint(sessions: &[ExternalSession]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut entries: Vec<_> = sessions
         .iter()
-        .map(|s| (&s.harness_session_id, &s.continuation_key, &s.cwd, &s.title, &s.stamp))
+        .map(|s| {
+            (
+                &s.harness_session_id,
+                &s.continuation_key,
+                &s.cwd,
+                &s.relocated_from,
+                &s.title,
+                &s.stamp,
+            )
+        })
         .collect();
     entries.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -774,6 +783,7 @@ mod tests {
     #[test]
     fn a_listings_fingerprint_follows_its_sessions_not_their_order() {
         let session = |id: &str, stamp: &str| ExternalSession {
+            relocated_from: Vec::new(),
             continuation_key: None,
             harness_session_id: id.into(),
             cwd: "/tmp".into(),
@@ -791,6 +801,9 @@ mod tests {
         assert_eq!(listing_fingerprint(&a), listing_fingerprint(&b));
         let c = [session("a", "2026-01-01T00:00:00.500Z"), a[1].clone()];
         assert_ne!(listing_fingerprint(&a), listing_fingerprint(&c));
+        let mut moved = a.clone();
+        moved[0].relocated_from.push("/original".into());
+        assert_ne!(listing_fingerprint(&a), listing_fingerprint(&moved));
     }
 
     #[test]

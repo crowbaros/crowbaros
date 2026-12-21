@@ -96,7 +96,12 @@ impl Transcript {
                 Some("custom-title") => summary.custom = title(&row["customTitle"], id),
                 Some("ai-title") => summary.generated = title(&row["aiTitle"], id),
                 Some("summary") => summary.summary = title(&row["summary"], id),
-                Some("relocated") => summary.cwd = Some(folder(&row["relocatedCwd"])?),
+                Some("relocated") if row["sessionId"] == id && main_message(&row) => {
+                    let next = folder(&row["relocatedCwd"])?;
+                    if let Some(previous) = summary.cwd.replace(next) {
+                        summary.relocated_from.push(previous);
+                    }
+                }
                 Some("user" | "assistant") if main_message(&row) => {
                     if row["sessionId"] != id {
                         return Err(());
@@ -129,6 +134,7 @@ impl Transcript {
             continuation_key: None,
             harness_session_id: id.to_owned(),
             cwd,
+            relocated_from: summary.relocated_from,
             title: Some(
                 summary
                     .custom
@@ -147,6 +153,7 @@ impl Transcript {
 #[derive(Default)]
 struct Summary {
     cwd: Option<String>,
+    relocated_from: Vec<String>,
     first: Option<String>,
     custom: Option<String>,
     generated: Option<String>,

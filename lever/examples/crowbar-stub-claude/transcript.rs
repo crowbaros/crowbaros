@@ -70,6 +70,7 @@ impl Transcript {
                 Some(64 * 1024 * 1024),
             )
             .ok()?;
+            let mut folder = None;
             for line in BufReader::new(file.take(meta.len())).lines() {
                 let row: Value = serde_json::from_str(&line.ok()?).ok()?;
                 if row["sessionId"].as_str().is_some_and(|id| id != session) {
@@ -79,19 +80,22 @@ impl Transcript {
                 if let Some(id) = row["uuid"].as_str() {
                     transcript.last.insert(String::new(), id.into());
                 }
+                if row["type"] == "relocated" && row["sessionId"] == session {
+                    folder = Some(row["relocatedCwd"].as_str()?.to_owned());
+                }
                 if row["type"] == "user"
                     && row["isMeta"] != true
                     && row["isSidechain"] != true
                     && row["isCompactSummary"] != true
                     && !super::extract_prompt_text(&row).is_empty()
                 {
-                    if transcript.prompts == 0 && row["cwd"] != cwd {
-                        return None;
+                    if folder.is_none() {
+                        folder = Some(row["cwd"].as_str()?.to_owned());
                     }
                     transcript.prompts += 1;
                 }
             }
-            if transcript.prompts == 0 {
+            if transcript.prompts == 0 || folder.as_deref() != Some(cwd) {
                 return None;
             }
         }
