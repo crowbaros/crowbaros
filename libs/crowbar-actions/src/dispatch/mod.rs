@@ -208,6 +208,10 @@ pub fn run_json_streaming_in(
         ctx.spelling_paths
             .ok_or_else(|| ActionError::unavailable("Spelling settings are unavailable."))
     };
+    let windows_paths = || {
+        ctx.windows_paths
+            .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))
+    };
     let idle_art_paths = || {
         ctx.idle_art_paths
             .ok_or_else(|| ActionError::unavailable("Idle-art settings paths are unavailable."))
@@ -565,41 +569,34 @@ pub fn run_json_streaming_in(
             serde_json::to_value(idle_art::get(idle_art_paths()?)?).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsPlacementGet => {
-            let paths = ctx
-                .windows_paths
-                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
             let _: PlacementGetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows placement get: {e}")))?;
-            serde_json::to_value(placement::get_with(paths, ctx.fulcrum)?)
+            serde_json::to_value(placement::get_with(windows_paths()?, ctx.fulcrum)?)
                 .map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsPlacementSet => {
-            let paths = ctx
-                .windows_paths
-                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
             let parsed: PlacementSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows placement set: {e}")))?;
-            serde_json::to_value(placement::set_with(paths, &parsed, ctx.fulcrum)?)
+            serde_json::to_value(placement::set_with(windows_paths()?, &parsed, ctx.fulcrum)?)
                 .map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsPlacementCapture => {
-            let paths = ctx
-                .windows_paths
-                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
             let parsed: PlacementCaptureArgs = serde_json::from_value(args).map_err(|e| {
                 ActionError::invalid_input(format!("Invalid arguments for windows placement capture: {e}"))
             })?;
-            serde_json::to_value(placement::capture_with(paths, &parsed, ctx.windows, ctx.fulcrum)?)
-                .map_err(|e| ActionError::internal(e.to_string()))?
+            serde_json::to_value(placement::capture_with(
+                windows_paths()?,
+                &parsed,
+                ctx.windows,
+                ctx.fulcrum,
+            )?)
+            .map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsPlacementReset => {
-            let paths = ctx
-                .windows_paths
-                .ok_or_else(|| ActionError::unavailable("Window placement paths are unavailable."))?;
             let parsed: PlacementResetArgs = serde_json::from_value(args).map_err(|e| {
                 ActionError::invalid_input(format!("Invalid arguments for windows placement reset: {e}"))
             })?;
-            serde_json::to_value(placement::reset_with(paths, &parsed, ctx.fulcrum)?)
+            serde_json::to_value(placement::reset_with(windows_paths()?, &parsed, ctx.fulcrum)?)
                 .map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => {

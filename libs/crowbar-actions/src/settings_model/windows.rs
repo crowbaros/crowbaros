@@ -47,7 +47,7 @@ impl Placement {
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AppRule {
     Custom { placement: Placement },
-    AppDefault,
+    AppDefault {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,7 +126,7 @@ impl WindowUpdate {
             Self::App(app, Some(rule)) => {
                 let (mode, value) = match rule {
                     AppRule::Custom { placement } => ("custom", Some(*placement)),
-                    AppRule::AppDefault => ("app_default", None),
+                    AppRule::AppDefault {} => ("app_default", None),
                 };
                 Request::ConfigureWindowApp(ConfigureWindowApp {
                     app_id: app.clone(),

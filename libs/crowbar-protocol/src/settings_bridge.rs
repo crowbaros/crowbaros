@@ -432,6 +432,7 @@ pub enum Refusal {
     /// A field's value is not one the field takes, or a field the op needs
     /// is missing. The first such field of [`Op::fields`].
     BadValue(Op, Field),
+    InvalidPlacement(&'static str),
 }
 
 impl Request {
@@ -455,6 +456,34 @@ impl Request {
         }
         if let Some(field) = fields.iter().find(|field| !field.holds(sent.get(field.name))) {
             return Err(Refusal::BadValue(op, *field));
+        }
+        if matches!(op, Op::ConfigureWindowDefault | Op::ConfigureWindowApp) {
+            let clear = sent.get("clear") == Some(&Value::Bool(true));
+            let opt_out = sent.get("mode").and_then(Value::as_str) == Some("app_default");
+            let coord = |key: &str| sent.get(key).and_then(Value::as_u64);
+            let valid = |position: &str, size: &str| {
+                matches!(
+                    (coord(position), coord(size)), (Some(start), Some(length)) if length > 0 && start + length <= 10_000
+                )
+            };
+            if clear || opt_out {
+                if ["x_bp", "y_bp", "width_bp", "height_bp", "apply_size"]
+                    .iter()
+                    .any(|key| sent.contains_key(*key))
+                {
+                    return Err(Refusal::InvalidPlacement(
+                        "Clearing or opting out takes no placement fields",
+                    ));
+                }
+            } else if !valid("x_bp", "width_bp") || !valid("y_bp", "height_bp") {
+                return Err(Refusal::InvalidPlacement(
+                    "Set a complete positive rectangle inside the usable area",
+                ));
+            }
+        }
+        if op == Op::ClearWindowPlacement && sent.get("all") == Some(&Value::Bool(true)) && sent.contains_key("app_id")
+        {
+            return Err(Refusal::InvalidPlacement("Choose one app or all placement rules"));
         }
         let text = |name: &str| sent.get(name).and_then(Value::as_str).map(str::to_owned);
         let whole = |name: &str| sent.get(name).and_then(Value::as_i64);
@@ -914,6 +943,32 @@ mod tests {
             "a".repeat(MAX_LAYOUT_NAME_BYTES)
         );
         assert!(Request::read(&longest).is_ok());
+    }
+
+    #[test]
+    fn opening_placement_requires_exact_intervals_or_a_single_explicit_reset_scope() {
+        for line in [
+            r#"{"op":"configure_window_default","clear":true,"apply_size":true}"#,
+            r#"{"op":"configure_window_default","x_bp":0.5,"y_bp":0,"width_bp":1,"height_bp":1}"#,
+            r#"{"op":"configure_window_default","x_bp":0,"y_bp":10,"width_bp":0,"height_bp":1}"#,
+            r#"{"op":"configure_window_default","x_bp":0,"y_bp":10,"width_bp":1,"height_bp":10000}"#,
+            r#"{"op":"configure_window_app","app_id":"foot","mode":"custom","x_bp":2000}"#,
+            r#"{"op":"configure_window_app","app_id":"foot","mode":"app_default","width_bp":1}"#,
+            r#"{"op":"configure_window_app","app_id":"bad id","mode":"app_default"}"#,
+            r#"{"op":"clear_window_placement","app_id":"foot","all":true}"#,
+            r#"{"op":"clear_window_placement","app_id":null}"#,
+            r#"{"op":"window_placement_config","app_id":"foot"}"#,
+        ] {
+            assert!(Request::read(line).is_err(), "{line}");
+        }
+        for line in [
+            r#"{"op":"configure_window_default","clear":true}"#,
+            r#"{"op":"configure_window_default","x_bp":9999,"y_bp":0,"width_bp":1,"height_bp":10000}"#,
+            r#"{"op":"configure_window_app","app_id":"foot","mode":"app_default"}"#,
+            r#"{"op":"clear_window_placement","all":true}"#,
+        ] {
+            assert!(Request::read(line).is_ok(), "{line}");
+        }
     }
 
     #[test]

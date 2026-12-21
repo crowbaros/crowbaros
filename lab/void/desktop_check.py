@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
-from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals
+from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
@@ -83,6 +83,14 @@ def run_appearance(session, built):
                    'Studio Settings, shell, Fulcrum, launcher service and crowbar match the build')
     settings = apps.launch_settings(session, 'Dark', shortcut=True)
     apps.appearance_drafts(session, settings, review=True)
+
+
+def run_windows(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor',
+                                    'crowbar-launcher', 'crowbar', 'crowbaros-editor', 'crowbaros-files'),
+                   'Studio Settings, shell, Fulcrum, launcher, actions, Editor and Files match the build')
+    windows.run(session)
 
 
 def run_drawer(session, built, scenario=drawer):
@@ -234,7 +242,7 @@ ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer'
         'project-preferences': run_project_preferences,
         'notifications': run_notifications, 'screenshot': run_screenshot, 'side': run_side, 'thread-links': run_thread_links,
         'turn-changes': run_turn_changes, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions,
-        'viewer-originals': run_viewer_originals}
+        'viewer-originals': run_viewer_originals, 'windows': run_windows}
 
 
 def terminate(signum, _frame):

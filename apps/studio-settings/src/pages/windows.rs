@@ -4,7 +4,7 @@ mod guide;
 mod view;
 
 use super::{
-    SettingsPage,
+    PageId, SettingsPage,
     common::{scope_label, tab_focus},
 };
 use crate::{Settings, async_state::AsyncState, theme::Palette};
@@ -12,7 +12,7 @@ use crowbar_actions::{
     apps,
     fulcrum::FulcrumBridge,
     windows::{
-        self, SocketWindows, WindowInfo,
+        self, SocketWindows, WindowInfo, WindowsPort,
         placement::{
             self, AppRule, PlacementCaptureArgs, PlacementReport, PlacementResetArgs, PlacementSetArgs, WindowsPaths,
         },
@@ -56,7 +56,7 @@ enum Change {
 struct Backend {
     paths: WindowsPaths,
     bridge: Arc<dyn FulcrumBridge>,
-    windows: SocketWindows,
+    windows: Arc<dyn DesktopSource>,
 }
 
 impl Backend {
@@ -64,7 +64,7 @@ impl Backend {
         let bridge = self.bridge.as_ref();
         match change {
             Change::Set(args) => placement::set_with(&self.paths, &args, bridge),
-            Change::Capture(args) => placement::capture_with(&self.paths, &args, &self.windows, bridge),
+            Change::Capture(args) => placement::capture_with(&self.paths, &args, self.windows.as_ref(), bridge),
             Change::Reset(args) => placement::reset_with(&self.paths, &args, bridge),
         }
         .map_err(|error| error.message)
@@ -79,15 +79,24 @@ struct Desktop {
     list_error: Option<String>,
 }
 
-impl Desktop {
-    fn load(windows: &SocketWindows) -> Self {
+pub(crate) trait DesktopSource: WindowsPort + Send + Sync {
+    fn installed(&self) -> BTreeMap<String, String>;
+    fn own(&self, app_id: &str) -> Result<Option<WindowInfo>, String>;
+}
+
+impl DesktopSource for SocketWindows {
+    fn own(&self, app_id: &str) -> Result<Option<WindowInfo>, String> {
+        self.own_window(app_id).map_err(|error| error.message)
+    }
+
+    fn installed(&self) -> BTreeMap<String, String> {
         let entries = apps::discover_personal_and_system(
             apps::personal_application_dir().as_deref(),
             &apps::system_application_dirs(),
             &apps::current_locale(),
             apps::is_executable,
         );
-        let mut desktop = Self::default();
+        let mut names = BTreeMap::new();
         for entry in entries {
             let id = if entry.wm_class.is_empty() {
                 entry.id.trim_end_matches(".desktop")
@@ -95,9 +104,19 @@ impl Desktop {
                 &entry.wm_class
             };
             if valid_app_id(id) && !placement::is_guide(id) {
-                desktop.apps.entry(id.to_owned()).or_insert(entry.name);
+                names.entry(id.to_owned()).or_insert(entry.name);
             }
         }
+        names
+    }
+}
+
+impl Desktop {
+    fn load(windows: &dyn DesktopSource) -> Self {
+        let mut desktop = Self {
+            apps: windows.installed(),
+            ..Default::default()
+        };
         match windows::list(windows) {
             Ok(list) => {
                 for window in list.windows.into_iter().rev() {
@@ -118,7 +137,7 @@ impl Desktop {
             Err(error) => desktop.list_error = Some(error.message),
         }
         desktop.usable = windows
-            .own_window(SettingsApp::StudioSettings.app_id())
+            .own(SettingsApp::StudioSettings.app_id())
             .ok()
             .flatten()
             .and_then(|win| win.geometry)
@@ -141,11 +160,25 @@ pub(crate) struct WindowsPage {
     order: Vec<Control>,
     restore: Option<Control>,
     guide: Option<WindowHandle<guide::Guide>>,
+    _activation: gpui::Subscription,
 }
 
 impl WindowsPage {
-    pub(crate) fn new(paths: WindowsPaths, bridge: Arc<dyn FulcrumBridge>, windows: SocketWindows) -> Self {
+    pub(crate) fn new(
+        paths: WindowsPaths,
+        bridge: Arc<dyn FulcrumBridge>,
+        windows: Arc<dyn DesktopSource>,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> Self {
+        let activation = cx.observe_window_activation(window, |this, w, cx| {
+            let page = &mut this.pages.windows;
+            if w.is_window_active() && this.page == PageId::Windows && page.picker.is_none() && page.can_refresh() {
+                page.refresh(cx);
+            }
+        });
         Self {
+            _activation: activation,
             backend: Backend { paths, bridge, windows },
             state: AsyncState::new(),
             desktop: Desktop::default(),
@@ -311,8 +344,14 @@ impl WindowsPage {
                 );
             }
             Control::AppDefault(app) => {
-                if report.settings.apps.get(&app) == Some(&AppRule::AppDefault) {
-                    self.show_guide(Some(app), p, w, cx);
+                if report.settings.apps.get(&app) == Some(&AppRule::AppDefault {}) {
+                    self.save(
+                        Change::Reset(PlacementResetArgs {
+                            app_id: Some(app),
+                            all: false,
+                        }),
+                        cx,
+                    );
                 } else {
                     self.save(
                         Change::Set(PlacementSetArgs {
@@ -406,8 +445,17 @@ impl SettingsPage for WindowsPage {
         }
         if let Some(key) = self.restore.take() {
             window.focus(self.focus.get(&key).unwrap_or(fallback), cx);
-        } else if old.is_some_and(|key| !self.focus.contains_key(&key)) {
-            window.focus(self.focus.get(&Control::Add).unwrap_or(fallback), cx);
+        } else if let Some(key) = old
+            && !self.state.is_in_flight()
+            && self.guide.is_none()
+            && (!self.focus.contains_key(&key) || !self.enabled(&key))
+        {
+            let next = if matches!(key, Control::Reset(None) | Control::ApplySize(None)) {
+                Control::Guide(None)
+            } else {
+                Control::Add
+            };
+            window.focus(self.focus.get(&next).unwrap_or(fallback), cx);
         }
     }
 
@@ -416,17 +464,44 @@ impl SettingsPage for WindowsPage {
             return false;
         }
         let backend = self.backend.clone();
+        let executor = cx.background_executor().clone();
         let task = cx.background_executor().spawn(async move {
             let report = placement::get_with(&backend.paths, backend.bridge.as_ref()).map_err(|error| error.message);
-            (report, Desktop::load(&backend.windows))
+            let mut desktop = Desktop::load(backend.windows.as_ref());
+            if desktop.usable.is_none()
+                && desktop.list_error.is_none()
+                && report.as_ref().is_ok_and(|report| report.live)
+            {
+                for delay in [80, 160, 320] {
+                    executor.timer(std::time::Duration::from_millis(delay)).await;
+                    if let Ok(Some(window)) = backend.windows.own(SettingsApp::StudioSettings.app_id())
+                        && let Some(geometry) = window.geometry
+                    {
+                        desktop.usable = Some((geometry.usable_width, geometry.usable_height));
+                        break;
+                    }
+                }
+            }
+            (report, desktop)
         });
         cx.spawn(async move |this, cx| {
             let (report, desktop) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.windows;
                 page.desktop = desktop;
+                if let Ok(report) = &report
+                    && page
+                        .adding
+                        .as_ref()
+                        .is_some_and(|app| report.settings.apps.contains_key(app))
+                {
+                    page.adding = None;
+                }
                 match report {
-                    Ok(report) => page.state.finish_ready(report),
+                    Ok(report) => {
+                        log::info!("STUDIO event=windows-loaded live={}", report.live);
+                        page.state.finish_ready(report);
+                    }
                     Err(error) => page.state.finish_load_failed(error),
                 }
                 if page.picker.is_some() {

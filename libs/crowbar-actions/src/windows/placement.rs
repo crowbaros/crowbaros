@@ -233,7 +233,7 @@ impl PlacementSetArgs {
                         "App default takes no rectangle or size switch.",
                     ));
                 }
-                return Ok(WindowUpdate::App(app.clone(), Some(AppRule::AppDefault)));
+                return Ok(WindowUpdate::App(app.clone(), Some(AppRule::AppDefault {})));
             }
             "custom" => match rect {
                 (Some(x_bp), Some(y_bp), Some(width_bp), Some(height_bp)) => Placement {
@@ -300,15 +300,18 @@ fn save(
         Err(FulcrumError::NotConfigured(_)) => None,
         Err(error) => return Err(error.into_action_error()),
     };
-    let mut settings = previous.clone().or(saved).unwrap_or_default();
+    let mut settings = previous.as_ref().or(saved.as_ref()).cloned().unwrap_or_default();
+    let mut persisted = saved.unwrap_or_else(|| settings.clone());
     let update = change(&settings)?;
     update.apply(&mut settings);
+    update.apply(&mut persisted);
     settings.validate()?;
+    persisted.validate()?;
     let live = settings_store::commit_staged_json(
         &WINDOWS_SPEC,
         parent,
         &paths.windows_path(),
-        &settings,
+        &persisted,
         || {
             if previous.is_none() {
                 return Ok(false);
@@ -433,3 +436,6 @@ pub fn capture_with(
         bridge,
     )
 }
+
+#[cfg(test)]
+mod tests;

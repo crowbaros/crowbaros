@@ -14,7 +14,7 @@ use crowbar_actions::windows::placement::Placement;
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, card, section_header, toggle_pill};
 use gpui::{Context, Div, Role, Stateful, Window, div, prelude::*, px, rgb};
 
-fn percent(bp: u16) -> String {
+pub(super) fn percent(bp: u16) -> String {
     let value = format!("{}.{:02}", bp / 100, bp % 100);
     format!("{}%", value.trim_end_matches('0').trim_end_matches('.'))
 }
@@ -36,7 +36,7 @@ pub(super) fn pixels(x: i32, y: i32, width: i32, height: i32) -> String {
 fn description(rule: Option<&AppRule>) -> String {
     match rule {
         None => "Choose how this app opens.".into(),
-        Some(AppRule::AppDefault) => "App default".into(),
+        Some(AppRule::AppDefault {}) => "App default".into(),
         Some(AppRule::Custom { placement: p }) if p.apply_size => {
             format!("Custom · {} × {}", percent(p.width_bp), percent(p.height_bp))
         }
@@ -54,10 +54,15 @@ fn icon(id: &str) -> Icon {
     })
 }
 
-fn preview(rect: Option<Placement>, area: (i32, i32), p: Palette, narrow: bool) -> Div {
-    let (width, height) = (area.0 as f32, area.1 as f32);
-    let scale = (if narrow { 116. } else { 176. } / width).min(100. / height);
-    let (w, h) = (width * scale, height * scale);
+fn preview(rect: Option<Placement>, display: (i32, i32), usable: Option<(i32, i32)>, p: Palette, narrow: bool) -> Div {
+    let (width, height) = (display.0.max(1) as f32, display.1.max(1) as f32);
+    let (max_width, max_height) = if narrow { (104., 54.) } else { (176., 110.) };
+    let scale = (max_width / width).min(max_height / height);
+    let (w, screen_height) = (width * scale, height * scale);
+    let h = usable.map_or(screen_height * 0.91, |(_, pixels)| {
+        (pixels as f32 * scale).min(screen_height)
+    });
+    let bar = (screen_height - h) / 3.;
     let shown = rect.unwrap_or(Placement {
         x_bp: 600,
         y_bp: 700,
@@ -71,27 +76,38 @@ fn preview(rect: Option<Placement>, area: (i32, i32), p: Palette, narrow: bool) 
         h * f32::from(shown.height_bp) / 10000.,
     );
     let step = 32. * scale;
-    let direction = |at: f32, size: f32, limit: f32| if at + size + step <= limit { step } else { -step };
+    let direction = |at: f32, size: f32, limit: f32| {
+        if at + size + step <= limit {
+            step
+        } else if at >= step {
+            -step
+        } else {
+            0.
+        }
+    };
     let (dx, dy) = (direction(x, rw, w), direction(y, rh, h));
     let mut desktop = div()
         .relative()
         .flex_none()
         .w(px(w))
-        .h(px(h + 10.))
+        .h(px(screen_height))
         .bg(rgb(p.canvas))
         .rounded(px(6.))
         .overflow_hidden()
-        .child(div().absolute().top_0().w_full().h(px(4.)).bg(rgb(p.line)))
-        .child(
-            div()
-                .absolute()
-                .bottom(px(1.))
-                .left(px(w * 0.25))
-                .w(px(w * 0.5))
-                .h(px(4.))
-                .rounded_full()
-                .bg(rgb(p.line)),
-        );
+        .when(bar > 0., |screen| {
+            screen
+                .child(div().absolute().top_0().w_full().h(px(bar)).bg(rgb(p.line)))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(bar / 3.))
+                        .left(px(w * 0.25))
+                        .w(px(w * 0.5))
+                        .h(px(bar * 4. / 3.))
+                        .rounded_full()
+                        .bg(rgb(p.line)),
+                )
+        });
     for depth in [2., 1., 0.] {
         let (left, top) = (x + dx * depth, y + dy * depth);
         if left < 0. || top < 0. || left + rw > w + 0.01 || top + rh > h + 0.01 {
@@ -101,7 +117,7 @@ fn preview(rect: Option<Placement>, area: (i32, i32), p: Palette, narrow: bool) 
             div()
                 .absolute()
                 .left(px(left))
-                .top(px(4. + top))
+                .top(px(bar + top))
                 .w(px(rw.max(1.)))
                 .h(px(rh.max(1.)))
                 .rounded(px(3.))
@@ -136,7 +152,12 @@ impl View<'_> {
             }
             _ => None,
         };
-        let label = target.map_or_else(|| text.to_owned(), |name| format!("{text} for {name}"));
+        let accessible = match &key {
+            Control::Guide(_) => "Set with guide window…",
+            Control::Pick(_) => "Use an open window…",
+            _ => text,
+        };
+        let label = target.map_or_else(|| accessible.to_owned(), |name| format!("{accessible} for {name}"));
         let button = page_action_button(
             PageAction {
                 id: focus.into(),
@@ -209,7 +230,8 @@ impl View<'_> {
 
     fn defaults(&self, rect: Option<Placement>) -> Div {
         let p = self.p;
-        let tight = self.w.viewport_size().width < px(420.);
+        let tight = self.w.viewport_size().width < px(340.);
+        let compact = Layout::fit(self.w) != Layout::Sidebar;
         let area = self.page.desktop.usable;
         let display = crate::display_size(self.w, self.cx)
             .map(|size| (f32::from(size.width) as i32, f32::from(size.height) as i32));
@@ -239,7 +261,14 @@ impl View<'_> {
                 w,
                 h,
             );
-            text = text.child(div().text_color(rgb(p.muted)).child(px));
+            text = text.child(
+                div()
+                    .id("placement-pixels")
+                    .role(Role::Label)
+                    .aria_label(px.clone())
+                    .text_color(rgb(p.muted))
+                    .child(px),
+            );
         } else if rect.is_none() {
             text = text.child(
                 div()
@@ -256,7 +285,7 @@ impl View<'_> {
         );
         let reset = self.button(Control::Reset(None), "Reset to default", false);
         card(p)
-            .when(tight, |d| d.p_2())
+            .when(compact, |d| d.p_2().gap_2())
             .child(section_header("Default placement", None, p))
             .child(
                 div()
@@ -264,7 +293,7 @@ impl View<'_> {
                     .items_center()
                     .gap_3()
                     .when(tight, |row| row.flex_col().items_start())
-                    .child(preview(rect, area.or(display).unwrap_or((16, 10)), p, tight))
+                    .child(preview(rect, display.or(area).unwrap_or((1280, 960)), area, p, compact))
                     .child(text),
             )
             .child(self.actions(None))
@@ -286,7 +315,7 @@ impl View<'_> {
         let name = self.page.desktop.name(&app).to_owned();
         let state = description(rule);
         let enabled = matches!(rule, Some(AppRule::Custom { placement }) if placement.apply_size);
-        let opt_out = rule == Some(&AppRule::AppDefault);
+        let opt_out = rule == Some(&AppRule::AppDefault {});
         let header = div()
             .flex()
             .items_center()
@@ -307,7 +336,7 @@ impl View<'_> {
                     ),
             );
         card(p)
-            .when(self.w.viewport_size().width < px(420.), |d| d.p_2())
+            .when(Layout::fit(self.w) != Layout::Sidebar, |d| d.p_2().gap_1())
             .child(
                 div()
                     .id(gpui::SharedString::from(format!("placement-app-{app}")))
@@ -353,6 +382,7 @@ impl View<'_> {
                         div()
                             .text_size(p.interface.px(TEXT_SUPPORTING))
                             .text_color(rgb(p.muted))
+                            .truncate()
                             .child(subtitle),
                     ),
             );
@@ -378,16 +408,20 @@ impl View<'_> {
             body = body.child("Reading windows…");
         } else {
             if self.page.order.len() <= 1 {
+                let hint = desktop.list_error.as_deref().unwrap_or(empty).to_owned();
                 body = body.child(
                     div()
+                        .id("placement-picker-empty")
+                        .role(Role::Status)
+                        .aria_label(hint.clone())
                         .text_color(rgb(p.muted))
-                        .child(desktop.list_error.as_deref().unwrap_or(empty).to_owned()),
+                        .child(hint),
                 );
             }
             for key in &self.page.order {
                 match key {
                     Control::App(id) => {
-                        body = body.child(self.picker_row(key.clone(), id, desktop.name(id).to_owned(), id.clone()))
+                        body = body.child(self.picker_row(key.clone(), id, desktop.name(id).to_owned(), id.clone()));
                     }
                     Control::Window(id) => {
                         if let Some(w) = desktop.open.iter().find(|w| &w.id == id) {

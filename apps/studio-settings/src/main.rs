@@ -494,11 +494,14 @@ impl Settings {
 
 impl Settings {
     fn fit_display(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != PageId::Displays {
+        if !matches!(self.page, PageId::Displays | PageId::Windows) {
             return;
         }
         let Some(size) = display_size(window, cx) else { return };
         let previous = self.display_size.replace(size);
+        if self.page == PageId::Windows && previous != Some(size) {
+            self.pages.windows.refresh(cx);
+        }
         self.navigation.reveal |= !self.navigation.browsing;
         if previous
             .is_some_and(|old| maximize_on_shrink(window.window_bounds(), window.window_decorations(), old, size))

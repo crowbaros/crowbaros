@@ -225,6 +225,28 @@ mod tests {
     }
 
     #[test]
+    fn the_size_limit_includes_the_trailing_newline_and_runs_before_live_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dummy.json");
+        let save = |size| {
+            commit_staged_json(
+                &TEST_SPEC,
+                dir.path(),
+                &target,
+                &"x".repeat(size),
+                || Ok(()),
+                |_, _| panic!("unexpected rename failure"),
+            )
+        };
+        save(125).unwrap();
+        let full = fs::read(&target).unwrap();
+        assert_eq!(full.len() as u64, TEST_SPEC.max_bytes);
+        assert_eq!(save(126).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&target).unwrap(), full);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn commit_staged_json_cleans_temp_and_invokes_rename_rollback() {
         let dir = temp_dir("commit");
         let target = dir.join("dummy.json");

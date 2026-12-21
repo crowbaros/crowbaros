@@ -25,6 +25,7 @@ use crate::{
         output::Output,
         shares::{CaptureOutlineTarget, ShareTarget},
         surface::{MAX_SUBSURFACE_DEPTH, Role, Surface},
+        window_placement::WindowPlacementConfig,
         windows::Window,
         xdg::{XdgRole, XdgSurface},
     },
@@ -531,6 +532,14 @@ impl State {
         }
         self.toplevel_of(root)
             .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
+    }
+
+    pub(crate) fn window_placement(&self) -> &WindowPlacementConfig {
+        self.window_actions.placement()
+    }
+
+    pub(crate) fn window_placement_mut(&mut self) -> &mut WindowPlacementConfig {
+        self.window_actions.placement_mut()
     }
 
     /// Whether the person is typing now.

@@ -31,20 +31,12 @@ use std::process::ExitCode;
 
 const MAX_INPUT_BYTES: u64 = 256 * 1024;
 
-fn action_parts(positionals: &[String]) -> (String, String) {
-    if positionals.len() == 3 && positionals[0] == "windows" && positionals[1] == "placement" {
-        (positionals[0].clone(), format!("placement-{}", positionals[2]))
-    } else {
-        (
-            positionals.first().cloned().unwrap_or_default(),
-            positionals.get(1).cloned().unwrap_or_default(),
-        )
+fn action_parts(positionals: &[String]) -> (&str, &str) {
+    match positionals {
+        [thing, group, act] if thing == "windows" && group == "placement" => ("windows placement", act),
+        [thing, act] => (thing, act),
+        _ => ("", ""),
     }
-}
-
-fn action_id_from_positionals(positionals: &[String]) -> Option<ActionId> {
-    let (thing, act) = action_parts(positionals);
-    ActionId::from_parts(&thing, &act)
 }
 
 fn read_stdin_json() -> Result<Value, ActionError> {
@@ -155,9 +147,8 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     }
 
     if want_help {
-        if (positionals.len() == 2 || positionals.len() == 3)
-            && let Some(id) = action_id_from_positionals(&positionals)
-        {
+        let (thing, act) = action_parts(&positionals);
+        if let Some(id) = ActionId::from_parts(thing, act) {
             return Ok((action_help(id).trim_end().to_string(), false));
         }
         return Ok((usage().trim_end().to_string(), false));
@@ -186,7 +177,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     }
 
     let (thing, act) = action_parts(&positionals);
-    let Some(id) = ActionId::from_parts(&thing, &act) else {
+    let Some(id) = ActionId::from_parts(thing, act) else {
         return Err((
             ActionError::invalid_input(format!(
                 "Unknown action '{thing} {act}'. Run 'crowbar describe' to list available actions."
@@ -311,7 +302,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     };
     let mut json_log_tail = String::new();
     const MAX_JSON_ERROR_TAIL: usize = 2048;
-    let (id, output) = run_json_streaming_in(&thing, &act, args_value, &ctx, |stream, text| {
+    let (id, output) = run_json_streaming_in(thing, act, args_value, &ctx, |stream, text| {
         if json_requested {
             json_log_tail.push_str(text);
             if json_log_tail.len() > MAX_JSON_ERROR_TAIL {

@@ -2,8 +2,8 @@
 //! is told when it maps and when it unmaps.
 //!
 //! A new window opens on the workspace showing, on the output the pointer is
-//! on, inside the room the shell's layers leave, offset a little from the
-//! last. It opens above and takes the keyboard, as on any desktop. A dialog,
+//! on, inside the room the shell's layers leave. It opens above and takes
+//! the keyboard, as on any desktop. A dialog,
 //! a window with a parent, opens on its parent's workspace, centred over its
 //! parent, and stays above it: raising a window raises its dialogs with it,
 //! and raising a dialog raises the windows it belongs to beneath it. A
@@ -26,7 +26,7 @@ use crate::{
         ids::SurfaceId,
         modes::Mode,
         window_placement::{choose_slot, is_guide, outer_frame},
-        windows::Window,
+        windows::{ResizeAnchor, Window},
         xdg::XdgRole,
     },
     windows::{LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET, NewWindowFocus, clamp_location, fit_axis},
@@ -125,6 +125,7 @@ impl State {
             .or_else(|| self.fit_new_window_size(surface, bounds));
         let target = fit.unwrap_or((size.width, size.height));
         let fallback = (area.x + NEW_WINDOW_OFFSET.0, area.y + NEW_WINDOW_OFFSET.1);
+        let mut resize_anchor = None;
         let location = match over {
             Some((_, location, _)) => location,
             None if centred => {
@@ -164,7 +165,16 @@ impl State {
                 };
                 let slot = choose_slot(desired, (frame.width, frame.height), area, &occupied);
                 let content = (slot.0 + (fallback.0 - frame.x), slot.1 + (fallback.1 - frame.y));
-                clamp_location(content, target, bounds)
+                let committed = (size.width, size.height);
+                if opening.is_some() && target != committed {
+                    resize_anchor = Some(ResizeAnchor::Opening {
+                        desired: content,
+                        bounds,
+                    });
+                    clamp_location(content, committed, bounds)
+                } else {
+                    clamp_location(content, target, bounds)
+                }
             }
         };
         let restore = fit.filter(|&target| mode == Mode::Floating && target != (size.width, size.height));
@@ -181,7 +191,7 @@ impl State {
             icon,
             icon_serial,
             split: None,
-            resize_anchor: None,
+            resize_anchor,
             fitted: None,
             requested: None,
             attention: false,

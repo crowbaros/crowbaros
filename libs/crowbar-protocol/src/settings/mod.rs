@@ -316,7 +316,7 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 11] = [
         title: "Windows",
         breadcrumb: "Studio Settings › Windows",
         uri: "crowbar-studio-settings://windows",
-        icon: "display",
+        icon: "columns",
         summary: "Opening place, size, and stacking",
         keywords: &[
             "windows",

@@ -484,6 +484,10 @@ mod tests {
                 contract!("configure_input.reply"),
                 contract!("power_config.reply"),
                 contract!("configure_power.reply"),
+                contract!("window_placement_config.reply"),
+                contract!("configure_window_default.reply"),
+                contract!("configure_window_app.reply"),
+                contract!("clear_window_placement.reply"),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
@@ -514,6 +518,33 @@ mod tests {
         assert_eq!(client.configure_input(&input), Ok(()));
         assert_eq!(client.load_power_config(), Ok(power.clone()));
         assert_eq!(client.configure_power(&power), Ok(()));
+        use crate::windows::placement::{AppRule, Placement};
+        assert_eq!(client.load_window_placement(), Ok(WindowsSettings::default()));
+        let editor = "org.example.Editor".to_owned();
+        for change in [
+            WindowUpdate::Global(Some(Placement {
+                x_bp: 2000,
+                y_bp: 1000,
+                width_bp: 6000,
+                height_bp: 7500,
+                apply_size: true,
+            })),
+            WindowUpdate::App(
+                editor.clone(),
+                Some(AppRule::Custom {
+                    placement: Placement {
+                        x_bp: 1200,
+                        y_bp: 800,
+                        width_bp: 5500,
+                        height_bp: 7000,
+                        apply_size: false,
+                    },
+                }),
+            ),
+            WindowUpdate::App(editor, None),
+        ] {
+            assert_eq!(client.update_window_placement(&change), Ok(()));
+        }
 
         assert_eq!(
             server.join().unwrap(),
@@ -522,6 +553,10 @@ mod tests {
                 contract!("configure_input.request"),
                 contract!("power_config.request"),
                 contract!("configure_power.request"),
+                contract!("window_placement_config.request"),
+                contract!("configure_window_default.request"),
+                contract!("configure_window_app.request"),
+                contract!("clear_window_placement.request"),
             ]
         );
         let _ = std::fs::remove_file(&path);

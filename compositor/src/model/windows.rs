@@ -1,5 +1,11 @@
 use crate::{geometry::Rect, model::ids::SurfaceId};
 
+#[derive(Clone, Copy)]
+pub(crate) enum ResizeAnchor {
+    Drag { serial: u32, edges: u32, rect: Rect },
+    Opening { desired: (i32, i32), bounds: Rect },
+}
+
 pub(crate) struct Window {
     pub surface: SurfaceId,
     pub(crate) icon: crate::model::icons::Icon,
@@ -11,7 +17,7 @@ pub(crate) struct Window {
     pub mode: crate::model::modes::Mode,
     pub minimized: bool,
     pub(crate) split: Option<(i32, i32)>,
-    pub(crate) resize_anchor: Option<(u32, u32, Rect)>,
+    pub(crate) resize_anchor: Option<ResizeAnchor>,
     /// Where it floated, to go back to when it leaves its mode.
     pub floating: Option<Rect>,
     /// The size to tell it once, as it goes back to floating.

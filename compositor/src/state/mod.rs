@@ -17,7 +17,6 @@ use crate::{
         scene::{FrameTheme, Scene},
         shm::{Buffer, Pool},
         surface::Surface,
-        window_placement::WindowPlacementConfig,
         windows::Window,
         xdg::{Positioner, XdgSurface},
     },
@@ -125,8 +124,6 @@ pub struct State {
     pub(crate) positioners: HashMap<PositionerId, Positioner>,
     /// Mapped windows, bottom to top.
     pub(crate) windows: Vec<Window>,
-    /// Saved defaults used when a new ordinary floating window maps.
-    window_placement: WindowPlacementConfig,
     /// Popups, in the order they were made.
     pub(crate) popups: Vec<SurfaceId>,
     pub(crate) serial_counter: u32,
@@ -195,14 +192,6 @@ impl Drop for State {
 }
 
 impl State {
-    pub(crate) fn window_placement(&self) -> &WindowPlacementConfig {
-        &self.window_placement
-    }
-
-    pub(crate) fn window_placement_mut(&mut self) -> &mut WindowPlacementConfig {
-        &mut self.window_placement
-    }
-
     pub(crate) const DEFAULT_THEME_COLORS: [u32; 3] = [
         crate::model::scene::FRAME_FOCUSED,
         crate::model::scene::FRAME_UNFOCUSED,
@@ -237,7 +226,6 @@ impl State {
             xdg: HashMap::new(),
             positioners: HashMap::new(),
             windows: Vec::new(),
-            window_placement: WindowPlacementConfig::default(),
             popups: Vec::new(),
             serial_counter: 0,
             pointer: (0.0, 0.0),

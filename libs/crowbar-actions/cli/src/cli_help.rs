@@ -12,7 +12,13 @@ pub(crate) fn usage() -> String {
          Actions:\n",
     );
     for action in describe().actions {
-        let _ = writeln!(out, "  {} {:<12} {}", action.thing, action.act, action.summary);
+        if action.thing == "windows"
+            && let Some(verb) = action.act.strip_prefix("placement-")
+        {
+            let _ = writeln!(out, "  windows placement {verb:<7} {}", action.summary);
+        } else {
+            let _ = writeln!(out, "  {} {:<12} {}", action.thing, action.act, action.summary);
+        }
     }
     out
 }
@@ -348,15 +354,15 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::WindowsPlacementSet => format!(
-            "Usage: crowbar windows placement set [--app-id <id>] [--mode <custom|app_default>] [--x-bp <0..10000>] [--y-bp <0..10000>] [--width-bp <1..10000>] [--height-bp <1..10000>] [--apply-size <true|false>] [--json]\n\n{}\n",
+            "Usage: crowbar windows placement set [--app-id <id>] [--mode <custom|app_default>] [--x-bp <0..10000>] [--y-bp <0..10000>] [--width-bp <1..10000>] [--height-bp <1..10000>] [--apply-size <true|false>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::WindowsPlacementCapture => format!(
-            "Usage: crowbar windows placement capture --window <0x...> [--app-id <id>] [--json]\n\n{}\n",
+            "Usage: crowbar windows placement capture --window <0x...> [--app-id <id>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::WindowsPlacementReset => format!(
-            "Usage: crowbar windows placement reset [--app-id <id>] [--all] [--json]\n\n{}\n",
+            "Usage: crowbar windows placement reset [--app-id <id> | --all] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsList => format!(

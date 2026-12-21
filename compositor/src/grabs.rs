@@ -14,7 +14,7 @@ use fulcrum_wire::protocol::xdg_shell::xdg_toplevel::resize_edge;
 
 use crate::{
     State,
-    model::{frame::Part, grabs::Grab, ids::SurfaceId, modes::Mode},
+    model::{frame::Part, grabs::Grab, ids::SurfaceId, modes::Mode, windows::ResizeAnchor},
 };
 
 const MOVE_DRAG_THRESHOLD: f64 = 4.0;
@@ -263,8 +263,21 @@ impl State {
                 window, edges, rect, ..
             }) if window == surface => (edges, rect),
             _ => {
-                let Some((serial, edges, rect)) = self.window_mut(surface).and_then(|w| w.resize_anchor) else {
-                    return;
+                let (serial, edges, rect) = match self.window_mut(surface).and_then(|w| w.resize_anchor) {
+                    None => return,
+                    Some(ResizeAnchor::Opening { desired, bounds }) => {
+                        let geometry = self.window_geometry(surface);
+                        let pending = self.xdg_surface(surface).is_some_and(|xdg| !xdg.sent.is_empty());
+                        if let Some(window) = self.window_mut(surface) {
+                            window.location =
+                                crate::windows::clamp_location(desired, (geometry.width, geometry.height), bounds);
+                            if !pending {
+                                window.resize_anchor = None;
+                            }
+                        }
+                        return;
+                    }
+                    Some(ResizeAnchor::Drag { serial, edges, rect }) => (serial, edges, rect),
                 };
                 if self.xdg_surface(surface).is_some_and(|xdg| !xdg.sent.contains(&serial))
                     && let Some(w) = self.window_mut(surface)
@@ -314,7 +327,7 @@ impl State {
                 && let Some(&serial) = self.xdg_surface(window).and_then(|x| x.sent.last())
                 && let Some(w) = self.window_mut(window)
             {
-                w.resize_anchor = Some((serial, edges, rect));
+                w.resize_anchor = Some(ResizeAnchor::Drag { serial, edges, rect });
             }
         }
         self.refresh_pointer_focus();

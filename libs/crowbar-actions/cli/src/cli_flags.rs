@@ -71,6 +71,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::SnapshotsList
         | ActionId::ServicesList
         | ActionId::WindowsList
+        | ActionId::WindowsPlacementGet
         | ActionId::TransferStatus
         | ActionId::TransferDevices
         | ActionId::VendorAppsList => {
@@ -83,16 +84,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(json!({}))
         }
-        ActionId::WindowsPlacementGet => {
-            if flags.is_empty() {
-                Ok(json!({}))
-            } else {
-                Err(ActionError::invalid_input("windows placement get takes no arguments."))
-            }
+        ActionId::WindowsPlacementSet | ActionId::WindowsPlacementCapture | ActionId::WindowsPlacementReset => {
+            placement_flags(id, flags)
         }
-        ActionId::WindowsPlacementSet => placement_flags(flags, false),
-        ActionId::WindowsPlacementCapture => placement_flags(flags, true),
-        ActionId::WindowsPlacementReset => reset_placement_flags(flags),
         ActionId::TransferSet => parse_transfer_set_flags(flags),
         ActionId::TransferSend => parse_transfer_send_flags(flags),
         ActionId::AppearanceHistory
@@ -1290,74 +1284,46 @@ fn parse_window_flags(
     Ok(Value::Object(map))
 }
 
-fn placement_flags(flags: &[String], capture: bool) -> Result<Value, ActionError> {
+fn placement_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    let mut args = flags.iter().map(String::as_str);
     let mut map = Map::new();
-    let mut i = 0;
-    while i < flags.len() {
-        let raw = &flags[i];
+    while let Some(raw) = args.next() {
         let (flag, inline) = split_flag(raw);
-        let value = |i: &mut usize| -> Result<String, ActionError> {
-            if let Some(value) = inline {
-                return Ok(value.to_owned());
-            }
-            *i += 1;
-            flags
-                .get(*i)
-                .cloned()
-                .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
-        };
-        let key = match flag {
-            "--app-id" => "app_id",
-            "--mode" => "mode",
-            "--x-bp" => "x_bp",
-            "--y-bp" => "y_bp",
-            "--width-bp" => "width_bp",
-            "--height-bp" => "height_bp",
-            "--apply-size" => "apply_size",
-            "--window" if capture => "window",
-            other => {
+        let key = match (id, flag) {
+            (_, "--app-id") => "app_id",
+            (ActionId::WindowsPlacementCapture, "--window") => "window",
+            (ActionId::WindowsPlacementReset, "--all") if inline.is_none() => "all",
+            (ActionId::WindowsPlacementSet, "--mode") => "mode",
+            (ActionId::WindowsPlacementSet, "--x-bp") => "x_bp",
+            (ActionId::WindowsPlacementSet, "--y-bp") => "y_bp",
+            (ActionId::WindowsPlacementSet, "--width-bp") => "width_bp",
+            (ActionId::WindowsPlacementSet, "--height-bp") => "height_bp",
+            (ActionId::WindowsPlacementSet, "--apply-size") => "apply_size",
+            _ => {
                 return Err(ActionError::invalid_input(format!(
-                    "Unknown option '{other}' for window placement."
+                    "Unexpected option '{raw}' for windows {}.",
+                    id.act()
                 )));
             }
         };
-        let value = value(&mut i)?;
-        let json_value = match key {
-            "x_bp" | "y_bp" | "width_bp" | "height_bp" => Value::from(
-                value
-                    .parse::<u16>()
-                    .map_err(|_| ActionError::invalid_input(format!("{flag} must be a whole number.")))?,
-            ),
-            "apply_size" => Value::Bool(parse_bool(flag, &value)?),
-            _ => Value::String(value),
+        if map.contains_key(key) {
+            return Err(ActionError::invalid_input(format!(
+                "{flag} may only be specified once."
+            )));
+        }
+        if key == "all" {
+            map.insert(key.into(), Value::Bool(true));
+            continue;
+        }
+        let value = inline
+            .or_else(|| args.next().filter(|s| !s.starts_with("--")))
+            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))?;
+        let parsed = match key {
+            "x_bp" | "y_bp" | "width_bp" | "height_bp" => Value::from(parse_u32(flag, value)?),
+            "apply_size" => Value::Bool(parse_bool(flag, value)?),
+            _ => Value::String(value.to_owned()),
         };
-        map.insert(key.into(), json_value);
-        i += 1;
-    }
-    Ok(Value::Object(map))
-}
-
-fn reset_placement_flags(flags: &[String]) -> Result<Value, ActionError> {
-    let mut map = Map::new();
-    let mut i = 0;
-    while i < flags.len() {
-        match flags[i].as_str() {
-            "--all" => map.insert("all".into(), Value::Bool(true)),
-            "--app-id" => {
-                i += 1;
-                let value = flags
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| ActionError::invalid_input("Missing value for --app-id."))?;
-                map.insert("app_id".into(), Value::String(value))
-            }
-            raw => {
-                return Err(ActionError::invalid_input(format!(
-                    "Unknown option '{raw}' for windows placement reset."
-                )));
-            }
-        };
-        i += 1;
+        map.insert(key.into(), parsed);
     }
     Ok(Value::Object(map))
 }

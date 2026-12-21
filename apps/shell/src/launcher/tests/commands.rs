@@ -796,3 +796,60 @@ fn a_failed_refresh_removes_stale_controls_and_explains_why(cx: &mut TestAppCont
     });
     assert_eq!(seen, [json!({"op":"quick_status"})]);
 }
+
+#[gpui::test]
+fn placement_commands_and_window_actions_send_only_the_selected_identity_to_the_person(cx: &mut TestAppContext) {
+    use crate::compositor::{Client, PlacementTarget, Snapshot, Workspace};
+    for (text, keys, id, per_app) in [
+        (">default opening", "enter", "0x1", false),
+        (">default for focused app", "enter", "0x1", true),
+        ("#notes", "tab down down down enter", "0x2", false),
+        ("#notes", "tab down down down down enter", "0x2", true),
+    ] {
+        let seen = requests(cx, json!({"ok":true}), |win| {
+            win.update(|w, cx| {
+                let model = w.root::<Launcher>().unwrap().unwrap().read(cx).model.clone();
+                let client = |id: &str, title: &str, placement| Client {
+                    address: id.into(),
+                    class: "org.example.Writer".into(),
+                    title: title.into(),
+                    workspace: Workspace { id: 1 },
+                    placement,
+                    ..Default::default()
+                };
+                let snapshot = Snapshot {
+                    clients: vec![
+                        client("0x1", "Draft", PlacementTarget::Focused),
+                        client("0x2", "Notes", PlacementTarget::Available),
+                        client("0x3", "Ineligible", PlacementTarget::Unavailable),
+                    ],
+                    workspace: 1,
+                    connected: true,
+                    ..Default::default()
+                };
+                model.update(cx, |m, _| m.update_snapshot(snapshot));
+                let apps = model.read(cx).apps.clone();
+                w.root::<Launcher>()
+                    .unwrap()
+                    .unwrap()
+                    .update(cx, |view, cx| view.set_apps(apps, cx));
+            });
+            query(win, "#Ineligible");
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert!(
+                tree.find(Role::MenuItem, "Set as default opening place & size")
+                    .is_none()
+            );
+            win.simulate_keystrokes("escape");
+            query(win, text);
+            win.simulate_keystrokes(keys);
+        });
+        let mut expected = json!({"op":"capture_window_placement","window":id});
+        if per_app {
+            expected["app_id"] = json!("org.example.Writer");
+        }
+        assert_eq!(seen, [expected], "{text} {keys}");
+    }
+}

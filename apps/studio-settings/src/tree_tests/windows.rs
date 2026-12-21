@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: MIT
+
+use super::compact::{focused, resize, visible};
+use super::tests::{click_control, fake_backends, keypress};
+use crate::{
+    Settings,
+    pages::{PageId, windows::DesktopSource},
+};
+use crowbar_actions::{
+    ActionError,
+    fulcrum::SocketFulcrumBridge,
+    windows::{
+        Answer, CloseOutcome, PlacementState, WindowGeometry, WindowInfo, WindowList, WindowOp, WindowsPort,
+        placement::{self, PlacementSetArgs, WindowsPaths},
+    },
+};
+use crowbar_ui::assert_window_tree;
+use gpui::{Role, TestAppContext, VisualTestContext};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Default)]
+pub(super) struct Desktop {
+    windows: Vec<WindowInfo>,
+}
+
+fn window(app_id: &str, state: PlacementState) -> WindowInfo {
+    WindowInfo {
+        id: "0x2a".into(),
+        app_id: app_id.into(),
+        title: "Field notes".into(),
+        workspace: 3,
+        display: Some("Display".into()),
+        focused: false,
+        minimized: state == PlacementState::Minimized,
+        geometry: Some(WindowGeometry {
+            state,
+            x: 200,
+            y: 80,
+            width: 600,
+            height: 600,
+            usable_width: 1000,
+            usable_height: 800,
+            x_bp: 2000,
+            y_bp: 1000,
+            width_bp: 6000,
+            height_bp: 7500,
+        }),
+    }
+}
+
+impl WindowsPort for Desktop {
+    fn list(&self) -> Result<Answer<WindowList>, ActionError> {
+        Ok(Answer::Done(WindowList {
+            workspace: 1,
+            windows: self.windows.clone(),
+        }))
+    }
+    fn perform(&self, _: &WindowOp) -> Result<Answer<()>, ActionError> {
+        unreachable!()
+    }
+    fn close(&self, _: &str) -> Result<Answer<CloseOutcome>, ActionError> {
+        unreachable!()
+    }
+}
+
+impl DesktopSource for Desktop {
+    fn installed(&self) -> BTreeMap<String, String> {
+        [("org.example.Writer".into(), "Writer".into())].into()
+    }
+    fn own(&self, app_id: &str) -> Result<Option<WindowInfo>, String> {
+        Ok(Some(window(app_id, PlacementState::Floating)))
+    }
+}
+
+#[gpui::test]
+fn windows_has_a_keyboard_path_to_capture_toggle_and_reset_on_a_compact_display(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    backends.windows = Arc::new(Desktop {
+        windows: vec![
+            window("org.example.Writer", PlacementState::Snapped),
+            window(placement::GUIDE_ID, PlacementState::Floating),
+            window("hidden", PlacementState::Minimized),
+            window("full", PlacementState::Fullscreen),
+            window("max", PlacementState::Maximized),
+        ],
+    });
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 423., 214.);
+    let guide = "Set with guide window…";
+    let pick = "Use an open window…";
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, guide).is_some());
+    assert!(tree.find(Role::Button, pick).is_some());
+    keypress(cx, "tab");
+    focused(cx, Role::Button, guide);
+    visible(cx, Role::Button, guide);
+    keypress(cx, "right");
+    focused(cx, Role::Button, pick);
+    keypress(cx, "enter");
+    let window = "Field notes · Writer · Workspace 3";
+    focused(cx, Role::Button, window);
+    let picker = assert_window_tree(cx);
+    assert_eq!(
+        picker
+            .controls
+            .iter()
+            .filter(|c| c.name.contains("Workspace 3"))
+            .count(),
+        1
+    );
+    keypress(cx, "space");
+    focused(cx, Role::Button, pick);
+    let settings = placement::load_saved(&storage).unwrap().unwrap();
+    assert_eq!(settings.global.unwrap().width_bp, 6000);
+    keypress(cx, "down");
+    focused(cx, Role::Switch, "Apply default size");
+    visible(cx, Role::Switch, "Apply default size");
+    keypress(cx, "space");
+    assert!(
+        !placement::load_saved(&storage)
+            .unwrap()
+            .unwrap()
+            .global
+            .unwrap()
+            .apply_size
+    );
+    keypress(cx, "right");
+    focused(cx, Role::Button, "Reset to default");
+    keypress(cx, "enter");
+    assert!(placement::load_saved(&storage).unwrap().unwrap().global.is_none());
+    focused(cx, Role::Button, guide);
+    keypress(cx, "ctrl-l");
+    keypress(cx, "escape");
+    keypress(cx, "f5");
+    visible(cx, Role::Button, "Refresh");
+}
+
+#[gpui::test]
+fn add_opt_out_and_remove_an_app_without_changing_the_global_default(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    let rect = placement::captured(&window("org.example.Writer", PlacementState::Floating)).unwrap();
+    placement::set_with(
+        &storage,
+        &PlacementSetArgs::custom(None, rect),
+        &SocketFulcrumBridge::disabled(),
+    )
+    .unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    let add = "Add app override…";
+    click_control(cx, Role::Button, add);
+    focused(cx, Role::Button, "Writer · org.example.Writer");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, add);
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Set with guide window… for Writer");
+    keypress(cx, "end");
+    keypress(cx, "up");
+    focused(cx, Role::Switch, "Let app choose its own size & place for Writer");
+    keypress(cx, "space");
+    let settings = placement::load_saved(&storage).unwrap().unwrap();
+    assert_eq!(settings.apps["org.example.Writer"], placement::AppRule::AppDefault {});
+    assert_eq!(settings.global, Some(rect));
+    keypress(cx, "end");
+    focused(cx, Role::Button, "Remove override for Writer");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, add);
+    assert!(placement::load_saved(&storage).unwrap().unwrap().apps.is_empty());
+}
+
+#[gpui::test]
+fn guide_reports_its_frame_and_returns_focus_after_cancel_or_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    let parent = cx.windows()[0];
+    let open = "Set with guide window…";
+    for (key, width, height) in [("escape", 760., 580.), ("enter", 248., 140.)] {
+        click_control(cx, Role::Button, open);
+        let handle = cx.windows().into_iter().find(|w| *w != parent).expect("guide");
+        let mut guide = VisualTestContext::from_window(handle, cx);
+        resize(&mut guide, width, height);
+        visible(&mut guide, Role::Heading, "Set default window placement");
+        visible(
+            &mut guide,
+            Role::Status,
+            "Left 20% · Top 10% · 60% × 75%\nLeft 200 · Top 80 · 600 × 600 px",
+        );
+        focused(&mut guide, Role::Button, "Save as default");
+        keypress(&mut guide, "end");
+        focused(&mut guide, Role::Button, "Cancel");
+        keypress(&mut guide, "home");
+        guide.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(cx.windows(), vec![parent]);
+        focused(cx, Role::Button, open);
+        assert_eq!(placement::load_saved(&storage).unwrap().is_some(), key == "enter");
+    }
+    let saved = placement::load_saved(&storage).unwrap().unwrap();
+    assert_eq!(
+        saved.global.unwrap(),
+        placement::captured(&window(placement::GUIDE_ID, PlacementState::Floating)).unwrap()
+    );
+    visible(cx, Role::Label, "Left 200 · Top 80 · 600 × 600 px");
+}
+
+#[gpui::test]
+fn empty_window_picker_explains_eligibility_and_escape_returns_to_the_picker_button(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    let pick = "Use an open window…";
+    click_control(cx, Role::Button, pick);
+    visible(
+        cx,
+        Role::Status,
+        "No matching windows. Float or snap a window first, then refresh.",
+    );
+    focused(cx, Role::Button, "Cancel");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, pick);
+}
+
+#[gpui::test]
+fn a_compact_guide_edits_only_the_named_override_and_the_row_stays_reachable(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 423., 214.);
+    let parent = cx.windows()[0];
+    keypress(cx, "tab");
+    keypress(cx, "end");
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    let open = "Set with guide window… for Writer";
+    focused(cx, Role::Button, open);
+    keypress(cx, "enter");
+    let handle = cx.windows().into_iter().find(|w| *w != parent).unwrap();
+    let mut guide = VisualTestContext::from_window(handle, cx);
+    resize(&mut guide, 252., 140.);
+    visible(&mut guide, Role::Heading, "Set opening default for Writer");
+    focused(&mut guide, Role::Button, "Save as default");
+    guide.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    focused(cx, Role::Button, open);
+    let saved = placement::load_saved(&storage).unwrap().unwrap();
+    assert!(saved.global.is_none());
+    assert_eq!(saved.placement(Some("org.example.Writer")).unwrap().width_bp, 6000);
+    for (width, height) in [(423., 214.), (316., 152.), (213., 133.)] {
+        resize(cx, width, height);
+        keypress(cx, "end");
+        focused(cx, Role::Button, "Remove override for Writer");
+        keypress(cx, "up");
+        focused(cx, Role::Switch, "Let app choose its own size & place for Writer");
+        keypress(cx, "up");
+        focused(cx, Role::Switch, "Apply default size for Writer");
+        keypress(cx, "up");
+        focused(cx, Role::Button, "Use an open window… for Writer");
+        keypress(cx, "up");
+        focused(cx, Role::Button, open);
+    }
+}

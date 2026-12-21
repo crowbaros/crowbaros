@@ -950,8 +950,23 @@ fn geometry_lists_the_visible_frame_and_mode_and_preserves_older_clients() {
     compositor.chord(&[KEY_LEFTMETA, 105]);
     let left = window(&mut actions, "One").geometry.unwrap();
     assert_eq!(left.state, placement_state::SNAPPED);
-    assert_eq!(left.rect, (0, 0, 640, 800));
-    assert_eq!(left.bp, (0, 0, 5000, 10000));
+    use crate::common::json::Json;
+    let snapped = Json::read(include_str!("../fixtures/window-geometry/snapped.json"));
+    assert_eq!(snapped.field("state").text(), "snapped");
+    for (name, value) in [
+        ("x", i64::from(left.rect.0)),
+        ("y", i64::from(left.rect.1)),
+        ("width", i64::from(left.rect.2)),
+        ("height", i64::from(left.rect.3)),
+        ("usable_width", i64::from(left.usable.0)),
+        ("usable_height", i64::from(left.usable.1)),
+        ("x_bp", i64::from(left.bp.0)),
+        ("y_bp", i64::from(left.bp.1)),
+        ("width_bp", i64::from(left.bp.2)),
+        ("height_bp", i64::from(left.bp.3)),
+    ] {
+        assert_eq!(snapped.field(name), &Json::Number(value), "{name}");
+    }
     for (request, state) in [
         (xdg_toplevel::Request::SetMaximized, placement_state::MAXIMIZED),
         (

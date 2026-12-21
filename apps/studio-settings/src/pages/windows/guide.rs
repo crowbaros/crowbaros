@@ -2,7 +2,7 @@
 
 use super::{Backend, Change, Control, PlacementReport, PlacementSetArgs, Target, WindowsPage, placement, view};
 use crate::{Settings, layout::Layout, theme::Palette};
-use crowbar_actions::windows::{WindowGeometry, WindowInfo};
+use crowbar_actions::windows::{WindowGeometry, placement::Placement};
 use crowbar_ui::{
     ButtonVariant, TEXT_BODY, TEXT_SUPPORTING, TEXT_TITLE, WindowControlFocus, action_button, titlebar, window_controls,
 };
@@ -16,12 +16,12 @@ pub(super) struct Guide {
     parent: WindowHandle<Settings>,
     backend: Backend,
     target: Target,
-    heading: String,
+    app_name: Option<String>,
     palette: Palette,
     controls: WindowControlFocus,
     save: FocusHandle,
     cancel: FocusHandle,
-    reading: Option<Result<WindowInfo, String>>,
+    reading: Option<Result<(Placement, WindowGeometry), String>>,
     busy: bool,
     error: Option<String>,
 }
@@ -31,10 +31,7 @@ impl WindowsPage {
         let Some(parent) = window.window_handle().downcast::<Settings>() else {
             return;
         };
-        let heading = target.as_ref().map_or_else(
-            || "Set default window placement".to_owned(),
-            |id| format!("Set opening default for {}", self.desktop.name(id)),
-        );
+        let app_name = target.as_ref().map(|id| self.desktop.name(id).to_owned());
         let backend = self.backend.clone();
         let bounds = Bounds::centered(window.display(cx).map(|d| d.id()), size(px(600.), px(420.)), cx);
         let result = cx.open_window(
@@ -56,7 +53,7 @@ impl WindowsPage {
                         parent,
                         backend,
                         target,
-                        heading,
+                        app_name,
                         palette: p,
                         save,
                         controls: WindowControlFocus::new(cx),
@@ -92,15 +89,17 @@ impl WindowsPage {
     }
 }
 
-fn read(backend: &Backend, target: &Target) -> Result<WindowInfo, String> {
+fn read(backend: &Backend, target: &Target) -> Result<(Placement, WindowGeometry), String> {
     let id = placement::guide_id(target.as_deref());
     let window = backend
         .windows
-        .own_window(&id)
-        .map_err(|e| e.message)?
+        .own(&id)?
         .ok_or_else(|| "Waiting for the guide window…".to_owned())?;
-    placement::captured(&window).map_err(|error| error.message)?;
-    Ok(window)
+    let placement = placement::captured(&window).map_err(|error| error.message)?;
+    let geometry = window
+        .geometry
+        .ok_or_else(|| "Move the guide onto a display.".to_owned())?;
+    Ok((placement, geometry))
 }
 
 impl Guide {
@@ -162,8 +161,7 @@ impl Guide {
         let backend = self.backend.clone();
         let target = self.target.clone();
         let task = cx.background_executor().spawn(async move {
-            let current = read(&backend, &target)?;
-            let placement = placement::captured(&current).map_err(|e| e.message)?;
+            let (placement, _) = read(&backend, &target)?;
             backend.save(Change::Set(PlacementSetArgs::custom(target, placement)))
         });
         cx.spawn_in(w, async move |this, cx| {
@@ -203,7 +201,7 @@ impl Guide {
         cx.notify();
     }
 
-    fn readout(&self) -> String {
+    fn readout(&self, compact: bool) -> String {
         if self.busy {
             return "Saving placement…".into();
         }
@@ -213,15 +211,22 @@ impl Guide {
         match &self.reading {
             None => "Reading window placement…".into(),
             Some(Err(message)) => message.clone(),
-            Some(Ok(window)) => match (placement::captured(window), window.geometry) {
-                (
-                    Ok(rect),
-                    Some(WindowGeometry {
-                        x, y, width, height, ..
-                    }),
-                ) => format!("{}\n{}", view::summary(rect), view::pixels(x, y, width, height)),
-                _ => "Move the guide onto a display.".into(),
-            },
+            Some(Ok((rect, g))) if compact => format!(
+                "{},{} · {}×{}\n{},{} · {}×{} px",
+                view::percent(rect.x_bp),
+                view::percent(rect.y_bp),
+                view::percent(rect.width_bp),
+                view::percent(rect.height_bp),
+                g.x,
+                g.y,
+                g.width,
+                g.height
+            ),
+            Some(Ok((rect, g))) => format!(
+                "{}\n{}",
+                view::summary(*rect),
+                view::pixels(g.x, g.y, g.width, g.height)
+            ),
         }
     }
 }
@@ -231,7 +236,20 @@ impl Render for Guide {
         let p = self.palette;
         let small = w.viewport_size().width < px(440.) || Layout::height(w) < 260.;
         let tight = w.viewport_size().width < px(236.);
-        let readout = self.readout();
+        let compact = w.viewport_size().width < px(340.) || Layout::height(w) < 195.;
+        let readout = self.readout(compact);
+        let heading = self.app_name.as_ref().map_or_else(
+            || "Set default window placement".to_owned(),
+            |name| format!("Set opening default for {name}"),
+        );
+        let caption = if compact {
+            self.app_name
+                .as_deref()
+                .unwrap_or("Default window placement")
+                .to_owned()
+        } else {
+            heading.clone()
+        };
         let weak = cx.weak_entity();
         let save = action_button(
             "guide-save",
@@ -263,7 +281,7 @@ impl Render for Guide {
         div()
             .id("placement-guide")
             .role(Role::Group)
-            .aria_label(self.heading.clone())
+            .aria_label(heading.clone())
             .size_full()
             .flex()
             .flex_col()
@@ -289,31 +307,45 @@ impl Render for Guide {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(px(if small { 8. } else { 24. }))
+                    .p(px(if compact {
+                        5.
+                    } else if small {
+                        8.
+                    } else {
+                        24.
+                    }))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(if small { 4. } else { 12. }))
+                            .gap(px(if compact {
+                                1.
+                            } else if small {
+                                4.
+                            } else {
+                                12.
+                            }))
+                            .when(compact, |d| d.line_height(px(16.)))
                             .child(
                                 div()
                                     .id("guide-title")
                                     .role(Role::Heading)
-                                    .aria_label(self.heading.clone())
+                                    .aria_label(heading.clone())
                                     .font_weight(p.interface.emphasis())
                                     .text_size(p.interface.px(if small { 14. } else { TEXT_TITLE }))
-                                    .child(self.heading.clone()),
+                                    .when(compact, gpui::Styled::truncate)
+                                    .child(caption),
                             )
-                            .child(
-                                div()
-                                    .text_color(rgb(p.muted))
-                                    .child("Move and resize this window where you want new windows to open."),
-                            )
+                            .child(div().text_color(rgb(p.muted)).child(if compact {
+                                "Move and resize, then save."
+                            } else {
+                                "Move and resize this window where you want new windows to open."
+                            }))
                             .child(
                                 div()
                                     .id("guide-readout")
                                     .role(Role::Status)
-                                    .aria_label(readout.clone())
+                                    .aria_label(self.readout(false))
                                     .font_family(crowbar_ui::FONT_MONO)
                                     .text_size(p.mono.px(TEXT_SUPPORTING))
                                     .child(readout),
@@ -327,7 +359,13 @@ impl Render for Guide {
                     .flex_wrap()
                     .justify_end()
                     .gap_2()
-                    .p(px(if small { 6. } else { 16. }))
+                    .p(px(if compact {
+                        4.
+                    } else if small {
+                        6.
+                    } else {
+                        16.
+                    }))
                     .child(save.when(small, |d| crate::layout::small(p, d).h(px(30.))))
                     .child(cancel.when(small, |d| crate::layout::small(p, d).h(px(30.)))),
             )

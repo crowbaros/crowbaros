@@ -144,6 +144,7 @@ fn refusal_text(refused: &Refusal) -> String {
         Refusal::UnknownOp => "This operation is not available on the settings bridge".into(),
         Refusal::QueryWithFields(op) => format!("{} takes no additional fields", op.name()),
         Refusal::UnknownField(op, extra) => format!("{} takes no field {extra:?}", op.name()),
+        Refusal::InvalidPlacement(reason) => (*reason).to_owned(),
         Refusal::BadValue(op, field) => {
             let name = field.name;
             match field.kind {
@@ -477,6 +478,41 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_validates_the_entire_file_before_clearing_and_replays_each_scope_once() {
+        let (adapter, peer) = scripted(vec![
+            (r#"{"op":"clear_window_placement","all":true}"#, &[r#"{"reply":"ok"}"#]),
+            (
+                contract!("configure_window_default.request"),
+                &[contract!("configure_window_default.reply")],
+            ),
+            (
+                r#"{"op":"configure_window_app","app_id":"foot","mode":"app_default"}"#,
+                &[r#"{"reply":"ok"}"#],
+            ),
+            (
+                contract!("configure_window_app.request"),
+                &[contract!("configure_window_app.reply")],
+            ),
+            (r#"{"op":"clear_window_placement","all":true}"#, &[r#"{"reply":"ok"}"#]),
+        ]);
+        let saved = serde_json::json!({
+            "schema_version":1,
+            "global":{"x_bp":2000,"y_bp":1000,"width_bp":6000,"height_bp":7500,"apply_size":true},
+            "apps":{
+                "foot":{"mode":"app_default"},
+                "org.example.Editor":{"mode":"custom","placement":{"x_bp":1200,"y_bp":800,"width_bp":5500,"height_bp":7000,"apply_size":false}}
+            }
+        });
+        let mut bad = saved.clone();
+        bad["apps"]["org.example.Editor"]["placement"]["x_bp"] = 9000.into();
+        assert!(restore_preference("windows", bad, &adapter).is_err());
+        assert!(restore_preference("windows", serde_json::json!({"schema_version":2}), &adapter).is_err());
+        restore_preference("windows", saved, &adapter).unwrap();
+        restore_preference("windows", serde_json::Value::Null, &adapter).unwrap();
+        peer.join().unwrap();
+    }
+
+    #[test]
     fn the_bridge_shares_the_negotiated_capabilities_without_granting_frame_control() {
         let request = contract!("../shell-control/frame_capabilities.request");
         let reply = contract!("../shell-control/frame_capabilities.reply");
@@ -505,7 +541,7 @@ mod tests {
 
     #[test]
     fn display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged() {
-        const EXCHANGES: [(&str, &str); 9] = [
+        const EXCHANGES: [(&str, &str); 13] = [
             (contract!("outputs.request"), contract!("outputs.reply")),
             (
                 contract!("configure_output.request"),
@@ -518,6 +554,22 @@ mod tests {
             (contract!("configure_input.request"), contract!("configure_input.reply")),
             (contract!("power_config.request"), contract!("power_config.reply")),
             (contract!("configure_power.request"), contract!("configure_power.reply")),
+            (
+                contract!("window_placement_config.request"),
+                contract!("window_placement_config.reply"),
+            ),
+            (
+                contract!("configure_window_default.request"),
+                contract!("configure_window_default.reply"),
+            ),
+            (
+                contract!("configure_window_app.request"),
+                contract!("configure_window_app.reply"),
+            ),
+            (
+                contract!("clear_window_placement.request"),
+                contract!("clear_window_placement.reply"),
+            ),
         ];
         let (compositor, peer) = scripted(vec![
             (EXCHANGES[0].0, &[EXCHANGES[0].1]),
@@ -529,6 +581,10 @@ mod tests {
             (EXCHANGES[6].0, &[EXCHANGES[6].1]),
             (EXCHANGES[7].0, &[EXCHANGES[7].1]),
             (EXCHANGES[8].0, &[EXCHANGES[8].1]),
+            (EXCHANGES[9].0, &[EXCHANGES[9].1]),
+            (EXCHANGES[10].0, &[EXCHANGES[10].1]),
+            (EXCHANGES[11].0, &[EXCHANGES[11].1]),
+            (EXCHANGES[12].0, &[EXCHANGES[12].1]),
         ]);
 
         for (request, reply) in EXCHANGES {

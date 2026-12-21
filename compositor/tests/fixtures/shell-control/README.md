@@ -13,12 +13,20 @@ happens.
 Each file is one JSON document, named `<op>.request.json`, `<op>.reply.json`,
 or `<event>.event.json`.
 
-Nine more ops carry settings over this channel. They are `outputs`,
+Thirteen more ops carry settings over this channel. They are `outputs`,
 `configure_output`, `trial_output`, `confirm_output`, `revert_output`,
-`input_config`, `configure_input`, `power_config`, and `configure_power`.
+`input_config`, `configure_input`, `power_config`, `configure_power`,
+`window_placement_config`, `configure_window_default`,
+`configure_window_app` and `clear_window_placement`.
 Their messages are in
 [`settings-bridge/`](../settings-bridge/README.md), and are not written
 again here.
+
+Each window in the snapshot reply and event has a `placement` field.
+`focused` identifies the eligible desktop window behind the launcher.
+`available` enables capture from another window's actions. `unavailable`
+omits capture. The launcher service checks the actual window state again
+at capture time.
 
 The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
 two hexadecimal digits per byte. Empty text selects the built-in icon.

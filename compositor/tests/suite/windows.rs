@@ -1178,3 +1178,51 @@ fn placement_uses_the_pointers_logical_display_and_only_its_occupied_slots() {
         ]
     );
 }
+
+#[test]
+fn a_client_that_commits_a_different_opening_size_stays_inside_the_screen() {
+    use crowbar_compositor::geometry::Rect;
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    assert_eq!(
+        control.ask(r#"{"op":"configure_window_default","x_bp":7500,"y_bp":7500,"width_bp":2500,"height_bp":2500}"#),
+        r#"{"reply":"ok"}"#
+    );
+    let mut app = client(&compositor);
+    let wm_base = app.bind(xdg_wm_base::NAME, 6).unwrap();
+    let surface = app.create_surface().unwrap();
+    let xdg = app.new_id(xdg_surface::NAME);
+    app.request(
+        wm_base,
+        xdg_wm_base::Request::GetXdgSurface {
+            id: xdg,
+            surface: ObjectId(surface),
+        },
+    )
+    .unwrap();
+    let toplevel = app.new_id(xdg_toplevel::NAME);
+    app.request(xdg.0, xdg_surface::Request::GetToplevel { id: toplevel })
+        .unwrap();
+    app.request(surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    let configured = |app: &mut Client| {
+        let event = app.take_event(toplevel.0, "configure").unwrap();
+        assert!(matches!(
+            event.args.as_slice(),
+            [fulcrum_wire::Arg::Int(316), fulcrum_wire::Arg::Int(166), _]
+        ));
+    };
+    configured(&mut app);
+    for (size, expected) in [
+        ((780, 380), Rect::new(498, 418, 780, 380)),
+        ((316, 166), Rect::new(962, 632, 316, 166)),
+    ] {
+        let buffer = app.shm_buffer(size, BLUE).unwrap();
+        app.show(surface, Some(&buffer)).unwrap();
+        app.roundtrip().unwrap();
+        assert_eq!(compositor.with(|state| state.window_rects()), [expected]);
+        if size == (780, 380) {
+            configured(&mut app);
+        }
+    }
+}
