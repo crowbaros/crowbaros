@@ -3,6 +3,13 @@ from scenarios import drawer
 from scenarios.agent_threads import StubModelSession
 
 
+def completed(view, message):
+    state = view['state']
+    turns = state['turns']
+    return (view['drawer_up'] and not state['list_view'] and not state['loading'] and state.get('thread')
+            and len(turns) == 1 and turns[0]['message'] == message and turns[0]['state']['kind'] == 'done')
+
+
 def run(session):
     with StubModelSession(session, seed_clipboard=False) as stub:
         session.key('meta_l', 'ret')
@@ -32,8 +39,8 @@ for folder in {folders!r}:
         session.type(source)
         session.key('ret')
         original = session.wait('the source thread has one completed turn',
-                                lambda: (v := session.agent_view()) and drawer.completed(v)
-                                and v['state']['turns'][0]['message'] == source and v['state']['thread'], timeout=45)
+                                lambda: (v := session.agent_view()) and completed(v, source)
+                                and v['state']['thread'], timeout=45)
         exercise(stub, original, folders, projects)
         session.key(*AGENT_SUMMON)
         session.wait('the terminal gets focus back', lambda: session.snapshot()['active'].get('address') == terminal)
@@ -76,9 +83,9 @@ def exercise(stub, original, folders, projects):
     drawer.frame(session, 'launch-02-link')
     stub.click_control(link, click=session.click)
     session.wait('the link opens the one message in the chosen folder',
-                 lambda: (v := session.agent_view()) and drawer.completed(v)
+                 lambda: (v := session.agent_view()) and completed(v, first)
                  and v['state']['thread'] == link.split(':', 1)[1] and v['state']['cwd'] == folders[1]
-                 and v['state']['turns'][0]['message'] == first and stub.control(v, 'request-back'), timeout=45)
+                 and stub.control(v, 'request-back'), timeout=45)
     drawer.frame(session, 'launch-03-target')
     stub.click_control('request-back', click=session.click)
     expect('Back restores the source and its draft', lambda v: v['draft'] == draft)
