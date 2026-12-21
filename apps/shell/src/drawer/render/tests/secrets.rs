@@ -150,6 +150,28 @@ fn single(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestCont
 }
 
 #[gpui::test]
+fn escape_in_the_composer_cannot_decline_a_private_request(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("escape");
+    frame(win);
+    assert_sending(&view, win, None);
+}
+
+#[gpui::test]
+fn private_fields_describe_the_reason_and_temporary_scope_to_screen_readers(cx: &mut TestAppContext) {
+    let (_view, win) = single(cx);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Group
+            && node.description().is_some_and(|description| {
+                description.contains("Connect to the service")
+                    && description.contains("Temporary file · up to 24h · not saved in chat")
+            })
+    }));
+}
+
+#[gpui::test]
 fn private_input_is_cleared_on_collapse_and_escape_declines_only_the_visible_request(cx: &mut TestAppContext) {
     let (view, win) = single(cx);
     let old = inputs(&view, win);
@@ -288,7 +310,7 @@ fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestApp
         .map(|i| json!({"name":format!("field{i}"),"label":format!("Field {i}")}))
         .collect();
     let (view, win) = form(cx, json!(fields), true);
-    win.simulate_resize(size(px(360.), px(480.)));
+    win.simulate_resize(size(px(320.), px(400.)));
     frame(win);
     let fields = inputs(&view, win);
     win.update(|w, cx| w.focus(&fields[0].focus_handle(cx), cx));
@@ -312,7 +334,7 @@ fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestApp
                     && field.bottom() <= bounds("secret-submit:ask").top(),
                 "{index} {field:?}"
             );
-            assert!(bounds("secret-decline:ask").bottom() <= px(480.));
+            assert!(bounds("secret-decline:ask").bottom() <= px(400.));
         });
         win.simulate_input("example-value");
         win.simulate_keystrokes("enter");

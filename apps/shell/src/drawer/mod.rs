@@ -895,6 +895,9 @@ impl AgentSurface {
             return false;
         };
         let Some(form) = &focus.secret else { return false };
+        if !focus.panel.contains_focused(window, cx) {
+            return false;
+        }
         let key = &event.keystroke;
         let focused = form.focused(window, cx);
         if key.modifiers.modified() || focused.is_some_and(|idx| form.inputs[idx].read(cx).is_composing()) {

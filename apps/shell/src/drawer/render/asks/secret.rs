@@ -87,26 +87,29 @@ impl AgentSurface {
         };
         let short = chrome::short_display(window, p);
         let pad = if short { 6. } else { 12. };
+        let scope = "Temporary file · up to 24h · not saved in chat";
+        let gap = px(if short { 4. } else { 8. });
+        let scope_line = div()
+            .flex_none()
+            .w_full()
+            .px(px(pad))
+            .pb(gap)
+            .text_size(p.interface.px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .line_height(p.interface.line(18.))
+            .child(scope);
         let mut body = div()
             .id("private-input-scroll")
+            .aria_description(format!("{} · {scope}", secret.reason))
             .w_full()
             .min_h_0()
-            .max_h((window.viewport_size().height - px(265.)).clamp(px(72.), p.grow(390.)))
+            .max_h((window.viewport_size().height - p.grow(290.)).clamp(p.grow(62.), p.grow(370.)))
             .overflow_y_scroll()
             .px(px(pad))
             .pb(px(4.))
             .flex()
             .flex_col()
-            .gap(px(if short { 4. } else { 8. }))
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .text_size(p.interface.px(style::SMALL))
-                    .text_color(rgb(p.muted))
-                    .line_height(p.interface.line(18.))
-                    .child("Temporary file · up to 24h · not saved in chat"),
-            )
+            .gap(gap)
             .child(
                 div()
                     .flex_none()
@@ -225,6 +228,7 @@ impl AgentSurface {
         }
         panel
             .min_h_0()
+            .child(scope_line)
             .child(request_details(body, scroll, false, p))
             .child(actions)
     }
