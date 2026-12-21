@@ -467,7 +467,10 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::RemoveQuoteAt(place) => {
                     let staged = model.read(cx).agent.render_snapshot().staged_quotes;
                     if let Some(quote) = staged.get(place) {
-                        let removal = AgentIntent::RemoveQuote(quote.id);
+                        let removal = AgentIntent::RemoveQuote {
+                            id: quote.id,
+                            comment: None,
+                        };
                         let effects = model.update(cx, |m, _| m.agent.handle_intent(removal));
                         apply_effects_from_app(&model, effects, cx);
                     }
@@ -594,7 +597,10 @@ mod tests {
                     Then::RemoveQuoteAt(place) => {
                         let staged = controller.render_snapshot().staged_quotes;
                         assert!(staged.len() > place, "{name}: quote {place} is staged");
-                        AgentIntent::RemoveQuote(staged[place].id)
+                        AgentIntent::RemoveQuote {
+                            id: staged[place].id,
+                            comment: None,
+                        }
                     }
                     Then::EditQuote(place) => {
                         assert!(

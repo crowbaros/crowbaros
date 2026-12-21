@@ -1429,7 +1429,7 @@ impl AgentController {
                 }
             }
             AgentIntent::UpdateQuote { id, comment } => {
-                if self.composer.update_quote(&self.state, id, comment) {
+                if self.composer.update_quote(&self.state, id, comment).is_some() {
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
@@ -1444,8 +1444,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::RemoveQuote(id) => {
-                if self.composer.remove_quote(&self.state, id) {
+            AgentIntent::RemoveQuote { id, comment } => {
+                if self.composer.remove_quote(&self.state, id, comment) {
                     let has_quotes = self.composer.has_current_quotes(&self.state);
                     self.asks
                         .sync_composer_placeholder(&self.state, has_quotes, &mut effects);

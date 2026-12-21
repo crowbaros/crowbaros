@@ -804,7 +804,14 @@ impl Tray<'_, '_> {
                 format!("staged-quote-remove-{q_id}"),
                 format!("Remove quote {number}"),
                 move |this, w, cx| {
-                    this.remove_staged_quotes(AgentIntent::RemoveQuote(q_id), w, cx);
+                    this.remove_staged_quotes(
+                        AgentIntent::RemoveQuote {
+                            id: q_id,
+                            comment: None,
+                        },
+                        w,
+                        cx,
+                    );
                 },
             )
             .aria_description(description)

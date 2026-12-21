@@ -1629,9 +1629,18 @@ impl AgentSurface {
             CardEvent::Confirm { .. } => self.confirm_quote_popover(window, cx),
             CardEvent::Cancel => self.cancel_quote_popover(window, cx),
             CardEvent::Remove => {
-                if let Some(id) = self.quote_editing_id() {
-                    self.cancel_quote_popover(window, cx);
-                    self.remove_staged_quotes(AgentIntent::RemoveQuote(id), window, cx);
+                if let Some(id) = self.quote_editing_id()
+                    && let Some((popover, comment)) = self.take_comment(cx)
+                    && self.model.read(cx).agent.matches_draft_target(&popover.target)
+                {
+                    self.remove_staged_quotes(
+                        AgentIntent::RemoveQuote {
+                            id,
+                            comment: Some(comment),
+                        },
+                        window,
+                        cx,
+                    );
                 }
             }
             CardEvent::OpenSource => {
@@ -2121,6 +2130,9 @@ impl AgentSurface {
 
     /// Removes staged quotes, and offers for a few seconds to put them back.
     pub(crate) fn remove_staged_quotes(&mut self, removal: AgentIntent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(removal, AgentIntent::ClearQuotes) && !self.leave_quote_edit(window, cx) {
+            return;
+        }
         self.dispatch_intent(removal, window, cx);
         self.quotes.removals += 1;
         self.focus_composer(window, cx);

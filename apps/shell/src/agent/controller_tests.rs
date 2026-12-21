@@ -8530,7 +8530,10 @@ fn a_removed_quote_goes_back_where_it_was_until_the_person_sends_or_moves_on() {
     };
     let second = ctrl.render_snapshot().staged_quotes[1].id;
 
-    let _ = ctrl.handle_intent(AgentIntent::RemoveQuote(second));
+    let _ = ctrl.handle_intent(AgentIntent::RemoveQuote {
+        id: second,
+        comment: None,
+    });
     assert_eq!(staged(&ctrl), ["first", "third"]);
     assert_eq!(ctrl.render_snapshot().removed_quotes, 1);
     let effects = ctrl.handle_intent(AgentIntent::RestoreQuotes);

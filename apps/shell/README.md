@@ -843,7 +843,8 @@ historical behavior evidence, not a current Fedora workflow.
   to return to the question before sending the message.
   **Clear quotes** removes all the quotes.
   After removing one or more quotes, Shift+Tab from the message reaches
-  **Undo** for six seconds. It stays available while focused.
+  **Undo** for six seconds. It stays available while focused and restores
+  the quotes in order, including the comment you were editing.
   **Clear files** removes the images and documents. The text, quotes
   and delegate stay in the draft. Removing a file or quote returns the
   keyboard to the message. You can dismiss a skipped file notice.

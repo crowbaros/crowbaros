@@ -700,21 +700,16 @@ impl Composer {
         }
     }
 
-    pub(super) fn update_quote(&mut self, state: &AgentState, id: u64, comment: String) -> bool {
+    pub(super) fn update_quote(&mut self, state: &AgentState, id: u64, comment: String) -> Option<u64> {
         let key = self.active_key(state);
-        let Some(list) = self.quotes.get_mut(&key) else {
-            return false;
-        };
-        let Some(quote) = list.iter_mut().find(|q| q.id == id) else {
-            return false;
-        };
+        let quote = self.quotes.get_mut(&key)?.iter_mut().find(|q| q.id == id)?;
         if quote.comment == comment {
-            return false;
+            return None;
         }
         quote.id = self.next_quote_id;
         self.next_quote_id += 1;
         quote.comment = comment;
-        true
+        Some(quote.id)
     }
 
     pub(super) fn remove_quote_image(&mut self, state: &AgentState, quote_id: u64, image_id: u64) -> bool {
@@ -740,7 +735,10 @@ impl Composer {
         true
     }
 
-    pub(super) fn remove_quote(&mut self, state: &AgentState, id: u64) -> bool {
+    pub(super) fn remove_quote(&mut self, state: &AgentState, id: u64, comment: Option<String>) -> bool {
+        let id = comment
+            .and_then(|text| self.update_quote(state, id, text))
+            .unwrap_or(id);
         let key = self.active_key(state);
         let Some(list) = self.quotes.get_mut(&key) else {
             return false;
