@@ -134,13 +134,21 @@ fn zoom_follows_the_pointer_and_does_not_change_export_resolution() {
     let mut e = editor();
     let window = Pt::from_xy(1280., 800.);
     let pointer = Pt::from_xy(600., 400.);
-    let at = e.viewport(canvas(window)).image(pointer);
-    e.zoom_at(canvas(window), pointer, 1.5);
-    assert!(e.viewport(canvas(window)).image(pointer).distance(at) < 0.001);
+    let at = e.viewport(canvas(window, Default::default())).image(pointer);
+    e.zoom_at(canvas(window, Default::default()), pointer, 1.5);
+    assert!(
+        e.viewport(canvas(window, Default::default()))
+            .image(pointer)
+            .distance(at)
+            < 0.001
+    );
     e.pan_from(pointer);
     e.motion(pointer + Pt::from_xy(8., 10.), false, false);
     e.finish();
-    assert_eq!(e.viewport(canvas(window)).screen(at), Pt::from_xy(608., 410.));
+    assert_eq!(
+        e.viewport(canvas(window, Default::default())).screen(at),
+        Pt::from_xy(608., 410.)
+    );
     assert_eq!(e.picture().render().unwrap().dimensions(), (160, 120));
 }
 
@@ -447,7 +455,7 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("not editing")
         };
-        let viewport = e.viewport(canvas(super::input::window_size(w)));
+        let viewport = e.viewport(canvas(super::input::window_size(w), Default::default()));
         for (handle, _) in e.crop_handles(viewport) {
             assert!(
                 px(handle.y - 5.) > top && px(handle.y + 5.) < bottom,
@@ -545,7 +553,7 @@ fn resizing_during_selection_keeps_the_visible_region_aligned_with_the_frozen_pi
 #[test]
 fn crop_handles_move_only_the_chosen_edges_and_undo_restores_hidden_pixels() {
     let mut e = editor();
-    let viewport = e.viewport(canvas(Pt::from_xy(800., 600.)));
+    let viewport = e.viewport(canvas(Pt::from_xy(800., 600.), Default::default()));
     let handles = e.crop_handles(viewport);
     assert_eq!(handles.len(), 8);
     for (at, side) in handles {
@@ -1142,7 +1150,11 @@ fn reversing_a_pan_moves_at_once_and_horizontal_scrolling_leaves_zoom_and_size_a
             let Screen::Edit(e) = &v.screen else {
                 panic!("not editing")
             };
-            (e.viewport(canvas(Pt::from_xy(800., 600.))).origin, e.zoom, e.width)
+            (
+                e.viewport(canvas(Pt::from_xy(800., 600.), Default::default())).origin,
+                e.zoom,
+                e.width,
+            )
         })
     };
     scroll(&mut win, 5000., 0., false);
@@ -1167,7 +1179,7 @@ fn the_crop_can_be_widened_after_annotating_but_never_beyond_the_edited_source()
         draw(&mut e, Tool::Crop, Pt::from_xy(0., 0.), Pt::from_xy(100., 70.));
         draw(&mut e, Tool::Redact, Pt::from_xy(40., 30.), Pt::from_xy(50., 40.));
         e.choose(Tool::Select);
-        let viewport = e.viewport(canvas(Pt::from_xy(800., 600.)));
+        let viewport = e.viewport(canvas(Pt::from_xy(800., 600.), Default::default()));
         let (handle, _) = e.crop_handles(viewport)[4];
         assert!(e.begin_recrop(viewport, handle));
         e.motion(viewport.image(handle) + Pt::from_xy(200., 200.), false, false);

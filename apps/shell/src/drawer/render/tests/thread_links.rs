@@ -1621,6 +1621,35 @@ fn a_reopened_comment_only_adds_its_quote_once_and_only_to_its_own_thread(cx: &m
 }
 
 #[gpui::test]
+fn returning_to_an_unfinished_comment_in_a_short_drawer_keeps_its_text_capped(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    win.simulate_input("Check dates");
+    let model = view.read_with(win, |v, _| v.model.clone());
+    crate::ui::text_sizes::set(&model, 20, win);
+    win.simulate_resize(size(px(360.), px(500.)));
+    win.run_until_parked();
+    for thread in ["t-abc", "parent"] {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx)));
+        win.run_until_parked();
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":thread,"turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":thread}
+            ]}),
+        );
+    }
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    let (comment, drawer) = view.read_with(win, |v, cx| {
+        (
+            v.quote_comment_entity().read(cx).palette.text_size().px(),
+            v.palette(cx).text_size().px(),
+        )
+    });
+    assert_eq!((comment, drawer), (13, 13));
+}
+
+#[gpui::test]
 fn visiting_another_thread_keeps_an_unfinished_comment_with_its_own_passage(cx: &mut TestAppContext) {
     let (view, win) = quote_exhibition_link(cx);
     win.simulate_input("Check dates");

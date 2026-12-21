@@ -39,7 +39,10 @@ pub use color::{
     contrast_fg, contrast_ratio, ensure_contrast, from_rgb, hex, hex_bare, hsl_to_rgb, mix, parse_hex,
     relative_luminance, rgb_components, rgb_to_hsl,
 };
-pub use generators::{render_foot_ini, render_gtk_css, render_gtk_settings};
+pub use generators::{
+    GTK_INTERFACE_SETTINGS, GTK_TEXT_SCALING_KEY, gtk_text_scaling_factor, render_foot_ini, render_gtk_css,
+    render_gtk_settings,
+};
 pub use store::{ThemeStore, ThemeSubscription, ThemeWatcher};
 
 use serde::{Deserialize, Serialize};
@@ -184,6 +187,8 @@ pub struct ActiveTheme {
     pub visuals: style::StyleSettings,
     #[serde(default, skip_serializing_if = "typography::Typography::is_default")]
     pub typography: typography::Typography,
+    #[serde(default, skip_serializing_if = "typography::TextSize::is_default")]
+    pub text_size: typography::TextSize,
     #[serde(default, skip_serializing_if = "icons::Icons::is_default")]
     pub icons: icons::Icons,
     #[serde(default, skip_serializing_if = "cursor::Cursor::is_default")]
@@ -215,6 +220,7 @@ impl ActiveTheme {
             contrast: accessibility::ContrastMode::Standard,
             visuals: style::StyleSettings::default(),
             typography: typography::Typography::default(),
+            text_size: typography::TextSize::DEFAULT,
             icons: icons::Icons::default(),
             cursor: cursor::Cursor::default(),
             generation: 0,
@@ -249,6 +255,7 @@ impl ActiveTheme {
     pub fn follow_saved(&mut self, saved: &Self) {
         self.visuals = saved.visuals;
         self.typography.locked = saved.typography.locked;
+        self.text_size = saved.text_size;
         self.icons.locked = saved.icons.locked;
         self.cursor.locked = saved.cursor.locked;
         self.studio = saved.studio;

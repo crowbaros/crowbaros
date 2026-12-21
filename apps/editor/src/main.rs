@@ -333,8 +333,10 @@ fn control(label: &'static str, action: impl Action, p: UiPalette) -> gpui::Stat
         .id(label)
         .role(gpui::Role::Button)
         .aria_label(label)
-        .px_3()
-        .py_1()
+        .h(p.grow(29.))
+        .px(px(12.))
+        .flex()
+        .items_center()
         .rounded_md()
         .cursor_pointer()
         .text_size(p.interface.px(13.))
@@ -433,8 +435,8 @@ impl Render for Editor {
                 div()
                     .id(("tab", i))
                     .flex_shrink_0()
-                    .px_4()
-                    .py_2()
+                    .px(px(16.))
+                    .py(px(8.))
                     .cursor_pointer()
                     .when(i == self.active, |d| {
                         d.border_b_2().border_color(rgb(p.focus)).bg(rgb(p.canvas))
@@ -452,10 +454,10 @@ impl Render for Editor {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(4.))
                     .flex_wrap()
-                    .px_2()
-                    .py_1()
+                    .px(px(8.))
+                    .py(px(4.))
                     .bg(rgb(p.surface))
                     .relative()
                     .child(control("New", New, p))
@@ -520,7 +522,7 @@ impl Render for Editor {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .p_3()
+            .p(px(12.))
             .child(body)
             .when(self.prompt.is_some(), |d| d.child(div().absolute().inset_0().occlude()));
         view.child(self.spelling_area(body, cx))
@@ -528,8 +530,8 @@ impl Render for Editor {
             .child(
                 div()
                     .flex_shrink_0()
-                    .px_4()
-                    .py_1()
+                    .px(px(16.))
+                    .py(px(4.))
                     .bg(rgb(p.surface))
                     .text_color(rgb(p.muted))
                     .text_size(p.interface.px(12.))
@@ -647,26 +649,85 @@ mod tests {
     }
 
     #[gpui::test]
-    fn code_and_interface_sizes_follow_their_own_choices(cx: &mut TestAppContext) {
-        use crowbar_ui::crowbar_theme::typography::Size;
+    fn the_toolbar_and_the_document_both_follow_the_text_size(cx: &mut TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
         use gpui_component::Theme;
 
         cx.update(init);
         cx.update(|cx| {
-            let mut palette = UiPalette::default();
-            for (ui, code, ui_size, code_size) in [
-                (Size::Small, Size::Large, 15., 16.),
-                (Size::Large, Size::Small, 18., 13.),
-                (Size::Medium, Size::Medium, 16., 14.),
-            ] {
-                palette.interface.size = ui;
-                palette.mono.size = code;
-                appearance::apply(palette, cx);
+            for (text, interface, document) in [(11, 14., 12.), (13, 16., 14.), (20, 25., 22.)] {
+                let size = TextSize::new(text).unwrap();
+                appearance::apply(UiPalette::default().with_text_size(size), cx);
                 let theme = Theme::global(cx);
-                assert_eq!(theme.font_size, px(ui_size));
-                assert_eq!(theme.mono_font_size, px(code_size));
+                assert_eq!(theme.font_size, px(interface), "{text}px");
+                assert_eq!(theme.mono_font_size, px(document), "{text}px");
+                assert_eq!(theme.font_size, px(size.scale(16.)), "{text}px");
+                assert_eq!(theme.mono_font_size, px(size.scale(14.)), "{text}px");
             }
         });
+    }
+
+    #[gpui::test]
+    fn the_toolbar_grows_with_larger_text_never_shrinks_and_keeps_its_controls_apart(cx: &mut TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        cx.update(init);
+        let mut handle = None;
+        let (_, win) = cx.add_window_view(|w, cx| {
+            let editor = cx.new(|cx| Editor::new(vec![path.clone()], w, cx));
+            handle = Some(editor.clone());
+            Root::new(editor, w, cx)
+        });
+        let editor = handle.unwrap();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        for (width, height) in [(520_f32, 320_f32), (960., 640.)] {
+            win.simulate_resize(gpui::size(px(width), px(height)));
+            let mut heights = Vec::new();
+            let mut spacing = Vec::new();
+            for text in [11, 13, 20] {
+                let size = TextSize::new(text).unwrap();
+                editor.update(win, |editor, cx| {
+                    editor.palette = UiPalette::default().with_text_size(size);
+                    appearance::apply(editor.palette, cx);
+                    cx.notify();
+                });
+                win.run_until_parked();
+                let at = format!("{width}x{height} at {text}px");
+                assert_eq!(win.update(|w, _| w.rem_size()), px(size.scale(16.)), "{at}");
+                let tree = crowbar_ui::assert_window_tree(win);
+                let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+                assert!(crossings.is_empty(), "{at}: {crossings:?}");
+                let label = px(size.scale(13.)) * std::f32::consts::GOLDEN_RATIO;
+                for name in ["New", "Open", "Save", "Save as", "Ask Agent"] {
+                    let b = tree.find(gpui::Role::Button, name).unwrap().bounds.unwrap();
+                    assert!(
+                        b.x0 >= 0. && b.x1 <= f64::from(width) * scale && b.y1 <= f64::from(height) * scale,
+                        "{at}: {name} {b:?}"
+                    );
+                    assert!(
+                        b.height() / scale >= f64::from(f32::from(label)) - 0.5,
+                        "{at}: {name} {b:?}"
+                    );
+                }
+                heights.push(tree.find(gpui::Role::Button, "Save").unwrap().bounds.unwrap().height());
+                let new = tree.find(gpui::Role::Button, "New").unwrap().bounds.unwrap();
+                let open = tree.find(gpui::Role::Button, "Open").unwrap().bounds.unwrap();
+                spacing.push((new.x0, open.x0 - new.x1));
+            }
+            assert!(
+                spacing.iter().all(|(inset, gap)| *gap > 0.
+                    && (inset - spacing[0].0).abs() < 0.5
+                    && (gap - spacing[0].1).abs() < 0.5),
+                "{width}: {spacing:?}"
+            );
+            assert!(
+                (heights[0] - heights[1]).abs() < 0.5 && heights[1] < heights[2],
+                "{width}: {heights:?}"
+            );
+        }
     }
 
     #[gpui::test]

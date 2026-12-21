@@ -15,7 +15,7 @@ use crate::{
     agent::types::ThreadSummary,
     compositor::{AGENT_WORKSPACE, ActiveWindowUse, Request, Snapshot},
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    ui::{BAR_HEIGHT, Close, layer},
+    ui::{Close, bar_strip, layer},
 };
 
 /// One thread's chip in the bar.
@@ -234,7 +234,7 @@ impl Render for ChipTip {
                 .border_1()
                 .border_color(rgb(p.line))
                 .font_family("Manrope")
-                .text_size(px(11.5))
+                .text_size(p.interface.px(11.5))
                 .text_color(rgb(p.text))
                 .child(self.label.clone()),
         )
@@ -321,7 +321,7 @@ impl WindowMenu {
             .border_color(rgb(p.line))
             .cursor_pointer()
             .hover(|s| s.opacity(0.85))
-            .text_size(px(11.))
+            .text_size(p.interface.px(11.))
             .text_color(rgb(p.text))
             .when(focused, |d| {
                 d.border_dashed().border_color(rgb(crowbar_ui::compact::signal(p.ui)))
@@ -377,7 +377,7 @@ impl Render for WindowMenu {
             .role(Role::Group)
             .aria_label(title.clone())
             .w(width)
-            .max_h((size.height - px(BAR_HEIGHT + 10.)).max(px(40.)))
+            .max_h((size.height - px(bar_strip(p.text_size(), size.width.into()) + 10.)).max(px(40.)))
             .p(px(if narrow { 5. } else { 8. }))
             .flex()
             .flex_col()
@@ -387,15 +387,15 @@ impl Render for WindowMenu {
             .border_1()
             .border_color(rgb(p.line))
             .text_color(rgb(p.text))
-            .text_size(px(12.))
-            .line_height(px(15.))
+            .text_size(p.interface.px(12.))
+            .line_height(p.interface.line(15.))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex_none()
                     .px(px(6.))
                     .pb(px(3.))
-                    .text_size(px(11.))
+                    .text_size(p.interface.px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .truncate()
@@ -443,7 +443,13 @@ impl Render for WindowMenu {
                                     .child(entry.label.clone()),
                             )
                             .when_some(subtitle, |d, sub| {
-                                d.child(div().text_size(px(10.5)).text_color(rgb(p.muted)).truncate().child(sub))
+                                d.child(
+                                    div()
+                                        .text_size(p.interface.px(10.5))
+                                        .text_color(rgb(p.muted))
+                                        .truncate()
+                                        .child(sub),
+                                )
                             }),
                     )
                     .child(div().flex_none().flex().items_center().gap(px(4.)).children(buttons)),
@@ -454,7 +460,7 @@ impl Render for WindowMenu {
             .key_context("AgentWindowMenu")
             .track_focus(&self.focus)
             .size_full()
-            .pt(px(BAR_HEIGHT + 4.))
+            .pt(px(bar_strip(p.text_size(), size.width.into()) + 4.))
             .pl(left)
             .flex()
             .items_start()

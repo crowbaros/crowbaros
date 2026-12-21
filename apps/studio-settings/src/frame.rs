@@ -258,7 +258,7 @@ impl Settings {
                     .gap_2()
                     .child(disclosure(p, false))
             });
-        row.h(px(Layout::PAGE_BAR))
+        row.h(p.grow(Layout::PAGE_BAR))
             .when(history && !open, |row| {
                 row.children(self.pages.appearance.history_back(p, w, cx))
             })
@@ -294,7 +294,7 @@ impl Settings {
         )
         .role(Role::Tab)
         .aria_selected(selected)
-        .line_height(px(23.))
+        .line_height(p.interface.line(23.))
         .justify_start()
         .flex_none()
         .px_2()
@@ -320,7 +320,7 @@ impl Settings {
             .pl(px(6.))
             .pr(px(18.))
             .py(px(3.))
-            .children(PageId::ALL.map(|page| self.page_tab(page, p, w, cx).h(px(28.)).rounded(px(6.))));
+            .children(PageId::ALL.map(|page| self.page_tab(page, p, w, cx).h(p.grow(28.)).rounded(px(6.))));
         div()
             .relative()
             .flex_1()
@@ -599,7 +599,7 @@ impl Settings {
                                     .role(Role::Alert)
                                     .aria_label(message.clone())
                                     .text_size(p.interface.px(13.))
-                                    .line_height(px(18.))
+                                    .line_height(p.interface.line(18.))
                                     .child(message),
                             ),
                     )

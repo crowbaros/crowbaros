@@ -238,9 +238,9 @@ impl Render for Calc {
                 &["0", ".", "=", "+"][..],
             ]);
         }
-        let mut keys = div().flex().flex_col().gap_2();
+        let mut keys = div().flex().flex_col().gap(px(8.));
         for (row, group) in rows.iter().enumerate() {
-            let mut row_div = div().flex().gap_2();
+            let mut row_div = div().flex().gap(px(8.));
             for (col, &s) in group.iter().enumerate() {
                 let action = match s {
                     "=" => Control::Evaluate,
@@ -262,7 +262,7 @@ impl Render for Calc {
                     )
                     .flex_1()
                     .min_w_0()
-                    .px_1(),
+                    .px(px(4.)),
                 );
             }
             keys = keys.child(row_div);
@@ -270,8 +270,8 @@ impl Render for Calc {
         let mut display = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .pb_3()
+            .gap(px(8.))
+            .pb(px(12.))
             .child(
                 div()
                     .text_color(rgb(p.muted))
@@ -299,7 +299,7 @@ impl Render for Calc {
                     .child(result),
             );
         if self.calculator.page == Page::Programmer {
-            let mut widths = div().flex().gap_2();
+            let mut widths = div().flex().gap(px(8.));
             for n in [8, 16, 32, 64] {
                 widths = widths.child(
                     self.control(
@@ -313,8 +313,8 @@ impl Render for Calc {
                         cx,
                     )
                     .flex_1()
-                    .px_1()
-                    .h(px(32.)),
+                    .px(px(4.))
+                    .h(p.grow(32.)),
                 );
             }
             display = display.child(widths);
@@ -323,13 +323,13 @@ impl Render for Calc {
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
                 .and_then(|v| v.bases());
-            display = display.child(div().flex().flex_col().gap_1().children(
+            display = display.child(div().flex().flex_col().gap(px(4.)).children(
                 ["HEX", "DEC", "OCT", "BIN"].into_iter().enumerate().map(|(i, label)| {
                     div()
                         .flex()
-                        .gap_3()
+                        .gap(px(12.))
                         .text_size(p.interface.px(12.))
-                        .child(div().w(px(32.)).text_color(rgb(p.muted)).child(label))
+                        .child(div().w(p.grow(32.)).text_color(rgb(p.muted)).child(label))
                         .child(
                             div()
                                 .id(("base", i))
@@ -362,7 +362,7 @@ impl Render for Calc {
                 w,
                 cx,
             )
-            .h(px(30.));
+            .h(p.grow(30.));
         let mut history_list = div()
             .id("history")
             .flex_1()
@@ -370,7 +370,7 @@ impl Render for Calc {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(8.))
             .when(history_items.is_empty(), |d| {
                 d.child(
                     div()
@@ -387,10 +387,10 @@ impl Render for Calc {
                     cx,
                 )
                 .h_auto()
-                .p_3()
+                .p(px(12.))
                 .flex_col()
                 .items_start()
-                .gap_1()
+                .gap(px(4.))
                 .font(p.mono.font())
                 .text_size(p.mono.px(13.))
                 .text_ellipsis()
@@ -422,8 +422,8 @@ impl Render for Calc {
             .border_color(rgb(p.line))
             .flex()
             .flex_col()
-            .p_4()
-            .gap_3()
+            .p(px(16.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
@@ -435,9 +435,9 @@ impl Render for Calc {
             .child(history_list);
         let mut mode_bar = div()
             .flex()
-            .gap_2()
-            .px_4()
-            .py_3()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(12.))
             .border_b_1()
             .border_color(rgb(p.line));
         for (i, page) in [Page::Standard, Page::Scientific, Page::Programmer]
@@ -470,7 +470,7 @@ impl Render for Calc {
                     cx,
                 )
                 .flex_1();
-            Some(div().flex().gap_2().mt_3().child(clear_btn).child(copy_btn))
+            Some(div().flex().gap(px(8.)).mt(px(12.)).child(clear_btn).child(copy_btn))
         } else {
             None
         };
@@ -517,14 +517,14 @@ impl Render for Calc {
                             .id("calculator-body")
                             .flex_1()
                             .min_w_0()
-                            .p_4()
+                            .p(px(16.))
                             .overflow_y_scroll()
                             .child(display)
                             .child(keys)
                             .children(non_prog_actions)
                             .child(
                                 div()
-                                    .mt_3()
+                                    .mt(px(12.))
                                     .text_size(p.interface.px(12.))
                                     .text_color(rgb(p.muted))
                                     .child(match self.calculator.page {
@@ -538,9 +538,9 @@ impl Render for Calc {
             )
             .child(
                 div()
-                    .h(px(32.))
+                    .h(p.grow(32.))
                     .flex_shrink_0()
-                    .px_4()
+                    .px(px(16.))
                     .flex()
                     .items_center()
                     .border_t_1()

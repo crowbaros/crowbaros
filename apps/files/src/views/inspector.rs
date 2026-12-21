@@ -90,8 +90,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                     .font(p.mono.font())
                     .text_size(p.mono.px(TEXT_TECHNICAL))
                     .text_color(rgb(p.text))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .child(value),
             )
     };
@@ -160,7 +159,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                 crowbar_ui::ButtonVariant::Secondary,
                 job.is_some(),
             )
-            .h(px(32.))
+            .h(p.grow(32.))
             .w_full()
             .when_some(job, |button, shown| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
@@ -212,7 +211,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
             div().p(px(16.)).flex_shrink_0().child(
                 div()
                     .id("inspector-cta")
-                    .h(px(36.))
+                    .h(p.grow(36.))
                     .px(px(14.))
                     .rounded(px(4.))
                     .bg(rgb(p.accent))

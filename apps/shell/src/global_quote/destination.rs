@@ -161,7 +161,7 @@ impl GlobalQuotePopover {
             .role(Role::ListBox)
             .aria_label("Quote destination")
             .w_full()
-            .max_h(px(max_height.clamp(100., 270.)))
+            .max_h(px(max_height.clamp(p.grow(100.).into(), p.grow(270.).into())))
             .overflow_y_scroll()
             .track_scroll(&picker.scroll)
             .rounded(px(tokens::RADIUS_M))
@@ -176,7 +176,7 @@ impl GlobalQuotePopover {
             list = list.child(
                 div()
                     .p(px(8.))
-                    .text_size(px(tokens::SMALL))
+                    .text_size(p.interface.px(tokens::SMALL))
                     .text_color(rgb(p.muted))
                     .child("No matching destinations"),
             );
@@ -205,16 +205,16 @@ impl GlobalQuotePopover {
                     .hover(move |s| s.bg(rgb(tokens::hover_fill(p))))
                     .child(
                         div()
-                            .text_size(px(tokens::UI))
-                            .line_height(px(18.))
+                            .text_size(p.interface.px(tokens::UI))
+                            .line_height(p.interface.line(18.))
                             .text_color(rgb(p.text))
                             .text_ellipsis()
                             .child(choice.title.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(tokens::SMALL))
-                            .line_height(px(17.))
+                            .text_size(p.interface.px(tokens::SMALL))
+                            .line_height(p.interface.line(17.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
                             .child(choice.detail.clone()),
@@ -243,7 +243,7 @@ impl GlobalQuotePopover {
             .child(list)
             .child(
                 div()
-                    .text_size(px(tokens::META))
+                    .text_size(p.interface.px(tokens::META))
                     .text_color(rgb(p.muted))
                     .child("↑↓ move · Enter choose · Esc back"),
             )

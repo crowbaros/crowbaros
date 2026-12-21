@@ -154,36 +154,36 @@ pub(crate) struct Card {
 impl Card {
     /// The height of the rows this card shows besides its header, excerpt,
     /// comment and actions.
-    pub(crate) fn parts_height(&self) -> f32 {
+    pub(crate) fn parts_height(&self, p: Palette) -> f32 {
         let row = |shown: bool, height: f32| if shown { height + fit::GAP } else { 0. };
+        let line = f32::from(fit::line(p));
         let source_lines = self.source.as_deref().map_or(0, |label| label.lines().count() + 1);
-        let mut height = row(self.source.is_some(), source_lines as f32 * fit::LINE)
-            + row(self.destination.is_some(), fit::DESTINATION)
-            + row(self.notice.is_some(), 2. * fit::LINE);
+        let mut height = row(self.source.is_some(), source_lines as f32 * line)
+            + row(self.destination.is_some(), fit::destination_row(p))
+            + row(self.notice.is_some(), 2. * line);
         if self.chooser.is_none() {
-            let ((_, picture), lines) = fit::pictures(self.pictures.len(), self.width, self.tallest);
-            height += row(self.attach.is_some(), tokens::CONTROL)
+            let ((_, picture), lines) = fit::pictures(self.pictures.len(), self.width, self.tallest, p);
+            height += row(self.attach.is_some(), fit::control(p).into())
                 + row(!self.pictures.is_empty(), lines as f32 * (picture + 6.) - 6.)
-                + row(self.actions.hint_apart(), 2. * fit::HINT_LINE);
+                + row(self.actions.hint_apart(), 2. * f32::from(fit::hint_line(p)));
         }
         height
     }
 
-    /// How this card fits its room.
-    pub(crate) fn fit(&self) -> Fit {
-        Fit::new(self.room, self.parts_height(), !self.excerpt.is_empty())
+    /// How this card fits its room at the text size of `p`.
+    pub(crate) fn fit(&self, p: Palette) -> Fit {
+        Fit::new(self.room, self.parts_height(p), !self.excerpt.is_empty(), p)
     }
 
-    /// The card's height with `lines` of comment, for placing it before
-    /// its room is known.
-    pub(crate) fn estimated_height(&self, lines: usize) -> f32 {
-        let (parts, excerpt) = (self.parts_height(), !self.excerpt.is_empty());
-        let line = composer::TWO_LINE_HEIGHT - composer::ONE_LINE_HEIGHT;
+    /// The card's height with `lines` of comment at the text size of `p`,
+    /// for placing it before its room is known.
+    pub(crate) fn estimated_height(&self, lines: usize, p: Palette) -> f32 {
+        let (parts, excerpt) = (self.parts_height(p), !self.excerpt.is_empty());
         let fit = Fit {
-            comment: composer::ONE_LINE_HEIGHT + lines.saturating_sub(1) as f32 * line,
-            ..Fit::new(f32::MAX, parts, excerpt)
+            comment: composer::box_height(lines.max(1), p).into(),
+            ..Fit::new(f32::MAX, parts, excerpt, p)
         };
-        fit.height(parts, excerpt)
+        fit.height(parts, excerpt, p)
     }
 
     fn parts(&self) -> Parts {
@@ -552,12 +552,12 @@ impl QuoteCard {
             .aria_label(label.clone())
             .relative()
             .flex_none()
-            .h(px(tokens::CONTROL))
+            .h(fit::control(p))
             .px(px(9.))
             .rounded(px(tokens::RADIUS_S))
             .flex()
             .items_center()
-            .text_size(px(tokens::SMALL))
+            .text_size(p.interface.px(tokens::SMALL))
             .font_weight(FontWeight::MEDIUM)
             .border_1()
             .border_color(transparent_black())
@@ -615,7 +615,7 @@ impl QuoteCard {
             card.actions.hint = status.into();
         }
         card.actions.enabled &= !self.pasting(cx);
-        let fit = card.fit();
+        let fit = card.fit(p);
         let parts = card.parts();
         let keys = Keys {
             destination: card.destination.is_some(),
@@ -666,8 +666,8 @@ impl QuoteCard {
                     .id("quote-card-notice")
                     .role(Role::Status)
                     .aria_label(notice)
-                    .text_size(px(tokens::SMALL))
-                    .line_height(px(fit::LINE))
+                    .text_size(p.interface.px(tokens::SMALL))
+                    .line_height(fit::line(p))
                     .text_color(rgb(p.text))
                     .child(notice)
             }));
@@ -697,7 +697,7 @@ impl QuoteCard {
                         .rounded(px(tokens::RADIUS_M)),
                 )
                 .when(hint_apart, |body| {
-                    body.child(hint(actions.hint.clone(), true, self.hint_ink(p, p.elevated(), cx)))
+                    body.child(hint(actions.hint.clone(), true, self.hint_ink(p, p.elevated(), cx), p))
                 })
                 .child(self.footer(actions, mark.as_ref(), p, &report, cx));
         }
@@ -707,7 +707,7 @@ impl QuoteCard {
     fn header(&self, code_language: Option<String>, p: Palette, report: &Report) -> Div {
         div()
             .w_full()
-            .h(px(fit::HEADER))
+            .h(fit::header(p))
             .flex()
             .items_center()
             .justify_between()
@@ -720,8 +720,9 @@ impl QuoteCard {
                     .gap(px(6.))
                     .child(
                         div()
+                            .debug_selector(|| "quote-card-title".into())
                             .flex_none()
-                            .text_size(px(tokens::UI))
+                            .text_size(p.interface.px(tokens::UI))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child("Quote"),
@@ -789,8 +790,9 @@ impl QuoteCard {
             .on_mouse_down(MouseButton::Left, keyboard_only)
             .child(
                 div()
+                    .debug_selector(|| "quote-card-to".into())
                     .flex_none()
-                    .text_size(px(tokens::SMALL))
+                    .text_size(p.interface.px(tokens::SMALL))
                     .text_color(rgb(p.muted))
                     .child("To"),
             )
@@ -802,8 +804,8 @@ impl QuoteCard {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(tokens::UI))
-                            .line_height(px(fit::LINE))
+                            .text_size(p.interface.px(tokens::UI))
+                            .line_height(fit::line(p))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .text_ellipsis()
@@ -811,8 +813,8 @@ impl QuoteCard {
                     )
                     .child(
                         div()
-                            .text_size(px(tokens::SMALL))
-                            .line_height(px(17.))
+                            .text_size(p.interface.px(tokens::SMALL))
+                            .line_height(fit::detail_line(p))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
                             .child(to.detail),
@@ -835,13 +837,13 @@ impl QuoteCard {
             .items_center()
             .justify_between()
             .px(px(9.))
-            .h(px(tokens::CONTROL))
+            .h(fit::control(p))
             .rounded(px(tokens::RADIUS_S))
             .bg(rgb(tokens::block_fill(p)))
             .border_1()
             .border_color(transparent_black())
             .focus(tokens::button_focus(p))
-            .text_size(px(tokens::SMALL))
+            .text_size(p.interface.px(tokens::SMALL))
             .text_color(rgb(p.text))
             .child(attach.label)
             .child(shortcut("Ctrl+I", p));
@@ -860,7 +862,7 @@ impl QuoteCard {
     }
 
     fn pictures(&self, pictures: &[Picture], width: f32, tallest: f32, p: Palette, report: &Report, cx: &App) -> Div {
-        let ((w, h), _) = fit::pictures(pictures.len(), width, tallest);
+        let ((w, h), _) = fit::pictures(pictures.len(), width, tallest, p);
         div()
             .flex_none()
             .flex()
@@ -953,12 +955,13 @@ impl QuoteCard {
         };
         div()
             .w_full()
+            .min_h(fit::action_row(p))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.))
             .when(!apart, |row| {
-                row.child(hint(words, false, self.hint_ink(p, p.elevated(), cx)))
+                row.child(hint(words, false, self.hint_ink(p, p.elevated(), cx), p))
             })
             .when(apart, Styled::justify_end)
             .child(
@@ -984,7 +987,7 @@ impl QuoteCard {
     }
 }
 
-fn hint(words: SharedString, apart: bool, ink: u32) -> Stateful<Div> {
+fn hint(words: SharedString, apart: bool, ink: u32, p: Palette) -> Stateful<Div> {
     div()
         .id("quote-card-hint")
         .debug_selector(|| "quote-card-hint".into())
@@ -993,8 +996,8 @@ fn hint(words: SharedString, apart: bool, ink: u32) -> Stateful<Div> {
         .min_w_0()
         .when(apart, Styled::w_full)
         .when(!apart, |hint| hint.flex_1().line_clamp(2).text_ellipsis())
-        .text_size(px(tokens::META))
-        .line_height(px(fit::HINT_LINE))
+        .text_size(p.interface.px(tokens::META))
+        .line_height(fit::hint_line(p))
         .text_color(rgb(ink))
         .child(words)
 }
@@ -1005,8 +1008,8 @@ fn source_line(label: String, p: Palette) -> Stateful<Div> {
         .role(Role::Label)
         .aria_label(format!("Source, {label}"))
         .flex_none()
-        .text_size(px(tokens::SMALL))
-        .line_height(px(fit::LINE))
+        .text_size(p.interface.px(tokens::SMALL))
+        .line_height(fit::line(p))
         .text_color(rgb(p.muted))
         .debug_selector(|| "quote-card-source".into())
         .child(format!("From {label}"))

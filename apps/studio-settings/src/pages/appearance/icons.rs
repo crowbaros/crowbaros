@@ -65,7 +65,7 @@ impl Controls {
         let icons = editor.state.icons();
         let resolved = icons.resolve(editor.state.displayed().studio);
         let locked = icons.locked.is_some();
-        let width = super::content_width(tools.window);
+        let width = tools.width();
         let stack = width < 568.;
         let fields = div()
             .flex()
@@ -258,7 +258,7 @@ impl Controls {
                     .px_2()
                     .when(small, |d| {
                         d.text_size(p.interface.px(12.))
-                            .line_height(px(18.))
+                            .line_height(p.interface.line(18.))
                             .text_center()
                             .px_0()
                     })

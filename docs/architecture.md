@@ -305,6 +305,18 @@ click-through OSD and in Quick Settings (reading `outputs` and applying
 `configure_output`), while Studio Settings applies scale and position
 immediately.
 
+Text size is the person's and not a display's, so Fulcrum has no part in
+it. It is a field of the [saved appearance](../libs/crowbar-theme/README.md#text-size)
+beside reduced motion, with the same history. Studio Settings and the
+`crowbar` command write it through `crowbar-actions`. The shell, which cannot
+write the person's files, asks Base's launcher with `set_text_size`, and its
+Quick Settings row and launcher command share the queue that orders its
+other quick changes. Every reader follows the appearance it already watches:
+apps scale each designed size through `crowbar_ui`'s palette, the portal
+serves GTK's `text-scaling-factor`, the launcher gives GSettings the same
+factor for the apps that read it there, and the generated foot settings and
+a linked Ghostty's carry the font size a new terminal opens at.
+
 Fulcrum owns floating window placement. Its private
 [model](../compositor/src/model/window_placement.rs) resolves the outer frame
 against the pointer display's usable area. The first free slot on the
@@ -1882,8 +1894,8 @@ it. Where no check does, a reviewer holds it.
     words that carry a meaning between programs are each a constant in the
     crate that owns it, and every other crate takes it from there. So is the
     place and the environment of a program from outside, as OpenCode's. What
-    CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, iwd, and BlueZ is one
-    module of `crowbar-actions` for each: its name and path, its command
+    CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, `gsettings`, iwd, and
+    BlueZ is one module of `crowbar-actions` for each: its name and path, its command
     lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
     from that module. The names of the Secret Service on the bus are

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Control, Filter, Layout, ThemeSwitcher, label, row};
+use super::{Control, Filter, Layout, SMALL_ACTION, SMALL_HEADING, ThemeSwitcher, label, row};
 use crate::ui::hint;
 use crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::compact::search_field;
@@ -16,16 +16,17 @@ impl ThemeSwitcher {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let p = self.browser.model.read(cx).palette();
         self.action(control, title, enabled, w, cx)
             .flex_none()
-            .h(px(24.))
+            .h(p.grow(SMALL_ACTION))
             .px(px(5.))
-            .text_size(px(11.5))
+            .text_size(p.interface.px(11.5))
     }
 
     fn small_heading(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.browser.model.read(cx).palette();
-        let heading = row().h(px(28.)).flex_none().gap(px(5.));
+        let heading = row().h(p.grow(SMALL_HEADING)).flex_none().gap(px(5.));
         let heading = if self.browser.wallpapers
             && (layout.wallpapers || self.can_follow())
             && let Some(index) = self.browser.index()
@@ -40,7 +41,7 @@ impl ThemeSwitcher {
                 .role(Role::Heading)
                 .aria_label(format!("Wallpapers for {name}"))
                 .flex_1()
-                .text_size(px(12.));
+                .text_size(p.interface.px(12.));
             heading
                 .child(
                     self.small_action(
@@ -65,14 +66,14 @@ impl ThemeSwitcher {
             });
             let search = search_field(&self.input, clear, p.ui, w, cx)
                 .flex_1()
-                .h(px(28.))
+                .h(p.grow(SMALL_HEADING))
                 .pl(px(6.))
                 .pr_0()
                 .gap_0();
             heading
                 .child(search)
                 .when(!self.backgrounds().is_empty() || self.can_follow(), |row| {
-                    let button = if layout.width >= 260. {
+                    let button = if layout.holds(260.) {
                         self.small_action(Control::Wallpapers, "Wallpapers", true, w, cx)
                     } else {
                         hint(
@@ -126,7 +127,7 @@ impl ThemeSwitcher {
         {
             return format!("Preview · {}", self.browser.themes[live.choice.index].name);
         }
-        let narrow = ready && layout.width < 235.;
+        let narrow = ready && !layout.holds(235.);
         if narrow && contrast == ContrastMode::Adjusted {
             return "Safer colors".into();
         }
@@ -174,9 +175,9 @@ impl ThemeSwitcher {
             .aria_label(message.clone())
             .when_some(detail, StatefulInteractiveElement::aria_description)
             .flex_1()
-            .h(px(16.))
-            .line_height(px(16.))
-            .text_size(px(11.5))
+            .h(p.grow(16.))
+            .line_height(p.interface.line(16.))
+            .text_size(p.interface.px(11.5))
             .text_color(rgb(p.muted));
         let help = match detail {
             Some(note) => format!("{message} · {note}"),
@@ -189,9 +190,9 @@ impl ThemeSwitcher {
             .gap(px(5.))
             .child(hint(status, help, p))
             .when(ready, |row| {
-                row.child(self.small_action(Control::Keep, "Keep", true, w, cx).w(px(46.)))
+                row.child(self.small_action(Control::Keep, "Keep", true, w, cx).w(p.grow(46.)))
             })
-            .child(self.small_action(Control::Cancel, dismiss, true, w, cx).w(px(54.)));
+            .child(self.small_action(Control::Cancel, dismiss, true, w, cx).w(p.grow(54.)));
         panel
             .px(px(6.))
             .py(px(5.))

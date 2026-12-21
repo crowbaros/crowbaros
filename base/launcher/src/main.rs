@@ -25,6 +25,7 @@ mod app;
 mod appearance_watch;
 mod entries;
 mod file_picker;
+mod gtk_text;
 mod idle;
 mod person_state;
 mod quick_controls;
@@ -175,6 +176,7 @@ impl InFlight {
 #[derive(Default)]
 struct WriteLocks {
     trials: trials::Trials,
+    text_scaling: gtk_text::TextScaling,
     theme: Mutex<()>,
     thumbnail: Mutex<()>,
     dock_pins: Mutex<()>,
@@ -289,6 +291,12 @@ fn dispatch(
             writes
                 .trials
                 .shell_edit(person, || person_state::cycle_background(person))
+        }
+        Request::SetTextSize { px } => {
+            let _guard = WriteLocks::lock(&writes.theme);
+            writes
+                .trials
+                .shell_edit(person, || person_state::set_text_size(person, px))
         }
         Request::ResetAppearance {} => {
             let _guard = WriteLocks::lock(&writes.theme);
@@ -753,7 +761,10 @@ impl ShellServer {
                 connection,
                 "appearance-watch",
                 move |stream| {
-                    appearance_watch::serve(&person, stream, &writes.trials, &buffered);
+                    let follow = |saved: &crowbar_theme::store::SavedAppearance| {
+                        writes.text_scaling.want(saved.preferences().text_size);
+                    };
+                    appearance_watch::serve(&person, stream, &writes.trials, &buffered, &follow);
                     writes.trials.set_locked(true);
                 },
             ));
@@ -903,6 +914,11 @@ fn run(args: &[String]) -> Result<(), String> {
     let person_listener = listen_person(&person_socket(person.uid))
         .map_err(|e| format!("The launcher could not bind the person socket: {e}"))?;
     let writes = Arc::new(WriteLocks::default());
+    std::thread::spawn({
+        let writes = Arc::clone(&writes);
+        let person = person.clone();
+        move || writes.text_scaling.run(&person, &mut SystemRunner)
+    });
     let person_server = Arc::new(PersonServer {
         person: person.clone(),
         writes: Arc::clone(&writes),
@@ -1081,6 +1097,98 @@ mod tests {
                 ..Self::new()
             }
         }
+    }
+
+    #[test]
+    fn gsettings_takes_the_latest_wanted_text_size_once_as_the_person_and_again_after_a_failure() {
+        use crowbar_theme::typography::TextSize;
+
+        let home = tempfile::tempdir().unwrap();
+        let alex = person(home.path());
+        let answer = |success| CommandOutput {
+            success,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let mut runner = FakeRunner::with_outputs([answer(false), answer(true), answer(true)].into());
+        let scaling = gtk_text::TextScaling::default();
+        let size = |px| TextSize::new(px).unwrap();
+        assert!(!scaling.give(&alex, &mut runner));
+        for (wanted, ran) in [
+            (vec![18], true),
+            (vec![], false),
+            (vec![18], true),
+            (vec![18], false),
+            (vec![11, 20, 13], true),
+            (vec![13], false),
+        ] {
+            for px in &wanted {
+                scaling.want(size(*px));
+            }
+            assert_eq!(scaling.give(&alex, &mut runner), ran, "{wanted:?}");
+            assert!(!scaling.give(&alex, &mut runner), "{wanted:?}");
+        }
+        let ran: Vec<_> = runner
+            .outputs_ran
+            .iter()
+            .map(|command| command.args.join(" "))
+            .collect();
+        let set = "set org.gnome.desktop.interface text-scaling-factor";
+        assert_eq!(
+            ran,
+            [
+                format!("{set} 1.3636363636363635"),
+                format!("{set} 1.3636363636363635"),
+                format!("{set} 1.0")
+            ]
+        );
+        for command in &runner.outputs_ran {
+            assert_eq!(command.program, "/usr/bin/gsettings");
+            let env = |name: &str| {
+                command
+                    .env
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .and_then(|(_, value)| value.clone())
+            };
+            assert_eq!(env("HOME").as_deref(), home.path().to_str());
+            assert_eq!(env("DBUS_SESSION_BUS_ADDRESS"), Some(session_bus::address(alex.uid)));
+        }
+        assert!(runner.launched.is_empty() && runner.powered.is_empty());
+    }
+
+    #[test]
+    fn gsettings_takes_a_text_size_wanted_while_an_earlier_one_was_being_given() {
+        use crowbar_theme::typography::TextSize;
+
+        let home = tempfile::tempdir().unwrap();
+        let alex = person(home.path());
+        let scaling = Arc::new(gtk_text::TextScaling::default());
+        let during = scaling.clone();
+        let mut calls = 0;
+        let mut runner = FakeRunner::with_handler(move |_| {
+            calls += 1;
+            if calls == 2 {
+                during.want(TextSize::DEFAULT);
+            }
+            CommandOutput {
+                success: true,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }
+        });
+        scaling.want(TextSize::DEFAULT);
+        assert!(scaling.give(&alex, &mut runner));
+        scaling.want(TextSize::new(20).unwrap());
+        assert!(scaling.give(&alex, &mut runner));
+        assert!(scaling.give(&alex, &mut runner));
+        assert!(!scaling.give(&alex, &mut runner));
+        let factors: Vec<_> = runner
+            .outputs_ran
+            .iter()
+            .map(|command| command.args.last().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(factors, ["1.0", "1.5454545454545454", "1.0"]);
     }
 
     impl CommandRunner for FakeRunner {
@@ -2952,6 +3060,39 @@ mod tests {
         assert_eq!(plain["active"]["background_path"], Value::Null);
         assert_eq!(plain["active"].as_object().unwrap().len(), 10);
 
+        assert_eq!(
+            ask_with(
+                json!({"op": "set_text_size", "px": 18}),
+                &alex,
+                backlight.path(),
+                &mut runner
+            ),
+            json!({"ok": true, "theme_id":"plain", "revision":5})
+        );
+        let larger = ask_with(json!({"op": "appearance"}), &alex, backlight.path(), &mut runner);
+        assert_eq!(larger["preferences"]["text_size"], 18);
+        assert_eq!(larger["active"]["text_size"], 18);
+        assert_eq!(larger["active"]["theme_id"], "plain");
+        assert_eq!(
+            ask_with(
+                json!({"op": "set_text_size", "px": 17}),
+                &alex,
+                backlight.path(),
+                &mut runner
+            ),
+            json!({"ok": false, "error": "Text size must be 11, 12, 13, 14, 15, 16, 18 or 20."})
+        );
+        assert_eq!(
+            ask_with(
+                json!({"op": "set_text_size", "px": 13}),
+                &alex,
+                backlight.path(),
+                &mut runner
+            ),
+            json!({"ok": true, "theme_id":"plain", "revision":6})
+        );
+        assert_eq!(store.display_appearance().unwrap().revision(), 6);
+
         let mut prefs = store.display_appearance().unwrap().preferences();
         prefs.high_contrast = true;
         store
@@ -3378,6 +3519,22 @@ esac
         accept.join().unwrap();
         home.save_wallpaper([0x73; 16]);
         expect_revision(&mut events, 2);
+        let mut gsettings = FakeRunner::with_outputs(
+            [CommandOutput {
+                success: true,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }]
+            .into(),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !server.writes.text_scaling.give(&server.person, &mut gsettings) {
+            assert!(std::time::Instant::now() < deadline, "the watch noted no text size");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(gsettings.outputs_ran.len(), 1);
+        assert_eq!(gsettings.outputs_ran[0].program, "/usr/bin/gsettings");
+        assert_eq!(gsettings.outputs_ran[0].args.last().map(String::as_str), Some("1.0"));
         drop(events);
         wait_until(
             || server.appearance_watch.active.load(Ordering::Acquire) == 0,

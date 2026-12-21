@@ -24,7 +24,7 @@ impl super::Editor<'_> {
         } else {
             ButtonLabel::leading(Icon::ArrowLeft, text)
         };
-        let mut bar = div().flex().gap_1().items_center().child(
+        let mut bar = div().flex().gap(px(4.)).items_center().child(
             self.color_button(Command::Back, label, w, cx)
                 .when(compact, |b| b.w(px(30.)).px_0())
                 .tooltip(move |w, cx| Tooltip::new(format!("{text} · Esc")).build(w, cx)),
@@ -48,7 +48,7 @@ impl super::Editor<'_> {
                         )
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(if tiny { 11. } else { 12. }))
-                        .when(tiny, |d| d.line_height(px(14.)).text_center())
+                        .when(tiny, |d| d.line_height(p.interface.line(14.)).text_center())
                         .child(short),
                 );
             }
@@ -81,13 +81,13 @@ impl super::Editor<'_> {
     fn color_roles(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
         let p = self.palette;
         let colors = draft.colors();
-        let mut rows = div().flex().flex_col().px_2().pb_3();
+        let mut rows = div().flex().flex_col().px(px(8.)).pb(px(12.));
         for group in Group::ALL {
             rows = rows.child(
                 div()
-                    .mt_3()
-                    .mb_1()
-                    .px_2()
+                    .mt(px(12.))
+                    .mb(px(4.))
+                    .px(px(8.))
                     .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
                     .font_weight(p.interface.emphasis())
@@ -110,8 +110,8 @@ impl super::Editor<'_> {
                     .track_focus(&h)
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_2()
+                    .gap(px(8.))
+                    .px(px(8.))
                     .h(px(32.))
                     .rounded(px(7.))
                     .border_2()
@@ -209,18 +209,18 @@ impl super::Editor<'_> {
 
     fn color_formats(&mut self, narrow: bool, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
-        let mut formats = div().w_full().grid().grid_cols(if narrow { 2 } else { 4 }).gap_1();
+        let mut formats = div().w_full().grid().grid_cols(if narrow { 2 } else { 4 }).gap(px(4.));
         for (i, format) in ColorFormat::ALL.into_iter().enumerate() {
             let active = self.colors.format == format;
             formats = formats.child(
                 self.color_button(Command::Format(format), format.label(), w, cx)
                     .aria_toggled(toggled(active))
-                    .px_1()
+                    .px(px(4.))
                     .text_size(p.interface.px(12.))
                     .min_w_0()
                     .when(active, |d| {
                         d.bg(rgba(p.selection_bg()))
-                            .child(p.icon(Icon::Check, compact::signal(p), 13.).ml_1())
+                            .child(p.icon(Icon::Check, compact::signal(p), 13.).ml(px(4.)))
                     })
                     .tooltip(move |w, cx| Tooltip::new(format!("{} · Ctrl+{}", format.hint(), i + 1)).build(w, cx)),
             );
@@ -244,7 +244,7 @@ impl super::Editor<'_> {
         div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.))
             .child(
                 compact::color_sample(p, color)
                     .size(px(16.))
@@ -258,7 +258,7 @@ impl super::Editor<'_> {
                     .text_size(p.interface.px(12.))
                     .h(px(26.))
                     .px_0()
-                    .gap_1()
+                    .gap(px(4.))
                     .child(p.icon(Icon::ChevronDown, p.text, 12.))
                     .tooltip(|w, cx| Tooltip::new("Choose role · Ctrl+G").build(w, cx)),
             )
@@ -269,7 +269,7 @@ impl super::Editor<'_> {
                     .text_size(p.interface.px(12.))
                     .h(px(26.))
                     .px_0()
-                    .gap_1()
+                    .gap(px(4.))
                     .child(p.icon(Icon::ChevronRight, p.text, 12.))
                     .tooltip(move |w, cx| Tooltip::new(format!("Switch to {} · Ctrl+1–4", next.label())).build(w, cx)),
             )
@@ -289,7 +289,7 @@ impl super::Editor<'_> {
     fn color_entry(&mut self, rgb_value: u32, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let tight = small_entry(w);
-        let narrow = width < if p.interface.px(12.) > px(12.) { 266. } else { 232. };
+        let narrow = width < p.text_size().grow(232.);
         let pending = self.colors.pending(cx);
         let focused = self.colors.field.read(cx).focus_handle(cx).is_focused(w);
         let input = crowbar_ui::component_input(&self.colors.field, w, cx);
@@ -301,7 +301,7 @@ impl super::Editor<'_> {
         let field = div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.))
             .child(div().flex_1().min_w_0().child(input))
             .child(
                 self.color_button(Command::Pick, ButtonLabel::icon(Icon::Sample, "Eyedropper"), w, cx)
@@ -343,7 +343,7 @@ impl super::Editor<'_> {
             None => self.color_usage(),
         }
         .text_size(p.interface.px(if tight { 11. } else { 12. }))
-        .when(tight, |d| d.line_height(px(17.)))
+        .when(tight, |d| d.line_height(p.interface.line(17.)))
         .truncate();
         let (under_field, under_ramp) = if tight && message.is_none() {
             (None, Some(feedback))
@@ -378,7 +378,7 @@ impl super::Editor<'_> {
         let heading = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.))
             .child(
                 compact::color_sample(p, color)
                     .size(px(if compact { 34. } else { 48. }))
@@ -428,7 +428,7 @@ impl super::Editor<'_> {
             .flex()
             .items_center()
             .flex_wrap()
-            .gap_1()
+            .gap(px(4.))
             .child(
                 div()
                     .id("color-link")
@@ -441,11 +441,11 @@ impl super::Editor<'_> {
             )
             .child(div().flex_1())
             .when(link == Link::Custom, |d| {
-                d.child(self.color_button(Command::Relink, "Relink", w, cx).px_1())
+                d.child(self.color_button(Command::Relink, "Relink", w, cx).px(px(4.)))
             })
             .child(
                 self.color_button(Command::Lock, if locked { "Unlock" } else { "Lock" }, w, cx)
-                    .px_1()
+                    .px(px(4.))
                     .tooltip(|w, cx| Tooltip::new("A lock holds this color in every tone.").build(w, cx)),
             );
         let partner = draft.plan.partner(draft.variant);
@@ -457,7 +457,7 @@ impl super::Editor<'_> {
         } else {
             "Generate dark".into()
         };
-        let detail = div().flex().flex_col().w(px(width)).gap_2();
+        let detail = div().flex().flex_col().w(px(width)).gap(px(8.));
         let detail = if tight {
             detail.child(self.color_entry(color, width, w, cx)).child(states)
         } else if locked {
@@ -467,7 +467,7 @@ impl super::Editor<'_> {
                 .is_some_and(|h| h.is_focused(w));
             detail
                 .child(scroll::target(
-                    div().flex().flex_col().gap_1().child(heading).child(states),
+                    div().flex().flex_col().gap(px(4.)).child(heading).child(states),
                     focused,
                 ))
                 .child(self.color_usage())
@@ -515,11 +515,11 @@ impl super::Editor<'_> {
                     .items_center()
                     .justify_between()
                     .flex_wrap()
-                    .gap_1()
+                    .gap(px(4.))
                     .child(div().font_weight(p.interface.emphasis()).child(draft.variant.label()))
                     .child(
                         self.color_button(Command::Companion, companion, w, cx)
-                            .px_1()
+                            .px(px(4.))
                             .tooltip(|w, cx| Tooltip::new("Open the linked companion tone · Ctrl+L").build(w, cx)),
                     ),
             )
@@ -541,12 +541,7 @@ impl super::Editor<'_> {
         if !list {
             let room = f32::from(w.viewport_size().width) - if wide { 222. } else { 0. };
             let width = (room - if room > 440. { 40. } else { 16. }).min(940.);
-            let split = width
-                >= if self.palette.interface.px(12.) > px(12.) {
-                    746.
-                } else {
-                    660.
-                };
+            let split = width >= self.palette.text_size().grow(660.);
             let column = if split { (width - 24.) * 0.5 } else { width.min(560.) };
             let detail = if correcting {
                 self.color_changes(&draft, column)
@@ -558,7 +553,7 @@ impl super::Editor<'_> {
             let panel = div()
                 .flex()
                 .when(!split, Styled::flex_col)
-                .gap_6()
+                .gap(px(24.))
                 .child(detail)
                 .child(proof);
             let content = div()
@@ -567,7 +562,7 @@ impl super::Editor<'_> {
                 .flex_col()
                 .items_center()
                 .py(px(if small_entry(w) { 2. } else { 12. }))
-                .gap_4()
+                .gap(px(16.))
                 .child(panel)
                 .child(checks);
             let scroll = &self.colors.session.body;

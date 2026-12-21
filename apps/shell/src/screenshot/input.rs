@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_markup::{Point as Pt, Redaction, Shape};
+use crowbar_markup::{Canvas, Point as Pt, Redaction, Shape};
 use crowbar_ui::TextInput;
 use gpui::{prelude::*, *};
 
@@ -12,6 +12,8 @@ use super::{
 use crate::{
     capture::{PixelRect, Selection},
     model::Popover,
+    theme::Palette,
+    ui::display_palette,
 };
 
 pub(super) fn window_size(w: &Window) -> Pt {
@@ -282,6 +284,7 @@ impl Overlay {
     }
 
     fn sheet_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let text = self.palette(w, cx).text_size();
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         if mods.control || mods.alt || mods.function || mods.platform {
@@ -291,7 +294,7 @@ impl Overlay {
             Some(Sheet::Edit { .. }) => return self.edit_menu_key(event, w, cx),
             Some(Sheet::Shortcuts(scroll)) => {
                 let max = scroll.max_offset().y;
-                let step = px(SHORTCUT_HEIGHT);
+                let step = px(text.grow(SHORTCUT_HEIGHT));
                 let page = (scroll.bounds().size.height - step).max(step);
                 let offset = scroll.offset().y;
                 let next = match key {
@@ -496,7 +499,16 @@ impl Overlay {
         }
     }
 
+    pub(super) fn palette(&self, w: &Window, cx: &App) -> Palette {
+        display_palette(self.model.read(cx).palette(), w.viewport_size().width.into())
+    }
+
+    fn area(&self, w: &Window, cx: &App) -> Canvas {
+        canvas(window_size(w), self.palette(w, cx).text_size())
+    }
+
     pub(super) fn action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        let area = self.area(w, cx);
         let styling = matches!(action, Action::Color(_) | Action::Size(_) | Action::Variant(_));
         if self.busy
             || (self.sheet.is_some()
@@ -559,10 +571,10 @@ impl Overlay {
                     self.model.update(cx, |m, _| m.screenshots.width = Some(editor.width));
                 }
             }
-            Action::Nudge(delta, held) => editor.nudge(canvas(window_size(w)), delta, held),
+            Action::Nudge(delta, held) => editor.nudge(area, delta, held),
             Action::Duplicate => editor.duplicate(),
             Action::Delete => editor.delete(),
-            Action::Zoom(scale) => editor.zoom_centered(canvas(window_size(w)), scale),
+            Action::Zoom(scale) => editor.zoom_centered(area, scale),
             Action::Fit => editor.fit(),
         }
         if self.sheet.is_none()
@@ -584,7 +596,7 @@ impl Overlay {
 
     fn begin_text(&mut self, at: Pt, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Edit(editor) = &mut self.screen else { return };
-        let palette = self.model.read(cx).palette();
+        let palette = display_palette(self.model.read(cx).palette(), w.viewport_size().width.into());
         editor.begin_text(at, index, |text| {
             let input = cx.new(|cx| {
                 let mut input = TextInput::new("Type a label…", 512, cx)
@@ -642,6 +654,7 @@ impl Overlay {
         if self.busy || self.sheet.is_some() {
             return;
         }
+        let area = self.area(w, cx);
         self.error = None;
         if let Screen::Edit(editor) = &mut self.screen
             && editor.label.is_some()
@@ -666,7 +679,7 @@ impl Overlay {
             }
             Screen::Edit(editor) => {
                 let pos = position(e.position);
-                let viewport = editor.viewport(canvas(window_size(w)));
+                let viewport = editor.viewport(area);
                 let at = viewport.image(pos);
                 let tolerance = 6. / viewport.scale;
                 if e.button == MouseButton::Right {
@@ -737,6 +750,7 @@ impl Overlay {
         if self.busy || self.sheet.is_some() {
             return;
         }
+        let area = self.area(w, cx);
         match &mut self.screen {
             Screen::Pick(picker, _) => {
                 if let Some(button) = release {
@@ -768,11 +782,11 @@ impl Overlay {
                 let at = if pan {
                     position(pos)
                 } else {
-                    editor.viewport(canvas(window_size(w))).image(position(pos))
+                    editor.viewport(area).image(position(pos))
                 };
                 let redraw = editor.motion(at, modifiers.shift, modifiers.alt);
                 if pan {
-                    editor.clamp_pan(canvas(window_size(w)));
+                    editor.clamp_pan(area);
                 }
                 if release.is_some() {
                     editor.finish();
@@ -790,6 +804,7 @@ impl Overlay {
         if self.busy || self.sheet.is_some() {
             return;
         }
+        let area = self.area(w, cx);
         let delta = position(event.delta.pixel_delta(px(24.)));
         let editor = match &mut self.screen {
             Screen::Pick(picker, _) => {
@@ -806,7 +821,7 @@ impl Overlay {
                 return;
             }
             editor.zoom_at(
-                canvas(window_size(w)),
+                area,
                 position(event.position),
                 if delta.y > 0. { 1.12 } else { 1. / 1.12 },
             );
@@ -816,7 +831,7 @@ impl Overlay {
             } else {
                 delta
             };
-            editor.pan_by(canvas(window_size(w)), delta);
+            editor.pan_by(area, delta);
         } else if delta.y != 0. {
             self.action(Action::WheelSize(delta.y > 0.), w, cx);
         }

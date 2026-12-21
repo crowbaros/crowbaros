@@ -15,22 +15,27 @@ use gpui::{prelude::*, *};
 
 impl Overlay {
     pub(super) fn sheet_view(&self, sheet: &Sheet, size: Pt, p: Palette, cx: &mut Context<Self>) -> Div {
-        let narrow = size.x < 340.;
-        let compact = size.y < 260. || narrow;
+        let narrow = size.x < f32::from(p.grow(340.));
+        let compact = size.y < f32::from(p.grow(260.)) || narrow;
         let (name, close, width) = match sheet {
-            Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", 360.),
-            Sheet::Modes(_) => ("Capture mode", "Close modes", 252.),
-            Sheet::Recents(_) => ("Recent screenshots", "Close recents", 516.),
-            Sheet::Edit { menu, .. } => menu.heading(),
+            Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", p.grow(360.)),
+            Sheet::Modes(_) => ("Capture mode", "Close modes", p.grow(252.)),
+            Sheet::Recents(_) => ("Recent screenshots", "Close recents", px(516.)),
+            Sheet::Edit { menu, .. } => {
+                let (name, close, width) = menu.heading();
+                (name, close, p.grow(width))
+            }
         };
         let padding = if compact { 5. } else { 9. };
         let button_size = if compact { 24. } else { 30. };
+        let heading = f32::from(p.grow(button_size));
+        let row = f32::from(p.grow(SHORTCUT_HEIGHT));
         let margin = if compact { 12. } else { (size.y * 0.2).min(184.) };
-        let available = size.y - margin - 2. * (padding + 1.) - button_size - 4.;
-        let count = (available / SHORTCUT_HEIGHT).floor().max(1.) as usize;
+        let available = size.y - margin - 2. * (padding + 1.) - heading - 4.;
+        let count = (available / row).floor().max(1.) as usize;
         let (content, scrollable) = match sheet {
             Sheet::Shortcuts(scroll) => {
-                let rows = shortcut_rows(&self.screen, size, narrow);
+                let rows = shortcut_rows(&self.screen, size, narrow, p);
                 (shortcuts(rows, scroll, count, narrow, p), count < rows.len())
             }
             Sheet::Modes(highlighted) => (self.modes(*highlighted, compact, p, cx), false),
@@ -42,7 +47,7 @@ impl Overlay {
                 menu: EditMenu::Tools,
                 cursor,
                 hover,
-            } if !super::menus::show_names(size) => hover.or(match cursor {
+            } if !super::menus::show_names(size, p) => hover.or(match cursor {
                 Some(Choice::Tool(tool)) => Some(*tool),
                 _ => None,
             }),
@@ -50,6 +55,7 @@ impl Overlay {
         };
         let header = div()
             .w_full()
+            .h(px(heading))
             .flex()
             .flex_none()
             .items_center()
@@ -58,6 +64,8 @@ impl Overlay {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if tool.is_some() { "Tools" } else { name }),
             )
@@ -66,14 +74,19 @@ impl Overlay {
                 let help = format!("{name} · {}", key.to_uppercase());
                 el.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(p.muted))
                         .debug_selector(|| help.clone())
                         .child(help),
                 )
             })
             .when(scrollable, |el| {
-                el.child(div().text_size(px(11.5)).text_color(rgb(p.muted)).child("↑↓ Scroll"))
+                el.child(
+                    div()
+                        .text_size(p.interface.px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child("↑↓ Scroll"),
+                )
             })
             .child(
                 button("close-sheet", close, p, false)
@@ -93,7 +106,7 @@ impl Overlay {
             .aria_label(name)
             .flex_col()
             .justify_start()
-            .w(px((size.x - 12.).clamp(1., width)))
+            .w(px((size.x - 12.).clamp(1., width.into())))
             .max_h(px((size.y - 12.).max(1.)))
             .p(px(padding))
             .child(header)
@@ -132,7 +145,7 @@ impl Overlay {
                         .flex_1()
                         .min_w_0()
                         .px(px(4.))
-                        .h(px(if compact { 28. } else { 32. }))
+                        .h(p.grow(if compact { 28. } else { 32. }))
                         .map(|tile| menu_item(tile, (mode == highlighted).then_some(&self.focus), active, p))
                         .when(active, |d| {
                             d.gap_1().child(p.icon(Icon::Check, p.on_accent, 13.).flex_none())
@@ -150,7 +163,7 @@ impl Overlay {
 
 type Shortcut = (&'static str, &'static str);
 
-fn shortcut_rows(screen: &Screen, size: Pt, narrow: bool) -> &'static [Shortcut] {
+fn shortcut_rows(screen: &Screen, size: Pt, narrow: bool, p: Palette) -> &'static [Shortcut] {
     if matches!(screen, Screen::Edit(_)) {
         const EDITOR: &[Shortcut] = &[
             ("Top bar", "Drawing tools"),
@@ -183,7 +196,7 @@ fn shortcut_rows(screen: &Screen, size: Pt, narrow: bool) -> &'static [Shortcut]
             ("Enter", "Finish or edit text"),
             ("Esc in a pin", "Apply edits"),
         ];
-        if EditorLayout::new(size).inline {
+        if EditorLayout::new(size, p.text_size()).inline {
             EDITOR
         } else {
             &EDITOR[2..]
@@ -254,7 +267,7 @@ fn shortcuts(
         .id("shortcut-list")
         .debug_selector(|| "Shortcut rows".to_owned())
         .w_full()
-        .h(px(SHORTCUT_HEIGHT * count.min(rows.len()) as f32))
+        .h(p.grow(SHORTCUT_HEIGHT) * count.min(rows.len()) as f32)
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(scroll)
@@ -265,14 +278,14 @@ fn shortcuts(
                 .debug_selector(move || key.to_owned())
                 .role(Role::ListItem)
                 .aria_label(format!("{key}, {text}"))
-                .h(px(SHORTCUT_HEIGHT))
+                .h(p.grow(SHORTCUT_HEIGHT))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(7.))
                 .px(px(5.))
                 .py(px(3.))
-                .text_size(px(if narrow { 12. } else { 13. }))
+                .text_size(p.interface.px(if narrow { 12. } else { 13. }))
                 .child(palette_keycap(key, p).flex_none())
                 .child(div().min_w_0().truncate().child(text))
         }))

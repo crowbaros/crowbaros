@@ -46,7 +46,7 @@ pub(super) fn render_add_wizard(
         .role(Role::Status)
         .w_full()
         .flex_none()
-        .h(px(40.))
+        .h(palette.grow(40.))
         .flex()
         .items_center()
         .gap(px(28.));
@@ -65,13 +65,13 @@ pub(super) fn render_add_wizard(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .size(px(20.0))
+                        .size(palette.grow(20.))
                         .rounded_full()
                         .bg(rgb(if active { palette.accent } else { palette.surface }))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(10.0))
+                        .text_size(palette.interface.px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if active { palette.on_accent } else { palette.muted }))
                         .when(complete, |d| d.child(Icon::Check.draw(12., palette.signal_fg())))
@@ -79,7 +79,7 @@ pub(super) fn render_add_wizard(
                 )
                 .child(
                     div()
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(palette.interface.px(TEXT_SUPPORTING))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -116,7 +116,7 @@ pub(super) fn render_add_wizard(
                         .child(crate::view::widgets::page_title("Add harness", palette))
                         .child(
                             div()
-                                .text_size(px(TEXT_SUPPORTING))
+                                .text_size(palette.interface.px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
                                 .child(instruction),
                         ),
@@ -194,14 +194,14 @@ pub(super) fn render_add_wizard(
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(TEXT_LABEL))
+                                    .text_size(palette.interface.px(TEXT_LABEL))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(palette.text))
                                     .child(title),
                             )
                             .child(
                                 div()
-                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_size(palette.interface.px(TEXT_SUPPORTING))
                                     .text_color(rgb(palette.muted))
                                     .child(desc),
                             ),
@@ -215,7 +215,7 @@ pub(super) fn render_add_wizard(
                                 .rounded_full()
                                 .bg(rgb(palette.accent))
                                 .text_color(rgb(palette.on_accent))
-                                .text_size(px(11.0))
+                                .text_size(palette.interface.px(11.0))
                                 .font_weight(FontWeight::BOLD)
                                 .flex()
                                 .items_center()
@@ -329,7 +329,7 @@ pub(super) fn render_add_wizard(
                         .child(
                             super::variables::variable(k, palette).child(
                                 div()
-                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_size(palette.interface.px(TEXT_SUPPORTING))
                                     .text_color(rgb(palette.muted))
                                     .child("Will save in keyring"),
                             ),
@@ -373,7 +373,7 @@ pub(super) fn render_add_wizard(
                             .w_full()
                             .pt(px(10.0))
                             .pb(px(4.0))
-                            .text_size(px(TEXT_BODY))
+                            .text_size(palette.interface.px(TEXT_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
                             .child("Environment variables"),
@@ -401,7 +401,8 @@ pub(super) fn render_add_wizard(
             .child(body),
     );
     if let Some(err) = wizard.error.as_deref() {
-        panel = panel.child(crate::view::widgets::message("wizard-error", err.to_string(), palette.danger).flex_none());
+        panel = panel
+            .child(crate::view::widgets::message("wizard-error", err.to_string(), palette.danger, palette).flex_none());
     }
 
     let wiz_cancel_focus = view.focus_for("add-wizard-cancel", cx);

@@ -19,7 +19,7 @@ pub(super) fn picker_location(app: &FilesApp, p: UiPalette, cx: &mut Context<Fil
         .items_center()
         .px_1()
         .gap_1()
-        .h(px(34.))
+        .h(p.grow(34.))
         .bg(rgb(p.surface));
     if app.controller.prompt.is_some() {
         return bar
@@ -129,7 +129,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(30.))
+            .h(p.grow(30.))
             .px(px(10.))
             .rounded(px(RADIUS_PREVIEW))
             .bg(rgb(p.canvas))

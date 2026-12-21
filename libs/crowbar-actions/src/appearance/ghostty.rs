@@ -58,6 +58,37 @@ mod tests {
     }
 
     #[test]
+    fn a_text_size_change_rewrites_the_linked_palette_with_a_font_size_and_asks_for_a_reload() {
+        use crate::appearance::{AppearanceSetArgs, NoAnimations, TextSize, set_with_motion};
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(root.path().join("crowbaros"), root.path().join("themes"))
+            .with_session_bus(format!("unix:path={}", root.path().join("missing").display()));
+        paths.theme_store().apply_theme("nord", None, None).unwrap();
+        std::fs::create_dir(root.path().join("ghostty")).unwrap();
+        let config = "config-file = ../crowbaros/ghostty.conf\nfont-size = 10\n";
+        std::fs::write(root.path().join("ghostty/config"), config).unwrap();
+        crate::appearance::sync_apps(&paths).unwrap();
+        let palette = root.path().join("crowbaros/ghostty.conf");
+        let colors = std::fs::read_to_string(&palette).unwrap();
+        assert!(!colors.contains("font-size"), "{colors}");
+        for (px, line) in [(16, Some("font-size = 12.5\n")), (13, None)] {
+            let changes = AppearanceSetArgs {
+                text_size: TextSize::new(px),
+                ..Default::default()
+            };
+            let saved = set_with_motion(&paths, &changes, &NoAnimations).unwrap();
+            assert_eq!(saved.applications.unwrap().ghostty, AppStatus::ReloadFailed, "{px}");
+            let expected = format!("{colors}{}", line.unwrap_or_default());
+            assert_eq!(std::fs::read_to_string(&palette).unwrap(), expected, "{px}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("ghostty/config")).unwrap(),
+            config
+        );
+    }
+
+    #[test]
     fn either_config_name_enables_a_reload_and_reports_an_unavailable_bus() {
         let root = tempfile::tempdir().unwrap();
         let paths = AppearancePaths::in_dir(root.path().join("crowbaros"), root.path().join("themes"))

@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT
-use super::{Overlay, Palette, Picker, Pt, Sheet, button, controls::fresh, hint, menu_item, panel};
+use super::{Overlay, Palette, Picker, Pt, Sheet, button, controls::fresh, hint, menu_item, panel, taller_tools};
 use gpui::{prelude::*, *};
+
+fn strip_height(count: usize) -> f32 {
+    count as f32 * 56. + 6.
+}
+
+pub(super) fn shows_thumbnails(size: Pt, count: usize, p: Palette) -> bool {
+    size.x >= 640. && size.y >= strip_height(count) + 164. + 2. * taller_tools(p)
+}
 
 impl Overlay {
     pub(super) fn recent_strip(&self, picker: &Picker, size: Pt, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
@@ -8,7 +16,6 @@ impl Overlay {
         if count == 0 {
             return None;
         }
-        let strip_height = count as f32 * 56. + 6.;
         let strip = panel(p)
             .absolute()
             .right(px(8.))
@@ -16,18 +23,18 @@ impl Overlay {
             .rounded(px(9.))
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
-        if size.x >= 640. && size.y >= strip_height + 164. {
+        if shows_thumbnails(size, count, p) {
             return Some(
                 strip
-                    .top(px((size.y - strip_height) * 0.5))
+                    .top(px((size.y - strip_height(count)) * 0.5))
                     .child(self.thumbnails(None, 52., p, cx)),
             );
         }
         let chip = button("recent-screenshots", format!("Recent ({count})"), p, false)
             .aria_keyshortcuts("H")
             .px(px(5.))
-            .h(px(24.))
-            .text_size(px(12.))
+            .h(p.grow(24.))
+            .text_size(p.interface.px(12.))
             .child(format!("Recent ({count})"))
             .on_click(cx.listener(|s, event, _, cx| {
                 if fresh(event) && !s.busy && s.sheet.is_none() {

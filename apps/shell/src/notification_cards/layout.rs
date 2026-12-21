@@ -3,7 +3,7 @@
 use super::{Beside, Card, Place};
 use crate::{
     notifications::MAX_CARDS,
-    ui::{BAR_HEIGHT, LayerArea},
+    ui::{LayerArea, bar_strip},
 };
 use crowbar_ui::Typeface;
 use gpui::{App, Font, Pixels, Size, TextRun, WindowTextSystem, px};
@@ -49,12 +49,12 @@ pub(super) struct Lines {
 
 impl Lines {
     pub(super) fn height(self, spacing: Spacing, face: Typeface) -> f32 {
-        let mut height = 2. * (spacing.pad + BORDER) + f32::from(face.px(APP_LINE));
+        let mut height = 2. * (spacing.pad + BORDER) + f32::from(face.line(APP_LINE));
         if self.summary > 0 {
-            height += spacing.row_gap + self.summary as f32 * f32::from(face.px(SUMMARY_LINE));
+            height += spacing.row_gap + self.summary as f32 * f32::from(face.line(SUMMARY_LINE));
         }
         if self.body > 0 {
-            height += spacing.row_gap + self.body as f32 * f32::from(face.px(BODY_LINE));
+            height += spacing.row_gap + self.body as f32 * f32::from(face.line(BODY_LINE));
         }
         height
     }
@@ -106,13 +106,13 @@ pub(super) fn right(agent: Option<Beside>) -> f32 {
 impl Layout {
     pub(super) fn fit(cards: &[Card], display: Size<Pixels>, face: Typeface, cx: &App) -> Self {
         let system = WindowTextSystem::new(cx.text_system().clone());
-        let area = LayerArea::new(display);
+        let area = LayerArea::new(display).below_bar(face.text_size);
         let width = area.width_inside(EDGE, WIDTH);
         let pad_x = if width < WIDTH { 8. } else { PAD_X };
         let text_width = px((width - 2. * (pad_x + BORDER)).max(1.));
         let space = area.usable_height();
         let count = MAX_CARDS as f32;
-        let spare = space - count * (f32::from(face.px(APP_LINE)) + 2. * BORDER);
+        let spare = space - count * (f32::from(face.line(APP_LINE)) + 2. * BORDER);
         let edge = (spare / (count + 1.)).floor().clamp(1., EDGE);
         let rows = cards
             .iter()
@@ -199,7 +199,7 @@ impl Layout {
         (!self.rows.is_empty()).then(|| Place {
             width: self.width,
             height: self.height(),
-            top: BAR_HEIGHT + self.edge,
+            top: bar_strip(self.face.text_size, self.display.width.into()) + self.edge,
             right: right(agent),
         })
     }

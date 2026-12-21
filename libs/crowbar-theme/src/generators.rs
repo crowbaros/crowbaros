@@ -4,8 +4,32 @@
 use crate::{
     ActiveTheme,
     color::{hex, hex_bare},
+    typography::TextSize,
 };
 use std::fmt::Write as _;
+
+/// The GSettings schema GTK reads its interface settings from, and the namespace the portal serves them in.
+pub const GTK_INTERFACE_SETTINGS: &str = "org.gnome.desktop.interface";
+/// The key of GTK's text scaling factor in [`GTK_INTERFACE_SETTINGS`].
+pub const GTK_TEXT_SCALING_KEY: &str = "text-scaling-factor";
+
+const GTK_FONT_POINTS: f64 = 11.;
+
+/// GTK's text scaling factor for a text size: the size over the default, moved to the
+/// nearest factor that keeps GTK's 11 point interface font on a whole point.
+pub fn gtk_text_scaling_factor(size: TextSize) -> f64 {
+    let scale = f64::from(size.px()) / f64::from(TextSize::DEFAULT.px());
+    (GTK_FONT_POINTS * scale).round() / GTK_FONT_POINTS
+}
+
+pub(crate) const FOOT_FONT: &str = "IBM Plex Mono";
+pub(crate) const FOOT_POINTS: f32 = 10.5;
+
+fn foot_font(size: TextSize) -> Option<String> {
+    let scale = f32::from(size.px()) / f32::from(TextSize::DEFAULT.px());
+    let points = (FOOT_POINTS * scale * 2.).round() / 2.;
+    (!size.is_default()).then(|| format!("font={FOOT_FONT}:size={points}"))
+}
 
 /// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
 pub fn render_foot_ini(active: &ActiveTheme) -> String {
@@ -39,6 +63,9 @@ pub fn render_foot_ini(active: &ActiveTheme) -> String {
     );
     let _ = writeln!(out, "[main]");
     let _ = writeln!(out, "initial-color-theme={initial}");
+    if let Some(font) = foot_font(active.text_size) {
+        let _ = writeln!(out, "{font}");
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "[colors-dark]");
     out.push_str(&body);

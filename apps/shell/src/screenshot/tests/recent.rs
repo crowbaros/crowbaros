@@ -390,3 +390,112 @@ fn recent_captures_do_not_cover_the_pointer_readout(cx: &mut TestAppContext) {
         assert!(!label.intersects(&tile), "{label:?} overlaps {tile:?}");
     }
 }
+
+#[test]
+fn recent_captures_the_readout_and_the_loupe_follow_the_text_size_and_stay_apart() {
+    use crate::ui::text_sizes;
+    use gpui::Font;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut cx);
+    history(&model, 5, &mut cx);
+    let mut picker = show(&model, &mut cx);
+    let scale = picker.update(|w, _| w.scale_factor());
+    let chip = "Recent (5)";
+    let mut shown = Vec::new();
+    for (width, height, x, y, readout) in [
+        (800., 600., 635., 274., "Pointer coordinates"),
+        (640., 450., 500., 300., "Pointer coordinates"),
+        (213., 133., 60., 40., "Selection dimensions"),
+    ] {
+        let frame = gpui::Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+        let (mut readouts, mut chips, mut loupes) = (Vec::new(), Vec::new(), Vec::new());
+        for pixels in text_sizes::WALK {
+            let p = crate::ui::display_palette(text_sizes::set(&model, pixels, &mut picker), width);
+            picker.simulate_resize(frame.size);
+            picker.simulate_mouse_move(point(px(x), px(y)), None, Default::default());
+            picker.run_until_parked();
+            let label = picker.debug_bounds(readout).unwrap();
+            let tiles = match picker.debug_bounds(chip) {
+                Some(tile) => {
+                    assert!(picker.debug_bounds("Edit recent screenshot 1").is_none());
+                    assert_eq!(tile.size.height, p.grow(24.), "{pixels}");
+                    let emphasis = Font {
+                        weight: p.interface.emphasis(),
+                        ..p.interface.font()
+                    };
+                    let needed = text_sizes::shaped(&mut picker, chip, emphasis, p.interface.px(12.));
+                    assert!(
+                        f64::from(f32::from(tile.size.width) * scale) >= needed,
+                        "{pixels}: {chip} needs {needed} in {tile:?}"
+                    );
+                    chips.push(f64::from(f32::from(tile.size.height)));
+                    vec![tile]
+                }
+                None => [
+                    "Edit recent screenshot 1",
+                    "Edit recent screenshot 3",
+                    "Edit recent screenshot 5",
+                ]
+                .map(|name| picker.debug_bounds(name).unwrap())
+                .into(),
+            };
+            shown.push(tiles.len());
+            let tools =
+                ["Capture mode", "Cancel", "Region aspect ratio"].map(|name| picker.debug_bounds(name).unwrap());
+            for tile in tiles {
+                assert!(!label.intersects(&tile), "{pixels}: {label:?} overlaps {tile:?}");
+                assert_eq!(tile.intersect(&frame), tile, "{pixels}: {tile:?} leaves {frame:?}");
+                for tool in tools {
+                    assert!(!tile.intersects(&tool), "{pixels}: {tile:?} overlaps {tool:?}");
+                }
+            }
+            assert_eq!(label.intersect(&frame), label, "{pixels}: {label:?} leaves {frame:?}");
+            for tool in tools {
+                assert!(!label.intersects(&tool), "{pixels}: {label:?} overlaps {tool:?}");
+            }
+            readouts.push(label.size.height);
+            picker.simulate_keystrokes("z");
+            let loupe = picker.debug_bounds("Pixel loupe").unwrap();
+            assert_eq!(loupe.intersect(&frame), loupe, "{pixels}: {loupe:?} leaves {frame:?}");
+            assert_eq!(loupe.size.width, loupe.size.height);
+            let tree = crowbar_ui::assert_window_tree(&mut picker);
+            let status = tree
+                .controls
+                .iter()
+                .find(|c| c.role == Role::Status && c.name.starts_with("8× · "))
+                .and_then(|c| c.bounds)
+                .unwrap();
+            let slack = 0.5;
+            assert!(
+                status.x0 >= f64::from(f32::from(loupe.left()) * scale) - slack
+                    && status.x1 <= f64::from(f32::from(loupe.right()) * scale) + slack
+                    && status.y0 >= f64::from(f32::from(loupe.top()) * scale) - slack
+                    && status.y1 <= f64::from(f32::from(loupe.bottom()) * scale) + slack,
+                "{pixels}: {status:?} leaves {loupe:?}"
+            );
+            loupes.push((f64::from(f32::from(loupe.size.width)), status.height()));
+            picker.simulate_keystrokes("z");
+        }
+        let cramped = width < crate::ui::CRAMPED_DISPLAY_BELOW;
+        assert!(
+            readouts[0] <= readouts[1] && (readouts[1] < readouts[2] || (cramped && readouts[1] == readouts[2])),
+            "{readouts:?}"
+        );
+        assert!(
+            chips.len() < 3 || text_sizes::grows_unless_cramped(&chips, width),
+            "{chips:?}"
+        );
+        assert!(
+            loupes[1].1 < loupes[2].1 || (cramped && (loupes[1].1 - loupes[2].1).abs() < 0.5),
+            "{loupes:?}"
+        );
+        if width >= 800. {
+            let sides: Vec<_> = loupes.iter().map(|l| l.0).collect();
+            assert!(text_sizes::grows(&sides), "{sides:?}");
+        }
+    }
+    assert_eq!(shown, [3, 3, 3, 3, 3, 1, 1, 1, 1]);
+}

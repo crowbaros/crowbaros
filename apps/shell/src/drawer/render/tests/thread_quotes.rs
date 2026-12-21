@@ -1775,7 +1775,17 @@ fn quoted_words_read_at_four_and_a_half_to_one_on_every_surface_in_every_theme()
     eprintln!("lowest {:.2} on {}", lowest.0, lowest.1);
 }
 
-fn drawn_excerpts(win: &mut VisualTestContext) -> Vec<(String, crate::quote_card::drawn::Shown, usize, usize)> {
+struct Drawn {
+    text: String,
+    shown: crate::quote_card::drawn::Shown,
+    lines: usize,
+    used: usize,
+    sizes: Vec<gpui::Pixels>,
+    line: gpui::Pixels,
+    bounds: Option<gpui::Bounds<gpui::Pixels>>,
+}
+
+fn drawn_layouts(win: &mut VisualTestContext) -> Vec<Drawn> {
     crate::quote_card::drawn::take();
     win.update(|w, _| w.refresh());
     win.update(gpui::Window::simulate_next_frame);
@@ -1784,15 +1794,29 @@ fn drawn_excerpts(win: &mut VisualTestContext) -> Vec<(String, crate::quote_card
         .into_iter()
         .filter_map(|(layout, shown, lines)| {
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let used: usize = layout
-                    .line_layouts()
-                    .iter()
-                    .map(|line| line.wrap_boundaries.len() + 1)
-                    .sum();
-                (layout.text(), used)
+                let laid = layout.line_layouts();
+                let used: usize = laid.iter().map(|line| line.wrap_boundaries.len() + 1).sum();
+                let sizes = laid.iter().map(|line| line.unwrapped_layout.font_size).collect();
+                (layout.text(), used, sizes, layout.line_height())
             }));
-            read.ok().map(|(text, used)| (text, shown, lines, used))
+            let bounds = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| layout.bounds())).ok();
+            read.ok().map(|(text, used, sizes, line)| Drawn {
+                text,
+                shown,
+                lines,
+                used,
+                sizes,
+                line,
+                bounds,
+            })
         })
+        .collect()
+}
+
+fn drawn_excerpts(win: &mut VisualTestContext) -> Vec<(String, crate::quote_card::drawn::Shown, usize, usize)> {
+    drawn_layouts(win)
+        .into_iter()
+        .map(|drawn| (drawn.text, drawn.shown, drawn.lines, drawn.used))
         .collect()
 }
 
@@ -1838,4 +1862,119 @@ fn a_mixed_font_code_quote_draws_the_text_after_its_words_on_every_card() {
     win.update(|w, cx| view.update(cx, |v, cx| v.edit_staged_quote(&quote, w, cx)));
     win.run_until_parked();
     check(win, "edit card");
+}
+
+#[test]
+fn a_thread_quotes_excerpt_fits_its_lines_on_every_card_at_every_text_size() {
+    use crate::{drawer::style, tokens, ui::text_sizes};
+
+    let words = ["mmmmmm"; 60].join(" ");
+    let line = format!("{} {words} {}", "l".repeat(30), "l".repeat(30));
+    for (code, answer) in [
+        (false, line.clone()),
+        (true, format!("Run this:\n\n```sh\n{line}\n```")),
+    ] {
+        let mut grown: [Vec<f64>; 3] = Default::default();
+        for pixels in text_sizes::WALK {
+            let platform = gpui_platform::current_platform(true);
+            let mut cx =
+                TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+            cx.update(crowbar_ui::load_fonts);
+            let (view, win) = drawer_with(
+                &mut cx,
+                json!([{"turn":1,"message":"How?","state":"done","answer":answer}]),
+            );
+            let model = view.read_with(win, |v, _| v.model.clone());
+            let p = text_sizes::set(&model, pixels, win);
+            assert_eq!(p.text_size().px(), pixels);
+            let window = gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(360.), px(800.)));
+            let mut check = |win: &mut VisualTestContext, surface: usize, text: gpui::Pixels, row: gpui::Pixels| {
+                let at = format!(
+                    "{} at {pixels}, code {code}",
+                    ["comment card", "staged row", "edit card"][surface]
+                );
+                let (holder, below) = match surface {
+                    0 => (window, win.debug_bounds("quote-card-comment")),
+                    1 => (win.debug_bounds("staged-material").unwrap(), None),
+                    _ => (
+                        win.debug_bounds("staged-quote-open").unwrap(),
+                        win.debug_bounds("staged-quote-comment"),
+                    ),
+                };
+                let drawn = drawn_layouts(win);
+                assert!(!drawn.is_empty(), "{at}: no excerpt drawn");
+                for excerpt in drawn {
+                    let shown = &excerpt.shown;
+                    let fitted = format!("{}{}{}", shown.before, shown.words, shown.after);
+                    assert_eq!(excerpt.text, fitted, "{at}: the drawn excerpt was cut again");
+                    assert!(
+                        shown.words.starts_with('m') && shown.words.ends_with('m'),
+                        "{at}: {shown:?}"
+                    );
+                    assert!(
+                        excerpt.used <= excerpt.lines,
+                        "{at}: {} of {} lines",
+                        excerpt.used,
+                        excerpt.lines
+                    );
+                    assert!(
+                        excerpt.sizes.iter().all(|size| *size == text),
+                        "{at}: {:?}",
+                        excerpt.sizes
+                    );
+                    assert_eq!(excerpt.line, row, "{at}");
+                    assert!(row >= text, "{at}: {text:?} in lines of {row:?}");
+                    let bounds = excerpt
+                        .bounds
+                        .unwrap_or_else(|| panic!("{at}: the excerpt was not drawn"));
+                    assert!(
+                        bounds.size.height + px(0.5) >= row * excerpt.used as f32,
+                        "{at}: {bounds:?} for {} lines of {row:?}",
+                        excerpt.used
+                    );
+                    assert!(
+                        bounds.left() + px(0.5) >= holder.left()
+                            && bounds.right() <= holder.right() + px(0.5)
+                            && bounds.top() + px(0.5) >= holder.top()
+                            && bounds.bottom() <= holder.bottom() + px(0.5),
+                        "{at}: {bounds:?} outside {holder:?}"
+                    );
+                    if surface != 1 {
+                        let below = below.unwrap_or_else(|| panic!("{at}: no comment"));
+                        assert!(
+                            bounds.bottom() <= below.top() + px(0.5),
+                            "{at}: {bounds:?} over {below:?}"
+                        );
+                    }
+                    grown[surface].push(f64::from(f32::from(text)));
+                }
+            };
+            select_in(&view, win, "md-1", &words);
+            win.update(|w, cx| view.update(cx, |v, cx| assert!(v.open_quote_popover_from_selection(w, cx))));
+            win.run_until_parked();
+            check(win, 0, p.interface.px(tokens::SMALL), p.interface.line(18.));
+            win.update(|w, cx| view.update(cx, |v, cx| v.confirm_quote_popover(w, cx)));
+            win.run_until_parked();
+            let quote = view.read_with(win, |v, cx| {
+                v.model.read(cx).agent.render_snapshot().staged_quotes[0].clone()
+            });
+            assert_eq!(quote.is_code, code);
+            let staged = if code {
+                p.mono.px(style::META)
+            } else {
+                p.interface.px(style::SMALL)
+            };
+            check(win, 1, staged, p.interface.line(16.));
+            win.update(|w, cx| view.update(cx, |v, cx| v.edit_staged_quote(&quote, w, cx)));
+            win.run_until_parked();
+            check(win, 2, p.interface.px(style::SMALL), p.interface.line(18.));
+        }
+        for (surface, sizes) in grown.iter().enumerate() {
+            assert_eq!(sizes.len(), 3, "surface {surface}, code {code}: {sizes:?}");
+            assert!(
+                sizes[0] < sizes[1] && sizes[1] < sizes[2],
+                "surface {surface}, code {code}: {sizes:?}"
+            );
+        }
+    }
 }

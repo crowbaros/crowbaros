@@ -90,6 +90,28 @@ impl TreeReport {
     pub fn find(&self, role: Role, name: &str) -> Option<&TreeControl> {
         self.controls.iter().find(|c| c.role == role && c.name == name)
     }
+
+    /// Pairs of visible controls drawn across each other: their boxes share
+    /// more than a pixel each way and neither holds the other.
+    pub fn crossings(&self) -> Vec<(&TreeControl, &TreeControl)> {
+        let placed: Vec<_> = self
+            .controls
+            .iter()
+            .filter(|c| !c.hidden)
+            .filter_map(|c| Some((c, c.bounds?)))
+            .collect();
+        let holds = |a: Rect, b: Rect| a.x0 <= b.x0 + 1. && a.y0 <= b.y0 + 1. && a.x1 >= b.x1 - 1. && a.y1 >= b.y1 - 1.;
+        let mut crossings = Vec::new();
+        for (index, (first, a)) in placed.iter().enumerate() {
+            for (second, b) in &placed[index + 1..] {
+                let shared = a.intersect(*b);
+                if shared.width() > 1. && shared.height() > 1. && !holds(*a, *b) && !holds(*b, *a) {
+                    crossings.push((*first, *second));
+                }
+            }
+        }
+        crossings
+    }
 }
 
 /// Audits a captured AccessKit [`TreeUpdate`]: fails if no tree was emitted,

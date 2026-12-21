@@ -6,20 +6,20 @@ impl Viewer {
         let p = self.palette;
         div()
             .absolute()
-            .bottom_2()
+            .bottom(px(8.))
             .left_0()
             .right_0()
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .py_1()
+            .py(px(4.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .px_2()
+                    .px(px(8.))
                     .bg(rgb(p.surface_elevated))
                     .child(
                         self.button("compare-previous", "Updated · Compare", ComparePrevious, true, w)

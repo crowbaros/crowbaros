@@ -1508,6 +1508,127 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_narrow_window_keeps_every_footer_and_titlebar_control_in_reach_at_every_text_size(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        const LABELLED: [&str; 14] = [
+            "Fit",
+            "Go to page",
+            "Open…",
+            "Pages",
+            "Outline",
+            "Find",
+            "Select text",
+            "Grid",
+            "Hold",
+            "Compare…",
+            "Mark up",
+            "Select area",
+            "Ask Agent",
+            "Fill & Sign",
+        ];
+        let file = fixture_with_sizes(&[612; 3]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        for width in [720_f32, crate::app::ROOMY_WINDOW - 1., crate::app::ROOMY_WINDOW, 1280.] {
+            win.simulate_resize(gpui::size(gpui::px(width), gpui::px(560.)));
+            for size in TextSize::STOPS {
+                let chosen = crowbar_ui::UiPalette::default().with_text_size(size);
+                view.update(win, |viewer, cx| {
+                    crowbar_ui::sync_component_theme(chosen, cx);
+                    viewer.set_palette(chosen, cx);
+                });
+                win.run_until_parked();
+                let at = format!("{} px in {width}", size.px());
+                let face = crate::app::fitted_palette(chosen, gpui::px(width)).interface;
+                let tree = crowbar_ui::assert_window_tree(win);
+                let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+                assert!(crossings.is_empty(), "{at}: {crossings:?}");
+                let buttons: Vec<_> = tree
+                    .controls
+                    .iter()
+                    .filter(|control| control.role == gpui::Role::Button && !control.hidden)
+                    .collect();
+                assert!(buttons.iter().any(|control| control.name == "Fill & Sign"), "{at}");
+                for control in buttons {
+                    let b = control
+                        .bounds
+                        .unwrap_or_else(|| panic!("{at}: {} is not drawn", control.name));
+                    assert!(
+                        b.x0 >= 0. && b.x1 <= f64::from(width) * scale && b.y1 <= 560. * scale,
+                        "{at}: {} {b:?}",
+                        control.name
+                    );
+                    if LABELLED.contains(&control.name.as_str()) {
+                        let label = win.update(|w, _| {
+                            let run = gpui::TextRun {
+                                len: control.name.len(),
+                                font: gpui::Font {
+                                    weight: face.emphasis(),
+                                    ..face.font()
+                                },
+                                ..Default::default()
+                            };
+                            w.text_system()
+                                .shape_line(
+                                    control.name.clone().into(),
+                                    face.px(crowbar_ui::TEXT_LABEL),
+                                    &[run],
+                                    None,
+                                )
+                                .width()
+                        });
+                        assert!(
+                            b.width() >= f64::from(f32::from(label)) * scale,
+                            "{at}: {} needs {label:?} in {b:?}",
+                            control.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_page_pane_ends_where_the_search_row_begins_at_every_text_size(cx: &mut gpui::TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        let file = fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj ET", ""]);
+        cx.update(crate::init);
+        let (view, win) = cx.add_window_view(|w, cx| crate::Viewer::new(Some(file.path().into()), w, cx));
+        win.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(650.)));
+        win.simulate_keystrokes("ctrl-f");
+        win.simulate_input("Hello");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let mut heights = Vec::new();
+        for size in TextSize::STOPS {
+            let palette = crowbar_ui::UiPalette::default().with_text_size(size);
+            view.update(win, |viewer, cx| {
+                crowbar_ui::sync_component_theme(palette, cx);
+                viewer.set_palette(palette, cx);
+            });
+            win.run_until_parked();
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.matches.is_empty() && viewer.prompt.is_none());
+                let drawn = f32::from(viewer.scroll.0.borrow().base_handle.bounds().size.height);
+                let measured = viewer.pdf_pane_size().1;
+                assert!(
+                    (measured - drawn).abs() < 0.5,
+                    "{} px: {measured} against {drawn}",
+                    size.px()
+                );
+                heights.push(drawn);
+            });
+        }
+        assert!(heights.first() > heights.last(), "{heights:?}");
+    }
+
+    #[gpui::test]
     fn toolbar_turns_pages_while_arrows_pan_a_zoomed_page(cx: &mut gpui::TestAppContext) {
         let file = fixture_with_sizes(&[612; 2]);
         cx.update(crate::init);

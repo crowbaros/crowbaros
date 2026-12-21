@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Font, Interface, Monospace, Pairing, Size, Typography, Weight};
+use super::{Font, Interface, Monospace, Pairing, Typography, Weight};
 use crate::personalization::present;
 use serde::{Deserialize, Serialize};
 
@@ -22,13 +22,9 @@ pub struct FontEdits {
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub interface_family: Option<Interface>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub interface_size: Option<Size>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub interface_weight: Option<Weight>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub monospace_family: Option<Monospace>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub monospace_size: Option<Size>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub monospace_weight: Option<Weight>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
@@ -46,7 +42,6 @@ impl FontEdits {
         self.pairing.is_some()
             || matches!(self.reset, Some(Reset::Interface | Reset::Both))
             || self.interface_family.is_some()
-            || self.interface_size.is_some()
             || self.interface_weight.is_some()
     }
 
@@ -54,7 +49,6 @@ impl FontEdits {
         self.pairing.is_some()
             || matches!(self.reset, Some(Reset::Monospace | Reset::Both))
             || self.monospace_family.is_some()
-            || self.monospace_size.is_some()
             || self.monospace_weight.is_some()
     }
 
@@ -69,18 +63,8 @@ impl FontEdits {
         if let Some(pair) = self.pairing {
             local.pair(pair);
         }
-        adjust(
-            &mut local.interface,
-            self.interface_family,
-            self.interface_size,
-            self.interface_weight,
-        );
-        adjust(
-            &mut local.monospace,
-            self.monospace_family,
-            self.monospace_size,
-            self.monospace_weight,
-        );
+        adjust(&mut local.interface, self.interface_family, self.interface_weight);
+        adjust(&mut local.monospace, self.monospace_family, self.monospace_weight);
         if let Some(lock) = self.lock_interface
             && (!lock || self.edits_interface() || fonts.locked.interface.is_none())
         {
@@ -94,12 +78,9 @@ impl FontEdits {
     }
 }
 
-fn adjust<F: Default>(local: &mut Option<Font<F>>, family: Option<F>, size: Option<Size>, weight: Option<Weight>) {
+fn adjust<F: Default>(local: &mut Option<Font<F>>, family: Option<F>, weight: Option<Weight>) {
     if let Some(family) = family {
         local.get_or_insert_default().family = family;
-    }
-    if let Some(size) = size {
-        local.get_or_insert_default().size = size;
     }
     if let Some(weight) = weight {
         local.get_or_insert_default().weight = weight;

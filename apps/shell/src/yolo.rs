@@ -10,7 +10,7 @@ use crate::{
     drawer,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     theme::Palette,
-    ui::{BAR_HEIGHT, Close, icon, layer},
+    ui::{Close, bar_strip, icon, layer},
 };
 
 const MENU_WIDTH: f32 = 224.;
@@ -171,10 +171,10 @@ impl Render for YoloPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
         let viewport = window.viewport_size();
-        let width = (viewport.width - px(16.)).clamp(px(1.), px(MENU_WIDTH));
+        let width = (viewport.width - px(16.)).clamp(px(1.), p.grow(MENU_WIDTH));
         let shield = (self.shield_center)(self.model.read(cx), viewport.width);
         let left = (shield - width / 2.).min(viewport.width - width - px(8.)).max(px(8.));
-        let top = px(BAR_HEIGHT + 4.);
+        let top = px(bar_strip(p.text_size(), viewport.width.into()) + 4.);
         let panel = div()
             .id("yolo-menu")
             .role(Role::Menu)
@@ -189,8 +189,8 @@ impl Render for YoloPopover {
             .border_1()
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
             .text_color(rgb(p.text))
-            .text_size(px(13.))
-            .line_height(px(17.))
+            .text_size(p.interface.px(13.))
+            .line_height(p.interface.line(17.))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
         let mut rows = div()
             .id("yolo-durations")
@@ -222,7 +222,7 @@ impl Render for YoloPopover {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(p.interface.px(12.))
                             .text_color(rgb(p.muted))
                             .child("You’ll be asked to confirm."),
                     ),
@@ -243,7 +243,7 @@ impl Render for YoloPopover {
                     .flex()
                     .items_center()
                     .px(px(8.))
-                    .h(px(30.))
+                    .h(p.grow(30.))
                     .min_h(px(22.))
                     .whitespace_nowrap()
                     .rounded(px(7.))

@@ -408,7 +408,7 @@ impl Viewer {
                 div()
                     .h(px(width + 16.))
                     .flex()
-                    .px_3()
+                    .px(px(12.))
                     .children((start..(start + columns).min(count)).map(|i| {
                         let name = paths[i].file_name().unwrap_or_default().to_string_lossy().into_owned();
                         let viewer = viewer.clone();
@@ -435,7 +435,7 @@ impl Viewer {
                                 .child(label)
                                 .into_any_element()
                         };
-                        div().w(px(width)).h_full().p_1().child(
+                        div().w(px(width)).h_full().p(px(4.)).child(
                             div()
                                 .id(("viewer-tile", i))
                                 .role(Role::ListBoxOption)
@@ -445,11 +445,11 @@ impl Viewer {
                                 .cursor_pointer()
                                 .relative()
                                 .size_full()
-                                .p_2()
+                                .p(px(8.))
                                 .rounded(px(10.))
                                 .flex()
                                 .flex_col()
-                                .gap_1()
+                                .gap(px(4.))
                                 .border_2()
                                 .border_color(rgb(if i == selected { p.focus } else { p.canvas }))
                                 .hover(move |style| style.bg(rgb(p.surface)).underline())
@@ -492,7 +492,7 @@ impl Viewer {
                                     d.child(
                                         div()
                                             .absolute()
-                                            .inset_1()
+                                            .inset(px(4.))
                                             .rounded(px(6.))
                                             .border_1()
                                             .border_dashed()
@@ -571,7 +571,7 @@ impl Viewer {
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(4.))
                         .child(self.button("smaller", "Smaller", ZoomOut, self.grid.size > 0, w))
                         .child(self.button("larger", "Larger", ZoomIn, self.grid.size + 1 < SIZES.len(), w))
                         .child(self.button(
@@ -596,9 +596,10 @@ impl Viewer {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .px_3()
-                    .h(px(40.))
+                    .gap(px(4.))
+                    .px(px(12.))
+                    .h(p.grow(40.))
+                    .flex_shrink_0()
                     .bg(rgb(p.surface))
                     .child(div().flex_1().min_w_0().truncate().child(status))
                     .when(self.trash.can_undo(), |d| {
@@ -668,6 +669,39 @@ mod tests {
                 assert!(s.focus.is_focused(w));
             });
         }
+    }
+
+    #[gpui::test]
+    fn the_folder_bar_holds_its_buttons_at_every_text_size(cx: &mut gpui::TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::TextSize;
+
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..4 {
+            image::RgbaImage::new(8, 4)
+                .save(dir.path().join(format!("{i}.png")))
+                .unwrap();
+        }
+        cx.update(init);
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
+        win.simulate_resize(size(px(crate::app::ROOMY_WINDOW), px(720.)));
+        win.run_until_parked();
+        win.update(|_, cx| assert!(view.read(cx).grid.visible));
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let mut heights = Vec::new();
+        for text in TextSize::STOPS {
+            let palette = UiPalette::default().with_text_size(text);
+            view.update(win, |viewer, cx| viewer.set_palette(palette, cx));
+            win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            let button = tree
+                .find(Role::Button, "Move to Trash")
+                .and_then(|control| control.bounds)
+                .unwrap();
+            assert!(button.y1 <= 720. * scale, "{} px: {button:?}", text.px());
+            assert_eq!(button.height(), f64::from(f32::from(palette.grow(32.))) * scale);
+            heights.push(button.height());
+        }
+        assert!(heights.first() < heights.last(), "{heights:?}");
     }
 
     #[gpui::test]

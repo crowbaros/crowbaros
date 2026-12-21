@@ -217,6 +217,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("studio: {}", app.studio),
                     format!("reduced-motion: {}", app.reduced_motion),
                     format!("high-contrast: {}", app.high_contrast),
+                    format!("text-size: {}", app.text_size),
                     format!("automation-paused: {}", app.automation_paused),
                 ];
                 for (program, appearance) in &app.apps {

@@ -313,6 +313,26 @@ def _controls(session):
                       compact_notifications.output(session)['name'] == output['name'])
     finally:
         compact_notifications.configure(session, dict(name=output['name'], scale=start))
+    size = (session.preferences() or {}).get('text_size', 13)
+    larger = size < 20
+    try:
+        _command(session, 'text size')
+        session.key('ret')
+        time.sleep(0.3)
+        session.capture('launcher-entries-text-size')
+        session.key('down' if larger else 'up')
+        session.capture('launcher-entries-text-size-next')
+        session.key('ret')
+        session.wait('the launcher saves the next text size',
+                     lambda: ((session.preferences() or {}).get('text_size', size) > size) == larger
+                     and (session.preferences() or {}).get('text_size') != size)
+        time.sleep(0.5)
+        session.capture('launcher-entries-text-size-applied')
+        session.check('Text Size changes the saved text size and leaves the display scale alone',
+                      compact_notifications.output(session)['scale'] == start,
+                      f'{size} px to {session.preferences()["text_size"]} px')
+    finally:
+        session.run(session.appearance_command('set', '--text-size', str(size)))
 
 
 def _themes(session):

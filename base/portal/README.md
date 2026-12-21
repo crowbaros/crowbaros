@@ -1,8 +1,8 @@
 # crowbar-portal
 
 Base's backend for the portal's Settings and FileChooser.
-It tells apps whether the desktop is dark or light and whether the person
-has chosen high contrast. Base's [README](../README.md#the-portal) explains
+It tells apps whether the desktop is dark or light, whether the person
+has chosen high contrast, and how large they keep their text. Base's [README](../README.md#the-portal) explains
 how it fits with the portal and GTK's backend.
 
 For ordinary `OpenFile` and `SaveFile` requests on
@@ -38,6 +38,16 @@ The `contrast` key is 1 for High contrast and 0 for no preference. Correcting
 an unreadable private palette leaves this preference alone. A desktop trial
 does not change either key.
 
+One more key follows the person's [text size](../../libs/crowbar-theme/README.md#text-size):
+`text-scaling-factor`, a double, in `org.gnome.desktop.interface`, the
+namespace GTK reads it from. It is the text size over 13, moved to the
+nearest factor that keeps GTK's 11 point interface font on a whole point,
+so 13 px is 1.0, 11 px is 9/11 and 20 px is 17/11. No other key of that
+namespace is served. GTK 4 apps and Chromium read it here, and Chromium
+scales its whole window by it. GTK 3 apps read the same key from
+GSettings, which the [launcher](../launcher/README.md) sets to the same
+factor.
+
 Google Chrome follows `color-scheme` for its window and web content while it
 runs, and stays light without a session bus. Web content does not see
 `contrast`. The [Chrome record](../../docs/development/google-chrome-appearance-2026-12-18.md)
@@ -46,7 +56,7 @@ covers Chrome's own themes and modes.
 The backend subscribes to the [active revision](../../libs/crowbar-theme/README.md#saved-revisions)
 before reading the initial values. A worker waits for filesystem
 notifications, including the first save on an empty account. It publishes
-both values before sending one `SettingChanged` per changed key. Switching
+every value before sending one `SettingChanged` per changed key. Switching
 between two light themes with the same contrast sends no signal. Losing the
 bus or the backend name stops the worker.
 

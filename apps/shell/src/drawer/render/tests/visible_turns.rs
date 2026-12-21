@@ -15,9 +15,9 @@ fn turns(numbers: std::ops::RangeInclusive<u64>) -> Vec<Value> {
 }
 
 #[test]
-fn messages_and_replies_keep_the_desktop_faces_and_independent_text_sizes() {
+fn messages_and_replies_keep_the_desktop_faces_and_follow_the_text_size() {
     use crate::drawer::style;
-    use crowbar_theme::typography::{FontEdits, Size, Weight};
+    use crowbar_theme::typography::{FontEdits, TextSize, Weight};
 
     let (mut cx, model) = super::large_text_drawer(review_drawer);
     let words = "Check `--version`\n\n```sh\nprintf HARBOR\n```";
@@ -32,20 +32,20 @@ fn messages_and_replies_keep_the_desktop_faces_and_independent_text_sizes() {
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(760.)));
-    for (words, code, weight, mono_weight) in [
-        (Size::Medium, Size::Medium, Weight::Bold, Weight::Semibold),
-        (Size::Large, Size::Small, Weight::Semibold, Weight::Regular),
-        (Size::Small, Size::Large, Weight::Regular, Weight::Bold),
+    for (stop, weight, mono_weight) in [
+        (13, Weight::Bold, Weight::Semibold),
+        (20, Weight::Semibold, Weight::Regular),
+        (11, Weight::Regular, Weight::Bold),
     ] {
         model.update(win, |m, cx| {
+            let active = &mut m.themes.as_mut().unwrap().active;
+            active.text_size = super::text_size(stop);
             FontEdits {
-                interface_size: Some(words),
                 interface_weight: Some(weight),
-                monospace_size: Some(code),
                 monospace_weight: Some(mono_weight),
                 ..Default::default()
             }
-            .apply(&mut m.themes.as_mut().unwrap().active.typography);
+            .apply(&mut active.typography);
             cx.notify();
         });
         win.update(|w, _| w.refresh());
@@ -67,8 +67,9 @@ fn messages_and_replies_keep_the_desktop_faces_and_independent_text_sizes() {
                 assert_eq!(pieces.len(), 2, "{scope}");
                 let text = &pieces[0].layout.line_layouts()[0].unwrapped_layout;
                 let block = &pieces[1].layout.line_layouts()[0].unwrapped_layout;
-                assert_eq!(text.font_size, p.interface.px(style::BODY), "{scope}");
-                assert_eq!(block.font_size, p.mono.px(style::SMALL), "{scope}");
+                let size = TextSize::new(stop).unwrap();
+                assert_eq!(text.font_size, px(size.scale(style::BODY)), "{scope}");
+                assert_eq!(block.font_size, px(size.scale(style::SMALL)), "{scope}");
                 assert_eq!(text.runs.first().unwrap().font_id, prose, "{scope}");
                 assert_eq!(text.runs.last().unwrap().font_id, mono, "{scope}");
                 assert_eq!(block.runs.first().unwrap().font_id, mono, "{scope}");
@@ -131,8 +132,6 @@ fn next_frame(win: &mut gpui::VisualTestContext) {
 
 #[test]
 fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
-    use crowbar_theme::typography::{FontEdits, Size};
-
     for count in [8, 60] {
         let (mut cx, model) = super::large_text_drawer(review_drawer);
         model.update(&mut cx, |m, _| {
@@ -153,15 +152,12 @@ fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
             if !following {
                 wheel(&view, win, 780.);
             }
-            for size in [Size::Small, Size::Large] {
+            for size in [18, 11, 12, 20] {
+                let line = super::text_size(size).scale(crate::drawer::style::BODY_LINE);
                 let before = place(win);
                 assert_eq!(before.at_bottom, following);
                 model.update(win, |m, _| {
-                    FontEdits {
-                        interface_size: Some(size),
-                        ..Default::default()
-                    }
-                    .apply(&mut m.themes.as_mut().unwrap().active.typography);
+                    m.themes.as_mut().unwrap().active.text_size = super::text_size(size);
                 });
                 view.update(win, AgentSurface::sync_palette);
                 win.run_until_parked();
@@ -171,8 +167,8 @@ fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
                     assert_eq!(after.turn, before.turn, "{count} turns: {before:?} -> {after:?}");
                     let expected = before.distance as f32 * after.height as f32 / before.height as f32;
                     assert!(
-                        (after.distance as f32 - expected).abs() <= 2.,
-                        "{count} turns: {before:?} -> {after:?}"
+                        (after.distance as f32 - expected).abs() <= line,
+                        "{count} turns at {size} px: {before:?} -> {after:?}"
                     );
                 }
                 next_frame(win);

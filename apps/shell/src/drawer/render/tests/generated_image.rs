@@ -34,27 +34,22 @@ fn generated_image_decoder_accepts_only_compact_pngs() {
 
 #[gpui::test]
 fn generated_image_buttons_are_named_focusable_and_report_missing_files_in_place(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let mut compact = None;
     for (width, popped, paragraphs, scale) in [
-        (360., false, 45, Size::Small),
-        (360., false, 45, Size::Medium),
-        (360., false, 45, Size::Large),
-        (880., false, 1, Size::Large),
-        (1024., true, 1, Size::Large),
+        (360., false, 45, 11),
+        (360., false, 45, 13),
+        (360., false, 45, 20),
+        (880., false, 1, 20),
+        (1024., true, 1, 20),
     ] {
         let answer = "A paragraph about the sunset.\n\n".repeat(paragraphs);
         let model = drawer_test_model(cx);
         model.update(cx, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
             catalog.active = crate::theme::embedded(&m.preferences);
-            FontEdits {
-                interface_size: Some(scale),
-                ..Default::default()
-            }
-            .apply(&mut catalog.active.typography);
+            catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
             m.agent = connected_controller();
             m.agent.handle_intent(AgentIntent::DrawerOpened);

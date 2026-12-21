@@ -26,7 +26,7 @@ impl EditorLayout {
             .flex_none()
             .mx(px(self.gap))
             .w(px(1.))
-            .h(px(self.row - 8.))
+            .h(px(self.icon - 8.))
             .bg(rgb(p.line))
     }
 
@@ -59,7 +59,7 @@ impl EditorLayout {
                     let button = self
                         .choice(name, active, p, Action::Choose(tool), cx)
                         .aria_keyshortcuts(key)
-                        .w(px(self.row))
+                        .w(px(self.icon))
                         .px_0()
                         .child(p.icon(tool_icon(tool, editor), if active { p.accent } else { p.text }, 16.));
                     hint(button, format!("{name} · {}", key.to_uppercase()), p)
@@ -72,7 +72,7 @@ impl EditorLayout {
     pub(super) fn styles(self, editor: &Editor, p: Palette, cx: &mut Context<Overlay>) -> Option<Stateful<Div>> {
         let style = ToolStyle::current(editor)?;
         let options = style.choices();
-        let compact = self.row < 28.;
+        let compact = self.icon < 28.;
         let mut row = div()
             .id("edit-style")
             .role(Role::Group)
@@ -101,13 +101,15 @@ impl EditorLayout {
             row = row
                 .when(!options.is_empty(), |row| row.child(self.divider(p)))
                 .children(COLORS.into_iter().chain(editor.custom_color()).map(|color| {
-                    let button = swatch(color, editor, p).size(px(self.row)).px_0().on_click(cx.listener(
-                        move |s, event, w, cx| {
+                    let button = swatch(color, editor, p)
+                        .w(px(self.icon))
+                        .h(px(self.row))
+                        .px_0()
+                        .on_click(cx.listener(move |s, event, w, cx| {
                             if fresh(event) {
                                 s.action(Action::Color(color), w, cx);
                             }
-                        },
-                    ));
+                        }));
                     hint(button, format!("#{color:06X}"), p)
                 }));
         }
@@ -122,7 +124,7 @@ impl EditorLayout {
                 };
                 let button = self
                     .control(label, label, p, false)
-                    .w(px(self.row))
+                    .w(px(self.icon))
                     .px_0()
                     .aria_disabled(!enabled)
                     .child(p.icon(icon, p.text, 15.))
@@ -144,7 +146,7 @@ impl EditorLayout {
                         .id("stroke-width")
                         .role(Role::Status)
                         .aria_label(format!("Size {size}"))
-                        .min_w(px(46.))
+                        .min_w(p.grow(46.))
                         .whitespace_nowrap()
                         .text_center()
                         .font(p.mono.font())

@@ -179,8 +179,8 @@ pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Di
                 div()
                     .w_full()
                     .flex_none()
-                    .text_size(px(style::UI))
-                    .line_height(px(19.))
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.line(19.))
                     .text_color(rgb(if i < 2 { p.text } else { p.muted }))
                     .child(line)
             })),

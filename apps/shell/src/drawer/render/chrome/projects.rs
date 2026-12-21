@@ -314,7 +314,7 @@ fn short_folder_names<'a>(
 
 fn project_label(text: &'static str, p: Palette) -> Div {
     div()
-        .text_size(px(style::SMALL))
+        .text_size(p.interface.px(style::SMALL))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(p.muted))
         .child(text)
@@ -333,7 +333,7 @@ fn project_field(
     div()
         .relative()
         .w_full()
-        .h(px(34.))
+        .h(p.grow(34.))
         .pl(px(8.))
         .pr(px(4.))
         .rounded(px(style::RADIUS_M))
@@ -369,8 +369,8 @@ impl AgentSurface {
         };
         let mut bar = div()
             .w(px(column))
-            .min_h(p.interface.px(style::CONTROL).max(px(style::CONTROL)))
-            .line_height(p.interface.px(20.))
+            .min_h(p.grow(style::CONTROL))
+            .line_height(p.interface.line(20.))
             .mx_auto()
             .px(px(8.))
             .flex_none()
@@ -384,7 +384,7 @@ impl AgentSurface {
                     .role(Role::Heading)
                     .aria_label("Projects")
                     .pl(px(8.))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("Projects"),
@@ -647,7 +647,7 @@ impl AgentSurface {
             );
         let mut bar = div()
             .w_full()
-            .h(px(44.))
+            .h(p.grow(44.))
             .pl(px(if back { 6. } else { 14. }))
             .pr(px(6.))
             .flex()
@@ -669,7 +669,7 @@ impl AgentSurface {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(style::BODY))
+                    .text_size(p.interface.px(style::BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .text_ellipsis()
@@ -746,7 +746,7 @@ impl AgentSurface {
                                     .flex_none()
                                     .font(literal_font(p.mono))
                                     .text_size(p.mono.px(style::SMALL))
-                                    .line_height(p.mono.px(18.))
+                                    .line_height(p.mono.line(18.))
                                     .child(display_folder_path(path, home)),
                             );
                         }
@@ -825,7 +825,7 @@ impl AgentSurface {
                     let name = div()
                         .w_full()
                         .text_size(p.interface.px(style::BODY))
-                        .line_height(p.interface.px(20.))
+                        .line_height(p.interface.line(20.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .text_ellipsis();
@@ -870,11 +870,11 @@ impl AgentSurface {
                                         div()
                                             .w_full()
                                             .text_size(p.interface.px(style::SMALL))
-                                            .line_height(p.interface.px(18.))
+                                            .line_height(p.interface.line(18.))
                                             .when(target.is_some(), |line| {
                                                 line.font(literal_font(p.mono))
                                                     .text_size(p.mono.px(style::SMALL))
-                                                    .line_height(p.mono.px(18.))
+                                                    .line_height(p.mono.line(18.))
                                             })
                                             .text_color(rgb(p.muted))
                                             .child(item.detail.clone()),
@@ -889,7 +889,7 @@ impl AgentSurface {
                                         .when(direct, |d| d.mr(px(26.)))
                                         .font(literal_font(p.mono))
                                         .text_size(p.mono.px(style::SMALL))
-                                        .line_height(p.mono.px(18.))
+                                        .line_height(p.mono.line(18.))
                                         .text_color(rgb(p.muted))
                                         .child(name.to_owned()),
                                 )
@@ -944,8 +944,8 @@ impl AgentSurface {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(6.))
-                                .text_size(px(style::UI))
-                                .line_height(px(20.))
+                                .text_size(p.interface.px(style::UI))
+                                .line_height(p.interface.line(20.))
                                 .text_color(rgb(if checked.is_err() && !name.is_empty() {
                                     p.danger()
                                 } else {
@@ -1020,7 +1020,7 @@ impl AgentSurface {
                             div()
                                 .px(px(8.))
                                 .py(px(4.))
-                                .text_size(px(style::SMALL))
+                                .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.muted))
                                 .child(if query.is_empty() {
                                     "No folders in here."
@@ -1069,7 +1069,7 @@ impl AgentSurface {
                                         .aria_label(format!("Folders in {dir}"))
                                         .max_h(px(72.))
                                         .overflow_y_scroll()
-                                        .line_height(px(18.))
+                                        .line_height(p.mono.line(18.))
                                         .child(display_folder_path(&dir, home)),
                                 ),
                         )
@@ -1093,7 +1093,7 @@ impl AgentSurface {
                                         .relative()
                                         .flex_none()
                                         .when(can_use, |button| button.tab_index(0))
-                                        .h(px(style::CONTROL))
+                                        .h(p.grow(style::CONTROL))
                                         .px(px(12.))
                                         .rounded(px(style::RADIUS_S))
                                         .bg(rgb(p.accent))
@@ -1101,7 +1101,7 @@ impl AgentSurface {
                                         .border_color(rgb(p.accent))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(style::UI))
+                                        .text_size(p.interface.px(style::UI))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.on_accent))
                                         .focus(move |s| s.border_dashed().border_color(rgb(style::primary_focus(p))))
@@ -1134,7 +1134,7 @@ impl AgentSurface {
                                         .font(literal_font(p.mono))
                                         .text_size(p.mono.px(style::SMALL))
                                         .text_color(rgb(p.muted))
-                                        .line_height(p.mono.px(18.))
+                                        .line_height(p.mono.line(18.))
                                         .child(style::middle_ellipsis(
                                             dir.trim_end_matches('/')
                                                 .rsplit('/')
@@ -1165,7 +1165,7 @@ impl AgentSurface {
                         div()
                             .px(px(14.))
                             .py(px(12.))
-                            .text_size(px(style::UI))
+                            .text_size(p.interface.px(style::UI))
                             .text_color(rgb(p.muted))
                             .child(if proj.browse_loading {
                                 "Reading folders…".to_string()
@@ -1246,7 +1246,7 @@ impl AgentSurface {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(AGENT_HEADER_HEIGHT))
+            .pt(p.grow(AGENT_HEADER_HEIGHT))
             .pb(px(style::GUTTER))
             .child(card)
     }

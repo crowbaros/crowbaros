@@ -8,8 +8,8 @@ use crate::screenshot::{
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
-pub(super) fn show_names(size: Pt) -> bool {
-    size.x >= 498. && size.y >= 250.
+pub(super) fn show_names(size: Pt, p: Palette) -> bool {
+    size.x >= f32::from(p.grow(498.)) && size.y >= f32::from(p.grow(250.))
 }
 
 impl EditMenu {
@@ -37,7 +37,9 @@ impl Choice {
                         if current { p.on_accent } else { p.text },
                         if labels { 18. } else { 15. },
                     ))
-                    .when(labels, |el| el.flex_col().gap(px(2.)).text_size(px(11.5)).child(name))
+                    .when(labels, |el| {
+                        el.flex_col().gap(px(2.)).text_size(p.interface.px(11.5)).child(name)
+                    })
             }
             Self::Color(color) => super::edit::swatch(color, editor, p).role(Role::MenuItemRadio),
             Self::Size(up) => {
@@ -82,14 +84,19 @@ impl Overlay {
         let Screen::Edit(editor) = &self.screen else {
             return list;
         };
-        let labels = show_names(size);
-        let compact = size.y < 260. || size.x < 340.;
+        let labels = show_names(size, p);
+        let compact = size.y < f32::from(p.grow(260.)) || size.x < f32::from(p.grow(340.));
         let rows = menu.rows(editor);
         list.children(rows.into_iter().map(|row| {
             let mut line = div().flex().items_center().gap(px(3.)).w_full();
             for choice in row {
                 if choice == Choice::Size(true) {
-                    line = line.child(div().w(px(78.)).text_center().child(super::edit::size_label(editor)));
+                    line = line.child(
+                        div()
+                            .w(p.grow(78.))
+                            .text_center()
+                            .child(super::edit::size_label(editor)),
+                    );
                 }
                 let height = if labels && matches!(choice, Choice::Tool(_)) {
                     46.
@@ -107,9 +114,9 @@ impl Overlay {
                     .flex_1()
                     .min_w_0()
                     .px_0()
-                    .h(px(height))
+                    .h(p.grow(height))
                     .whitespace_nowrap()
-                    .when(compact, |el| el.text_size(px(12.)))
+                    .when(compact, |el| el.text_size(p.interface.px(12.)))
                     .map(|tile| menu_item(tile, (cursor == Some(choice)).then_some(&self.focus), filled, p))
                     .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                         if !event.is_keyboard() && (event.click_count() == 1 || matches!(choice, Choice::Size(_))) {

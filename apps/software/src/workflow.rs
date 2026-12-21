@@ -447,7 +447,7 @@ impl Packages {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap(px(8.))
             .child(div().text_size(p.interface.px(20.)).child(title));
         if !matches!(page, Page::Executing | Page::VendorExecuting(_)) {
             header = header.child(self.workflow_button(
@@ -459,7 +459,14 @@ impl Packages {
                 Self::return_installed,
             ));
         }
-        let mut body = div().flex().flex_col().flex_1().min_h_0().gap_2().p_4().child(header);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .p(px(16.))
+            .child(header);
         if let Some(error) = &self.workflow.error {
             body = body.child(
                 div()
@@ -481,7 +488,7 @@ impl Packages {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex_1()
@@ -523,11 +530,11 @@ impl Packages {
                                             .as_ref()
                                             .map_or_else(|| "Available".into(), |v| format!("Installed {v}"));
                                         div()
-                                            .h(px(64.))
+                                            .h(p.grow(64.))
                                             .w_full()
                                             .flex()
                                             .items_center()
-                                            .gap_2()
+                                            .gap(px(8.))
                                             .border_b_1()
                                             .border_color(rgb(p.line))
                                             .child(
@@ -580,7 +587,7 @@ impl Packages {
                         .as_ref()
                         .map_or_else(|| "Available to install".into(), |v| format!("Installed {v}")),
                 );
-                let mut actions = div().flex().gap_2().child(self.workflow_button(
+                let mut actions = div().flex().gap(px(8.)).child(self.workflow_button(
                     "back-search".into(),
                     "Repositories",
                     true,
@@ -650,7 +657,7 @@ impl Packages {
                                 .filter_map(|i| flow.preview.as_ref()?.rows.get(i))
                                 .map(|row| {
                                     div()
-                                        .h(px(28.))
+                                        .h(p.grow(28.))
                                         .font(p.mono.font())
                                         .text_size(p.mono.px(14.))
                                         .child(row.clone())
@@ -702,7 +709,7 @@ impl Packages {
                         .id("transaction-output")
                         .track_scroll(&self.workflow.output_scroll)
                         .overflow_y_scroll()
-                        .p_2()
+                        .p(px(8.))
                         .flex_1()
                         .min_h_0()
                         .bg(rgb(p.surface))
@@ -727,7 +734,7 @@ impl Packages {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex_1()
@@ -839,11 +846,11 @@ impl Packages {
                                         let can_act = row.installed || row.source != "missing";
                                         let is_installed = row.installed;
                                         div()
-                                            .h(px(68.))
+                                            .h(p.grow(68.))
                                             .w_full()
                                             .flex()
                                             .items_center()
-                                            .gap_2()
+                                            .gap(px(8.))
                                             .border_b_1()
                                             .border_color(rgb(p.line))
                                             .child(
@@ -854,7 +861,7 @@ impl Packages {
                                                         div()
                                                             .flex()
                                                             .items_center()
-                                                            .gap_2()
+                                                            .gap(px(8.))
                                                             .child(div().truncate().child(name.clone()))
                                                             .child(
                                                                 div()
@@ -927,7 +934,7 @@ impl Packages {
                 )
             }
             Page::VendorDetails(name) => {
-                let mut actions = div().flex().gap_2().child(self.workflow_button(
+                let mut actions = div().flex().gap(px(8.)).child(self.workflow_button(
                     "back-vendor-apps".into(),
                     "Vendor apps",
                     true,
@@ -1002,7 +1009,7 @@ impl Packages {
                         }
                         body = body.child(
                             div()
-                                .p_2()
+                                .p(px(8.))
                                 .bg(rgb(p.surface))
                                 .font(p.mono.font())
                                 .text_size(p.mono.px(12.))
@@ -1052,7 +1059,7 @@ impl Packages {
                         "Running vendor app action. If this recipe declares root acts, confirm in Fulcrum's ask. Output streams below.",
                     );
                 } else {
-                    body = body.child(div().flex().gap_2().child(self.workflow_button(
+                    body = body.child(div().flex().gap(px(8.)).child(self.workflow_button(
                         "back-vendor-apps-done".into(),
                         "Vendor apps",
                         true,
@@ -1067,7 +1074,7 @@ impl Packages {
                         .id("vendor-output")
                         .track_scroll(&self.workflow.output_scroll)
                         .overflow_y_scroll()
-                        .p_2()
+                        .p(px(8.))
                         .flex_1()
                         .min_h_0()
                         .bg(rgb(p.surface))

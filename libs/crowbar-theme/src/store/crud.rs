@@ -106,6 +106,7 @@ impl ThemeStore {
             contrast: Default::default(),
             visuals: prev_active.visuals,
             typography: prior.personalization().typography(&theme),
+            text_size: prev_active.text_size,
             icons: prior.personalization().icons(&theme),
             cursor: prior.personalization().cursor(&theme),
             generation,

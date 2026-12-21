@@ -62,7 +62,7 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(label.flex_none().max_w(px(74.)))
+            .child(label.flex_none().max_w(p.grow(74.)))
             .child(
                 div()
                     .debug_selector(|| format!("notification-text-{}", card.id))
@@ -77,12 +77,12 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
         label.flex_1()
     };
     div()
-        .h(p.interface.px(APP_LINE))
+        .h(p.interface.line(APP_LINE))
         .flex_none()
         .flex()
         .items_center()
         .gap(px(if compact { 4. } else { 8. }))
-        .line_height(p.interface.px(APP_LINE))
+        .line_height(p.interface.line(APP_LINE))
         .child(source)
         .when(card.timeout.is_none(), |d| {
             let hint = div()
@@ -142,10 +142,10 @@ impl CardsView {
             .when(lines.summary > 0, |d| {
                 d.child(
                     div()
-                        .h(p.interface.px(SUMMARY_LINE) * lines.summary as f32)
+                        .h(p.interface.line(SUMMARY_LINE) * lines.summary as f32)
                         .flex_none()
                         .text_size(p.interface.px(SUMMARY_SIZE))
-                        .line_height(p.interface.px(SUMMARY_LINE))
+                        .line_height(p.interface.line(SUMMARY_LINE))
                         .font_weight(p.interface.emphasis())
                         .text_color(rgb(p.text))
                         .when(lines.more_summary, Styled::text_ellipsis)
@@ -156,10 +156,10 @@ impl CardsView {
             .when(lines.body > 0, |d| {
                 d.child(
                     div()
-                        .h(p.interface.px(BODY_LINE) * lines.body as f32)
+                        .h(p.interface.line(BODY_LINE) * lines.body as f32)
                         .flex_none()
                         .text_size(p.interface.px(BODY_SIZE))
-                        .line_height(p.interface.px(BODY_LINE))
+                        .line_height(p.interface.line(BODY_LINE))
                         .text_color(rgb(p.muted))
                         .when(lines.more_body, Styled::text_ellipsis)
                         .line_clamp(lines.body)
@@ -169,10 +169,14 @@ impl CardsView {
     }
 }
 
+fn palette(m: &crate::model::Model, display: Size<Pixels>) -> Palette {
+    crate::ui::display_palette(m.palette(), display.width.into())
+}
+
 impl Render for CardsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let p = m.palette();
+        let p = palette(m, self.layout.display);
         div()
             .size_full()
             .flex()
@@ -369,14 +373,15 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     if !redraw
         && have.is_some_and(|place| (place.right - layout::right(agent)).abs() < 0.5)
         && window.is_some_and(|w| {
-            w.read(cx)
-                .is_ok_and(|v| v.layout.display == display && v.layout.face == model.read(cx).palette().interface)
+            w.read(cx).is_ok_and(|v| {
+                v.layout.display == display && v.layout.face == palette(model.read(cx), display).interface
+            })
         })
     {
         return;
     }
     let m = model.read(cx);
-    let layout = Layout::fit(m.notifications.shown(), display, m.palette().interface, cx);
+    let layout = Layout::fit(m.notifications.shown(), display, palette(m, display).interface, cx);
     let want = layout.place(agent);
     if let (Some(w), Some(place), Some(previous)) = (window, want, have)
         && (place.top - previous.top).abs() < 0.5

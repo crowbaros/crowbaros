@@ -69,6 +69,7 @@ pub(super) struct ScrollState {
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,
     pub(super) header_menu: Option<Rc<super::focus::HeaderMenuFocus>>,
+    pub(super) viewport_height: Option<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]

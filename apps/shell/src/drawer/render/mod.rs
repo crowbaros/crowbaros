@@ -203,10 +203,11 @@ impl Render for AgentSurface {
             .header_menu
             .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
             .clone();
+        let fitted = self.fit_palette(window, cx);
         let (p, mark_asset, controller, agent_view, mut widths, reduced_motion) = {
             let m = self.model.read(cx);
             (
-                m.palette(),
+                fitted,
                 bar_mark_asset(&m.preferences),
                 std::rc::Rc::new(m.agent.render_snapshot()),
                 m.agent_view.clone(),
@@ -391,7 +392,7 @@ impl Render for AgentSurface {
         let inline_question = state.task_parent().is_some()
             && ask.is_some_and(|ask| matches!(ask.kind, agent::PendingAskKind::Question(_)) && !ask.collapsed);
         let decision = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_)));
-        let short = window.viewport_size().height < px(560.);
+        let short = style::shorter_than(window, 560., p);
         let changed = match (&self.scroll.decision, ask) {
             (Some(focus), Some(ask)) => !focus.same_panel(ask),
             (None, None) => false,
@@ -427,7 +428,7 @@ impl Render for AgentSurface {
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
             focus.show_choices(visible, window);
         }
-        let compact_thread = in_thread && chrome::short_display(window);
+        let compact_thread = in_thread && chrome::short_display(window, p);
         let bottom_padding = if compact_thread {
             4.
         } else if self.picker_open {
@@ -469,7 +470,7 @@ impl Render for AgentSurface {
             body = body
                 .child(
                     div()
-                        .text_size(px(style::TITLE))
+                        .text_size(p.interface.px(style::TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Delete this thread?"),
                 )
@@ -477,8 +478,8 @@ impl Render for AgentSurface {
                     body.child(
                         div()
                             .w_full()
-                            .text_size(px(style::BODY))
-                            .line_height(px(style::BODY_LINE))
+                            .text_size(p.interface.px(style::BODY))
+                            .line_height(p.interface.line(style::BODY_LINE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(title),
@@ -486,8 +487,8 @@ impl Render for AgentSurface {
                 })
                 .child(
                     div()
-                        .text_size(px(style::BODY))
-                        .line_height(px(style::BODY_LINE))
+                        .text_size(p.interface.px(style::BODY))
+                        .line_height(p.interface.line(style::BODY_LINE))
                         .text_color(rgb(p.muted))
                         .child(
                             "Its messages, answers, and acts will be removed. Lever also asks the harness to delete its session. This cannot be undone.",
@@ -538,15 +539,15 @@ impl Render for AgentSurface {
                         .gap(px(8.))
                         .child(
                             div()
-                                .text_size(px(style::HEADING))
+                                .text_size(p.interface.px(style::HEADING))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(px(style::UI))
-                                .line_height(px(20.))
+                                .text_size(p.interface.px(style::UI))
+                                .line_height(p.interface.line(20.))
                                 .text_color(rgb(p.muted))
                                 .child(says),
                         )
@@ -599,14 +600,14 @@ impl Render for AgentSurface {
                         .gap(px(8.))
                         .child(
                             div()
-                                .text_size(px(style::TITLE))
+                                .text_size(p.interface.px(style::TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("No thread in front"),
                         )
                         .child(
                             div()
-                                .text_size(px(style::UI))
-                                .line_height(px(20.))
+                                .text_size(p.interface.px(style::UI))
+                                .line_height(p.interface.line(20.))
                                 .text_color(rgb(p.muted))
                                 .child("Pick a thread from the list, or start a new one."),
                         )
@@ -643,7 +644,7 @@ impl Render for AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.focus))
                     .child(style::state_dot(p.focus))
                     .child(status),
@@ -662,7 +663,7 @@ impl Render for AgentSurface {
                     let sel_ctx = surface.selection_render_ctx(state, &surface.scroll.active.handle, p, cx);
                     let turn_view = TurnView {
                         reading: &surface.scroll.active,
-                        log_size: controls::log_size(column, window.viewport_size().height),
+                        log_size: controls::log_size(column, window.viewport_size().height, p),
                         short,
                         compact: layout == Layout::Single || column < 520.,
                         now,
@@ -744,7 +745,7 @@ impl Render for AgentSurface {
             let explanation = || {
                 div()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(px(20.))
+                    .line_height(p.interface.line(20.))
                     .text_color(rgb(p.muted))
             };
             body = body
@@ -898,7 +899,7 @@ impl Render for AgentSurface {
                     && state.task_parent().is_none()
                     && (!state.in_side() || !in_thread)
                     && !self.picker_open
-                    && !(chrome::short_display(window) && controller.menu.is_some()),
+                    && !(chrome::short_display(window, p) && controller.menu.is_some()),
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
             .when(in_thread && !self.picker_open, |main| {
@@ -1018,14 +1019,14 @@ impl Render for AgentSurface {
                                     .aria_label(err.clone())
                                     .flex_1()
                                     .min_w_0()
-                                    .max_h(px(if controller.pending_question.is_some() {
+                                    .max_h(p.grow(if controller.pending_question.is_some() {
                                         36.
                                     } else {
                                         90.
                                     }))
                                     .overflow_y_scroll()
-                                    .text_size(px(style::SMALL))
-                                    .line_height(px(18.))
+                                    .text_size(p.interface.px(style::SMALL))
+                                    .line_height(p.interface.line(18.))
                                     .text_color(rgb(p.text))
                                     .child(err),
                             ),
@@ -1045,7 +1046,7 @@ impl Render for AgentSurface {
                         waiting: Some(chrome::WaitingView {
                             shimmer_phase,
                             now,
-                            log_size: controls::log_size(column, window.viewport_size().height),
+                            log_size: controls::log_size(column, window.viewport_size().height, p),
                         }),
                         palette: p,
                     },

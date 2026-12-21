@@ -36,12 +36,9 @@ use crowbar_theme::{
     icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
     store::{self, DesignKey, Personalization, PersonalizationDraft},
-    typography::{FontEdits, Typography},
+    typography::{FontEdits, TextSize, Typography},
 };
-use crowbar_ui::{
-    ButtonVariant, action_button,
-    compact::{focus_ring, quiet_action},
-};
+use crowbar_ui::{ButtonVariant, action_button, compact::focus_ring};
 use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,15 +81,15 @@ pub(crate) fn short_window(window: &Window) -> bool {
     window.viewport_size().height < px(704.)
 }
 
-fn narrow_window(window: &Window) -> bool {
-    content_width(window) < 712.
+fn narrow_window(window: &Window, text: TextSize) -> bool {
+    content_width(window, text) < 712.
 }
 
-pub(crate) fn content_width(window: &Window) -> f32 {
+pub(crate) fn content_width(window: &Window, text: TextSize) -> f32 {
     let viewport = window.viewport_size();
     let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
     let layout = crate::layout::Layout::fit(window);
-    (f32::from(viewport.width) - layout.sidebar() - 2. * layout.inset(window)).clamp(1., limit)
+    (f32::from(viewport.width) - layout.sidebar(text) - 2. * layout.inset(window)).clamp(1., limit)
 }
 
 fn compact_content_height(state: &AppearanceState, window: &Window) -> f32 {
@@ -114,9 +111,9 @@ struct HeaderLayout {
 }
 
 impl HeaderLayout {
-    fn new(window: &Window) -> Self {
-        let available = content_width(window);
-        let narrow = narrow_window(window);
+    fn new(window: &Window, text: TextSize) -> Self {
+        let available = content_width(window, text);
+        let narrow = narrow_window(window, text);
         let short = narrow && short_window(window) && available >= 568.;
         let stack = narrow && !short;
         let width = if available < 456. {
@@ -199,6 +196,7 @@ impl PendingSave {
                 studio: self.selection.studio.then_some(self.draft.studio),
                 reduced_motion: self.selection.reduced_motion.then_some(self.draft.reduced_motion),
                 high_contrast: self.selection.high_contrast.then_some(self.draft.high_contrast),
+                text_size: self.selection.text_size.then_some(self.draft.text_size),
             };
             appearance::save_catalog_checked(&self.paths, &self.expected, edit, &NoAnimations)
         } else {
@@ -230,7 +228,7 @@ impl gpui::Render for Hint {
             .bg(gpui::rgb(self.1.surface_elevated))
             .text_color(gpui::rgb(self.1.text))
             .text_size(self.1.interface.px(13.))
-            .max_w(px(276.))
+            .max_w(self.1.grow(276.))
             .shadow_md()
             .child(self.0.clone())
     }
@@ -243,6 +241,10 @@ struct Tools<'a, 'b> {
 }
 
 impl Tools<'_, '_> {
+    fn width(&self) -> f32 {
+        content_width(self.window, self.palette.text_size())
+    }
+
     fn link(
         &self,
         id: &'static str,
@@ -265,12 +267,10 @@ impl Tools<'_, '_> {
             },
         );
         let focused = focus.is_focused(self.window);
-        let button = quiet_action(button, self.palette)
+        let button = crate::layout::quiet(self.palette, button)
             .border_t_0()
             .border_b_0()
-            .when(content_width(self.window) < 400., |b| {
-                crate::layout::small(self.palette, b)
-            })
+            .when(self.width() < 400., |b| crate::layout::small(self.palette, b))
             .when(focused, |b| focus_ring(b, self.palette));
         crate::scroll::target(button, focused)
     }
@@ -496,6 +496,18 @@ impl AppearanceState {
         self.edit_component(|draft, saved, design| draft.apply_icons(saved, design, edit));
     }
 
+    fn text_size(&self) -> TextSize {
+        if self.selection.text_size {
+            self.draft.text_size
+        } else {
+            self.latest().text_size
+        }
+    }
+
+    fn content_width(&self, window: &Window) -> f32 {
+        content_width(window, self.text_size())
+    }
+
     fn typography(&self) -> Typography {
         self.personalization()
             .zip(self.chosen_key())
@@ -636,6 +648,7 @@ impl AppearanceState {
             } else {
                 latest.high_contrast
             },
+            text_size: self.text_size(),
             ..self.draft
         }
     }
@@ -706,6 +719,12 @@ impl AppearanceState {
         }
         self.mark_changed();
         true
+    }
+
+    fn set_text_size(&mut self, size: TextSize) {
+        let changed = size != self.latest().text_size;
+        let draft = if changed { size } else { self.baseline().text_size };
+        (self.selection.text_size, self.draft.text_size) = (changed, draft);
     }
 
     fn pause_preview(&mut self) {
@@ -1365,6 +1384,7 @@ impl AppearancePage {
         let preview = self
             .active_palette()
             .with_fonts(book.resolve(state.typography()))
+            .with_text_size(state.text_size())
             .with_icons(state.icons().resolve(studio));
         if state.trial.is_some() || state.desktop_preview || !state.has_unsaved_edits() {
             return (preview, preview);
@@ -1380,7 +1400,10 @@ impl AppearancePage {
         let fonts = saved.map_or_default(store::SavedAppearance::typography);
         let icons = saved.map_or_default(store::SavedAppearance::icons);
         (
-            frame.with_fonts(book.resolve(fonts)).with_icons(icons.resolve(studio)),
+            frame
+                .with_fonts(book.resolve(fonts))
+                .with_text_size(state.text_size())
+                .with_icons(icons.resolve(studio)),
             preview,
         )
     }
@@ -1468,7 +1491,7 @@ impl AppearancePage {
     pub(crate) fn history_back(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Option<Stateful<Div>> {
         let history = self.history.as_ref().filter(|h| !h.confirming())?;
         let tools = Tools { palette: p, window, cx };
-        Some(history.back_button(&tools, self.state.busy).h(px(24.)).w(px(28.)))
+        Some(history.back_button(&tools, self.state.busy).h(p.grow(24.)).w(px(28.)))
     }
 
     pub(crate) fn history_footer(&self, p: Palette, window: &Window) -> Option<Div> {

@@ -85,7 +85,7 @@ fn release(view: &mut Viewer, e: &MouseUpEvent, w: &mut Window, cx: &mut Context
     if let Some(session) = &mut view.lightbox
         && session.drag.is_some()
     {
-        session.motion(e.position, w.viewport_size());
+        session.motion(e.position, w.viewport_size(), view.palette);
         session.drag = None;
         cx.notify();
     }
@@ -111,10 +111,10 @@ impl Lightbox {
             .role(Role::Button)
             .aria_label(label.clone())
             .aria_selected(selected)
-            .h(px(CAPTION))
+            .h(p.grow(CAPTION))
             .min_w_0()
             .flex_1()
-            .px_2()
+            .px(px(8.))
             .flex()
             .items_center()
             .bg(rgb(if selected { p.surface_elevated } else { p.surface }))
@@ -195,7 +195,7 @@ impl Lightbox {
                     view.status.clear();
                     view.slider_focus.focus(w, cx);
                     session.drag = Some(Drag::Slider { left: GAP, width });
-                    session.motion(e.position, w.viewport_size());
+                    session.motion(e.position, w.viewport_size(), view.palette);
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -205,9 +205,10 @@ impl Lightbox {
 
     fn stage(&self, width: f32, height: f32, view: &Viewer, w: &Window, cx: &Context<Viewer>) -> Div {
         let p = view.palette;
-        let (cols, iw, ih) = self.panes(w.viewport_size());
+        let (cols, iw, ih) = self.panes(w.viewport_size(), p);
+        let caption = f32::from(p.grow(CAPTION));
         let cell = iw + GAP;
-        let row = ih + GAP + CAPTION;
+        let row = ih + GAP + caption;
         let count = if self.mode == Mode::Grid {
             self.items.len()
         } else {
@@ -223,7 +224,7 @@ impl Lightbox {
                 let delta = f32::from(e.delta.pixel_delta(px(1.)).y);
                 let factor = quiet::wheel_factor(delta, e.delta.precise());
                 let x = f32::from(e.position.x) - GAP;
-                let top = crowbar_ui::TITLEBAR_HEIGHT + TOOLS + GAP + CAPTION;
+                let top = f32::from(crowbar_ui::titlebar_height(p) + p.grow(TOOLS)) + GAP + caption;
                 let y = f32::from(e.position.y) - top;
                 if x < 0. || y < 0. || (y / row).floor() * cols as f32 + (x / cell).floor() >= count as f32 {
                     return;
@@ -277,9 +278,9 @@ impl Lightbox {
         let swipe = self.mode == Mode::Swipe;
         let h = ih;
         stage = stage.child(
-            rect(0., 0., width, CAPTION)
+            rect(0., 0., width, caption)
                 .flex()
-                .gap_2()
+                .gap(px(8.))
                 .children(pair.map(|i| self.caption(i, p, cx))),
         );
         let layer = |index| {
@@ -288,7 +289,7 @@ impl Lightbox {
                 .role(Role::Image)
                 .aria_label(self.label(index))
         };
-        let mut stack = rect(0., CAPTION, width, h).overflow_hidden().on_mouse_down(
+        let mut stack = rect(0., caption, width, h).overflow_hidden().on_mouse_down(
             MouseButton::Left,
             cx.listener(|view, e: &MouseDownEvent, w, cx| {
                 if !view.busy
@@ -316,7 +317,7 @@ impl Lightbox {
             stack = stack.child(layer(0)).child(layer(self.peer).opacity(self.opacity));
         }
         stage.child(stack).when(!swipe, |d| {
-            d.child(rect(0., CAPTION + h, width, 32.).child(self.slider(width, 32., view, w, cx)))
+            d.child(rect(0., caption + h, width, 32.).child(self.slider(width, 32., view, w, cx)))
         })
     }
 
@@ -324,7 +325,7 @@ impl Lightbox {
         let p = view.palette;
         let weak = cx.weak_entity();
         w.set_window_title("Compare — Viewer");
-        let (width, height) = stage_size(w.viewport_size());
+        let (width, height) = stage_size(w.viewport_size(), p);
         let button = |label: &'static str, shortcut: &'static str, cmd: Command| {
             let enabled = !view.busy && (!matches!(cmd, Command::Pin) || view.wallpaper_source.is_some());
             let active = matches!(cmd, Command::Mode(mode) if mode == self.mode);
@@ -334,8 +335,8 @@ impl Lightbox {
                 crowbar_ui::ButtonVariant::Ghost
             };
             crowbar_ui::button(label, None, label, p, w, variant, enabled)
-                .h(px(32.))
-                .px_2()
+                .h(p.grow(32.))
+                .px(px(8.))
                 .flex_none()
                 .whitespace_nowrap()
                 .aria_keyshortcuts(shortcut)
@@ -346,12 +347,12 @@ impl Lightbox {
         };
         let modes = div()
             .flex()
-            .gap_1()
+            .gap(px(4.))
             .child(button("Side by side", "1", Command::Mode(Mode::Side)))
             .child(button("Swipe", "2", Command::Mode(Mode::Swipe)))
             .child(button("Onion skin", "3", Command::Mode(Mode::Onion)))
             .child(button("Grid", "4", Command::Mode(Mode::Grid)));
-        let row = || div().w_full().flex_none().flex().items_center().gap_1().px_2();
+        let row = || div().w_full().flex_none().flex().items_center().gap(px(4.)).px(px(8.));
         let status = if view.status.is_empty() {
             match self.mode {
                 Mode::Swipe => format!("Divider {:.0}% · Drag the divider or press ↑ / ↓", self.curtain * 100.),
@@ -378,7 +379,7 @@ impl Lightbox {
                     && let Some(session) = &mut v.lightbox
                     && session.drag.is_some()
                 {
-                    session.motion(e.position, w.viewport_size());
+                    session.motion(e.position, w.viewport_size(), v.palette);
                     cx.notify();
                 }
             }))
@@ -400,7 +401,7 @@ impl Lightbox {
             )
             .child(
                 row()
-                    .h(px(TOOLS))
+                    .h(p.grow(TOOLS))
                     .child(button(
                         "Previous",
                         "ArrowLeft",
@@ -419,7 +420,7 @@ impl Lightbox {
             .child(div().p(px(GAP)).child(self.stage(width, height, view, w, cx)))
             .child(
                 row()
-                    .h(px(FOOT))
+                    .h(p.grow(FOOT))
                     .bg(rgb(p.surface))
                     .child(button(
                         if self.winner == Some(self.selected) {
@@ -445,15 +446,19 @@ impl Lightbox {
                     .child(button("Ask Agent", "Control+Shift+A", Command::Ask)),
             )
             .child(
-                row().h(px(STATUS)).bg(rgb(p.surface)).text_color(rgb(p.muted)).child(
-                    div()
-                        .id("proof-status")
-                        .when(!view.status.is_empty(), |d| {
-                            d.role(Role::Status).aria_label(status.clone())
-                        })
-                        .truncate()
-                        .child(status),
-                ),
+                row()
+                    .h(p.grow(STATUS))
+                    .bg(rgb(p.surface))
+                    .text_color(rgb(p.muted))
+                    .child(
+                        div()
+                            .id("proof-status")
+                            .when(!view.status.is_empty(), |d| {
+                                d.role(Role::Status).aria_label(status.clone())
+                            })
+                            .truncate()
+                            .child(status),
+                    ),
             )
             .into_any_element()
     }

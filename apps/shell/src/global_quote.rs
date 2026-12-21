@@ -29,6 +29,7 @@ use crate::{
 
 const POPOVER_WIDTH: f32 = 420.;
 const CHOOSING_HEIGHT: f32 = 490.;
+const AROUND_CHOICES: f32 = 206.;
 const VIEWPORT_PAD: f32 = 14.;
 const LANDING_WIDTH: f32 = 340.;
 const LANDING_HEIGHT: f32 = 44.;
@@ -234,10 +235,10 @@ impl GlobalQuotePopover {
                 open: self.picker.is_some(),
             }),
             notice: self.notice,
-            chooser: self
-                .picker
-                .as_ref()
-                .map(|picker| self.render_picker(picker, p, tallest - 206., cx).into_any_element()),
+            chooser: self.picker.as_ref().map(|picker| {
+                self.render_picker(picker, p, tallest - f32::from(p.grow(AROUND_CHOICES)), cx)
+                    .into_any_element()
+            }),
             attach: self.snapshot.as_ref().map(|snapshot| Attach {
                 label: snapshot.label(),
                 busy: self.preparing_image(),
@@ -280,9 +281,9 @@ impl Render for GlobalQuotePopover {
         let width = POPOVER_WIDTH.min((vw - VIEWPORT_PAD * 2.).max(160.));
         let mut card = self.card_content(width, tallest, cx);
         let height = if self.picker.is_some() {
-            CHOOSING_HEIGHT
+            p.grow(CHOOSING_HEIGHT).into()
         } else {
-            card.estimated_height(2)
+            card.estimated_height(2, p)
         };
         let (left, top) = place_popover(self.pointer, (vw, vh), width, height.min(tallest));
         card.room = (vh - top - VIEWPORT_PAD).max(100.);
@@ -334,7 +335,7 @@ impl Render for QuoteLandingPill {
             .child(
                 div()
                     .w_full()
-                    .h(px(LANDING_HEIGHT))
+                    .h(p.grow(LANDING_HEIGHT))
                     .px(px(12.))
                     .rounded(px(8.))
                     .bg(rgb(p.elevated()))
@@ -358,7 +359,7 @@ impl Render for QuoteLandingPill {
                                     .flex_1()
                                     .min_w_0()
                                     .text_ellipsis()
-                                    .text_size(px(12.))
+                                    .text_size(p.interface.px(12.))
                                     .text_color(rgb(p.text))
                                     .child(message),
                             ),
@@ -374,7 +375,7 @@ impl Render for QuoteLandingPill {
                                 .py(px(3.))
                                 .rounded(px(5.))
                                 .bg(rgb(p.accent))
-                                .text_size(px(11.))
+                                .text_size(p.interface.px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.on_accent))
                                 .cursor_pointer()
@@ -466,13 +467,14 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
         ttl,
     } = spec;
     let view_model = model.clone();
+    let p = model.read(cx).palette();
     let mut opts = with_margin(
         layer(
             crate::ui::QUOTE_LANDING_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::RIGHT,
-            LANDING_WIDTH,
-            LANDING_HEIGHT,
+            p.grow(LANDING_WIDTH).into(),
+            p.grow(LANDING_HEIGHT).into(),
             None,
             KeyboardInteractivity::None,
         ),

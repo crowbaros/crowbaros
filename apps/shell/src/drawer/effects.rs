@@ -2,7 +2,7 @@
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::mark::{activity_mark, render_mark_stop, render_root_sign};
+use super::mark::{activity_mark, chip_height, render_mark_stop, render_root_sign};
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, fullscreen_mark_overlay_output},
     compositor,
@@ -675,8 +675,17 @@ impl MarkOverlay {
     }
 }
 
+fn mark_overlay_size(p: crate::theme::Palette) -> Size<Pixels> {
+    size(p.grow(super::MARK_OVERLAY_WIDTH), chip_height(p) + px(10.))
+}
+
 impl Render for MarkOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wanted = mark_overlay_size(self.model.read(cx).palette());
+        let viewport = window.viewport_size();
+        if (viewport.width - wanted.width).abs() >= px(1.) || (viewport.height - wanted.height).abs() >= px(1.) {
+            cx.defer_in(window, move |_, window, _| window.resize(wanted));
+        }
         let m = self.model.read(cx);
         let p = m.palette();
         let show_stop = m.agent.state().mark_shows_stop();
@@ -731,7 +740,7 @@ impl Render for MarkOverlay {
 /// Opens, moves, or removes the floating fullscreen mark overlay to match
 /// whether a fullscreen window is covering the bar while the mark is active.
 pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
-    let (want_output, existing_output, mark) = {
+    let (want_output, existing_output, mark, p) = {
         let m = model.read(cx);
         // A popped-out window does not cover a fullscreen window like the drawer, so keep showing the mark.
         let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
@@ -739,7 +748,7 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
         let want =
             fullscreen_mark_overlay_output(effective_mark, m.agent.state().root_sign(), &m.snapshot, drawer_shows);
         let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
-        (want, existing, effective_mark)
+        (want, existing, effective_mark, m.palette())
     };
     let mut overlay_changed = false;
     if want_output != existing_output {
@@ -757,8 +766,8 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                         MARK_LAYER,
                         Layer::Overlay,
                         Anchor::TOP | Anchor::RIGHT,
-                        super::MARK_OVERLAY_WIDTH,
-                        28.,
+                        mark_overlay_size(p).width.into(),
+                        mark_overlay_size(p).height.into(),
                         Some(-1.),
                         KeyboardInteractivity::None,
                     ),

@@ -188,14 +188,19 @@ fn the_smallest_preview_keeps_the_thumbnail_and_each_result_legible() {
     display(&cx, 213, 133);
     let model = test_model(LauncherClient::default(), &mut cx);
     let picture = Saved::encode(super::editor().document, (0, 0)).unwrap();
-    for (file, copied, message) in [
+    let results = [
         (false, None, "Unsaved draft"),
         (false, Some(true), "Screenshot copied"),
         (false, Some(false), "Copy failed"),
         (true, None, "Screenshot saved"),
         (true, Some(true), "Saved and copied"),
         (true, Some(false), "Saved · Copy failed"),
-    ] {
+    ];
+    for (pixels, (file, copied, message)) in crate::ui::text_sizes::WALK
+        .into_iter()
+        .flat_map(|pixels| results.map(|result| (pixels, result)))
+    {
+        let p = crate::ui::display_palette(crate::ui::text_sizes::set(&model, pixels, &mut cx), 213.);
         let mut saved = picture.clone();
         saved.name = file.then(|| "screenshot-20261204-120000.png".into());
         saved.copied = copied;
@@ -217,12 +222,12 @@ fn the_smallest_preview_keeps_the_thumbnail_and_each_result_legible() {
                 ..Default::default()
             };
             w.text_system()
-                .shape_line(message.into(), px(12.), &[run], None)
+                .shape_line(message.into(), p.interface.px(12.), &[run], None)
                 .width()
         });
         assert!(
             f64::from(f32::from(width)) <= b.x1 - b.x0,
-            "{message} needs {width:?}, got {b:?}"
+            "{pixels}: {message} needs {width:?}, got {b:?}"
         );
         assert!(b.x0 >= f64::from(f32::from(thumbnail.right())));
     }
@@ -330,4 +335,88 @@ fn an_action_dispatched_before_the_saving_message_cannot_copy_or_close(cx: &mut 
     assert!(view.debug_bounds("Open").is_some());
     click(&mut view, "Copy");
     assert_eq!(png, clipboard(cx));
+}
+
+#[gpui::test]
+fn a_fractional_display_scale_gives_the_preview_room_by_its_true_width(cx: &mut TestAppContext) {
+    cx.simulate_display_geometry_change(
+        DisplayId::new(1),
+        Bounds::new(point(px(0.), px(0.)), size(px(512.), px(384.))),
+        Some(size(DevicePixels(1024), DevicePixels(768))),
+    );
+    cx.run_until_parked();
+    let model = test_model(LauncherClient::default(), cx);
+    let p = crate::ui::text_sizes::set(&model, 20, cx);
+    let mut view = draft(&model, cx);
+    view.simulate_scale_factor_change(1.25);
+    view.run_until_parked();
+    let asked = view.update(|w, _| w.bounds().size);
+    view.simulate_resize(asked);
+    view.run_until_parked();
+    assert_eq!(view.update(|w, _| w.viewport_size()), size(p.grow(384.), p.grow(72.)));
+    assert_eq!(view.debug_bounds("Save").unwrap().size.height, p.grow(26.));
+}
+
+#[test]
+fn a_draft_preview_grows_with_text_size_and_keeps_its_result_and_actions_whole() {
+    use crate::ui::{bar_strip, text_sizes};
+    use gpui::Font;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut heights = Vec::new();
+    for pixels in text_sizes::WALK {
+        display(&cx, 1280, 800);
+        let model = test_model(LauncherClient::default(), &mut cx);
+        let p = text_sizes::set(&model, pixels, &mut cx);
+        let text = p.text_size();
+        let mut view = draft(&model, &mut cx);
+        let frame = view.update(|w, _| w.bounds().size);
+        assert_eq!(frame, size(px(text.grow(384.)), px(text.grow(72.))), "{pixels}");
+        assert!(frame.height + px(bar_strip(text, 1280.) + DOCK_HEIGHT + 8.) <= px(800.));
+        view.simulate_resize(frame);
+        view.run_until_parked();
+        let scale = f64::from(view.update(|w, _| w.scale_factor()));
+        let mut seen: Vec<Bounds<gpui::Pixels>> = vec![];
+        for name in ["Save", "Copy", "Edit", "Ask", "Pin", "Close"] {
+            let b = view.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(
+                b.left() >= px(2.)
+                    && b.right() <= frame.width - px(2.)
+                    && b.top() >= px(2.)
+                    && b.bottom() <= frame.height - px(2.),
+                "{pixels}: {name} at {b:?} in {frame:?}"
+            );
+            assert_eq!(b.size.height, p.grow(26.), "{pixels}: {name}");
+            assert!(
+                seen.iter().all(|other| !b.intersects(other)),
+                "{pixels}: {name} over {seen:?}"
+            );
+            if name != "Close" {
+                let needed = text_sizes::shaped(&mut view, name, p.interface.font(), p.interface.px(13.));
+                assert!(
+                    f64::from(f32::from(b.size.width)) * scale >= needed,
+                    "{pixels}: {name} needs {needed} in {b:?}"
+                );
+            }
+            seen.push(b);
+        }
+        let report = crowbar_ui::assert_window_tree(&mut view);
+        let status = report.find(Role::Status, "Unsaved draft").unwrap().bounds.unwrap();
+        let emphasis = Font {
+            weight: p.interface.emphasis(),
+            ..p.interface.font()
+        };
+        let needed = text_sizes::shaped(&mut view, "Unsaved draft", emphasis, p.interface.px(13.));
+        assert!(
+            status.width() >= needed,
+            "{pixels}: the result needs {needed} in {status:?}"
+        );
+        assert_eq!(status.height(), f64::from(f32::from(p.grow(26.))) * scale);
+        heights.push(f64::from(f32::from(frame.height)));
+        click(&mut view, "Close");
+        assert!(model.read_with(&cx, |m, _| m.screenshot_notice.is_none()));
+    }
+    assert!(text_sizes::grows(&heights), "{heights:?}");
 }

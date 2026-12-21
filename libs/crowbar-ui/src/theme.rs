@@ -41,6 +41,8 @@ pub struct UiPalette {
     pub contrast: ContrastMode,
     pub interface: crate::Typeface,
     pub mono: crate::Typeface,
+    /// The text size that rows, buttons and fields are sized to hold.
+    pub room: crowbar_theme::typography::TextSize,
     pub icons: crate::IconPalette,
 }
 
@@ -50,15 +52,45 @@ impl UiPalette {
         let mono = fonts.monospace.value;
         self.interface = crate::Typeface {
             family: interface.family.name(),
-            size: interface.size,
             weight: interface.weight,
+            ..self.interface
         };
         self.mono = crate::Typeface {
             family: mono.family.name(),
-            size: mono.size,
             weight: mono.weight,
+            ..self.mono
         };
         self
+    }
+
+    pub fn with_text_size(mut self, size: crowbar_theme::typography::TextSize) -> Self {
+        for face in [&mut self.interface, &mut self.mono] {
+            face.text_size = size;
+            face.leading = size;
+        }
+        self.room = size;
+        self
+    }
+
+    /// This palette on a surface too small for larger text: text stops at `most` and
+    /// everything that holds text keeps its designed measure.
+    pub fn cramped(mut self, most: crowbar_theme::typography::TextSize) -> Self {
+        let size = self.text_size().min(most);
+        for face in [&mut self.interface, &mut self.mono] {
+            face.text_size = size;
+            face.leading = size.min(crowbar_theme::typography::TextSize::DEFAULT);
+        }
+        self.room = crowbar_theme::typography::TextSize::DEFAULT;
+        self
+    }
+
+    pub fn text_size(self) -> crowbar_theme::typography::TextSize {
+        self.interface.text_size
+    }
+
+    /// A height or width that holds text: larger beside larger text, never smaller than designed.
+    pub fn grow(self, designed: f32) -> gpui::Pixels {
+        gpui::px(self.room.grow(designed))
     }
 
     /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
@@ -116,6 +148,7 @@ impl UiPalette {
             contrast: ContrastMode::Standard,
             interface: crate::Typeface::regular(crate::FONT_UI),
             mono: crate::Typeface::regular(crate::FONT_MONO),
+            room: crowbar_theme::typography::TextSize::DEFAULT,
             icons: crate::IconPalette {
                 treatment: crowbar_theme::icons::Treatment::Outline,
                 folder: colors.accent,
@@ -146,6 +179,7 @@ impl UiPalette {
         };
         colors
             .with_fonts(fonts.resolve(active.typography))
+            .with_text_size(active.text_size)
             .with_icons(active.icons.resolve(active.studio))
     }
 
@@ -499,6 +533,7 @@ mod tests {
             contrast: Default::default(),
             visuals: Default::default(),
             typography: Default::default(),
+            text_size: Default::default(),
             icons: Default::default(),
             cursor: Default::default(),
             generation: 1,
@@ -737,11 +772,11 @@ mod tests {
         let mut changed = make_active(builtin::nullkeel_light(), true);
         crowbar_theme::typography::FontEdits {
             pairing: Some(crowbar_theme::typography::Pairing::Traditional),
-            interface_size: Some(crowbar_theme::typography::Size::Large),
             monospace_weight: Some(crowbar_theme::typography::Weight::Bold),
             ..Default::default()
         }
         .apply(&mut changed.typography);
+        changed.text_size = crowbar_theme::typography::TextSize::new(15).unwrap();
         tx.force_send(changed).unwrap();
         cx.run_until_parked();
         cx.update(|cx| {
@@ -750,8 +785,28 @@ mod tests {
             assert_eq!(last.interface.family, crate::FONT_UI);
             assert_eq!(last.interface.px(13.), gpui::px(15.));
             assert_eq!(last.mono.family, crate::FONT_MONO);
+            assert_eq!(last.mono.px(13.), gpui::px(15.));
             assert_eq!(last.mono.font().weight, gpui::FontWeight::BOLD);
         });
+    }
+
+    #[test]
+    fn a_cramped_palette_caps_its_text_and_keeps_designed_rows_and_lines() {
+        use crowbar_theme::typography::TextSize;
+
+        let most = TextSize::DEFAULT;
+        for size in TextSize::STOPS {
+            let chosen = UiPalette::default().with_text_size(size);
+            assert_eq!(chosen.grow(32.), gpui::px(size.grow(32.)));
+            assert_eq!(chosen.interface.line(18.), chosen.interface.px(18.));
+            let cramped = chosen.cramped(most);
+            assert_eq!(cramped.text_size(), size.min(most));
+            assert_eq!(cramped.mono.text_size, size.min(most));
+            assert_eq!(cramped.grow(32.), gpui::px(32.));
+            assert_eq!(cramped.interface.px(13.), gpui::px(f32::from(size.min(most).px())));
+            assert_eq!(cramped.interface.line(18.), gpui::px(size.min(most).scale(18.)));
+            assert!(cramped.interface.line(18.) <= gpui::px(18.));
+        }
     }
 
     #[test]
@@ -912,17 +967,16 @@ mod tests {
             let mut fonts = crowbar_theme::typography::Typography::default();
             crowbar_theme::typography::FontEdits {
                 pairing: Some(crowbar_theme::typography::Pairing::Modern),
-                interface_size: Some(crowbar_theme::typography::Size::Large),
-                monospace_size: Some(crowbar_theme::typography::Size::Small),
                 ..Default::default()
             }
             .apply(&mut fonts);
-            sync_component_theme(light.with_fonts(fonts.requested()), cx);
+            let larger = crowbar_theme::typography::TextSize::new(15).unwrap();
+            sync_component_theme(light.with_fonts(fonts.requested()).with_text_size(larger), cx);
             let theme = Theme::global(cx);
             assert_eq!(theme.font_family.as_ref(), "Inter");
             assert_eq!(theme.mono_font_family.as_ref(), "JetBrains Mono");
             assert_eq!(theme.font_size, gpui::px(18.));
-            assert_eq!(theme.mono_font_size, gpui::px(12.));
+            assert_eq!(theme.mono_font_size, gpui::px(15.));
         });
     }
 }

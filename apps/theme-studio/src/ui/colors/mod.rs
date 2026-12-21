@@ -292,7 +292,7 @@ impl Editor<'_> {
             cx,
         )
         .h(px(30.))
-        .px_2()
+        .px(px(8.))
     }
 
     fn color_focus(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {

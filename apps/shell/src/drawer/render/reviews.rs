@@ -51,7 +51,7 @@ impl Activity {
         let area = div()
             .flex_none()
             .w(px(12.))
-            .h(px(16.))
+            .h(p.grow(16.))
             .flex()
             .items_center()
             .justify_center();
@@ -198,7 +198,7 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(if compact { 4. } else { 7. }))
-            .text_size(px(style::SMALL))
+            .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
             .child(thread_list::harness_icon(&mark, 15., p.canvas, p))
             .child(
@@ -232,7 +232,7 @@ impl AgentSurface {
                             .items_center()
                             .gap(px(5.))
                             .when(!compact, |d| d.px(px(4.)))
-                            .h(px(22.))
+                            .h(p.grow(22.))
                             .child(icon("shield", p.muted, 13.))
                             .child(name)
                             .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
@@ -305,8 +305,8 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .text_size(px(style::SMALL))
-            .line_height(px(18.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.muted));
         if source.independent {
             let mut row = row.child("Independent");
@@ -340,7 +340,7 @@ impl AgentSurface {
                     .id("promotion-title")
                     .role(Role::Heading)
                     .aria_label("Make this thread independent?")
-                    .text_size(px(style::UI))
+                    .text_size(p.interface.px(style::UI))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child("Make this thread independent?"),
@@ -401,8 +401,8 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .text_size(px(style::SMALL))
-                .line_height(px(18.))
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.line(18.))
                 .child(Activity::Waiting.symbol(p))
                 .child(
                     div()
@@ -554,8 +554,13 @@ impl AgentSurface {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(div().text_size(px(style::UI)).text_ellipsis().child(title))
-                .child(div().text_size(px(style::SMALL)).text_color(rgb(colour)).child(note));
+                .child(div().text_size(p.interface.px(style::UI)).text_ellipsis().child(title))
+                .child(
+                    div()
+                        .text_size(p.interface.px(style::SMALL))
+                        .text_color(rgb(colour))
+                        .child(note),
+                );
             links.push(
                 self.task_link(ReviewLink::Earlier(&parent.task), &child.thread, state, body, p, cx)
                     .rounded(px(style::RADIUS_M))
@@ -601,7 +606,7 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .text_size(px(style::SMALL))
+                .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.muted))
                 .child(icon("alert", p.warning(), 13.))
                 .child(div().min_w_0().child(note));
@@ -718,8 +723,8 @@ impl AgentSurface {
             .pl(px(4.))
             .py(px(4.))
             .gap(px(8.))
-            .text_size(px(style::SMALL))
-            .line_height(px(18.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
             .child(
                 div()
                     .id(SharedString::from(format!("review-harness:{}", task.id)))
@@ -732,11 +737,11 @@ impl AgentSurface {
             .child(
                 div()
                     .flex_shrink(1.)
-                    .min_w(px(48.))
-                    .max_w(px(240.))
+                    .min_w(p.grow(48.))
+                    .max_w(p.grow(240.))
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(style::UI))
+                    .text_size(p.interface.px(style::UI))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
                     .child(title),
@@ -759,7 +764,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.warning()))
                         .child(icon("clock", p.warning(), 11.))
@@ -779,7 +784,7 @@ impl AgentSurface {
                 row.child(
                     div()
                         .flex_none()
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(evidence::link_ink(p)))
                         .child("Draft"),
@@ -797,7 +802,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .when(!right_text.is_empty() && is_active, |status| status.gap(px(6.)))
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(right_color))
                         .when(!right_text.is_empty(), |status| status.child(right_text))
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),

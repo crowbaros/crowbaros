@@ -395,6 +395,13 @@ impl LauncherClient {
             .map(|saved| saved.notice)
     }
 
+    /// Saves the person's text size for every theme and display, and gives the revision that carries it.
+    pub(crate) fn set_text_size(&self, size: crowbar_theme::typography::TextSize) -> Result<u64, String> {
+        self.theme_applied(&Request::SetTextSize { px: size.px() }, None)
+            .map(|applied| applied.revision)
+            .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn reset_appearance(&self) -> Result<ThemeApplied, wire::ResetRefusal> {
         let unknown = |message| wire::ResetRefusal {
             message,
@@ -1279,6 +1286,7 @@ mod tests {
                         percent: 50,
                     },
                     display_scale: Default::default(),
+                    text_size: None,
                 },
             ),
             (
@@ -1309,6 +1317,7 @@ mod tests {
                         percent: 50,
                     },
                     display_scale: Default::default(),
+                    text_size: None,
                 },
             ),
             (
@@ -1347,6 +1356,7 @@ mod tests {
                         percent: 5,
                     },
                     display_scale: Default::default(),
+                    text_size: None,
                 },
             ),
             (
@@ -1370,6 +1380,7 @@ mod tests {
                         percent: 80,
                     },
                     display_scale: Default::default(),
+                    text_size: None,
                 },
             ),
             (

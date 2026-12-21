@@ -720,7 +720,9 @@ When creating the home directory, Base skips both files if the system skeleton s
 The starter configuration prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
 Base ships. The configuration includes `../crowbaros/ghostty.conf`, which
 starts with Nullkeel Dark and follows the desktop theme and Studio Mode.
-Remove the `config-file` line to choose colors independently.
+At a text size other than 13 px it also scales the `font-size` this
+configuration sets, and the running app reloads it.
+Remove the `config-file` line to choose colors and font size independently.
 
 Ghostty leaves the titlebar to Fulcrum with `gtk-titlebar = false`.
 It runs in single-instance mode so the appearance actions can ask the
@@ -876,7 +878,8 @@ asks.
   Attach and single-file saves, including Wayland parents. Open can return
   several selections. It passes multi-file saves, a preset `current_file`,
   filters, extra choices, nonmodal dialogs and other parent types to GTK.
-  It reports the saved colour scheme and High contrast preference.
+  It reports the saved colour scheme, High contrast preference and text
+  size.
   Dark and Studio Mode are dark, Light and Warm Paper are light, and the
   default is Nullkeel Dark with no contrast preference. It subscribes to the
   saved appearance and tells apps which keys change. Apps that follow the

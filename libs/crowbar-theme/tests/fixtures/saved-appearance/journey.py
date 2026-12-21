@@ -27,8 +27,8 @@ PEERS = {
 COMMANDS = {"crowbar-cli": "crowbar", "crowbaros-theme-studio": "crowbaros-theme-studio"}
 MAX_CATALOG_BYTES = 4 * 1024 * 1024
 MAX_ACTION_OUTPUT_BYTES = 256 * 1024
-INTERFACE = {"family": "inter", "size": "large", "weight": "regular"}
-MONOSPACE = {"family": "jetbrains-mono", "size": "medium", "weight": "semibold"}
+INTERFACE = {"family": "inter", "weight": "regular"}
+MONOSPACE = {"family": "jetbrains-mono", "weight": "semibold"}
 
 
 ICONS = {"treatment": "duotone", "folder": "gold"}

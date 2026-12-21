@@ -9,9 +9,17 @@ use crate::agent::quote_place::QuotePlace;
 use crate::quote_card::{Actions, Button, Card, Excerpt, Keys, Parts, Report, Stop};
 
 const PILL_HEIGHT: f32 = 34.;
+const PILL_BUTTON: f32 = 26.;
 const PILL_MARGIN: f32 = 8.;
 const POPOVER_WIDTH: f32 = 380.;
 const POPOVER_EST_HEIGHT: f32 = 228.;
+const POPOVER_TITLE: f32 = 24.;
+const POPOVER_PREVIEW_LINE: f32 = 18.;
+const POPOVER_PREVIEW_LINES: usize = 4;
+const POPOVER_HINT_LINE: f32 = 14.;
+const POPOVER_COMMENT_BOX: f32 = 28.;
+const POPOVER_ROWS: f32 = POPOVER_TITLE + style::CONTROL;
+const POPOVER_EST_ROWS: f32 = POPOVER_ROWS + POPOVER_PREVIEW_LINE * POPOVER_PREVIEW_LINES as f32 + POPOVER_COMMENT_BOX;
 
 use crate::quote_card::{ExcerptFit, quote_words};
 pub(crate) use crate::quote_card::{preview_snippet, quote_preview};
@@ -138,9 +146,9 @@ pub(crate) fn picture_column(width: f32, pictures: usize) -> f32 {
 
 /// The tallest the list of staged quotes grows, of a surface `height` tall,
 /// before it scrolls: under half of it, and a little over while a quote is
-/// open.
-pub(crate) fn tray_height(height: f32, editing: bool) -> f32 {
-    let folded = TRAY_ROWS as f32 * (ROW_HEIGHT + 2.);
+/// open, and never less than its folded rows at the person's text size.
+pub(crate) fn tray_height(height: f32, editing: bool, p: Palette) -> f32 {
+    let folded = TRAY_ROWS as f32 * (f32::from(p.grow(ROW_HEIGHT)) + 2.);
     (height * if editing { 0.55 } else { 0.45 }).max(folded)
 }
 
@@ -184,9 +192,9 @@ pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
 
 /// The width a staged row's quoted words wrap in, in a tray `width` wide:
 /// what its insets, picture, pencil, Remove button and the edit button's
-/// border leave.
-pub(crate) fn staged_words_width(width: f32) -> f32 {
-    width - 2. * TRAY_INSET - 4. - 3. - 26. - 2. - (2. + 2. * 3. + TILE + 8. + 8. + 14.)
+/// border leave at the text size of `p`.
+pub(crate) fn staged_words_width(width: f32, p: Palette) -> f32 {
+    width - 2. * TRAY_INSET - 4. - 3. - 26. - 2. - (2. + 2. * 3. + f32::from(p.grow(TILE)) + 8. + 8. + 14.)
 }
 
 /// A fill over the message box's own, towards the theme's line colour.
@@ -260,7 +268,7 @@ impl AgentSurface {
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let area = thread_area.unwrap_or_else(|| {
             Bounds::from_corners(
-                point(px(0.), px(AGENT_HEADER_HEIGHT)),
+                point(px(0.), p.grow(AGENT_HEADER_HEIGHT)),
                 point(px(within.0), px(within.1)),
             )
         });
@@ -330,13 +338,14 @@ impl AgentSurface {
         let available = f32::from(area.size.width) - 2. * PILL_MARGIN;
         let mut line = 0.;
         let mut width = 0_f32;
-        let mut height = PILL_HEIGHT;
+        let button_height = f32::from(p.grow(PILL_BUTTON));
+        let mut height = PILL_HEIGHT - PILL_BUTTON + button_height;
         for button in [Some(copy_width), markdown_width, quote_width, side_width]
             .into_iter()
             .flatten()
         {
             if line > 0. && line + 2. + button + 10. > available {
-                height += 28.;
+                height += button_height + 2.;
                 line = 0.;
             }
             line += if line > 0. { 2. + button } else { button };
@@ -353,7 +362,7 @@ impl AgentSurface {
                 .tab_index(0)
                 .child(self.visible_control(id.into()))
                 .flex_none()
-                .h(px(26.))
+                .h(px(button_height))
                 .w(px(size))
                 .border_1()
                 .border_color(transparent_black())
@@ -474,21 +483,29 @@ impl AgentSurface {
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let area = self.selection_thread_area().unwrap_or_else(|| {
             Bounds::from_corners(
-                point(px(0.), px(AGENT_HEADER_HEIGHT)),
+                point(px(0.), p.grow(AGENT_HEADER_HEIGHT)),
                 point(px(within.0), px(within.1)),
             )
         });
         let area_width: f32 = area.size.width.into();
         let width = POPOVER_WIDTH.min((area_width - 2. * PILL_MARGIN).max(240.));
+        let grown = |designed: f32| f32::from(p.grow(designed));
+        let preview_line = p.interface.line(POPOVER_PREVIEW_LINE);
+        let hint_line = p.interface.line(POPOVER_HINT_LINE);
+        let rows = grown(POPOVER_TITLE) + grown(style::CONTROL).max(2. * f32::from(hint_line));
+        let estimate = POPOVER_EST_HEIGHT - POPOVER_EST_ROWS
+            + rows
+            + f32::from(preview_line) * POPOVER_PREVIEW_LINES as f32
+            + f32::from(composer::box_height(1, p));
         let (left, top) = if let Some(anchor) = popover.anchor {
-            place_in_rect(anchor, (width, POPOVER_EST_HEIGHT), area)
+            place_in_rect(anchor, (width, estimate), area)
         } else {
             let area_left: f32 = area.left().into();
             let left = (area_left + (area_width - width) / 2.).max(area_left + PILL_MARGIN);
-            let top = (within.1 - POPOVER_EST_HEIGHT - 120.).max(AGENT_HEADER_HEIGHT + PILL_MARGIN);
+            let top = (within.1 - estimate - 120.).max(grown(AGENT_HEADER_HEIGHT) + PILL_MARGIN);
             (left, top)
         };
-        let top = top.min(within.1 - POPOVER_EST_HEIGHT - PILL_MARGIN).max(PILL_MARGIN);
+        let top = top.min(within.1 - estimate - PILL_MARGIN).max(PILL_MARGIN);
         let available = within.1 - top - PILL_MARGIN;
         let card = Card {
             excerpt: Excerpt {
@@ -505,7 +522,7 @@ impl AgentSurface {
                 confirm: "Add",
                 open: None,
                 enabled: true,
-                hint: if width < 360. {
+                hint: if width < grown(360.) {
                     "Shift+Enter for newline"
                 } else {
                     "Enter to add  ·  Shift+Enter for newline"
@@ -607,11 +624,18 @@ impl Tray<'_, '_> {
             self.action("staged-quotes-fold".into(), label, |this, _, cx| {
                 this.toggle_quote_tray(cx);
             })
-            .h(px(26.))
+            .min_w_0()
+            .h(p.grow(26.))
             .px(px(6.))
             .text_color(rgb(p.text))
             .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
-            .child(name)
+            .child(
+                div()
+                    .debug_selector(|| "staged-quotes-fold-words".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(name),
+            )
         });
         let clear = self.action("staged-quotes-clear".into(), "Clear quotes".into(), |this, w, cx| {
             this.remove_staged_quotes(AgentIntent::ClearQuotes, w, cx);
@@ -619,7 +643,7 @@ impl Tray<'_, '_> {
         div()
             .flex_none()
             .w_full()
-            .h(px(26.))
+            .h(p.grow(26.))
             .pl(px(5.))
             .flex()
             .items_center()
@@ -627,11 +651,12 @@ impl Tray<'_, '_> {
             .text_size(p.interface.px(style::META))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(p.muted))
-            .child(format!("{count} quotes"))
+            .child(div().flex_none().child(format!("{count} quotes")))
             .children(fold)
             .child(
                 clear
-                    .h(px(26.))
+                    .flex_none()
+                    .h(p.grow(26.))
                     .px(px(6.))
                     .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.text))
@@ -663,7 +688,7 @@ impl Tray<'_, '_> {
             div()
                 .flex_none()
                 .relative()
-                .h(px(style::CONTROL))
+                .h(p.grow(style::CONTROL))
                 .when(reveal || (!pinned && focus.reveal), |bar| {
                     bar.child(reveal_picker_row(&[&self.scroll]))
                 })
@@ -684,7 +709,7 @@ impl Tray<'_, '_> {
                 })
                 .child(
                     undo.debug_selector(|| "staged-quote-undo".into())
-                        .h(px(26.))
+                        .h(p.grow(26.))
                         .px(px(8.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
@@ -745,7 +770,7 @@ impl Tray<'_, '_> {
             .aria_description(description.clone())
             .flex_1()
             .min_w_0()
-            .min_h(px(ROW_HEIGHT))
+            .min_h(p.grow(ROW_HEIGHT))
             .p(px(3.))
             .gap(px(8.))
             .hover(move |s| s.bg(rgb(tray_fill(p, 0.06))))
@@ -763,7 +788,7 @@ impl Tray<'_, '_> {
                             .when(wraps && around.is_none(), |d| d.line_clamp(2))
                             .text_size(p.interface.px(style::SMALL))
                             .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
-                            .line_height(px(16.))
+                            .line_height(p.interface.line(16.))
                             .text_color(rgb(p.muted))
                             .child(match &around {
                                 Some((place, quoted)) => {
@@ -774,7 +799,7 @@ impl Tray<'_, '_> {
                                         } else {
                                             p.interface.px(style::SMALL)
                                         },
-                                        width: staged_words_width(width),
+                                        width: staged_words_width(width, p),
                                         lines: 3,
                                     };
                                     quote_words(place, quoted, mono, fit, p, self.window).into_any_element()
@@ -785,8 +810,8 @@ impl Tray<'_, '_> {
                     .child(
                         div()
                             .w_full()
-                            .text_size(px(style::UI))
-                            .line_height(px(18.))
+                            .text_size(p.interface.px(style::UI))
+                            .line_height(p.interface.line(18.))
                             .line_clamp(2)
                             .text_ellipsis()
                             .when(comment.is_some(), |d| {
@@ -826,7 +851,7 @@ impl Tray<'_, '_> {
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Remove quote", p)).into())
             .child(icon("close", p.muted, 12.));
         let (remove, focus) = track_picker_focus(remove, self.window, self.cx);
-        let show_row = height >= 80.;
+        let show_row = height >= f32::from(p.grow(80.));
         div()
             .flex_none()
             .w_full()
@@ -849,7 +874,12 @@ impl AgentSurface {
     /// The square at the head of a staged quote's row: its first picture, or
     /// a mark for quoted words or code.
     fn staged_quote_tile(&self, quote: &agent::StagedQuote, p: Palette, cx: &mut Context<Self>) -> Div {
-        let tile = div().flex_none().relative().size(px(TILE)).rounded(px(4.));
+        let tile = div()
+            .debug_selector(|| "staged-quote-tile".into())
+            .flex_none()
+            .relative()
+            .size(p.grow(TILE))
+            .rounded(px(4.));
         let Some(image) = quote.images.first() else {
             let mark = match (&quote.code_language, quote.is_code) {
                 (Some(language), _) => div()
@@ -882,15 +912,15 @@ impl AgentSurface {
                         .absolute()
                         .right(px(2.))
                         .bottom(px(2.))
-                        .min_w(px(14.))
-                        .h(px(14.))
+                        .min_w(p.grow(14.))
+                        .h(p.grow(14.))
                         .px(px(3.))
                         .rounded(px(4.))
                         .bg(rgba(0x0000_00c7))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(9.))
+                        .text_size(p.interface.px(9.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(0x00ff_ffff))
                         .child(pictures.to_string()),
@@ -932,8 +962,10 @@ impl AgentSurface {
         let beside = height >= 100.
             && words.is_empty()
             && matches!(quote.images.as_slice(), [image]
-                if picture_size(image.width, image.height, 96.).0 + 8. + 144. <= width - 2. * OPEN_INSET);
+                if picture_size(image.width, image.height, 96.).0 + 8. + f32::from(p.grow(144.))
+                    <= width - 2. * OPEN_INSET);
         let removable = picture_removable(quote);
+        let grown = |designed: f32| f32::from(p.grow(designed));
         let frame = |image: &agent::StagedImage| {
             if beside {
                 picture_size(image.width, image.height, 96.)
@@ -1043,10 +1075,10 @@ impl AgentSurface {
             .max_h(px(height - 4.))
             .relative()
             .when(reveal, |d| {
-                d.child(reveal_picker_row(&[&self.quote_tray_scroll()]).bottom(px(-8. - style::CONTROL)))
+                d.child(reveal_picker_row(&[&self.quote_tray_scroll()]).bottom(px(-8.) - p.grow(style::CONTROL)))
             })
-            .py(px(if height < 48. { 1. } else { 7. }))
-            .min_h(px(36_f32.min(height - 4.)))
+            .py(px(if height < grown(48.) { 1. } else { 7. }))
+            .min_h(px(grown(36.).min(height - 4.)))
             .rounded(px(style::RADIUS_S));
 
         let (media, field) = if beside {
@@ -1080,6 +1112,7 @@ impl AgentSurface {
         };
         let card = div()
             .id(SharedString::from(format!("staged-quote-open-{q_id}")))
+            .debug_selector(|| "staged-quote-open".into())
             .track_focus(self.quote_card().card_focus())
             .map(tray_row_frame)
             .mx(px(OPEN_MARGIN))
@@ -1090,13 +1123,13 @@ impl AgentSurface {
             .flex_col()
             .gap(px(8.))
             .child(
-                div().w_full().h(px(18.)).flex().items_center().child(
+                div().w_full().h(p.grow(18.)).flex().items_center().child(
                     div()
                         .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .text_size(px(style::SMALL))
+                        .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .children(paste_status.map(|status| {
                             div()
@@ -1138,7 +1171,7 @@ impl AgentSurface {
                         .when(quote.is_code, |d| {
                             d.font(literal_font(p.mono)).text_size(p.mono.px(style::SMALL))
                         })
-                        .line_height(px(18.))
+                        .line_height(p.interface.line(18.))
                         .text_color(rgb(p.text))
                         .when(place.is_none(), |d| d.line_clamp(4).text_ellipsis())
                         .child(match place {
@@ -1237,7 +1270,7 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .text_size(px(style::SMALL))
+                .text_size(p.interface.px(style::SMALL))
                 .child(div().min_w_0().text_ellipsis().child(name))
                 .when_some(status, |row, status| {
                     row.child(
@@ -1272,7 +1305,7 @@ impl AgentSurface {
             .aria_label(label.clone())
             .relative()
             .min_w_0()
-            .min_h(px(26.))
+            .min_h(p.grow(18.) + px(8.))
             .my(px(-4.))
             .ml(px(-5.))
             .px(px(5.))
@@ -1314,7 +1347,7 @@ impl AgentSurface {
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(lb.title.unwrap_or_else(|| "Image".to_string())),
@@ -1399,7 +1432,7 @@ impl AgentSurface {
             .child(
                 div()
                     .flex_1()
-                    .min_h(px(120.))
+                    .min_h(p.grow(120.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1418,7 +1451,7 @@ impl AgentSurface {
                         el.child(
                             div()
                                 .p(px(12.))
-                                .text_size(px(style::SMALL))
+                                .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.muted))
                                 .child(err),
                         )
@@ -1427,7 +1460,7 @@ impl AgentSurface {
             .when(lb.loading, |el| {
                 el.child(
                     div()
-                        .text_size(px(style::META))
+                        .text_size(p.interface.px(style::META))
                         .text_color(rgb(p.muted))
                         .child("Loading full resolution…"),
                 )

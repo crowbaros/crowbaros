@@ -90,13 +90,13 @@ impl Viewer {
         div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(4.))
             .when(count > 1, |d| {
                 d.child(
                     div()
                         .flex()
                         .items_center()
-                        .mr_2()
+                        .mr(px(8.))
                         .child(self.symbol("prev", Icon::ArrowLeft, "Previous", PreviousPage, ready && index > 0, w))
                         .child(self.symbol(
                             "next",
@@ -112,7 +112,7 @@ impl Viewer {
                 div()
                     .flex()
                     .items_center()
-                    .mr_2()
+                    .mr(px(8.))
                     .child(self.symbol("minus", Icon::Minus, "Zoom out", ZoomOut, true, w))
                     .child(self.button("fit", "Fit", Fit, true, w))
                     .child(self.symbol("plus", Icon::Plus, "Zoom in", ZoomIn, true, w)),
@@ -420,7 +420,7 @@ impl Render for Viewer {
                                 .h(px(placement.page_h))
                                 .bg(rgb(0xffffff))
                                 .text_color(rgb(0x364957))
-                                .p_4()
+                                .p(px(16.))
                                 .child(format!(
                                     "Page {} · {}",
                                     i + 1,
@@ -492,7 +492,7 @@ impl Render for Viewer {
                                             .id(("thumb", i))
                                             .h(px(160.))
                                             .w(px(140.))
-                                            .p_2()
+                                            .p(px(8.))
                                             .border_2()
                                             .border_color(rgb(if i == active { p.focus } else { p.surface }))
                                             .cursor_pointer()
@@ -573,8 +573,8 @@ impl Render for Viewer {
                         .flex_col()
                         .child(
                             div()
-                                .px_3()
-                                .py_2()
+                                .px(px(12.))
+                                .py(px(8.))
                                 .border_b_1()
                                 .border_color(rgb(p.line))
                                 .text_size(p.interface.px(12.))
@@ -584,7 +584,7 @@ impl Render for Viewer {
                         )
                         .child(if outline_items.is_empty() {
                             div()
-                                .p_3()
+                                .p(px(12.))
                                 .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
                                 .child(self.outline.notice)
@@ -618,14 +618,14 @@ impl Render for Viewer {
                                                         .border_color(rgb(p.focus)),
                                                 )
                                             })
-                                            .h(px(30.))
+                                            .h(p.grow(30.))
                                             .w_full()
                                             .pl(px(indent))
-                                            .pr_2()
+                                            .pr(px(8.))
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .gap_2()
+                                            .gap(px(8.))
                                             .border_l_2()
                                             .border_color(rgb(if is_active { p.focus } else { p.surface }))
                                             .when(is_active, |d| d.bg(rgba(p.selection_bg())))
@@ -796,11 +796,11 @@ impl Render for Viewer {
                         .w(px(view_model::PDF_TEXT_PANEL_WIDTH))
                         .flex_shrink_0()
                         .h_full()
-                        .p_4()
+                        .p(px(16.))
                         .bg(rgb(p.surface))
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex()
@@ -822,10 +822,10 @@ impl Render for Viewer {
                                 .child("Select with Shift + arrows · Ctrl+C copies"),
                         )
                         .child(if self.text_page != Some(self.page) {
-                            div().pt_3().child("Loading page text…").into_any_element()
+                            div().pt(px(12.)).child("Loading page text…").into_any_element()
                         } else if self.page_text.trim().is_empty() {
                             div()
-                                .pt_3()
+                                .pt(px(12.))
                                 .child("No selectable text on this page — scanned or image-only page.")
                                 .into_any_element()
                         } else {
@@ -908,7 +908,7 @@ impl Render for Viewer {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_4()
+                .gap(px(16.))
                 .child(
                     div()
                         .text_size(p.interface.px(24.))
@@ -919,7 +919,7 @@ impl Render for Viewer {
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap(px(12.))
                         .child(
                             crowbar_ui::button(
                                 "empty-open",
@@ -930,8 +930,8 @@ impl Render for Viewer {
                                 crowbar_ui::ButtonVariant::Primary,
                                 !self.busy,
                             )
-                            .h(px(34.))
-                            .px_3()
+                            .h(p.grow(34.))
+                            .px(px(12.))
                             .rounded(px(8.))
                             .when(!self.busy, |b| b.on_click(cx.listener(|s, _, w, cx| s.choose(w, cx)))),
                         )
@@ -972,17 +972,17 @@ impl Render for Viewer {
                     .h_full()
                     .overflow_y_scroll()
                     .bg(rgb(p.surface))
-                    .p_4()
+                    .p(px(16.))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap(px(12.))
                     .child(div().font_weight(p.interface.emphasis()).child("Image tools"))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .items_start()
-                            .gap_1()
+                            .gap(px(4.))
                             .child(self.button("actual", "Actual size", Actual, true, w))
                             .child(self.button("copy", "Copy image", CopyImage, !self.busy, w))
                             .child(
@@ -1020,12 +1020,17 @@ impl Render for Viewer {
                             ),
                     )
                     .child(self.button("save-copy", "Save copy…", SaveCopy, !self.busy, w))
-                    .child(div().pt_2().font_weight(p.interface.emphasis()).child("Information"))
+                    .child(
+                        div()
+                            .pt(px(8.))
+                            .font_weight(p.interface.emphasis())
+                            .child("Information"),
+                    )
                     .children(image.metadata.iter().map(|(key, value)| {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(px(4.))
                             .child(
                                 div()
                                     .text_size(p.interface.px(12.))
@@ -1223,10 +1228,10 @@ impl Render for Viewer {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .h(px(40.))
+                    .gap(px(8.))
+                    .h(p.grow(view_model::MATCH_ROW_HEIGHT))
                     .flex_shrink_0()
-                    .px_3()
+                    .px(px(12.))
                     .bg(rgb(p.surface))
                     .border_b_1()
                     .border_color(rgb(p.line))
@@ -1260,8 +1265,8 @@ impl Render for Viewer {
                     .key_context("ViewerPrompt")
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .p_3()
+                    .gap(px(12.))
+                    .p(px(12.))
                     .child(match prompt {
                         Prompt::Find => "Find in document",
                         Prompt::Page => "Page number",
@@ -1297,9 +1302,9 @@ impl Render for Viewer {
             .when(chrome && (has || !footer_status.is_empty()), |root| {
                 root.child(
                     div()
-                        .h(px(FOOTER_HEIGHT))
+                        .h(p.grow(FOOTER_HEIGHT))
                         .flex_shrink_0()
-                        .px_4()
+                        .px(px(16.))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1340,14 +1345,14 @@ impl Render for Viewer {
                             footer.child(
                                 self.button("undo", "Undo", Undo, self.can_change_file(), w)
                                     .aria_keyshortcuts("Control+Z")
-                                    .mr_2(),
+                                    .mr(px(8.)),
                             )
                         })
                         .when(self.has_collection() && !self.fill.active, |footer| {
                             footer.child(
                                 self.button("grid", "Grid", ToggleGrid, self.can_change_file(), w)
                                     .aria_keyshortcuts("Control+M")
-                                    .mr_2(),
+                                    .mr(px(8.)),
                             )
                         })
                         .when(has && !self.fill.active, |footer| {
@@ -1397,7 +1402,7 @@ impl Render for Viewer {
                                         w,
                                     )
                                     .aria_keyshortcuts("Control+Shift+A")
-                                    .mr_2(),
+                                    .mr(px(8.)),
                                 )
                         })
                         .when_some(self.playback, |footer, playback| {
@@ -1411,11 +1416,11 @@ impl Render for Viewer {
                                         w,
                                     )
                                     .aria_keyshortcuts("Space")
-                                    .mr_1(),
+                                    .mr(px(4.)),
                                 )
                                 .child(
                                     div()
-                                        .mr_3()
+                                        .mr(px(12.))
                                         .font(p.mono.font())
                                         .text_size(p.mono.px(12.))
                                         .child(playback.position(playback.displayed())),
@@ -1424,7 +1429,11 @@ impl Render for Viewer {
                         .when(
                             matches!(self.document, Some(Document::Image(..))) || frame_available,
                             |footer| {
-                                footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
+                                footer.child(
+                                    div()
+                                        .mr(px(12.))
+                                        .child(crowbar_ui::wallpaper_label(self.wallpaper_source)),
+                                )
                             },
                         )
                         .when(pdf, |footer| {
@@ -1441,8 +1450,8 @@ impl Render for Viewer {
                                     .aria_keyshortcuts("Control+Shift+S")
                                     .when(self.fill.active, |b| b.bg(rgb(p.surface_elevated))),
                                 )
-                                .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr_1())
-                                .child(div().mr_3().child(format!("{} / {}", self.page + 1, count)))
+                                .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr(px(4.)))
+                                .child(div().mr(px(12.)).child(format!("{} / {}", self.page + 1, count)))
                         })
                         .when(has && !playing_media, |footer| {
                             footer.child(
@@ -1477,7 +1486,7 @@ fn hud_toast(text: String, p: UiPalette) -> impl IntoElement {
                 .id("hud")
                 .role(Role::Status)
                 .aria_label(text.clone())
-                .px_3()
+                .px(px(12.))
                 .py(px(6.))
                 .rounded(px(8.))
                 .bg(rgb(p.surface_elevated))
@@ -1505,7 +1514,7 @@ impl Viewer {
                     .occlude()
                     .flex()
                     .items_center()
-                    .p_1()
+                    .p(px(4.))
                     .rounded(px(8.))
                     .bg(rgb(p.surface_elevated))
                     .border_1()
@@ -1631,7 +1640,7 @@ impl Viewer {
                             .flex_shrink_0()
                             .items_center()
                             .justify_between()
-                            .pb_2()
+                            .pb(px(8.))
                             .font_weight(p.interface.emphasis())
                             .text_size(p.interface.px(16.))
                             .child("Keyboard shortcuts")
@@ -1656,7 +1665,7 @@ impl Viewer {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .pt_2()
+                            .pt(px(8.))
                             .text_color(rgb(p.muted))
                             .text_size(p.interface.px(12.))
                             .child("Page Up and Page Down scroll · Esc closes"),

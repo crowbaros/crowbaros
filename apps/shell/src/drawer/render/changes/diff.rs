@@ -114,7 +114,7 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
         .px(px(6.))
         .pb(px(6.))
         .text_size(p.mono.px(style::UI))
-        .line_height(p.mono.px(19.))
+        .line_height(p.mono.line(19.))
         .text_color(rgb(p.text))
         .font(literal_font(p.mono));
     let lines = text.lines().take(MAX_ROWS + 1).collect::<Vec<_>>();
@@ -130,12 +130,12 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 let label = location(line);
                 body = body.child(
                     div()
-                        .pl(px(6. + SIGN_WIDTH))
+                        .pl(px(6.) + p.grow(SIGN_WIDTH))
                         .pr(px(6.))
                         .py(px(7.))
                         .font(literal_font(p.interface))
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(19.))
+                        .line_height(p.interface.line(19.))
                         .text_color(rgb(p.muted))
                         .child(segment(sel, scope, label.as_deref().unwrap_or(line), "\n", [])),
                 );
@@ -166,13 +166,13 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                 .min_w_0()
                 .px(px(6.))
                 .py(px(4.))
-                .min_h(px(26.))
+                .min_h(p.grow(26.))
                 .bg(rgb(background))
                 .text_color(rgb(crowbar_theme::ensure_contrast(p.text, background, 4.5)))
                 .child(
                     div()
                         .flex_none()
-                        .w(px(SIGN_WIDTH))
+                        .w(p.grow(SIGN_WIDTH))
                         .text_color(rgb(ink))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(segment(sel, scope, sign, "\n", [])),

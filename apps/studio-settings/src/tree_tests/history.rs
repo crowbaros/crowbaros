@@ -800,7 +800,7 @@ fn history_compares_masked_accent_edits_and_restores_them_with_the_lock_intact(c
 
 #[gpui::test]
 fn history_compares_the_saved_font_and_the_adjustment_under_its_lock(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Interface, Monospace, Size, Weight};
+    use crowbar_theme::typography::{FontEdits, Interface, Monospace, Weight};
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     let commit = |typography| {
@@ -821,7 +821,7 @@ fn history_compares_the_saved_font_and_the_adjustment_under_its_lock(cx: &mut Te
     });
     let latest = commit(FontEdits {
         interface_family: Some(Interface::SpaceGrotesk),
-        interface_size: Some(Size::Large),
+        interface_weight: Some(Weight::Bold),
         monospace_family: Some(Monospace::SourceCodePro),
         monospace_weight: Some(Weight::Semibold),
         ..FontEdits::default()
@@ -829,20 +829,14 @@ fn history_compares_the_saved_font_and_the_adjustment_under_its_lock(cx: &mut Te
     let cx = open(paths.clone(), backends, cx);
     status(
         cx,
-        "Current interface: Inter · Medium · Regular · Locked across themes · This theme: Space Grotesk · Large · Regular",
+        "Current interface: Inter · Regular · Locked across themes · This theme: Space Grotesk · Bold",
     );
     status(
         cx,
-        "Selected interface: Inter · Medium · Regular · Locked across themes · This theme: Inter · Medium · Regular",
+        "Selected interface: Inter · Regular · Locked across themes · This theme: Inter · Regular",
     );
-    status(
-        cx,
-        "Current monospace: Source Code Pro · Medium · Semibold · This theme",
-    );
-    status(
-        cx,
-        "Selected monospace: IBM Plex Mono · Medium · Regular · CrowbarOS default",
-    );
+    status(cx, "Current monospace: Source Code Pro · Semibold · This theme");
+    status(cx, "Selected monospace: IBM Plex Mono · Regular · CrowbarOS default");
     for key in ["enter", "tab", "enter"] {
         keypress(cx, key);
     }
@@ -850,6 +844,48 @@ fn history_compares_the_saved_font_and_the_adjustment_under_its_lock(cx: &mut Te
     keypress(cx, "u");
     keypress(cx, "enter");
     assert_eq!(appearance::get(&paths).unwrap().typography, latest);
+}
+
+#[gpui::test]
+fn history_shows_a_text_size_change_and_restores_and_undoes_it(cx: &mut TestAppContext) {
+    use appearance::TextSize;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let commit = |size| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                text_size: TextSize::new(size),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .text_size
+    };
+    let first = commit(16);
+    let latest = commit(20);
+    let cx = open(paths.clone(), backends, cx);
+    status(cx, "Current text size: 16 px → 20 px");
+    status(cx, "Selected text size: 13 px → 16 px");
+    keypress(cx, "enter");
+    status(cx, "Text size 20 px → 16 px.");
+    keypress(cx, "tab");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().text_size, first);
+    status(cx, "Current text size: 20 px → 16 px");
+    keypress(cx, "u");
+    status(cx, "Text size 16 px → 20 px.");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().text_size, latest);
+    keypress(cx, "left");
+    keypress(cx, "right");
+    keypress(cx, "right");
+    keypress(cx, "right");
+    status(cx, "Selected text size: 13 px → 16 px");
+    keypress(cx, "right");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Status, "Selected text size: 13 px").is_some());
+    assert!(report.find(Role::Status, "Shared text size · 20 px").is_none());
 }
 
 #[gpui::test]
@@ -877,7 +913,7 @@ fn history_cycles_through_font_edits_on_inactive_designs(cx: &mut TestAppContext
     let cx = open(paths, backends, cx);
     let message = |scope| {
         format!(
-            "Fonts for {scope} nullkeel-light · Interface inherited → Inter · Medium · Regular · Monospace inherited → JetBrains Mono · Medium · Regular"
+            "Fonts for {scope} nullkeel-light · Interface inherited → Inter · Regular · Monospace inherited → JetBrains Mono · Regular"
         )
     };
     status(cx, &message("installed"));

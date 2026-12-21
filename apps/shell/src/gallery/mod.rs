@@ -254,11 +254,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
     let scene = scenes::scene(&options.scene);
     let themes = if options.large_text {
         let mut catalog = bar::bar_theme_catalog(options.theme)?;
-        crowbar_theme::typography::FontEdits {
-            interface_size: Some(crowbar_theme::typography::Size::Large),
-            ..Default::default()
-        }
-        .apply(&mut catalog.active.typography);
+        catalog.active.text_size = crowbar_theme::typography::TextSize::STOPS[7];
         Some(catalog)
     } else {
         None

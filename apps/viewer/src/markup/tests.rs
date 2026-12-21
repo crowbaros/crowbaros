@@ -36,7 +36,13 @@ fn saving_a_rotation_or_crop_uses_the_picker_and_preserves_the_source(cx: &mut T
     win.simulate_keystrokes("k");
     let mut at = |x, y| {
         win.update(|w, cx| {
-            let viewport = viewer.read(cx).markup.as_ref().unwrap().editor.viewport(canvas(w));
+            let viewport = viewer
+                .read(cx)
+                .markup
+                .as_ref()
+                .unwrap()
+                .editor
+                .viewport(canvas(w, UiPalette::default()));
             let pos = viewport.screen(Pt::from_xy(x, y));
             point(px(pos.x), px(pos.y))
         })
@@ -159,7 +165,7 @@ fn area_selection_can_be_adjusted_from_the_keyboard_and_empty_gestures_do_nothin
     ] {
         win.simulate_window_decorations_change(handle, decorations);
         win.run_until_parked();
-        let (expected, scale) = win.update(|w, _| (canvas(w).center, w.scale_factor()));
+        let (expected, scale) = win.update(|w, _| (canvas(w, UiPalette::default()).center, w.scale_factor()));
         let center = crowbar_ui::assert_window_tree(win)
             .find(gpui::Role::Image, "Markup preview")
             .unwrap()
@@ -172,7 +178,7 @@ fn area_selection_can_be_adjusted_from_the_keyboard_and_empty_gestures_do_nothin
         assert!((f32::from(center.x) - expected.x).abs() < 1.);
     }
     let center = win.update(|w, _| {
-        let c = canvas(w).center;
+        let c = canvas(w, UiPalette::default()).center;
         point(px(c.x), px(c.y))
     });
     for pos in [point(px(10.), px(165.)), center] {
@@ -227,7 +233,7 @@ fn closing_protects_open_labels_and_unsaved_marks(cx: &mut TestAppContext) {
     win.run_until_parked();
     win.simulate_keystrokes("t");
     let center = win.update(|w, _| {
-        let p = canvas(w).center;
+        let p = canvas(w, UiPalette::default()).center;
         point(px(p.x), px(p.y))
     });
     win.simulate_click(center, Default::default());
@@ -516,7 +522,7 @@ fn proofing_redlines_the_chosen_variant_and_quotes_only_the_edited_crop(cx: &mut
     let (start, end) = win.update(|w, cx| {
         let m = viewer.read(cx).markup.as_ref().unwrap();
         assert_eq!(m.editor.picture().source.as_ref(), &source);
-        let viewport = m.editor.viewport(canvas(w));
+        let viewport = m.editor.viewport(canvas(w, UiPalette::default()));
         let at = |x, y| {
             let pos = viewport.screen(Pt::from_xy(x, y));
             point(px(pos.x), px(pos.y))

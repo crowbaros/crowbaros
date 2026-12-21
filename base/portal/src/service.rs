@@ -3,7 +3,7 @@
 //! portal, and the signal that tells apps when a setting changes.
 
 use crate::appearance::{Appearance, Watcher};
-use crate::settings::{self, APPEARANCE};
+use crate::settings;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use zbus::blocking::{Connection, MessageIterator};
@@ -97,8 +97,8 @@ pub(crate) fn serve(connection: Connection, name: &str, watcher: Watcher) -> Res
     let emitter = connection.clone();
     let _watch = watcher.follow(move |new| {
         let previous = std::mem::replace(&mut *appearance.lock().unwrap_or_else(PoisonError::into_inner), new);
-        for (key, value) in new.changes_since(previous) {
-            let body = (APPEARANCE, key, Value::from(value));
+        for (namespace, key, value) in new.changes_since(previous) {
+            let body = (namespace, key, Value::from(OwnedValue::from(value)));
             if let Err(error) = emitter.emit_signal(None::<BusName<'_>>, PATH, INTERFACE, "SettingChanged", &body) {
                 eprintln!("crowbar-portal: {key} could not be sent: {error}");
             }
@@ -114,6 +114,7 @@ pub(crate) fn serve(connection: Connection, name: &str, watcher: Watcher) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::APPEARANCE;
     use crowbar_theme::ThemeStore;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -484,20 +485,24 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
             for message in changes {
                 let Ok(message) = message else { break };
                 let body: (String, String, OwnedValue) = message.body().deserialize().unwrap();
-                if sender.send((body.0, body.1, u32::try_from(body.2).unwrap())).is_err() {
+                let number = u32::try_from(&body.2)
+                    .map(f64::from)
+                    .or_else(|_| f64::try_from(&body.2))
+                    .unwrap();
+                if sender.send((body.0, body.1, number)).is_err() {
                     break;
                 }
             }
         });
         let next = || signals.recv_timeout(PATIENCE).expect("no SettingChanged signal came");
         bus.store().apply_theme("nullkeel-light", None, Some(false)).unwrap();
-        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2));
+        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2.));
         assert_eq!(number_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 2);
 
         bus.store().apply_theme("warm-paper", None, Some(false)).unwrap();
         std::thread::sleep(QUICK * 10);
         bus.store().apply_theme("nullkeel-dark", None, Some(false)).unwrap();
-        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 1));
+        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 1.));
         let save = |theme, high_contrast| {
             let prefs = crowbar_theme::preferences::AppearancePreferences {
                 theme,
@@ -512,18 +517,41 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         };
         use crowbar_theme::preferences::Theme;
         save(Theme::Dark, true);
-        assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 1));
+        assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 1.));
         assert_eq!(number_from(read(APPEARANCE, "contrast").unwrap()), 1);
         assert_eq!(number_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 1);
         save(Theme::Light, false);
-        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2));
+        assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2.));
         let both = client
             .call_method(Some(NAME), PATH, Some(INTERFACE), "ReadAll", &(vec![APPEARANCE],))
             .unwrap();
         let both: HashMap<String, HashMap<String, OwnedValue>> = both.body().deserialize().unwrap();
         assert_eq!(u32::try_from(&both[APPEARANCE][COLOR_SCHEME]).unwrap(), 2);
         assert_eq!(u32::try_from(&both[APPEARANCE]["contrast"]).unwrap(), 0);
-        assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 0));
+        assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 0.));
+        let larger = crowbar_theme::typography::TextSize::new(18).unwrap();
+        let prefs = crowbar_theme::preferences::AppearancePreferences {
+            theme: Theme::Light,
+            text_size: larger,
+            ..Default::default()
+        };
+        let mut writer = bus.store().lock_appearance().unwrap();
+        writer
+            .commit(&prefs, None, crowbar_theme::store::WallpaperEdit::Keep)
+            .unwrap();
+        drop(writer);
+        let factor = settings::text_scaling_factor(larger);
+        assert_eq!(
+            next(),
+            (
+                settings::DESKTOP_INTERFACE.to_string(),
+                settings::TEXT_SCALING_FACTOR.to_string(),
+                factor
+            )
+        );
+        let scaling = read(settings::DESKTOP_INTERFACE, settings::TEXT_SCALING_FACTOR).unwrap();
+        let scaling: OwnedValue = scaling.body().deserialize().unwrap();
+        assert_eq!(f64::try_from(scaling).unwrap(), factor);
         assert!(
             signals.recv_timeout(QUICK * 10).is_err(),
             "more than one signal for one change"

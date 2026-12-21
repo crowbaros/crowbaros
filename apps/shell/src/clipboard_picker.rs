@@ -315,7 +315,8 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
-            let layout = view::Layout::fit(w.viewport_size(), kind);
+            let text = view_model.read(cx).palette().text_size();
+            let layout = view::Layout::fit(w.viewport_size(), kind, text);
             let input = cx.new(|cx| {
                 TextInput::new(layout.placeholder(kind), 256, cx)
                     .with_aria_label(if kind == Kind::History {

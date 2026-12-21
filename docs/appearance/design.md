@@ -77,6 +77,10 @@ requests a fresh preview. A finished picture costs no idle frames.
   size, from 20 to 48 logical pixels. Give the light and dark shapes a
   contrasting edge and keep the same click point across families.
   The family and size can each stay locked across themes.
+- **Text size.** One body size in pixels, from 11 to 20, for every theme
+  and display. Every other text size keeps its proportion to it. It is
+  separate from display scale and from density: type grows, and spacing
+  and icons stay. A theme cannot set it and a theme change cannot move it.
 - **Motion.** Aim for a coordinated 200–300 ms crossfade and palette
   transition on a settled selection. Skip it during rapid browsing or when
   reduced motion or high contrast is on. Keep text readable in every frame.
@@ -98,7 +102,7 @@ requests a fresh preview. A finished picture costs no idle frames.
 | Traditional | Source Sans 3 | Source Code Pro |
 
 Keep the first pair bundled. Preview optional pairs with the person's
-chosen size and weight. Explain unavailable fonts and use the bundled
+chosen weight and text size. Explain unavailable fonts and use the bundled
 fallback until installation. Check glyph coverage and line metrics.
 
 ## Color and accessibility

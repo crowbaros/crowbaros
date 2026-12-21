@@ -532,3 +532,92 @@ fn the_calendar_at_double_scale_shows_complete_weeks_at_each_end_of_a_scroll(cx:
         }
     }
 }
+
+#[test]
+fn the_calendar_and_timer_grow_to_hold_their_text_at_every_size() {
+    use crate::ui::{bar_strip, text_sizes};
+    use gpui::Font;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (model, mut win) = calendar(&mut cx);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(900., 800.), (480., 360.)] {
+        let mut starts = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut win);
+            let text = p.text_size();
+            win.simulate_resize(size(px(width), px(height)));
+            win.run_until_parked();
+            let report = crowbar_ui::assert_window_tree(&mut win);
+            text_sizes::assert_apart(
+                &mut win,
+                &report,
+                &[Role::Button, Role::RadioButton, Role::Cell, Role::Heading, Role::Timer],
+            );
+            let content = report
+                .find(Role::Group, "Calendar and Quick Timer")
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert!(
+                content.y0 >= f64::from(bar_strip(text, width)) * scale,
+                "{pixels}: {content:?}"
+            );
+            let emphasis = Font {
+                weight: p.interface.emphasis(),
+                ..p.interface.font()
+            };
+            let grown = |designed: f32| f64::from(text.grow(designed)) * scale;
+            let heading = report
+                .find(Role::Heading, &CalendarMonth::current().title())
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert_eq!(heading.height(), f64::from(text.scale(22.)) * scale, "{pixels}");
+            let today = report
+                .controls
+                .iter()
+                .find(|c| c.role == Role::Cell && c.name.starts_with("Today, "))
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert!(
+                today.width() >= grown(24.) && today.height() >= grown(24.),
+                "{pixels}: {today:?}"
+            );
+            let digits = text_sizes::shaped(&mut win, "30", p.interface.font(), p.interface.px(13.));
+            assert!(grown(24.) >= digits, "{pixels}: a date needs {digits}");
+            if height < 800. {
+                continue;
+            }
+            let start = report.find(Role::Button, "Start").unwrap().bounds.unwrap();
+            assert_eq!((start.width(), start.height()), (grown(76.), grown(32.)), "{pixels}");
+            let needed = text_sizes::shaped(&mut win, "Start", emphasis.clone(), p.interface.px(12.5));
+            assert!(start.width() >= needed, "{pixels}: Start needs {needed}");
+            let choice = report.find(Role::RadioButton, "25 minutes").unwrap().bounds.unwrap();
+            assert_eq!(choice.height(), grown(28.), "{pixels}");
+            let needed = text_sizes::shaped(&mut win, "25 min", emphasis, p.interface.px(12.5));
+            assert!(
+                choice.width() >= needed,
+                "{pixels}: 25 min needs {needed} in {choice:?}"
+            );
+            let timer = report.find(Role::Timer, "Quick Timer, 05:00").unwrap().bounds.unwrap();
+            assert_eq!(timer.height(), f64::from(text.scale(18.) + text.scale(27.)) * scale);
+            let mono = Font {
+                weight: p.mono.emphasis(),
+                ..p.mono.font()
+            };
+            let needed = text_sizes::shaped(&mut win, "05:00", mono, p.mono.px(22.));
+            assert!(
+                timer.width() >= needed,
+                "{pixels}: the time needs {needed} in {timer:?}"
+            );
+            starts.push(start.height());
+        }
+        if !starts.is_empty() {
+            assert!(text_sizes::grows(&starts), "{starts:?}");
+        }
+    }
+}

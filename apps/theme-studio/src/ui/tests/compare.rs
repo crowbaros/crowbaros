@@ -304,7 +304,7 @@ async fn trying_a_saved_side_releases_only_the_preview_on_cancel_expiry_or_windo
 }
 
 fn compact_pair(cx: &mut TestAppContext, seed: fn(&AppearancePaths)) -> (tempfile::TempDir, &mut VisualTestContext) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::Weight;
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     seed(&AppearancePaths::from(&store));
@@ -312,7 +312,7 @@ fn compact_pair(cx: &mut TestAppContext, seed: fn(&AppearancePaths)) -> (tempfil
     let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::large_text());
             s.palette.interface.weight = Weight::Bold;
             s.palette.contrast = crowbar_theme::accessibility::ContrastMode::High;
             cx.notify();
@@ -671,6 +671,34 @@ fn comparison_controls_fit_at_each_layout_transition_with_large_bold_text(cx: &m
         }
     }
     assert!(offscreen.is_empty(), "{offscreen:?}");
+}
+
+#[gpui::test]
+fn the_comparison_keeps_its_insets_at_every_text_size(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::TextSize;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    keys(cx, "ctrl-n ctrl-shift-c");
+    let mut insets = Vec::new();
+    for stop in [0, 2, 7] {
+        cx.update(|w, cx| {
+            let palette = studio.update(cx, |s, cx| {
+                s.palette = s.palette.with_text_size(TextSize::STOPS[stop]);
+                cx.notify();
+                s.palette
+            });
+            crowbar_ui::sync_component_theme(palette, cx);
+            w.refresh();
+        });
+        cx.run_until_parked();
+        let rem = cx.update(|w, _| w.rem_size());
+        assert_eq!(rem, px(TextSize::STOPS[stop].scale(16.)));
+        insets.push(cx.debug_bounds("Comparison viewport").unwrap().left());
+    }
+    assert!(insets.iter().all(|inset| *inset == insets[0]), "{insets:?}");
 }
 
 #[gpui::test]

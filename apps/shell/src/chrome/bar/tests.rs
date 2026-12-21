@@ -47,11 +47,19 @@ fn bar(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
 fn resized(win: &mut VisualTestContext, width: f32) -> TreeReport {
     win.simulate_resize(size(px(width), px(24.)));
     win.run_until_parked();
+    let asked = win.update(|w, _| w.bounds().size);
+    win.simulate_resize(asked);
+    win.run_until_parked();
     assert_window_tree(win)
+}
+
+fn strip(win: &mut VisualTestContext) -> f32 {
+    win.update(|w, _| w.viewport_size().height).into()
 }
 
 fn no_overlaps(win: &mut VisualTestContext, report: &TreeReport, width: f32) {
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let strip = f64::from(strip(win));
     let items: Vec<_> = report
         .controls
         .iter()
@@ -64,7 +72,7 @@ fn no_overlaps(win: &mut VisualTestContext, report: &TreeReport, width: f32) {
             rect.x0 >= 0. && rect.x1 / scale <= f64::from(width) + 0.5,
             "{width}: {item:?}"
         );
-        assert!(rect.y0 >= 0. && rect.y1 / scale <= 24., "{item:?}");
+        assert!(rect.y0 >= 0. && rect.y1 / scale <= strip, "{item:?}");
         for other in &items[..index] {
             let bounds = other.bounds.unwrap();
             assert!(
@@ -142,9 +150,13 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
         }));
         cx.refresh_windows();
     });
-    for width in [
-        213., 240., 280., 320., 360., 400., 480., 520., 560., 600., 640., 720., 800., 940., 1280., 320.,
-    ] {
+    for (pixels, width) in crate::ui::text_sizes::WALK.into_iter().flat_map(|pixels| {
+        [
+            213., 240., 280., 320., 360., 400., 480., 520., 560., 600., 640., 720., 800., 940., 1280., 320.,
+        ]
+        .map(|width| (pixels, width))
+    }) {
+        crate::ui::text_sizes::set(&model, pixels, cx);
         let report = resized(&mut win, width);
         let scale = win.update(|w, _| w.scale_factor());
         let stop = model
@@ -152,12 +164,12 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
             .unwrap();
         assert!(
             stop.x >= 0. && stop.w >= 35. && stop.x + stop.w <= width,
-            "{width} {stop:?}"
+            "{pixels} px at {width} {stop:?}"
         );
         let timer = report.find(Role::Button, "Timer running, 05:00").unwrap();
         assert!(
             timer.bounds.unwrap().width() / f64::from(scale) >= 34.,
-            "{width} {timer:?}"
+            "{pixels} px at {width} {timer:?}"
         );
         for (role, name) in [
             (Role::Button, CLOCK),
@@ -166,7 +178,10 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
             (Role::Status, "Agent working"),
             (Role::Button, "Stop"),
         ] {
-            assert!(report.find(role, name).is_some(), "{width} missing {name}");
+            assert!(
+                report.find(role, name).is_some(),
+                "{pixels} px at {width} missing {name}"
+            );
         }
         assert!(
             report.controls.iter().any(|c| c.name.contains("Workspace 9")),
@@ -872,49 +887,59 @@ fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut T
 
 #[gpui::test]
 fn the_countdown_uses_technical_text_and_the_completion_uses_the_interface(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::{TextSize, Weight};
     use gpui::{FontWeight, Styled};
 
     let model = test_model(LauncherClient::default(), cx);
-    let fit = model.read_with(cx, |m, _| super::Layout::fit(m, 1280., 4, 0, true));
-    let mut p = super::Palette::default();
-    p.mono.size = Size::Large;
-    p.mono.weight = Weight::Bold;
-    p.interface.size = Size::Small;
-    let mut timer = super::QuickTimer::default();
-    timer.toggle(cx.executor().now());
-    for (phase, family, size, weight) in [
-        (timer.phase, crowbar_ui::FONT_MONO, 13.5, FontWeight::BOLD),
-        (super::Phase::Paused, crowbar_ui::FONT_MONO, 13.5, FontWeight::BOLD),
-        (super::Phase::Finished, crowbar_ui::FONT_UI, 10.5, FontWeight::SEMIBOLD),
-    ] {
-        timer.phase = phase;
-        let mut button = super::timer_button(timer, fit, p, 100).unwrap();
-        let style = button.text_style();
-        assert_eq!(style.font_family.as_deref(), Some(family));
-        assert_eq!(style.font_size, Some(px(size).into()));
-        assert_eq!(style.font_weight, Some(weight));
+    for text in [11, 13, 20] {
+        let text = TextSize::new(text).unwrap();
+        let fit = model.update(cx, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.text_size = text;
+            m.themes = Some(catalog);
+            super::Layout::fit(m, 1280., 4, 0, true)
+        });
+        let mut p = super::Palette::default();
+        p.ui = p.ui.with_text_size(text);
+        p.mono.weight = Weight::Bold;
+        let mut timer = super::QuickTimer::default();
+        timer.toggle(cx.executor().now());
+        for (phase, family, weight) in [
+            (timer.phase, crowbar_ui::FONT_MONO, FontWeight::BOLD),
+            (super::Phase::Paused, crowbar_ui::FONT_MONO, FontWeight::BOLD),
+            (super::Phase::Finished, crowbar_ui::FONT_UI, FontWeight::SEMIBOLD),
+        ] {
+            timer.phase = phase;
+            let mut button = super::timer_button(timer, fit, p, 100).unwrap();
+            let style = button.text_style();
+            assert_eq!(style.font_family.as_deref(), Some(family));
+            assert_eq!(style.font_size, Some(px(text.scale(11.5)).into()), "{text:?}");
+            assert_eq!(style.font_weight, Some(weight));
+        }
     }
+}
+
+fn text_size(model: &Entity<Model>, pixels: u8, cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, TextSize, Weight};
+
+    let mut update = crate::theme_catalog::fallback(false, None);
+    update.saved.catalog.active.text_size = TextSize::new(pixels).unwrap();
+    FontEdits {
+        interface_weight: Some(Weight::Bold),
+        monospace_weight: Some(Weight::Bold),
+        ..Default::default()
+    }
+    .apply(&mut update.saved.catalog.active.typography);
+    cx.update(|cx| assert!(crate::apply_appearance(model, update, cx)));
 }
 
 #[test]
 fn small_and_large_bundled_text_leave_the_bar_controls_separate() {
-    use crowbar_theme::typography::{FontEdits, Size, Weight};
-
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     let (model, mut win) = bar(&mut cx);
-    for size in [Size::Small, Size::Large] {
-        let mut update = crate::theme_catalog::fallback(false, None);
-        FontEdits {
-            interface_size: Some(size),
-            interface_weight: Some(Weight::Bold),
-            monospace_size: Some(size),
-            monospace_weight: Some(Weight::Bold),
-            ..Default::default()
-        }
-        .apply(&mut update.saved.catalog.active.typography);
-        cx.update(|cx| assert!(crate::apply_appearance(&model, update, cx)));
+    for pixels in [11, 13, 20] {
+        text_size(&model, pixels, &mut cx);
         for phase in [super::Phase::Paused, super::Phase::Finished] {
             model.update(&mut cx, |m, cx| {
                 m.timer.phase = phase;
@@ -926,4 +951,155 @@ fn small_and_large_bundled_text_leave_the_bar_controls_separate() {
             }
         }
     }
+}
+
+#[test]
+fn the_bar_and_its_strip_grow_to_hold_text_at_every_size() {
+    use crate::ui::{BAR_HEIGHT, bar_strip};
+    use crowbar_theme::{
+        style::Density,
+        typography::{FontEdits, TextSize, Weight},
+    };
+    use gpui::{Font, TextRun};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    let (model, mut win) = bar(&mut cx);
+    model.update(&mut cx, |m, _| m.timer.phase = super::Phase::Paused);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let mut heights = Vec::new();
+    for pixels in [11, 13, 20] {
+        let text = TextSize::new(pixels).unwrap();
+        for (density, designed) in [(Density::Comfortable, 24.), (Density::Compact, 20.)] {
+            let p = model.update(&mut cx, |m, cx| {
+                let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+                catalog.active.text_size = text;
+                catalog.active.visuals.density = density;
+                FontEdits {
+                    interface_weight: Some(Weight::Bold),
+                    monospace_weight: Some(Weight::Bold),
+                    ..Default::default()
+                }
+                .apply(&mut catalog.active.typography);
+                m.themes = Some(catalog);
+                cx.refresh_windows();
+                m.palette()
+            });
+            let width = 1280.;
+            let report = resized(&mut win, width);
+            no_overlaps(&mut win, &report, width);
+            assert_eq!(strip(&mut win), bar_strip(text, width), "{pixels}");
+            assert_eq!(strip(&mut win), text.grow(BAR_HEIGHT));
+            let surface = win.debug_bounds("Desktop bar surface").unwrap();
+            assert_eq!(
+                surface.size,
+                size(px(width), px(text.grow(designed))),
+                "{pixels} {density:?}"
+            );
+            let shaped = |win: &mut VisualTestContext, label: &str, font: Font, designed: f32| {
+                win.update(|w, _| {
+                    let run = TextRun {
+                        font,
+                        len: label.len(),
+                        ..Default::default()
+                    };
+                    let line =
+                        w.text_system()
+                            .shape_line(label.to_owned().into(), px(text.scale(designed)), &[run], None);
+                    f64::from(f32::from(line.width())) * scale
+                })
+            };
+            let line = f64::from(text.scale(15.)) * scale;
+            let emphasis = Font {
+                weight: p.interface.emphasis(),
+                ..p.interface.font()
+            };
+            let clock = report.find(Role::Button, CLOCK).unwrap().bounds.unwrap();
+            assert!(clock.height() >= line, "{pixels}: {clock:?}");
+            let needed = shaped(&mut win, "Wed, Sep 30 · 23:59", emphasis.clone(), 11.5);
+            assert!(
+                clock.width() >= needed,
+                "{pixels}: the clock needs {needed} in {clock:?}"
+            );
+            let timer = report
+                .find(Role::Button, "Timer paused, 05:00")
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert!(
+                timer.height() >= line.min(f64::from(text.grow(19.)) * scale),
+                "{timer:?}"
+            );
+            let mono = Font {
+                weight: p.mono.emphasis(),
+                ..p.mono.font()
+            };
+            let needed = shaped(&mut win, "05:00", mono, 11.5);
+            assert!(
+                timer.width() >= needed,
+                "{pixels}: the timer needs {needed} in {timer:?}"
+            );
+            let chip = report.find(Role::Tab, "Workspace 2").unwrap().bounds.unwrap();
+            assert_eq!(chip.height(), f64::from(text.grow(19.)) * scale);
+            assert!(chip.height() >= f64::from(text.scale(14.)) * scale);
+            let digit = shaped(&mut win, "2", p.interface.font(), 11.);
+            assert!(chip.width() >= digit, "{pixels}: {chip:?}");
+            if density == Density::Comfortable {
+                heights.push(f64::from(f32::from(surface.size.height)));
+            }
+        }
+    }
+    assert!(crate::ui::text_sizes::grows(&heights), "{heights:?}");
+}
+
+#[test]
+fn the_workspace_menu_opens_under_the_strip_and_grows_its_rows_at_every_text_size() {
+    use crate::ui::{bar_strip, text_sizes};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    let (model, mut bar) = bar(&mut cx);
+    model.update(&mut cx, |m, cx| m.timer.toggle(cx.background_executor().now()));
+    let mut heights = Vec::new();
+    for pixels in text_sizes::WALK {
+        let p = text_sizes::set(&model, pixels, &mut cx);
+        let text = p.text_size();
+        let mut menu = open_menu(&model, &mut bar, &mut cx, 213.);
+        menu.simulate_resize(size(px(213.), px(400.)));
+        menu.run_until_parked();
+        let scale = f64::from(menu.update(|w, _| w.scale_factor()));
+        let report = assert_window_tree(&mut menu);
+        text_sizes::assert_apart(&mut menu, &report, &[Role::MenuItemRadio, Role::MenuItem]);
+        let chips: Vec<_> = report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::MenuItemRadio && c.name.starts_with("Workspace "))
+            .map(|c| c.bounds.unwrap())
+            .collect();
+        assert_eq!(chips.len(), 5);
+        let digit = text_sizes::shaped(&mut menu, "9", p.interface.font(), p.interface.px(12.5));
+        for chip in &chips {
+            assert!(
+                chip.y0 >= f64::from(bar_strip(text, 213.)) * scale,
+                "{pixels}: {chip:?}"
+            );
+            assert_eq!(chip.height(), f64::from(text.grow(28.)) * scale, "{pixels}");
+            assert!(chip.height() >= f64::from(text.scale(17.)) * scale && chip.width() >= digit);
+        }
+        for label in ["Quick Themes", "Lock"] {
+            let tool = report.find(Role::MenuItem, label).unwrap().bounds.unwrap();
+            assert_eq!(tool.height(), f64::from(text.grow(26.)) * scale, "{pixels}: {label}");
+            if 213. >= text.grow(213.) {
+                let needed = text_sizes::shaped(&mut menu, label, p.interface.font(), p.interface.px(11.5));
+                assert!(
+                    tool.width() >= needed + 14. * scale,
+                    "{pixels}: {label} needs {needed} in {tool:?}"
+                );
+            }
+        }
+        heights.push(chips[0].height());
+        menu.simulate_keystrokes("escape");
+        assert!(model.read_with(&cx, |m, _| m.active_popover.is_none()));
+    }
+    assert!(text_sizes::grows(&heights), "{heights:?}");
 }

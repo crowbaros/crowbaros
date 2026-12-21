@@ -117,9 +117,11 @@ fn thread_row(
 ) -> gpui::Div {
     settings_row(title, description, control, palette)
         .when(window.viewport_size().height < px(760.), |d| {
-            d.py(px(6.)).line_height(px(19.))
+            d.py(px(6.)).line_height(palette.interface.line(19.))
         })
-        .when(compact(window), |d| d.py(px(5.)).line_height(px(17.)))
+        .when(compact(window), |d| {
+            d.py(px(5.)).line_height(palette.interface.line(17.))
+        })
 }
 
 fn manage_limits(
@@ -203,7 +205,7 @@ fn project_limits(
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(palette.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(palette.muted))
                     .child(
                         "Limits apply to a folder and all its subfolders. Every matching limit must allow the harness.",
@@ -235,7 +237,7 @@ fn project_limits(
             )
             .child(
                 div()
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(palette.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(palette.muted))
                     .child("Enter a full path. New limits block delegation until you choose a harness."),
             ),
@@ -276,7 +278,7 @@ fn project_limits(
                     .w_full()
                     .child(
                         crate::view::widgets::mono_value(project.folder.clone(), palette)
-                            .text_size(px(if window.viewport_size().width < px(920.) {
+                            .text_size(palette.mono.px(if window.viewport_size().width < px(920.) {
                                 TEXT_SUPPORTING
                             } else {
                                 crowbar_ui::TEXT_LABEL
@@ -290,7 +292,7 @@ fn project_limits(
             .child(
                 div()
                     .w_full()
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(palette.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(palette.muted))
                     .child(hint),
             )
@@ -312,7 +314,7 @@ fn project_limits(
             );
         let mut list = div()
             .w(gpui::relative(0.50))
-            .max_w(px(340.))
+            .max_w(palette.grow(340.))
             .flex_none()
             .flex()
             .flex_col()
@@ -365,7 +367,7 @@ fn project_limits(
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(palette.interface.px(TEXT_SUPPORTING))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(palette.warning))
                     .child(crate::view::icons::Icon::Lock.draw(12., palette.warning))
@@ -380,7 +382,7 @@ fn project_limits(
                     d.child(
                         div()
                             .mt(px(2.))
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(palette.interface.px(TEXT_SUPPORTING))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(crate::view::widgets::state_tone(instance.state, palette)))
                             .child(status.clone()),
@@ -399,7 +401,7 @@ fn project_limits(
                             .role(gpui::Role::Label)
                             .aria_label(reason.clone())
                             .tooltip(crate::view::widgets::tip(reason, palette))
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(palette.interface.px(TEXT_SUPPORTING))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(palette.warning))
                             .w_full()
@@ -1095,7 +1097,7 @@ pub(crate) fn render_threads(
                     d.child(
                         div()
                             .px(px(4.))
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(palette.interface.px(TEXT_SUPPORTING))
                             .text_color(rgb(palette.muted))
                             .child(note),
                     )
@@ -1115,7 +1117,7 @@ pub(crate) fn render_threads(
                         .child(section_title("Titles", palette))
                         .child(
                             div()
-                                .text_size(px(TEXT_SUPPORTING))
+                                .text_size(palette.interface.px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
                                 .child(TITLES_SUPPORTING),
                         ),
@@ -1125,7 +1127,7 @@ pub(crate) fn render_threads(
                     d.child(
                         div()
                             .px(px(4.0))
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(palette.interface.px(TEXT_SUPPORTING))
                             .text_color(rgb(palette.muted))
                             .child(note),
                     )

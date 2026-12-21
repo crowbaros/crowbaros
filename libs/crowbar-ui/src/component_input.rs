@@ -15,7 +15,7 @@ pub fn component_input(state: &Entity<InputState>, window: &Window, cx: &App) ->
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     Input::new(state)
         .focus_bordered(false)
-        .px_3()
+        .px(gpui::px(12.))
         .bg(theme.background)
         .when(theme.shadow, Styled::shadow_xs)
         .when(focused, |input| input.border_color(theme.ring))

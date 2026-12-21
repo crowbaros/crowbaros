@@ -868,14 +868,15 @@ fn two_open_logs_leave_space_for_the_conversation_on_a_short_display() {
     for (width, height) in [(360., 480.), (360., 720.), (740., 900.)] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
-        view.read_with(win, |v, _| {
+        view.read_with(win, |v, cx| {
+            let line = f32::from(v.palette(cx).mono.line(17.));
             let area = v.frame.borrow().thread_area.unwrap();
             let tails = v.live_tails().borrow();
             let upper = tails["live-act:build"].handle.bounds();
             let lower = tails["wait-act:watch"].handle.bounds();
             for entry in tails.values() {
                 let end = entry.handle.max_offset().y;
-                assert_eq!(f32::from(end) % 17., 0., "{end:?} at {height}");
+                assert_eq!(f32::from(end) % line, 0., "{end:?} at {height}");
                 assert_eq!(entry.handle.offset().y, -end);
             }
             assert!(
@@ -2254,8 +2255,7 @@ fn a_narrow_question_keeps_previous_submit_and_stop_reachable(cx: &mut TestAppCo
 }
 
 #[test]
-fn the_command_uses_the_monospace_size_and_its_choices_follow_the_interface_size() {
-    use crowbar_theme::typography::{FontEdits, Size};
+fn the_command_and_its_choices_follow_the_text_size() {
     let (mut cx, model) = super::large_text_drawer(review_drawer);
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
@@ -2271,43 +2271,36 @@ fn the_command_uses_the_monospace_size_and_its_choices_follow_the_interface_size
     for height in [480., 960.] {
         win.simulate_resize(size(px(360.), px(height)));
         let mut previous = None;
-        for scale in [Size::Small, Size::Medium, Size::Large] {
-            let mut choices = None;
-            for mono in [Size::Small, Size::Medium, Size::Large] {
-                model.update(win, |m, cx| {
-                    FontEdits {
-                        interface_size: Some(scale),
-                        monospace_size: Some(mono),
-                        ..Default::default()
-                    }
-                    .apply(&mut m.themes.as_mut().unwrap().active.typography);
-                    cx.notify();
-                });
-                win.update(|w, _| w.refresh());
-                win.run_until_parked();
-                let command = win.debug_bounds("requested-command").unwrap().size.height;
-                let answer = view.read_with(win, |v, _| {
-                    v.frame
-                        .borrow()
-                        .controls
-                        .iter()
-                        .find(|(key, _, _)| key == "answer:ask:once")
-                        .unwrap()
-                        .1
-                        .size
-                        .height
-                });
-                let p = model.read_with(win, |m, _| m.palette());
-                assert_eq!(command, p.mono.px(18.) + px(12.), "{scale:?} {mono:?} at {height}");
-                if let Some(first) = choices.replace(answer) {
-                    assert_eq!(answer, first);
-                }
-            }
-            let answer = choices.unwrap();
+        for text in [11, 13, 20] {
+            model.update(win, |m, cx| {
+                m.themes.as_mut().unwrap().active.text_size = super::text_size(text);
+                cx.notify();
+            });
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+            let command = win.debug_bounds("requested-command").unwrap().size.height;
+            let answer = view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(key, _, _)| key == "answer:ask:once")
+                    .unwrap()
+                    .1
+                    .size
+                    .height
+            });
+            let p = view.read_with(win, AgentSurface::palette);
+            let cramped = height < 560.;
+            assert_eq!(
+                p.text_size(),
+                super::text_size(if cramped { text.min(13) } else { text })
+            );
+            assert_eq!(command, p.mono.line(18.) + px(12.), "{text} at {height}");
             if let Some(prev_answer) = previous.replace(answer) {
                 assert!(
-                    answer >= prev_answer && (scale != Size::Large || answer > prev_answer),
-                    "{scale:?} at {height}: {answer:?} after {prev_answer:?}"
+                    answer >= prev_answer && (text != 20 || cramped != (answer > prev_answer)),
+                    "{text} at {height}: {answer:?} after {prev_answer:?}"
                 );
             }
         }
@@ -2923,8 +2916,9 @@ fn high_display_scale_keeps_the_command_choices_and_followup_inside_the_drawer(c
                 .1
                 .bounds()
                 .unwrap();
+            let line = model.read_with(win, |m, _| f32::from(crate::composer::box_height(1, m.palette())));
             assert!(
-                field.height() >= f64::from(crate::composer::ONE_LINE_HEIGHT) * scale && field.width() >= 108. * scale,
+                field.height() >= f64::from(line) * scale && field.width() >= 108. * scale,
                 "Input {field:?} at {height}"
             );
             assert!(

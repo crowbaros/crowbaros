@@ -555,6 +555,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         chrome::transition(m, &saved, image.as_ref(), rapid, cx);
         m.preferences = saved.preferences;
         m.themes = Some(saved.catalog);
+        m.quick_status.appearance_shown(saved.revision);
         m.appearance_revision = saved.revision;
         m.trial_sequence = saved.trial_sequence;
         m.cancellable_preview = saved.requires_receipt;

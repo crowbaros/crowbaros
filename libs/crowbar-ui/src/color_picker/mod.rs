@@ -151,7 +151,7 @@ impl ColorPicker {
             .aria_label(status.map_or_else(|| value.clone(), |label| format!("{value} · {label}")))
             .flex()
             .flex_wrap()
-            .gap_x_2()
+            .gap_x(px(8.))
             .items_center()
             .justify_between()
             .text_color(rgb(p.muted))
@@ -162,7 +162,7 @@ impl ColorPicker {
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(4.))
                         .child(if pass {
                             p.icon(Icon::Check, p.text, 13.)
                         } else {
@@ -177,7 +177,7 @@ impl ColorPicker {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(4.))
             .child(self.slider(Part::Plane, targets, p, window, listener.clone()))
             .child(self.slider(Part::Hue, ContrastTargets::default(), p, window, listener))
             .child(readout)

@@ -760,18 +760,18 @@ fn composer_typing_backticks_wraps_pairs_only_deletes_fresh_pair_and_propagates_
 
 #[gpui::test]
 fn the_composer_shapes_the_draft_at_the_selected_text_size(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::Size;
+    use crowbar_theme::typography::TextSize;
     let (_, composer, win) = setup_composer_window(cx);
-    for size in [Size::Small, Size::Medium, Size::Large] {
+    for size in [11, 13, 20].map(|px| TextSize::new(px).unwrap()) {
         composer.update(win, |c, cx| {
-            c.palette.interface.size = size;
+            c.palette.ui = c.palette.ui.with_text_size(size);
             c.set_text("Compare `--version`", cx);
             cx.notify();
         });
         win.run_until_parked();
         composer.read_with(win, |c, _| {
             let line = &c.laid.lines[0].unwrapped_layout;
-            assert_eq!(line.font_size, c.palette.interface.px(super::TEXT_SIZE));
+            assert_eq!(line.font_size, px(size.scale(super::TEXT_SIZE)));
         });
     }
 }

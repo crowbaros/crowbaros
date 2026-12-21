@@ -10,7 +10,7 @@ use crate::{
     theme::Palette,
 };
 use crowbar_actions::appearance::{
-    ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin,
+    AppearanceField, ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, TextSize, WallpaperOrigin,
 };
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
@@ -83,6 +83,9 @@ fn access_changes(page: &Comparison, change: Change) -> Option<String> {
             changes.push(format!("{name} turns {state}."));
         }
     }
+    if from.text_size != to.text_size {
+        changes.push(format!("Text size {} → {}.", from.text_size, to.text_size));
+    }
     (!changes.is_empty()).then(|| changes.join(" "))
 }
 
@@ -141,7 +144,16 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
         IconChoices::from_icons(selected.after.icons, selected.after.studio),
         IconChoices::default(),
     ];
+    let sizes = [current.after.text_size, selected.after.text_size, TextSize::DEFAULT];
     let index = usize::from(matches!(side, Column::Selected));
+    let text_size = || {
+        let entry = [current, selected][index];
+        if matches!(side, Column::Shared) || !entry.fields.contains(&AppearanceField::TextSize) {
+            entry.after.text_size.to_string()
+        } else {
+            format!("{} → {}", entry.before.text_size, entry.after.text_size)
+        }
+    };
     let line = move |label: &str, text: String| {
         let key = label.to_ascii_lowercase();
         let (id, name) = match side {
@@ -165,6 +177,7 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
         .aria_label(format!("{name} {key}: {text}"))
     };
     [
+        side.shows(sizes, single).then(|| line("Text size", text_size())),
         side.shows(fonts.map(|f| f.interface), single)
             .then(|| line("Interface", fonts[index].interface.to_string())),
         side.shows(fonts.map(|f| f.monospace), single)
@@ -200,7 +213,7 @@ fn card(
     focus: bool,
     shared: bool,
 ) -> Div {
-    let available = super::super::content_width(window);
+    let available = super::super::content_width(window, p.text_size());
     let stacked = available < 460.;
     let width = if stacked {
         (available - 20.).clamp(1., 320.)
@@ -435,7 +448,7 @@ impl Browser {
         window: &Window,
         cx: &Context<Settings>,
     ) -> Div {
-        let available = super::super::content_width(window);
+        let available = super::super::content_width(window, p.text_size());
         let compact = crate::layout::Layout::fit(window) == crate::layout::Layout::Compact;
         let stacked = available < 460.;
         let controls = &self.controls;
@@ -466,7 +479,7 @@ impl Browser {
                     activate,
                 )
                 .px_3()
-                .h(px(34.))
+                .h(p.grow(34.))
                 .whitespace_nowrap()
                 .rounded(px(8.))
                 .when(compact, |b| crate::layout::small(p, b))
@@ -739,7 +752,7 @@ impl Browser {
                     .child("Your windows and personal pictures stay private.")
             };
             let mut browse = row()
-                .h(px(if stacked { 26. } else { 32. }))
+                .h(p.grow(if stacked { 26. } else { 32. }))
                 .when(!compact, |d| d.child(private().flex_1().min_w_0()))
                 .when(compact, gpui::Styled::justify_between);
             if can_browse && self.prompt.is_none() {

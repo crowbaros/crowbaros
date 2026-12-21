@@ -63,6 +63,7 @@ pub(crate) fn history_label(values: &HistoryValues, field: AppearanceField) -> S
         AppearanceField::IconLock => toggle(values.icons.locked.is_some()),
         AppearanceField::CursorFamily => return values.cursor.selection().family.to_string(),
         AppearanceField::CursorSize => return values.cursor.selection().size.to_string(),
+        AppearanceField::TextSize => return values.text_size.to_string(),
         AppearanceField::Accent => {
             let mut explanation = values.accent.explanation();
             if let Some(local) = values.masked_accent() {
@@ -158,6 +159,7 @@ impl HistoryResult {
                     | AppearanceField::Studio
                     | AppearanceField::ReducedMotion
                     | AppearanceField::HighContrast
+                    | AppearanceField::TextSize
             ) {
                 let mut value = UndoValue {
                     field,

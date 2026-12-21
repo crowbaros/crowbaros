@@ -115,7 +115,7 @@ controls available in this build.
 | Themes | Choose a theme, style and variant, favorite it, reset it or open it in Theme Studio |
 | Wallpapers | Browse, drop an image, set a solid color, change fit or follow the theme |
 | Colors | Choose an accent, inspect linked colors, turn on high contrast or neutral Studio Mode |
-| Typography | Choose a pairing or edit interface and monospace fonts, size and weight |
+| Typography | Choose a pairing or edit interface and monospace fonts and weight, and set one text size |
 | Windows & effects | Set corners, borders, shadows, opacity, blur, density, motion and effects budget |
 | Bar & dock | Set height, size, shape, spacing, icon treatment and transparency |
 | Icons & cursors | Choose packs, folder colors, cursor and size |
@@ -360,7 +360,7 @@ stay in place. **Escape** leaves the desktop as it was.
 If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
 unlocked and outside a protected ask, or run
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
-Recovery restores Nullkeel Dark, default fonts and sizes,
+Recovery restores Nullkeel Dark, default fonts, the 13 px text size,
 icons, cursor, opaque surfaces and standard frames. Pause appearance rules
 until resumed. Keep accessibility protections, custom themes, profiles and
 history. Bypass incompatible overrides in recovery and let the person

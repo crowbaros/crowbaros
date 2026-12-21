@@ -86,7 +86,7 @@ impl View<'_> {
         .enabled(self.comparison.enabled(command))
         .primary(command == Command::Try && self.comparison.trial.is_some())
         .draw(self.controls, self.palette, false, w, cx)
-        .px_2()
+        .px(px(8.))
         .h(px(28.))
     }
 
@@ -96,7 +96,7 @@ impl View<'_> {
             .role(Role::Status)
             .text_color(rgb(self.palette.muted))
             .text_size(self.palette.interface.px(if tiny { 10. } else { 12. }))
-            .when(tiny, |d| d.line_height(px(13.)).text_center())
+            .when(tiny, |d| d.line_height(self.palette.interface.line(13.)).text_center())
     }
 
     fn toolbar(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
@@ -104,7 +104,12 @@ impl View<'_> {
         let compact = w.viewport_size().width < px(680.);
         let side = c.active.label();
         let tiny = w.viewport_size().width < px(340.);
-        let mut bar = div().flex().gap_1().when(tiny, |d| d.gap(px(1.))).items_center();
+        let mut bar = div()
+            .flex()
+            .gap(px(4.))
+            .when(tiny, |d| d.gap(px(1.)))
+            .items_center()
+            .min_h(px(28.).max(self.palette.interface.px(13.) * 2.));
         if c.trial.is_none() {
             let back = if c.picker.is_some() {
                 "Back to comparison"
@@ -171,7 +176,7 @@ impl View<'_> {
             self.button(Command::Try, if compact { short } else { name.clone() }, w, cx)
                 .aria_label(name)
                 .aria_keyshortcuts("Control+T")
-                .when(tiny, Styled::px_1)
+                .when(tiny, |d| d.px(px(4.)))
                 .tooltip(move |w, cx| Tooltip::new(help.clone()).build(w, cx)),
         )
     }
@@ -216,10 +221,10 @@ impl View<'_> {
                 .w_full()
                 .h(px(52.))
                 .rounded(px(7.))
-                .px_2()
+                .px(px(8.))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(8.))
                 .border_2()
                 .border_color(if focused {
                     rgb(p.focus).into()
@@ -259,23 +264,30 @@ impl View<'_> {
                 let _ = target.update(cx, |s, cx| s.execute(Action::Compare(command), w, cx));
             }));
         }
-        div().flex_1().min_h_0().flex().flex_col().p_1().items_center().child(
-            div()
-                .w_full()
-                .max_w(px(500.))
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .font_weight(p.interface.emphasis())
-                        .child(format!("Choose draft {}", c.active.label())),
-                )
-                .child(list),
-        )
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .p(px(4.))
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(500.))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .font_weight(p.interface.emphasis())
+                            .child(format!("Choose draft {}", c.active.label())),
+                    )
+                    .child(list),
+            )
     }
 
     fn heading(
@@ -319,8 +331,8 @@ impl View<'_> {
             .flex_1()
             .min_w_0()
             .justify_start()
-            .px_1()
-            .gap_1()
+            .px(px(4.))
+            .gap(px(4.))
             .when(active, |d| d.bg(rgba(p.selection_bg())))
             .when(compact_idea, |d| {
                 let style = name
@@ -335,7 +347,7 @@ impl View<'_> {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .line_height(px(12.))
+                        .line_height(p.interface.line(12.))
                         .text_size(p.interface.px(10.))
                         .child(
                             div()
@@ -404,7 +416,7 @@ impl View<'_> {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap_1()
+            .gap(px(4.))
             .text_size(p.interface.px(12.));
         let Some(change) = c.changes.get(c.index) else {
             return bar.child(
@@ -430,7 +442,7 @@ impl View<'_> {
             .flex()
             .items_center()
             .min_w_0()
-            .gap_2()
+            .gap(px(8.))
             .when(width >= px(340.), |d| {
                 d.child(div().text_color(rgb(p.muted)).child(position))
             })
@@ -448,7 +460,7 @@ impl View<'_> {
                 d.children([("A", change.a), ("B", change.b)].map(|(side, color)| {
                     div()
                         .flex()
-                        .gap_1()
+                        .gap(px(4.))
                         .items_center()
                         .child(compact::color_sample(p, color).size(px(13.)).rounded_full())
                         .when(width >= px(540.), |d| {
@@ -490,14 +502,14 @@ impl View<'_> {
             .min_h_0()
             .flex()
             .flex_col()
-            .when(!tight, |d| d.py_2().gap_1())
-            .when(dual, Styled::px_3)
-            .when(!dual, Styled::px_1)
+            .when(!tight, |d| d.py(px(8.)).gap(px(4.)))
+            .when(dual, |d| d.px(px(12.)))
+            .when(!dual, |d| d.px(px(4.)))
             .child(
                 div()
                     .flex()
                     .flex_none()
-                    .gap_3()
+                    .gap(px(12.))
                     .children(Side::BOTH.map(|side| self.heading(side, &displays[side as usize], samples, w, cx))),
             );
         if c.trial.is_none() {
@@ -541,8 +553,8 @@ impl View<'_> {
                 div()
                     .w_full()
                     .flex()
-                    .gap_3()
-                    .when(!tight || index + 1 < SCENES.len(), Styled::pb_3)
+                    .gap(px(12.))
+                    .when(!tight || index + 1 < SCENES.len(), |d| d.pb(px(12.)))
                     .children(
                         Side::BOTH
                             .into_iter()

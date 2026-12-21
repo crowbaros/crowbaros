@@ -360,7 +360,8 @@ impl DockMenu {
             return;
         };
         let current = self.focused(&menu, w);
-        let layout = Layout::fit(&menu, w.viewport_size());
+        let text = self.model.read(cx).palette().text_size();
+        let layout = Layout::fit(&menu, w.viewport_size(), text);
         let first = self.first.min(layout.last());
         let next = match (current, key.key.as_str(), mods.shift) {
             (None, "down" | "tab", false) => menu.rows.get(first).map(|row| &row.primary),
@@ -515,7 +516,7 @@ impl DockMenu {
         let primary = self
             .control(row.primary, name, p, w, cx)
             .flex_1()
-            .h(px(height))
+            .h(p.grow(height))
             .px(px(if compact { 6. } else { 9. }))
             .gap(px(if compact { 5. } else { 8. }))
             .when_some(glyph, |d, glyph| {
@@ -607,9 +608,9 @@ impl Render for DockMenu {
             return div().size_full().into_any_element();
         };
         let viewport = w.viewport_size();
-        let width = menu.width.min((f32::from(viewport.width) - 16.).max(1.));
-        let layout = Layout::fit(&menu, viewport);
-        let stride = layout.row + GAP;
+        let width = f32::from(p.grow(menu.width)).min((f32::from(viewport.width) - 16.).max(1.));
+        let layout = Layout::fit(&menu, viewport, p.text_size());
+        let stride = f32::from(p.grow(layout.row)) + GAP;
         let left = (f32::from(viewport.width) / 2. + menu.offset - width / 2.)
             .clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
         let focused = self.focused(&menu, w).and_then(|command| menu.row_index(command));
@@ -668,7 +669,7 @@ impl Render for DockMenu {
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
             .text_color(rgb(p.text))
             .text_size(p.interface.px(13.))
-            .line_height(px(17.))
+            .line_height(p.interface.line(17.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(limited && layout.compact, |d| {
                 d.on_scroll(cx.listener(move |this, event, w, cx| {

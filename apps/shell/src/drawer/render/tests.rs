@@ -15,6 +15,7 @@ mod forks;
 mod generated_image;
 mod placement;
 mod side;
+mod text_size;
 mod thread_links;
 mod thread_quotes;
 mod visible_turns;
@@ -1550,6 +1551,10 @@ fn new_thread_before_inventory(cx: &mut gpui::TestAppContext) -> gpui::Entity<cr
     model
 }
 
+fn text_size(px: u8) -> crowbar_theme::typography::TextSize {
+    crowbar_theme::typography::TextSize::new(px).unwrap()
+}
+
 fn large_text_drawer(
     setup: fn(&mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model>,
 ) -> (gpui::TestAppContext, gpui::Entity<crate::model::Model>) {
@@ -1561,11 +1566,7 @@ fn large_text_drawer(
     model.update(&mut cx, |m, _| {
         let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
         catalog.active = crate::theme::embedded(&m.preferences);
-        crowbar_theme::typography::FontEdits {
-            interface_size: Some(crowbar_theme::typography::Size::Large),
-            ..Default::default()
-        }
-        .apply(&mut catalog.active.typography);
+        catalog.active.text_size = text_size(20);
         m.themes = Some(catalog);
     });
     (cx, model)
@@ -4166,9 +4167,10 @@ fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_half_
     assert_eq!(picture_size(100, 4000, 120.), (72., 120.));
     assert_eq!(picture_size(100, 0, 120.), (120., 120.));
 
-    assert_eq!(tray_height(1000., false), 450.);
-    assert_eq!(tray_height(1000., true), 550.);
-    assert_eq!(tray_height(400., false), 200.);
+    let p = crate::theme::Palette::default();
+    assert_eq!(tray_height(1000., false, p), 450.);
+    assert_eq!(tray_height(1000., true, p), 550.);
+    assert_eq!(tray_height(400., false, p), 200.);
 
     assert_eq!(scroll_thumb(300., 0., 0.), None);
     assert_eq!(scroll_thumb(300., 300., 0.), Some((0., 150.)));

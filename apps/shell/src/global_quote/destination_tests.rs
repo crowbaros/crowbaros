@@ -1187,3 +1187,270 @@ fn a_click_on_close_closes_without_taking_the_keyboard_first(cx: &mut TestAppCon
     win.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+struct Shown(Vec<(Role, String, gpui::Bounds<gpui::Pixels>)>);
+
+impl Shown {
+    fn of(win: &mut VisualTestContext) -> Self {
+        let scale = win.update(|w, _| w.scale_factor());
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        Self(
+            tree.nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let rect = node.bounds()?;
+                    let bounds = gpui::Bounds::from_corners(
+                        gpui::point(px(rect.x0 as f32 / scale), px(rect.y0 as f32 / scale)),
+                        gpui::point(px(rect.x1 as f32 / scale), px(rect.y1 as f32 / scale)),
+                    );
+                    Some((node.role(), node.label().unwrap_or_default().to_owned(), bounds))
+                })
+                .collect(),
+        )
+    }
+
+    fn all(&self, role: Role, name: &str) -> Vec<gpui::Bounds<gpui::Pixels>> {
+        self.0
+            .iter()
+            .filter(|(found, label, _)| *found == role && label.starts_with(name))
+            .map(|(_, _, bounds)| *bounds)
+            .collect()
+    }
+
+    fn one(&self, role: Role, name: &str) -> gpui::Bounds<gpui::Pixels> {
+        *self
+            .all(role, name)
+            .first()
+            .unwrap_or_else(|| panic!("no {role:?} named {name}"))
+    }
+}
+
+fn within(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) -> bool {
+    inner.left() + px(0.5) >= outer.left()
+        && inner.right() <= outer.right() + px(0.5)
+        && inner.top() + px(0.5) >= outer.top()
+        && inner.bottom() <= outer.bottom() + px(0.5)
+}
+
+fn whole_lines(height: gpui::Pixels, line: f32) -> Option<usize> {
+    let lines = f32::from(height) / line;
+    (lines >= 1. && (lines - lines.round()).abs() < 0.01).then_some(lines.round() as usize)
+}
+
+#[gpui::test]
+fn the_quote_window_follows_the_text_size_without_overlap_or_clipping(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::TextSize;
+    use gpui::{Font, FontWeight, TextRun};
+
+    let near = |a: gpui::Pixels, b: f32| (a - px(b)).abs() <= px(0.5);
+    let mut smaller: Option<[gpui::Pixels; 3]> = None;
+    for stop in [11, 13, 20] {
+        let text = TextSize::new(stop).unwrap();
+        let (line, holds) = (
+            |designed: f32| text.scale(designed),
+            |designed: f32| text.grow(designed),
+        );
+        let model = with_draft(cx);
+        model.update(cx, |m, _| {
+            let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+            catalog.active = crate::theme::embedded(&m.preferences);
+            catalog.active.text_size = text;
+            m.themes = Some(catalog);
+        });
+        let (model, mut win) = pictured_for(model, cx, "Selected passage");
+        offering(&mut win);
+        let window = size(px(720.), px(1000.));
+        win.simulate_resize(window);
+        win.run_until_parked();
+
+        let shown = Shown::of(&mut win);
+        let dialog = shown.one(Role::Dialog, "Quote");
+        let close = shown.one(Role::Button, "Close quote");
+        let source = win.debug_bounds("quote-card-source").unwrap();
+        let destination = shown.one(Role::Button, "Change destination");
+        let attach = shown.one(Role::Button, "Remove visible image");
+        let pictures = shown.all(Role::Image, "Area ");
+        let comment = win.debug_bounds("quote-card-comment").unwrap();
+        let hint = win.debug_bounds("quote-card-hint").unwrap();
+        let buttons =
+            ["quote-card-cancel", "quote-card-confirm", "quote-card-open"].map(|id| win.debug_bounds(id).unwrap());
+
+        assert!(
+            within(
+                dialog,
+                gpui::Bounds::new(gpui::point(px(14.), px(14.)), size(px(692.), px(972.)))
+            ),
+            "{stop}: {dialog:?}"
+        );
+        let title = holds(24.);
+        assert_eq!(close.size, size(px(24.), px(24.)), "{stop}");
+        assert!(
+            near(close.center().y - dialog.top(), 13. + title / 2.),
+            "{stop}: {close:?}"
+        );
+        assert!(
+            near(source.top() - dialog.top(), 13. + title + 10.),
+            "{stop}: {source:?}"
+        );
+        assert!(
+            whole_lines(source.size.height, line(18.)).is_some(),
+            "{stop}: {source:?}"
+        );
+        assert!(
+            near(destination.top() - source.bottom(), 10.),
+            "{stop}: {destination:?}"
+        );
+        assert!(
+            near(destination.size.height, 16. + line(18.) + line(17.)),
+            "{stop}: {destination:?}"
+        );
+        let quoted = attach.top() - destination.bottom() - px(10. + 12. + 10.);
+        assert!(
+            whole_lines(quoted, line(18.)).is_some_and(|lines| lines <= 4),
+            "{stop}: {quoted:?} of quoted words between {destination:?} and {attach:?}"
+        );
+        assert_eq!(attach.size.height, px(holds(28.)), "{stop}");
+        assert_eq!(pictures.len(), 2, "{stop}");
+        for picture in &pictures {
+            assert_eq!(picture.size, size(px(76.), px(56.)), "{stop}");
+            assert!(near(picture.top() - attach.bottom(), 10.), "{stop}: {picture:?}");
+            assert!(near(comment.top() - picture.bottom(), 10.), "{stop}: {comment:?}");
+        }
+        assert!(
+            near(comment.size.height, 2. * (7. + 1.) + line(22.) + 6.),
+            "{stop}: {comment:?}"
+        );
+        assert!(near(hint.top() - comment.bottom(), 10.), "{stop}: {hint:?}");
+        assert!(near(hint.size.width, comment.size.width.into()), "{stop}: {hint:?}");
+        assert!(
+            whole_lines(hint.size.height, line(14.)).is_some_and(|lines| lines <= 2),
+            "{stop}: {hint:?}"
+        );
+        let actions = holds(28.).max(2. * line(14.));
+        assert!(
+            near(dialog.bottom() - hint.bottom(), 10. + actions + 13.),
+            "{stop}: {dialog:?} under {hint:?}"
+        );
+        for button in buttons {
+            assert_eq!(button.size.height, px(holds(28.)), "{stop}");
+            assert!(
+                button.top() + px(0.5) >= hint.bottom() + px(10.) && button.bottom() <= dialog.bottom() - px(12.5),
+                "{stop}: {button:?} under {hint:?} in {dialog:?}"
+            );
+        }
+        let face = model.read_with(&win, |m, _| m.palette().interface.font());
+        for (selector, words, designed, weight, around) in [
+            ("quote-card-title", "Quote", 13., FontWeight::SEMIBOLD, 0.),
+            ("quote-card-to", "To", 12., FontWeight::NORMAL, 0.),
+            ("quote-card-cancel", "Cancel", 12., FontWeight::MEDIUM, 20.),
+        ] {
+            let run = TextRun {
+                len: words.len(),
+                font: Font { weight, ..face.clone() },
+                ..Default::default()
+            };
+            let shaped = win.update(|w, _| {
+                w.text_system()
+                    .shape_line(words.into(), px(line(designed)), &[run], None)
+                    .width()
+            });
+            let needed = shaped + px(around);
+            let drawn = win.debug_bounds(selector).unwrap();
+            assert!(
+                (drawn.size.width - needed).abs() <= px(1.),
+                "{selector} at {stop}: {drawn:?} for {needed:?}"
+            );
+            assert!(
+                within(drawn, dialog),
+                "{selector} at {stop}: {drawn:?} outside {dialog:?}"
+            );
+        }
+
+        let mut parts = vec![close, source, destination, attach, comment, hint];
+        parts.extend(pictures);
+        parts.extend(buttons);
+        for (index, part) in parts.iter().enumerate() {
+            assert!(within(*part, dialog), "{stop}: {part:?} outside {dialog:?}");
+            for other in &parts[index + 1..] {
+                let shared = part.intersect(other);
+                assert!(
+                    shared.size.width <= px(0.5) || shared.size.height <= px(0.5),
+                    "{stop}: {part:?} overlaps {other:?}"
+                );
+            }
+        }
+        let widths = buttons.map(|button| button.size.width);
+        if let Some(before) = smaller.replace(widths) {
+            assert!(
+                widths.iter().zip(before).all(|(now, before)| *now > before),
+                "{stop}: {widths:?} after {before:?}"
+            );
+        }
+
+        let short = holds(575.);
+        win.simulate_resize(size(px(720.), px(short)));
+        for row in 0..24 {
+            win.simulate_input(&format!("Line {row} of a long comment"));
+            win.simulate_keystrokes("shift-enter");
+        }
+        win.run_until_parked();
+        let dialog = Shown::of(&mut win).one(Role::Dialog, "Quote");
+        let comment = win.debug_bounds("quote-card-comment").unwrap();
+        let hint = win.debug_bounds("quote-card-hint").unwrap();
+        assert!(
+            dialog.top() >= px(13.5) && dialog.bottom() <= px(short - 13.5),
+            "{stop}: {dialog:?} in {short}"
+        );
+        assert!(
+            whole_lines(comment.size.height - px(2. * (7. + 1.) + 6.), line(22.)).is_some_and(|lines| lines > 1),
+            "{stop}: {comment:?}"
+        );
+        assert!(
+            hint.top() + px(0.5) >= comment.bottom() + px(10.),
+            "{stop}: {hint:?} under {comment:?}"
+        );
+        for id in ["quote-card-cancel", "quote-card-confirm", "quote-card-open"] {
+            let button = win.debug_bounds(id).unwrap();
+            assert!(
+                button.top() + px(0.5) >= hint.bottom() + px(10.) && button.bottom() <= dialog.bottom() - px(12.5),
+                "{stop}: {id} {button:?} under {hint:?} in {dialog:?}"
+            );
+        }
+
+        win.simulate_keystrokes("ctrl-p");
+        win.run_until_parked();
+        let shown = Shown::of(&mut win);
+        let dialog = shown.one(Role::Dialog, "Quote");
+        let list = shown.one(Role::ListBox, "Quote destination");
+        let choices = shown.all(Role::ListBoxOption, "");
+        assert!(
+            dialog.top() >= px(13.5) && dialog.bottom() <= px(short - 13.5),
+            "{stop}: {dialog:?} in {short}"
+        );
+        assert!(
+            within(list, dialog) && list.size.height <= px(holds(270.)),
+            "{stop}: {list:?} in {dialog:?}"
+        );
+        assert!(choices.len() > 1, "{stop}: {choices:?}");
+        let choice = 2. * (5. + 1.) + line(18.) + line(17.);
+        assert!(
+            choices.iter().any(|shown| near(shown.size.height, choice)),
+            "{stop}: no choice {choice} tall in {choices:?}"
+        );
+        for (index, shown) in choices.iter().enumerate() {
+            assert!(
+                within(*shown, list) && shown.size.height <= px(choice + 0.5),
+                "{stop}: {shown:?} in {list:?}"
+            );
+            for other in &choices[index + 1..] {
+                assert!(
+                    shown.bottom() <= other.top() + px(0.5) || other.bottom() <= shown.top() + px(0.5),
+                    "{stop}: {shown:?} overlaps {other:?}"
+                );
+            }
+        }
+        win.simulate_keystrokes("escape escape");
+        win.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.active_popover.is_none()), "{stop}");
+    }
+}

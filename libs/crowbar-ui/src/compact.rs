@@ -102,9 +102,9 @@ pub fn shortcut(key: &'static str, action: &'static str, p: UiPalette) -> Div {
 /// A small secondary action with a tinted surface and room for a short label.
 pub fn quiet_action(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
     let mut button = button
-        .h(px(32.))
+        .h(p.grow(32.))
         .rounded(px(7.))
-        .px_2()
+        .px(px(8.))
         .text_size(p.interface.px(13.))
         .whitespace_nowrap()
         .border_color(transparent_black())
@@ -147,10 +147,10 @@ pub fn search_field(
     let focused = focus.is_focused(window);
     div()
         .min_w_0()
-        .h(px(34.))
+        .h(p.grow(34.))
         .flex()
         .items_center()
-        .gap_1()
+        .gap(px(4.))
         .pl(px(11.))
         .pr(px(2.))
         .rounded(px(8.))
@@ -164,11 +164,11 @@ pub fn search_field(
         .when_some(clear, |row, button| {
             row.child(
                 button
-                    .w(px(28.))
-                    .h(px(28.))
+                    .w(p.grow(28.))
+                    .h(p.grow(28.))
                     .flex_shrink_0()
                     .px_0()
-                    .text_size(px(19.))
+                    .text_size(p.interface.px(19.))
                     .bg(transparent_black()),
             )
         })

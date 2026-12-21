@@ -342,6 +342,73 @@ fn click(win: &mut gpui::VisualTestContext, label: &str) {
 }
 
 #[gpui::test]
+fn the_toolbar_keeps_every_action_in_the_window_at_every_text_size(cx: &mut gpui::TestAppContext) {
+    use crowbar_ui::crowbar_theme::typography::TextSize;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Form.pdf");
+    fixture(&path);
+    cx.update(init);
+    let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+    win.simulate_resize(size(px(720.), px(600.)));
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-shift-s");
+    win.run_until_parked();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for width in [720., crate::app::ROOMY_WINDOW - 1., crate::app::ROOMY_WINDOW, 1280.] {
+        win.simulate_resize(size(px(width), px(600.)));
+        let mut widths = Vec::new();
+        for text in TextSize::STOPS {
+            let palette = UiPalette::default().with_text_size(text);
+            view.update(win, |viewer, cx| {
+                crowbar_ui::sync_component_theme(palette, cx);
+                viewer.set_palette(palette, cx);
+            });
+            win.run_until_parked();
+            let fitted = crate::app::fitted_palette(palette, px(width));
+            let tree = crowbar_ui::assert_window_tree(win);
+            let mut right = 0.;
+            for label in [
+                "Signature",
+                "Library",
+                "Text",
+                "Date",
+                "Next item",
+                "Edit",
+                "Delete",
+                "Save copy…",
+                "Done",
+            ] {
+                let control = tree
+                    .find(gpui::Role::Button, label)
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                let at = format!("{} px in {width}: {label}", text.px());
+                let b = control.bounds.unwrap_or_else(|| panic!("{at} is not drawn"));
+                assert!(
+                    !control.hidden && b.x0 >= right && b.x1 <= f64::from(width) * scale,
+                    "{at} {b:?}"
+                );
+                assert_eq!(b.height(), f64::from(f32::from(fitted.grow(32.))) * scale, "{at}");
+                right = b.x1;
+            }
+            win.update(|_, cx| {
+                let viewer = view.read(cx);
+                let drawn = f32::from(viewer.scroll.0.borrow().base_handle.bounds().size.height);
+                let measured = viewer.pdf_pane_size().1;
+                assert!(
+                    (measured - drawn).abs() < 0.5,
+                    "{} px in {width}: {measured} against {drawn}",
+                    text.px()
+                );
+            });
+            widths.push(tree.find(gpui::Role::Button, "Done").unwrap().bounds.unwrap().width());
+        }
+        let grows = widths.last() > widths.get(2);
+        assert_eq!(grows, width >= crate::app::ROOMY_WINDOW, "{width}: {widths:?}");
+    }
+}
+
+#[gpui::test]
 fn keyboard_pointer_and_picker_edit_a_copy_in_the_window(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, Role, point};
     let dir = tempfile::tempdir().unwrap();

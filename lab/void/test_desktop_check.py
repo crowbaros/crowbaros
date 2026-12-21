@@ -16,7 +16,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell
+from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell, text_size
 import stub_model
 import test_guest
 
@@ -1469,6 +1469,19 @@ class PortalScenario(unittest.TestCase):
         self.assertEqual(portal.response_uris(cancelled), ('1', []))
         self.assertIsNone(portal.response_uris("(objectpath '/r',)\n"))
 
+    def test_the_scaling_factor_is_the_double_the_bus_printed(self):
+        self.assertAlmostEqual(portal.scaling_factor('   variant       double 1.54545\n'), 17 / 11, places=4)
+        self.assertEqual(portal.scaling_factor('   variant       double 1\n'), 1.0)
+        self.assertIsNone(portal.scaling_factor(''))
+        self.assertIsNone(portal.scaling_factor('Error org.freedesktop.portal.Error.NotFound: No setting\n'))
+
+    def test_the_share_of_changed_pixels_counts_whole_pixels_of_the_shared_area(self):
+        dark, light = bytes([10, 14, 20]), bytes([200, 200, 200])
+        self.assertEqual(portal.changed_share(dark * 8, dark * 8), 0.0)
+        self.assertEqual(portal.changed_share(dark * 8, dark * 6 + light * 2), 0.25)
+        self.assertEqual(portal.changed_share(dark * 4, light * 4 + light * 4), 1.0)
+        self.assertEqual(portal.changed_share(b'', b''), 0.0)
+
     @staticmethod
     def screen(width, height, paint=()):
         """A dark screen, with each (x, y, w, h, rgb) in `paint` drawn on it."""
@@ -1513,6 +1526,37 @@ class PortalScenario(unittest.TestCase):
 
     def test_only_portal_runs_the_portal_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
+
+    def test_only_text_size_runs_the_text_size_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['text-size'], desktop_check.run_text_size)
+
+    @staticmethod
+    def window(width, height, text):
+        """A dark window's RGB bytes with a light bar `text` pixels wide in its middle row."""
+        rows = [bytes([36, 36, 36]) * width for _ in range(height)]
+        left = (width - text) // 2
+        rows[height // 2] = bytes([36, 36, 36]) * left + bytes([230, 230, 230]) * text + bytes([36, 36, 36]) * (width - left - text)
+        rows[0] = bytes([230, 230, 230]) * width
+        return b''.join(rows)
+
+    def test_the_width_of_text_leaves_out_the_title_bar_and_an_empty_window(self):
+        self.assertEqual(text_size.text_width(self.window(100, 20, 40), 100), 40)
+        self.assertEqual(text_size.text_width(self.window(100, 20, 0), 100), 0)
+        self.assertEqual(text_size.text_width(b'', 100), 0)
+
+    def test_a_window_is_drawn_larger_when_it_grows_or_its_text_is_wider_at_the_same_size(self):
+        small, large = self.window(100, 20, 40), self.window(100, 20, 60)
+        self.assertTrue(text_size.drawn_larger(((10, 10, 100, 20), small), ((10, 23, 100, 20), large)))
+        self.assertFalse(text_size.drawn_larger(((10, 10, 100, 20), small), ((10, 23, 100, 20), small)))
+        self.assertFalse(text_size.drawn_larger(((10, 10, 100, 20), large), ((10, 10, 100, 20), small)))
+        self.assertTrue(text_size.drawn_larger(((10, 10, 100, 20), small), ((5, 5, 150, 22), small)))
+        self.assertFalse(text_size.drawn_larger(((5, 5, 150, 22), small), ((10, 10, 100, 20), large)))
+
+    def test_foot_font_lines_are_read_from_the_generated_settings(self):
+        theme = '[main]\ninitial-color-theme=dark\nfont=IBM Plex Mono:size=16\n\n[colors-dark]\nbackground=080d12\n'
+        self.assertEqual(text_size.foot_font(theme), ['font=IBM Plex Mono:size=16'])
+        self.assertEqual(text_size.foot_font('[main]\ninitial-color-theme=dark\n'), [])
+        self.assertEqual(text_size.foot_font(''), [])
 
     def test_only_lever_settings_install_runs_the_install_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['lever-settings-install'], desktop_check.run_lever_settings_install)

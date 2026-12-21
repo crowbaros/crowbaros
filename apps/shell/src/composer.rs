@@ -66,14 +66,25 @@ actions!(
 /// The size of the box's text, and the height of each of its lines.
 const TEXT_SIZE: f32 = 14.;
 const LINE_HEIGHT: f32 = 22.;
-pub(crate) const ONE_LINE_HEIGHT: f32 = LINE_HEIGHT + 6.;
-pub(crate) const TWO_LINE_HEIGHT: f32 = 2. * LINE_HEIGHT + 6.;
+const BOX_INSET: f32 = 6.;
 /// The most lines the box grows to before it scrolls.
 pub(crate) const MAX_LINES: usize = 8;
 
-pub(crate) fn whole_line_height(available: f32) -> f32 {
-    let more = ((available - ONE_LINE_HEIGHT) / LINE_HEIGHT).floor();
-    ONE_LINE_HEIGHT + more.clamp(0., (MAX_LINES - 1) as f32) * LINE_HEIGHT
+fn line_height(p: crate::theme::Palette) -> Pixels {
+    p.interface.line(LINE_HEIGHT)
+}
+
+/// The height of a box that holds `lines` lines at the person's text size.
+pub(crate) fn box_height(lines: usize, p: crate::theme::Palette) -> Pixels {
+    line_height(p) * lines as f32 + px(BOX_INSET)
+}
+
+/// The tallest box of whole lines that fits in `available`, at the person's text size.
+pub(crate) fn whole_line_height(available: f32, p: crate::theme::Palette) -> f32 {
+    let line = f32::from(line_height(p));
+    let one = f32::from(box_height(1, p));
+    let more = ((available - one) / line).floor();
+    one + more.clamp(0., (MAX_LINES - 1) as f32) * line
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -697,7 +708,7 @@ impl Composer {
     fn character_at(&self, point: Point<Pixels>) -> Option<usize> {
         let bounds = self.laid.bounds?;
         let local = bounds.localize(&point)?;
-        let index = (f32::from(local.y + self.scroll_y) / LINE_HEIGHT).floor() as usize;
+        let index = ((local.y + self.scroll_y) / line_height(self.palette)).floor() as usize;
         let row = *self.laid.rows().get(index)?;
         let layout = &self.laid.lines.get(row.line)?.unwrapped_layout;
         let byte = layout.index_for_x(local.x + layout.x_for_index(row.start))?;
@@ -713,7 +724,7 @@ impl Composer {
         let offset = self.state.cursor_offset();
         let Some(bounds) = self.laid.bounds else { return };
         let (row, x) = self.laid.place(offset).unwrap_or_default();
-        let y = bounds.top() + px((row + 1) as f32 * LINE_HEIGHT) - self.scroll_y;
+        let y = bounds.top() + line_height(self.palette) * (row + 1) as f32 - self.scroll_y;
         self.open_at(
             Some(WordAt::Caret(offset)),
             point(bounds.left() + x, y.clamp(bounds.top(), bounds.bottom())),
@@ -742,7 +753,7 @@ impl Composer {
             return 0;
         };
         let y = (position.y - bounds.top() + self.scroll_y).max(px(0.));
-        let row = (f32::from(y) / LINE_HEIGHT).floor() as usize;
+        let row = (y / line_height(self.palette)).floor() as usize;
         self.laid.offset(row, (position.x - bounds.left()).max(px(0.)))
     }
 
@@ -763,7 +774,7 @@ impl Composer {
 
     fn line_limit(&self, window: &Window) -> usize {
         if self.is_thread_input {
-            (f32::from(window.viewport_size().height) / 110.).clamp(2., MAX_LINES as f32) as usize
+            (window.viewport_size().height / self.palette.grow(110.)).clamp(2., MAX_LINES as f32) as usize
         } else {
             MAX_LINES
         }
@@ -773,8 +784,9 @@ impl Composer {
         let Some(bounds) = self.laid.bounds else {
             return;
         };
-        let delta = event.delta.pixel_delta(px(LINE_HEIGHT)).y;
-        let max_scroll = px(self.rows as f32 * LINE_HEIGHT) - bounds.size.height;
+        let line_height = line_height(self.palette);
+        let delta = event.delta.pixel_delta(line_height).y;
+        let max_scroll = line_height * self.rows as f32 - bounds.size.height;
         if max_scroll <= px(0.) {
             return;
         }
@@ -909,10 +921,11 @@ impl EntityInputHandler for Composer {
     ) -> Option<Bounds<Pixels>> {
         let range = self.state.range_from_utf16(&range_utf16);
         let (row, x) = self.laid.place(range.start)?;
-        let top = bounds.top() + px(row as f32 * LINE_HEIGHT) - self.scroll_y;
+        let line_height = line_height(self.palette);
+        let top = bounds.top() + line_height * row as f32 - self.scroll_y;
         Some(Bounds::from_corners(
             point(bounds.left() + x, top),
-            point(bounds.left() + x, top + px(LINE_HEIGHT)),
+            point(bounds.left() + x, top + line_height),
         ))
     }
 
@@ -1030,6 +1043,7 @@ impl Element for ComposerElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let input = self.input.read(cx);
         let limit = input.line_limit(window);
+        let line_height = line_height(input.palette);
         let text = Rc::new(RefCell::new(ComposerText::new(input, window)));
         let measure = text.clone();
         let mut style = Style::default();
@@ -1047,7 +1061,7 @@ impl Element for ComposerElement {
             let width = width.unwrap_or_else(|| {
                 lines.iter().map(|line| line.width()).max().unwrap_or_default().ceil() + inset + px(2.)
             });
-            size(width, px(rows.clamp(1, limit) as f32 * LINE_HEIGHT))
+            size(width, line_height * rows.clamp(1, limit) as f32)
         });
         (layout, text)
     }
@@ -1065,7 +1079,7 @@ impl Element for ComposerElement {
         let is_empty = input.state.is_empty();
         let selected_range = input.state.selected_range();
         let cursor = input.state.cursor_offset();
-        let line_height = px(LINE_HEIGHT);
+        let line_height = line_height(input.palette);
 
         let (lines, fenced_blocks) = {
             let mut text_ref = text.borrow_mut();
@@ -1096,9 +1110,9 @@ impl Element for ComposerElement {
         } else {
             laid.place(cursor).unwrap_or((0, px(0.)))
         };
-        let caret_top = px(caret_row as f32 * LINE_HEIGHT);
+        let caret_top = line_height * caret_row as f32;
         let height = bounds.size.height;
-        let max_scroll = (px(rows as f32 * LINE_HEIGHT) - height).max(px(0.));
+        let max_scroll = (line_height * rows as f32 - height).max(px(0.));
         let scroll_y = if input.manual_scroll {
             input.scroll_y.clamp(px(0.), max_scroll)
         } else {
@@ -1121,8 +1135,8 @@ impl Element for ComposerElement {
                 let end_line = (block.end - 1).min(laid.lines.len() - 1);
                 let first_row = line_rows[block.start];
                 let last_row_end = line_rows[end_line] + laid.lines[end_line].wrap_boundaries().len() + 1;
-                let top = bounds.top() + px(first_row as f32 * LINE_HEIGHT) - scroll_y;
-                let bottom = bounds.top() + px(last_row_end as f32 * LINE_HEIGHT) - scroll_y;
+                let top = bounds.top() + line_height * first_row as f32 - scroll_y;
+                let bottom = bounds.top() + line_height * last_row_end as f32 - scroll_y;
                 if bottom <= bounds.top() || top >= bounds.bottom() {
                     continue;
                 }
@@ -1166,7 +1180,7 @@ impl Element for ComposerElement {
                 let origin = layout.x_for_index(row.start);
                 let left = layout.x_for_index(from - start) - origin;
                 let right = layout.x_for_index(to - start) - origin + if takes_end { px(6.) } else { px(0.) };
-                let top = bounds.top() + px(at as f32 * LINE_HEIGHT) - scroll_y;
+                let top = bounds.top() + line_height * at as f32 - scroll_y;
                 selection.push(fill(
                     Bounds::from_corners(
                         point(bounds.left() + left, top),
@@ -1197,11 +1211,13 @@ impl Element for ComposerElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
+        let (focus_handle, line_height) = {
+            let input = self.input.read(cx);
+            (input.focus_handle.clone(), line_height(input.palette))
+        };
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let inset = request_layout.borrow().inset.min(bounds.size.width);
         let ink = Bounds::from_corners(bounds.origin + point(inset, px(0.)), bounds.bottom_right());
-        let line_height = px(LINE_HEIGHT);
         let scroll_y = prepaint.scroll_y;
         let lines = std::mem::take(&mut prepaint.lines);
         let focused = focus_handle.is_focused(window) && window.is_window_active();
@@ -1222,7 +1238,7 @@ impl Element for ComposerElement {
                     window,
                     cx,
                 );
-                bg_top += px((line.wrap_boundaries().len() + 1) as f32 * LINE_HEIGHT);
+                bg_top += line_height * (line.wrap_boundaries().len() + 1) as f32;
             }
             for quad in selection {
                 window.paint_quad(quad);
@@ -1230,7 +1246,7 @@ impl Element for ComposerElement {
             let mut top = bounds.top() - scroll_y;
             for line in &lines {
                 let _ = line.paint(point(ink.left(), top), line_height, TextAlign::Left, None, window, cx);
-                top += px((line.wrap_boundaries().len() + 1) as f32 * LINE_HEIGHT);
+                top += line_height * (line.wrap_boundaries().len() + 1) as f32;
             }
             if focused && let Some(caret) = caret {
                 window.paint_quad(caret);
@@ -1307,7 +1323,7 @@ impl Render for Composer {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
             .text_color(rgb(self.palette.text))
-            .line_height(px(LINE_HEIGHT))
+            .line_height(line_height(self.palette))
             .text_size(self.palette.interface.px(TEXT_SIZE))
             .child(
                 div()
@@ -1331,13 +1347,13 @@ impl Render for Composer {
                         .ml(px(6.))
                         .mt(px(2.))
                         .px(px(6.))
-                        .h(px(21.))
+                        .h(self.palette.grow(21.))
                         .rounded(px(4.))
                         .border_1()
                         .border_color(rgb(self.palette.line))
                         .text_color(rgb(self.palette.muted))
-                        .text_size(px(12.))
-                        .line_height(px(19.))
+                        .text_size(self.palette.interface.px(12.))
+                        .line_height(self.palette.interface.line(19.))
                         .cursor_pointer()
                         .hover(|d| d.text_color(rgb(self.palette.text)).bg(rgb(self.palette.surface)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1396,17 +1412,21 @@ mod tests {
 
     #[test]
     fn the_field_fits_as_many_complete_lines_as_the_space_allows() {
-        use super::{LINE_HEIGHT, MAX_LINES, ONE_LINE_HEIGHT, whole_line_height};
+        use super::{MAX_LINES, box_height, whole_line_height};
 
-        let mut last = ONE_LINE_HEIGHT;
-        for n in 1..=MAX_LINES {
-            let height = ONE_LINE_HEIGHT + (n - 1) as f32 * LINE_HEIGHT;
-            assert_eq!(whole_line_height(height.next_down()), last);
-            assert_eq!(whole_line_height(height), height);
-            assert_eq!(whole_line_height(height.next_up()), height);
-            last = height;
+        for size in crowbar_theme::typography::TextSize::STOPS {
+            let mut p = crate::theme::Palette::default();
+            p.ui = p.ui.with_text_size(size);
+            let mut last = f32::from(box_height(1, p));
+            for n in 1..=MAX_LINES {
+                let height = f32::from(box_height(n, p));
+                assert_eq!(whole_line_height(height.next_down(), p), last, "{size}");
+                assert_eq!(whole_line_height(height, p), height, "{size}");
+                assert_eq!(whole_line_height(height.next_up(), p), height, "{size}");
+                last = height;
+            }
+            assert_eq!(whole_line_height(last * 2., p), last, "{size}");
         }
-        assert_eq!(whole_line_height(last * 2.), last);
     }
 
     #[test]
@@ -1610,7 +1630,7 @@ mod tests {
                     .w(px(300.))
                     .flex()
                     .flex_col()
-                    .max_h(px(super::TWO_LINE_HEIGHT))
+                    .max_h(super::box_height(2, crate::theme::Palette::default()))
                     .child(input.clone())
             });
         };

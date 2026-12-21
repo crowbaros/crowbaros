@@ -17,7 +17,7 @@ fn space(bytes: u64) -> String {
 
 pub(super) fn section(p: Palette, window: &Window) -> Div {
     if Layout::fit(window) == Layout::Compact {
-        div().flex().flex_col().gap_3().line_height(px(17.))
+        div().flex().flex_col().gap_3().line_height(p.interface.line(17.))
     } else {
         card(p)
     }
@@ -61,14 +61,14 @@ fn volume_row(index: usize, volume: &Volume, stacked: bool, p: Palette) -> impl 
         .child(title)
         .child(
             div()
-                .when(!stacked, |d| d.w(px(155.)).flex_shrink_0())
+                .when(!stacked, |d| d.w(p.grow(155.)).flex_shrink_0())
                 .text_size(p.interface.px(TEXT_BODY))
                 .font_weight(p.interface.emphasis())
                 .child(available),
         )
         .child(
             div()
-                .when(!stacked, |d| d.w(px(130.)).flex_shrink_0())
+                .when(!stacked, |d| d.w(p.grow(130.)).flex_shrink_0())
                 .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(total),
@@ -164,7 +164,7 @@ pub(super) fn snapshot(
         .when(stacked, |d| {
             d.font(p.mono.font())
                 .text_size(p.mono.px(TEXT_SUPPORTING))
-                .line_height(px(14.))
+                .line_height(p.mono.line(14.))
                 .w_full()
         })
         .when(!stacked, gpui::Styled::flex_1)

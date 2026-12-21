@@ -130,8 +130,8 @@ pub fn button<'a>(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(40.))
-        .px_4()
+        .h(palette.grow(40.))
+        .px(px(16.))
         .rounded(px(RADIUS_CONTROL))
         .border_2()
         .when(focused, gpui::Styled::border_dashed)
@@ -172,7 +172,7 @@ pub fn button<'a>(
         ButtonFace::Text => styled.child(name),
         ButtonFace::Icon(icon) => styled.child(palette.icon(icon, ink, 16.).flex_none()),
         ButtonFace::Leading(icon) => styled
-            .gap_2()
+            .gap(px(8.))
             .child(
                 palette
                     .icon(icon, ink, 16.)
@@ -220,8 +220,8 @@ pub fn action_chip(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .h(px(32.))
-        .px_3()
+        .h(palette.grow(32.))
+        .px(px(12.))
         .rounded(px(RADIUS_CONTROL))
         .border_2()
         .border_color(rgb(if active { palette.accent } else { palette.line }))
@@ -613,19 +613,19 @@ impl RenderOnce for Titlebar {
 
         div()
             .id(if server { "app-toolbar" } else { "window-titlebar" })
-            .h(px(TITLEBAR_HEIGHT))
+            .h(titlebar_height(self.palette))
             .flex_shrink_0()
-            .px_4()
+            .px(px(16.))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.))
             .bg(rgb(self.palette.surface))
             .border_b_1()
             .border_color(rgb(self.palette.line))
             .when_some(self.leading, gpui::ParentElement::child)
             .child(title)
             .when_some(self.trailing, |d, trailing| {
-                d.child(div().flex_none().flex().items_center().gap_2().child(trailing))
+                d.child(div().flex_none().flex().items_center().gap(px(8.)).child(trailing))
                     .when(!server, |d| {
                         d.child(
                             div()
@@ -640,6 +640,11 @@ impl RenderOnce for Titlebar {
             .when(!server, |d| d.child(self.controls))
             .into_any_element()
     }
+}
+
+/// The height of [`titlebar`]: 48px (`DESIGN.md`), taller beside larger text.
+pub fn titlebar_height(palette: UiPalette) -> gpui::Pixels {
+    palette.grow(TITLEBAR_HEIGHT)
 }
 
 /// Standard 48px native window titlebar (`DESIGN.md`) with a single-click draggable,
@@ -665,28 +670,28 @@ pub fn sidebar(width: f32, palette: UiPalette) -> Div {
         .bg(rgb(palette.surface))
         .border_r_1()
         .border_color(rgb(palette.line))
-        .p_4()
+        .p(px(16.))
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(px(8.))
 }
 
 /// Standard surface card (`DESIGN.md`: 12px radius, surface fill, 1px hairline border, padding).
 pub fn card(palette: UiPalette) -> Div {
     div()
-        .p_4()
+        .p(px(16.))
         .rounded(px(RADIUS_CARD))
         .bg(rgb(palette.surface))
         .border_1()
         .border_color(rgb(palette.line))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(12.))
 }
 
 /// Section heading (`DESIGN.md`: 14px SemiBold title + optional 12px muted subtitle).
 pub fn section_header(title: impl Into<SharedString>, subtitle: Option<&str>, palette: UiPalette) -> Div {
-    let mut header = div().flex().flex_col().gap_1().child(
+    let mut header = div().flex().flex_col().gap(px(4.)).child(
         div()
             .text_size(palette.interface.px(TEXT_SECTION))
             .font_weight(palette.interface.emphasis())
@@ -707,7 +712,7 @@ pub fn section_header(title: impl Into<SharedString>, subtitle: Option<&str>, pa
 /// Compact status/category pill badge (`6px` radius, `11px` SemiBold).
 pub fn badge(label: impl Into<SharedString>, palette: UiPalette, accent: bool) -> Div {
     div()
-        .px_2()
+        .px(px(8.))
         .py(px(2.))
         .rounded(px(RADIUS_PREVIEW))
         .bg(rgb(if accent { palette.accent } else { palette.canvas }))
@@ -733,15 +738,15 @@ pub fn divider(palette: UiPalette) -> Div {
 pub fn status_footer(status_text: impl Into<SharedString>, palette: UiPalette) -> Div {
     div()
         .flex_shrink_0()
-        .px_6()
-        .py_4()
+        .px(px(24.))
+        .py(px(16.))
         .border_t_1()
         .border_color(rgb(palette.line))
         .bg(rgb(palette.canvas))
         .text_color(rgb(palette.muted))
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(12.))
         .child(
             div()
                 .flex_1()
@@ -771,9 +776,9 @@ pub fn prompt_bar(label: impl Into<SharedString>, palette: UiPalette) -> Div {
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap_3()
-        .px_4()
-        .py_2()
+        .gap(px(12.))
+        .px(px(16.))
+        .py(px(8.))
         .bg(rgb(palette.surface_elevated))
         .border_b_1()
         .border_color(rgb(palette.line))
@@ -1180,5 +1185,107 @@ mod tests {
         cx.run_until_parked();
         press_and_release(cx, "enter");
         assert_eq!(close_hits.get(), 1, "disabled Close button does not activate");
+    }
+
+    struct SizedControls {
+        palette: UiPalette,
+        field: Entity<crate::TextInput>,
+        search: Entity<crate::TextInput>,
+    }
+
+    impl Render for SizedControls {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.palette;
+            let named = |id: &'static str| div().id(id).role(Role::Button).aria_label(id);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(titlebar("Sample", div(), p).leading(div()))
+                .child(button("save", None, "Save", p, window, ButtonVariant::Primary, true))
+                .child(action_chip("chip", "Dark", p, false))
+                .child(crate::compact::quiet_action(named("Quiet").child("Quiet"), p))
+                .child(
+                    div()
+                        .id("search")
+                        .role(Role::Group)
+                        .aria_label("Search")
+                        .w(px(240.))
+                        .child(crate::compact::search_field(
+                            &self.search,
+                            Some(named("Clear").child("×")),
+                            p,
+                            window,
+                            cx,
+                        )),
+                )
+                .child(div().w(px(240.)).flex().child(self.field.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn controls_that_hold_text_grow_with_the_text_size_and_never_shrink(cx: &mut TestAppContext) {
+        use crowbar_theme::typography::TextSize;
+
+        let (view, cx): (Entity<SizedControls>, &mut VisualTestContext) = cx.add_window_view(|_, cx| SizedControls {
+            palette: UiPalette::default(),
+            field: cx.new(|cx| crate::TextInput::new("Name", 32, cx)),
+            search: cx.new(|cx| {
+                crate::TextInput::new("Search", 32, cx)
+                    .with_style(crate::TextInputStyle::Bare)
+                    .with_text_size(13.)
+                    .with_line_height(20.)
+            }),
+        });
+        cx.simulate_resize(gpui::size(px(480.), px(480.)));
+        for text in [11, 13, 20] {
+            let size = TextSize::new(text).unwrap();
+            let p = UiPalette::default().with_text_size(size);
+            view.update(cx, |sized, cx| {
+                sized.palette = p;
+                for input in [&sized.field, &sized.search] {
+                    input.update(cx, |input, _| input.set_palette(p));
+                }
+                cx.notify();
+            });
+            let report = crate::assert_window_tree(cx);
+            let scale = f64::from(cx.update(|w, _| w.scale_factor()));
+            assert_eq!(report.crossings().len(), 0, "{text}px {:?}", report.crossings());
+            let bounds = |role, name: &str| report.find(role, name).unwrap().bounds.unwrap();
+            let save = bounds(Role::Button, "Save");
+            assert_eq!(
+                save.y0,
+                f64::from(size.grow(TITLEBAR_HEIGHT)) * scale,
+                "{text}px titlebar"
+            );
+            let mut top = save.y0;
+            for (role, name, designed) in [
+                (Role::Button, "Save", 40.),
+                (Role::Button, "Dark", 32.),
+                (Role::Button, "Quiet", 32.),
+                (Role::Group, "Search", 34.),
+                (Role::TextInput, "Name", 38.),
+            ] {
+                let control = bounds(role, name);
+                assert_eq!(control.y0, top, "{text}px {name} sits below the control before it");
+                assert_eq!(
+                    control.height(),
+                    f64::from(size.grow(designed)) * scale,
+                    "{text}px {name}"
+                );
+                let line = f64::from((p.interface.px(TEXT_LABEL) * std::f32::consts::GOLDEN_RATIO).round()) * scale;
+                assert!(control.height() >= line, "{text}px {name} holds a line of its text");
+                top = control.y1;
+            }
+            let typed = bounds(Role::TextInput, "Search");
+            assert_eq!(
+                typed.height(),
+                f64::from(p.interface.px(20.)) * scale,
+                "{text}px search line"
+            );
+            let clear = bounds(Role::Button, "Clear");
+            assert_eq!(clear.height(), f64::from(size.grow(28.)) * scale, "{text}px clear");
+        }
     }
 }

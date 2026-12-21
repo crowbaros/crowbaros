@@ -52,12 +52,11 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--font-pair <crowbar|modern|industrial|geometric|traditional>] \\\n\
              \x20                            [--interface-family <manrope|inter|ibm-plex-sans|space-grotesk|source-sans-3>] \\\n\
              \x20                            [--monospace-family <ibm-plex-mono|jetbrains-mono|space-mono|source-code-pro>] \\\n\
-             \x20                            [--interface-size <small|medium|large>] \\\n\
-             \x20                            [--monospace-size <small|medium|large>] \\\n\
              \x20                            [--interface-weight <regular|semibold|bold>] \\\n\
              \x20                            [--monospace-weight <regular|semibold|bold>] \\\n\
              \x20                            [--lock-interface <true|false>] \\\n\
              \x20                            [--lock-monospace <true|false>] \\\n\
+             \x20                            [--text-size <11|12|13|14|15|16|18|20>] \\\n\
              \x20                            [--reset-fonts <interface|monospace|both>] \\\n\
              \x20                            [--icon-treatment <outline|solid|duotone>] \\\n\
              \x20                            [--folder-color <accent|blue|teal|gold|rose|violet|neutral>] \\\n\

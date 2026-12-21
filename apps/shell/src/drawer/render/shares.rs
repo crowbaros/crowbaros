@@ -169,7 +169,7 @@ impl AgentSurface {
 
         div()
             .flex_none()
-            .h(px(26.))
+            .h(p.grow(26.))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(rgb(border))
@@ -199,10 +199,10 @@ impl AgentSurface {
                     )
                     .child(
                         div()
-                            .max_w(px(140.))
+                            .max_w(p.grow(140.))
                             .overflow_hidden()
                             .text_ellipsis()
-                            .text_size(px(style::SMALL))
+                            .text_size(p.interface.px(style::SMALL))
                             .font_weight(if allowance {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -214,7 +214,7 @@ impl AgentSurface {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(style::META))
+                            .text_size(p.interface.px(style::META))
                             .font_weight(if allowance {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -786,7 +786,12 @@ impl AgentSurface {
                             .text_color(rgb(p.text))
                             .child(key),
                     )
-                    .child(div().text_size(px(style::META)).text_color(rgb(p.muted)).child(verb)),
+                    .child(
+                        div()
+                            .text_size(p.interface.px(style::META))
+                            .text_color(rgb(p.muted))
+                            .child(verb),
+                    ),
             );
         }
         bar
@@ -847,7 +852,7 @@ impl AgentSurface {
                 })
                 .child(
                     div()
-                        .text_size(px(style::UI))
+                        .text_size(p.interface.px(style::UI))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .child(label),
@@ -858,7 +863,12 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(detail))
+                        .child(
+                            div()
+                                .text_size(p.interface.px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(detail),
+                        )
                         .when(is_active, |d| d.child(icon("check", ink, 13.))),
                 )
                 .child(tracked(&self.frame, control, false))
@@ -898,7 +908,7 @@ impl AgentSurface {
                             .gap(px(8.))
                             .child(
                                 div()
-                                    .text_size(px(style::UI))
+                                    .text_size(p.interface.px(style::UI))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .child("Share clipboard"),
@@ -912,7 +922,7 @@ impl AgentSurface {
                                         .py(px(2.))
                                         .rounded(px(style::RADIUS_S))
                                         .cursor_pointer()
-                                        .text_size(px(style::META))
+                                        .text_size(p.interface.px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.muted))
                                         .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
@@ -926,7 +936,7 @@ impl AgentSurface {
                     )
                     .child(
                         div()
-                            .text_size(px(style::META))
+                            .text_size(p.interface.px(style::META))
                             .text_color(rgb(p.muted))
                             .child("Includes your clipboard and highlighted selection"),
                     ),
@@ -1053,14 +1063,14 @@ impl AgentSurface {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(style::UI))
+                            .text_size(p.interface.px(style::UI))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(title_text),
                     )
                     .child(
                         div()
-                            .text_size(px(style::META))
+                            .text_size(p.interface.px(style::META))
                             .text_color(rgb(p.muted))
                             .child(subtitle_text),
                     ),
@@ -1071,7 +1081,7 @@ impl AgentSurface {
                 div()
                     .px(px(8.))
                     .py(px(8.))
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.muted))
                     .child(if use_mode {
                         "No windows or displays available to use."
@@ -1232,7 +1242,7 @@ impl AgentSurface {
                                                 .min_w_0()
                                                 .overflow_hidden()
                                                 .text_ellipsis()
-                                                .text_size(px(style::UI))
+                                                .text_size(p.interface.px(style::UI))
                                                 .font_weight(if is_live_granted {
                                                     FontWeight::SEMIBOLD
                                                 } else {
@@ -1249,7 +1259,7 @@ impl AgentSurface {
                                                     .py(px(1.))
                                                     .rounded(px(4.))
                                                     .bg(rgb(style::mix(p.elevated(), p.warning(), 0.16)))
-                                                    .text_size(px(10.5))
+                                                    .text_size(p.interface.px(10.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(p.warning()))
                                                     .child("Requested"),
@@ -1263,7 +1273,7 @@ impl AgentSurface {
                                             .min_w_0()
                                             .overflow_hidden()
                                             .text_ellipsis()
-                                            .text_size(px(style::SMALL))
+                                            .text_size(p.interface.px(style::SMALL))
                                             .text_color(rgb(p.muted))
                                             .child(detail),
                                     )
@@ -1286,7 +1296,7 @@ impl AgentSurface {
                                         .child(div().size(px(6.)).rounded_full().bg(rgb(ink)))
                                         .child(
                                             div()
-                                                .text_size(px(style::META))
+                                                .text_size(p.interface.px(style::META))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(ink))
                                                 .child(if is_allowed { "Allowed" } else { "This turn" }),
@@ -1321,7 +1331,7 @@ impl AgentSurface {
                             right
                                 .child(
                                     div()
-                                        .text_size(px(style::META))
+                                        .text_size(p.interface.px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.muted))
                                         .child("Once"),
@@ -1331,7 +1341,7 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-upgrade-allow")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(26.))
+                                        .h(p.grow(26.))
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
@@ -1339,7 +1349,7 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
-                                        .text_size(px(style::META))
+                                        .text_size(p.interface.px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.muted))
                                         .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(p.surface)))
@@ -1387,7 +1397,7 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-once-{nav_idx}")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(26.))
+                                        .h(p.grow(26.))
                                         .px(px(9.))
                                         .rounded(px(style::RADIUS_S))
                                         .bg(rgb(style::popover_primary_fill(p, is_highlighted)))
@@ -1396,7 +1406,7 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
-                                        .text_size(px(style::META))
+                                        .text_size(p.interface.px(style::META))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.text))
                                         .hover(move |s| s.bg(rgb(p.surface)))
@@ -1417,7 +1427,7 @@ impl AgentSurface {
                                         .id(SharedString::from(format!("{row_id}-allow-{nav_idx}")))
                                         .relative()
                                         .tab_index(0)
-                                        .h(px(26.))
+                                        .h(p.grow(26.))
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
@@ -1425,7 +1435,7 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
-                                        .text_size(px(style::META))
+                                        .text_size(p.interface.px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(style::accent_ink(p)))
                                         .hover(move |s| s.bg(rgb(p.surface)))
@@ -1456,7 +1466,7 @@ impl AgentSurface {
                     .px(px(8.))
                     .pt(px(2.))
                     .pb(px(1.))
-                    .text_size(px(style::META))
+                    .text_size(p.interface.px(style::META))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("This workspace"),
@@ -1503,7 +1513,7 @@ impl AgentSurface {
             let mut displays_header = div()
                 .px(px(8.))
                 .pb(px(1.))
-                .text_size(px(style::META))
+                .text_size(p.interface.px(style::META))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.muted))
                 .child("Displays");
@@ -1551,7 +1561,7 @@ impl AgentSurface {
                 div()
                     .px(px(8.))
                     .pb(px(1.))
-                    .text_size(px(style::META))
+                    .text_size(p.interface.px(style::META))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
                     .child("Other workspaces"),
@@ -1616,7 +1626,7 @@ impl AgentSurface {
                                                 .w_full()
                                                 .overflow_hidden()
                                                 .text_ellipsis()
-                                                .text_size(px(style::UI))
+                                                .text_size(p.interface.px(style::UI))
                                                 .font_weight(if is_live_granted {
                                                     FontWeight::SEMIBOLD
                                                 } else {
@@ -1631,7 +1641,7 @@ impl AgentSurface {
                                                     .w_full()
                                                     .overflow_hidden()
                                                     .text_ellipsis()
-                                                    .text_size(px(style::SMALL))
+                                                    .text_size(p.interface.px(style::SMALL))
                                                     .text_color(rgb(if is_live_granted {
                                                         p.muted
                                                     } else {
@@ -1650,7 +1660,7 @@ impl AgentSurface {
                                 .gap(px(6.))
                                 .child(
                                     div()
-                                        .text_size(px(style::META))
+                                        .text_size(p.interface.px(style::META))
                                         .text_color(rgb(p.muted))
                                         .child(format!("Workspace {}", w.workspace)),
                                 )
@@ -1664,7 +1674,7 @@ impl AgentSurface {
                                                 .child(div().size(px(6.)).rounded_full().bg(rgb(ink)))
                                                 .child(
                                                     div()
-                                                        .text_size(px(style::META))
+                                                        .text_size(p.interface.px(style::META))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(rgb(ink))
                                                         .child(if is_allowed { "Allowed" } else { "This turn" }),
@@ -1703,7 +1713,7 @@ impl AgentSurface {
                     .px(px(8.))
                     .pt(px(1.))
                     .pb(px(1.))
-                    .text_size(px(style::META))
+                    .text_size(p.interface.px(style::META))
                     .text_color(rgb(caption_ink))
                     .child(if use_mode {
                         "Switch to that workspace to use its windows."

@@ -15,6 +15,7 @@ use crate::{
     personalization::{Accent, Accents, Resolved},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     style::StyleField,
+    typography::TextSize,
     validate_filename, validate_slug, wallpaper,
 };
 pub use favorites::ThemeFavorite;
@@ -52,6 +53,7 @@ pub enum AppearanceField {
     Studio,
     ReducedMotion,
     HighContrast,
+    TextSize,
     #[serde(untagged)]
     Visual(StyleField),
     #[serde(untagged)]
@@ -74,6 +76,7 @@ impl AppearanceField {
             Self::Studio => "Studio Mode",
             Self::ReducedMotion => "reduced motion",
             Self::HighContrast => "high contrast",
+            Self::TextSize => "text size",
             Self::Visual(field) => field.label(),
             Self::App(app) => app.label(),
         }
@@ -127,6 +130,8 @@ pub struct SavedAppearance {
     reduced_motion: bool,
     #[serde(default)]
     high_contrast: bool,
+    #[serde(default, skip_serializing_if = "TextSize::is_default")]
+    text_size: TextSize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +245,7 @@ impl SavedAppearance {
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
             high_contrast: prefs.high_contrast,
+            text_size: prefs.text_size,
         }
     }
 
@@ -266,6 +272,7 @@ impl SavedAppearance {
             studio: self.studio,
             reduced_motion: self.reduced_motion,
             high_contrast: self.high_contrast,
+            text_size: self.text_size,
         }
     }
 
@@ -302,6 +309,7 @@ impl SavedAppearance {
             contrast: display.contrast,
             visuals: self.personalization.visuals,
             typography: self.typography(),
+            text_size: self.text_size,
             icons: self.icons(),
             cursor: self.cursor(),
             generation: self.generation,
@@ -802,6 +810,7 @@ impl AppearanceLock {
         } else if next.studio != self.current.studio
             || next.reduced_motion != self.current.reduced_motion
             || next.high_contrast != self.current.high_contrast
+            || next.text_size != self.current.text_size
         {
             ChangeSource::Appearance
         } else {
@@ -854,12 +863,16 @@ impl AppearanceLock {
             choice
         } else {
             let mut next = self.current.clone();
-            if prefs.studio != next.studio || prefs.high_contrast != next.high_contrast {
+            if prefs.studio != next.studio
+                || prefs.high_contrast != next.high_contrast
+                || prefs.text_size != next.text_size
+            {
                 next.generation = next.generation.saturating_add(1);
             }
             next.studio = prefs.studio;
             next.reduced_motion = prefs.reduced_motion;
             next.high_contrast = prefs.high_contrast;
+            next.text_size = prefs.text_size;
             next
         };
         self.apply_personalization(&mut next, personalization)?;

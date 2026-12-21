@@ -188,17 +188,14 @@ fn invalid_seeds_and_unaccepted_studies_do_not_escape_the_workspace(cx: &mut Tes
 #[gpui::test]
 fn compact_wallpaper_controls_reveal_focus_and_keep_the_preview_in_view(cx: &mut TestAppContext) {
     use crate::ui::{ArtCommand, StudioControl};
-    use crowbar_theme::{
-        accessibility::ContrastMode,
-        typography::{Size, Weight},
-    };
+    use crowbar_theme::{accessibility::ContrastMode, typography::Weight};
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
     let (studio, cx) = window(cx, store.clone(), None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::largest_text());
             s.palette.interface.weight = Weight::Bold;
             s.palette.contrast = ContrastMode::High;
             cx.notify();
@@ -347,17 +344,14 @@ fn a_study_keeps_its_inks_until_recolored_and_leaves_color_undo_intact(cx: &mut 
 
 #[gpui::test]
 fn ten_digit_seeds_and_the_selected_wallpaper_fit_above_the_compact_footer(cx: &mut TestAppContext) {
-    use crowbar_theme::{
-        accessibility::ContrastMode,
-        typography::{Size, Weight},
-    };
+    use crowbar_theme::{accessibility::ContrastMode, typography::Weight};
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
     let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::large_text());
             s.palette.interface.weight = Weight::Bold;
             s.palette.contrast = ContrastMode::High;
             cx.notify();

@@ -507,3 +507,66 @@ fn an_attachment_picker_leaves_the_selection_and_both_actions_reachable_on_small
         }
     }
 }
+
+#[gpui::test]
+fn every_view_draws_its_text_at_the_persons_size_and_keeps_its_controls_apart(cx: &mut gpui::TestAppContext) {
+    use crowbar_ui::{TEXT_BODY, UiPalette, crowbar_theme::typography::TextSize};
+    use gpui::{px, size};
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Designs")).unwrap();
+    fs::write(dir.path().join("A long file name that has to be cut short.png"), []).unwrap();
+    cx.update(|cx| {
+        bootstrap_app(cx);
+        cx.bind_keys(key_bindings(false));
+    });
+    let state = SavedState {
+        show_inspector: true,
+        ..SavedState::default()
+    };
+    let (app, cx) = cx.add_window_view(|w, cx| FilesApp::new(dir.path().to_owned(), false, None, state, w, cx));
+    let scale = f64::from(cx.update(|w, _| w.scale_factor()));
+    for (width, height) in [(800_f32, 480_f32), (1024., 640.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for view in ["ctrl-1", "ctrl-2", "ctrl-3"] {
+            cx.simulate_keystrokes(view);
+            for text in [11, 13, 20] {
+                let text_size = TextSize::new(text).unwrap();
+                app.update(cx, |app, cx| {
+                    app.set_palette(UiPalette::default().with_text_size(text_size), cx);
+                });
+                cx.run_until_parked();
+                let at = format!("{view} at {width}x{height} and {text}px");
+                let tree = crowbar_ui::assert_window_tree(cx);
+                let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+                assert!(crossings.is_empty(), "{at}: {crossings:?}");
+                for control in tree.controls.iter().filter(|c| !c.hidden) {
+                    if let Some(b) = control.bounds {
+                        assert!(
+                            b.x0 >= 0.
+                                && b.y0 >= 0.
+                                && b.x1 <= f64::from(width) * scale
+                                && b.y1 <= f64::from(height) * scale,
+                            "{at}: {} {b:?}",
+                            control.name
+                        );
+                    }
+                }
+                let row = tree.find(Role::ListBoxOption, "Designs").and_then(|c| c.bounds);
+                let high = if view == "ctrl-2" { text_size.grow(30.) } else { 106. };
+                if view != "ctrl-1" {
+                    let row = row.unwrap_or_else(|| panic!("{at}: no row"));
+                    assert_eq!(row.height() / scale, f64::from(high), "{at}");
+                }
+                if view == "ctrl-2" {
+                    let line = px(text_size.scale(TEXT_BODY)) * std::f32::consts::GOLDEN_RATIO;
+                    let name = cx.debug_bounds("List filename").unwrap();
+                    assert!((name.size.height - line).abs() <= px(0.5), "{at}: {name:?}");
+                    assert!(px(high) >= name.size.height, "{at}: a row holds a line of its text");
+                    if let Some(size) = cx.debug_bounds("List size") {
+                        assert!(name.right() <= size.left(), "{at}: {name:?} beside {size:?}");
+                    }
+                }
+            }
+        }
+    }
+}

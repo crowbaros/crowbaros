@@ -473,3 +473,121 @@ fn mixed_workspaces_keep_window_rows_compact_and_name_each_secondary_action(cx: 
     win.simulate_keystrokes("right");
     assert_focused(&mut win, "Minimize Terminal · Workspace 2");
 }
+
+#[test]
+fn the_dock_label_count_and_layer_hold_text_at_every_size() {
+    use crate::ui::{DOCK_HEIGHT, DOCK_LAYER_HEIGHT, dock_layer_height, text_sizes};
+    use gpui::{Font, Role};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut cx);
+    model.update(&mut cx, |m, _| {
+        m.snapshot.clients = (0..17)
+            .map(|i| compositor::Client {
+                title: "A window whose title is long enough to be cut short in the label above the dock".into(),
+                ..minimized(&i.to_string())
+            })
+            .collect();
+    });
+    let (_, win) = cx.add_window_view(|_, _| Dock {
+        drawn: true,
+        ..Dock::new(model.clone(), DOCK_WIDTH)
+    });
+    let mut heights = Vec::new();
+    for pixels in text_sizes::WALK {
+        let p = text_sizes::set(&model, pixels, win);
+        let text = p.text_size();
+        let fit = model.read_with(win, |m, _| {
+            let shelf = crate::dock::minimized_shelf_entries(&[], &[], &[], &m.snapshot);
+            DockFit::for_model(m, &shelf, None, None)
+        });
+        win.simulate_resize(gpui::size(px(fit.layer_width(None)), px(DOCK_LAYER_HEIGHT)));
+        win.run_until_parked();
+        let asked = win.update(|w, _| w.bounds().size);
+        assert_eq!(asked.height, px(dock_layer_height(text)), "{pixels}");
+        win.simulate_resize(asked);
+        win.run_until_parked();
+        let report = crowbar_ui::assert_window_tree(win);
+        text_sizes::assert_apart(win, &report, &[Role::Button]);
+        let count = report.find(Role::Button, "12 more minimized").unwrap().bounds.unwrap();
+        let emphasis = Font {
+            weight: p.interface.emphasis(),
+            ..p.interface.font()
+        };
+        let needed = text_sizes::shaped(win, "+12", emphasis, p.interface.px(11.5));
+        assert!(count.width() >= needed, "{pixels}: +12 needs {needed} in {count:?}");
+        let over = gpui::point(asked.width / 2. + px(fit.shelf_offset(0)), asked.height - px(24.));
+        win.simulate_mouse_move(over, None, Default::default());
+        win.run_until_parked();
+        let label = win.debug_bounds("dock-tip").unwrap();
+        assert_eq!(
+            label.size.height,
+            p.interface.px(crate::ui::DOCK_LABEL_LINE) + px(8.),
+            "{pixels}"
+        );
+        assert!(label.top() >= px(0.) && label.left() >= px(0.) && label.right() <= asked.width);
+        assert!(label.bottom() <= asked.height - px(DOCK_HEIGHT), "{pixels}: {label:?}");
+        heights.push(label.size.height);
+        win.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Default::default());
+        win.run_until_parked();
+    }
+    assert!(heights[2] > heights[1] && heights[1] > heights[0], "{heights:?}");
+}
+
+#[test]
+fn dock_menus_grow_their_rows_and_keep_their_labels_whole_at_every_text_size() {
+    use crate::ui::{DOCK_HEIGHT, bar_strip, text_sizes};
+    use gpui::Role;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (model, mut win) = open_app_menu(true, &mut cx);
+    model.update(&mut cx, |m, _| {
+        let mut other = minimized("two");
+        other.class = "foot".into();
+        other.title = "Build log".into();
+        m.snapshot.clients.push(other);
+    });
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(800., 640.), (480., 320.)] {
+        let mut rows = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut win);
+            let text = p.text_size();
+            win.simulate_resize(gpui::size(px(width), px(height)));
+            win.run_until_parked();
+            let report = crowbar_ui::assert_window_tree(&mut win);
+            text_sizes::assert_apart(&mut win, &report, &[Role::Button, Role::Heading]);
+            let panel = win.debug_bounds("Dock menu panel").unwrap();
+            assert!(
+                panel.top() >= px(bar_strip(text, width)) && panel.bottom() <= px(height - DOCK_HEIGHT),
+                "{pixels} at {width} × {height}: {panel:?}"
+            );
+            assert!(panel.left() >= px(0.) && panel.right() <= px(width));
+            let shown: Vec<_> = ["New Window", "Remove from Dock", "Quit"]
+                .into_iter()
+                .filter_map(|label| Some((label, report.find(Role::Button, label)?.bounds?)))
+                .collect();
+            assert!(
+                shown.len() == 3 || height < 640. && !shown.is_empty(),
+                "{pixels}: {shown:?}"
+            );
+            for &(label, item) in &shown {
+                assert!(item.height() >= f64::from(text.scale(17.)) * scale, "{pixels}: {label}");
+                let needed = text_sizes::shaped(&mut win, label, p.interface.font(), p.interface.px(13.));
+                assert!(item.width() >= needed, "{pixels}: {label} needs {needed} in {item:?}");
+                let line = win.debug_bounds(&*format!("Dock item {label}").leak()).unwrap();
+                assert_eq!(line.size.height, p.interface.px(17.), "{pixels}: {label}");
+                assert!(
+                    f64::from(f32::from(line.size.width)) * scale >= needed - 1.,
+                    "{pixels}: {label} is cut"
+                );
+            }
+            rows.push(shown[0].1.height());
+        }
+        assert!(rows[2] > rows[1] && rows[1] >= rows[0], "{rows:?}");
+    }
+}

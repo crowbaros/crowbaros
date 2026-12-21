@@ -5,10 +5,24 @@ use super::{
     fit::{self, Fit},
     order::{Parts, Stop, order, step},
 };
-use crate::composer;
+use crate::{composer, theme::Palette};
+use crowbar_theme::typography::TextSize;
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-3
+}
+
+fn palette(size: TextSize, cramped: bool) -> Palette {
+    let mut p = Palette::default();
+    p.ui = p.ui.with_text_size(size);
+    if cramped {
+        p.ui = p.ui.cramped(TextSize::DEFAULT);
+    }
+    p
+}
+
+fn text() -> impl Strategy<Value = (TextSize, bool)> {
+    (proptest::sample::select(TextSize::STOPS.to_vec()), any::<bool>())
 }
 
 fn parts() -> impl Strategy<Value = Parts> {
@@ -104,16 +118,40 @@ proptest! {
         room in 0_f32..1600.,
         parts in 0_f32..400.,
         excerpt in any::<bool>(),
+        (size, cramped) in text(),
     ) {
-        let fit = Fit::new(room, parts, excerpt);
-        prop_assert!(near(composer::whole_line_height(fit.comment), fit.comment));
-        prop_assert!(fit.comment >= composer::ONE_LINE_HEIGHT);
-        prop_assert!(fit.comment <= composer::whole_line_height(f32::MAX));
-        let least = fit.height(parts, excerpt) - fit.comment + composer::ONE_LINE_HEIGHT;
+        let p = palette(size, cramped);
+        let one = f32::from(composer::box_height(1, p));
+        let fit = Fit::new(room, parts, excerpt, p);
+        prop_assert!(near(composer::whole_line_height(fit.comment, p), fit.comment));
+        prop_assert!(fit.comment >= one);
+        prop_assert!(fit.comment <= composer::whole_line_height(f32::MAX, p));
+        let least = fit.height(parts, excerpt, p) - fit.comment + one;
         if room >= least {
-            prop_assert!(fit.height(parts, excerpt) <= room);
+            prop_assert!(fit.height(parts, excerpt, p) <= room);
         }
-        prop_assert_eq!(fit.excerpt_lines, if room < 288. { 2 } else { 4 });
+        prop_assert_eq!(fit.excerpt_lines, if room < f32::from(p.grow(288.)) { 2 } else { 4 });
+    }
+
+    #[test]
+    fn larger_text_never_makes_the_card_shorter_and_a_cramped_card_is_as_tall_as_designed(
+        parts in 0_f32..400.,
+        excerpt in any::<bool>(),
+        smaller in 0_usize..TextSize::STOPS.len(),
+        larger in 0_usize..TextSize::STOPS.len(),
+    ) {
+        let (smaller, larger) = (smaller.min(larger), smaller.max(larger));
+        let height = |p: Palette| {
+            let fit = Fit { comment: composer::box_height(1, p).into(), ..Fit::new(f32::MAX, parts, excerpt, p) };
+            fit.height(parts, excerpt, p)
+        };
+        let at = |stop: usize, cramped: bool| height(palette(TextSize::STOPS[stop], cramped));
+        prop_assert!(at(smaller, false) <= at(larger, false));
+        let designed = at(TextSize::STOPS.iter().position(TextSize::is_default).unwrap(), false);
+        prop_assert!(at(larger, true) <= designed);
+        if TextSize::STOPS[larger] >= TextSize::DEFAULT {
+            prop_assert!(near(at(larger, true), designed));
+        }
     }
 
     #[test]
@@ -122,15 +160,23 @@ proptest! {
         b in 0_f32..1600.,
         parts in 0_f32..400.,
         excerpt in any::<bool>(),
+        (size, cramped) in text(),
     ) {
+        let p = palette(size, cramped);
+        let short = f32::from(p.grow(288.));
         let (low, high) = if a <= b { (a, b) } else { (b, a) };
-        prop_assume!((low < 288.) == (high < 288.));
-        prop_assert!(Fit::new(low, parts, excerpt).comment <= Fit::new(high, parts, excerpt).comment);
+        prop_assume!((low < short) == (high < short));
+        prop_assert!(Fit::new(low, parts, excerpt, p).comment <= Fit::new(high, parts, excerpt, p).comment);
     }
 
     #[test]
-    fn pictures_fit_across_the_card(count in 1_usize..8, width in 240_f32..900., tallest in 0_f32..1600.) {
-        let ((w, h), lines) = fit::pictures(count, width, tallest);
+    fn pictures_fit_across_the_card(
+        count in 1_usize..8,
+        width in 240_f32..900.,
+        tallest in 0_f32..1600.,
+        (size, cramped) in text(),
+    ) {
+        let ((w, h), lines) = fit::pictures(count, width, tallest, palette(size, cramped));
         let inner = width - 2. * (fit::PADDING + fit::BORDER);
         let across = count.div_ceil(lines);
         prop_assert!(across as f32 * w + (across - 1) as f32 * 6. <= inner + 0.01);
@@ -140,14 +186,18 @@ proptest! {
 
 #[test]
 fn a_tall_drawer_card_keeps_the_comment_room_it_had() {
+    let p = Palette::default();
     for room in [288_f32, 360., 520., 900.] {
-        let fit = Fit::new(room, 0., true);
-        assert!(near(fit.comment, composer::whole_line_height(room - 120. - 72. - 16.)));
+        let fit = Fit::new(room, 0., true, p);
+        assert!(near(
+            fit.comment,
+            composer::whole_line_height(room - 120. - 72. - 16., p)
+        ));
     }
-    let short = Fit::new(240., 0., true);
+    let short = Fit::new(240., 0., true, p);
     assert!(near(
         short.comment,
-        composer::whole_line_height(240. - 120. - 36. - 10.)
+        composer::whole_line_height(240. - 120. - 36. - 10., p)
     ));
 }
 

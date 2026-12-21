@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{FONT_MONO, FONT_UI};
-use crowbar_theme::typography::{Pairing, ResolvedFonts, Size, Typography, Weight};
+use crowbar_theme::typography::{Pairing, ResolvedFonts, TextSize, Typography, Weight};
 use gpui::{App, Font, FontId, FontWeight, Pixels, TextSystem, font, px};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Typeface {
     pub family: &'static str,
-    pub size: Size,
+    pub text_size: TextSize,
+    /// The text size that line heights given in pixels follow.
+    pub leading: TextSize,
     pub weight: Weight,
 }
 
@@ -16,7 +18,8 @@ impl Typeface {
     pub(crate) const fn regular(family: &'static str) -> Self {
         Self {
             family,
-            size: Size::Medium,
+            text_size: TextSize::DEFAULT,
+            leading: TextSize::DEFAULT,
             weight: Weight::Regular,
         }
     }
@@ -43,12 +46,14 @@ impl Typeface {
         }
     }
 
-    pub fn px(self, base: f32) -> Pixels {
-        px(match self.size {
-            Size::Small => (base - 1.).max(10.).min(base),
-            Size::Medium => base,
-            Size::Large => base + 2.,
-        })
+    /// A size designed beside 13 px body text, at the person's text size.
+    pub fn px(self, designed: f32) -> Pixels {
+        px(self.text_size.scale(designed))
+    }
+
+    /// A line height designed beside 13 px body text, at the size this face's lines follow.
+    pub fn line(self, designed: f32) -> Pixels {
+        px(self.leading.scale(designed))
     }
 }
 

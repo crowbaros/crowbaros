@@ -22,6 +22,18 @@ use crate::{
     ui::hint,
 };
 
+const READOUT_LINE: f32 = 19.;
+const TOOL_ROW: f32 = 28.;
+const NARROWEST: f32 = 213.;
+
+fn cramped(size: Pt, p: Palette) -> bool {
+    size.x < f32::from(p.grow(NARROWEST))
+}
+
+fn taller_tools(p: Palette) -> f32 {
+    2. * (f32::from(p.grow(TOOL_ROW)) - TOOL_ROW)
+}
+
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {
     div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height))
 }
@@ -72,7 +84,7 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, 
         .debug_selector(|| label.to_string())
         .role(Role::Button)
         .aria_label(label)
-        .h(px(32.))
+        .h(p.grow(32.))
         .px(px(9.))
         .flex_none()
         .flex()
@@ -98,7 +110,7 @@ fn menu_item(item: Stateful<Div>, focus: Option<&FocusHandle>, filled: bool, p: 
 
 impl Render for Overlay {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.model.read(cx).palette();
+        let p = self.palette(w, cx);
         let size = window_size(w);
         let showing_sheet = self.sheet.is_some();
         let editing = match &self.screen {
@@ -218,11 +230,15 @@ impl Overlay {
             .unwrap_or_else(|| format!("{}, {}", center.0, center.1));
         let right = if picker.dragging() || self.model.read(cx).screenshots.recent().is_empty() {
             width - 4.
-        } else {
+        } else if recent::shows_thumbnails(size, self.model.read(cx).screenshots.recent().len(), p) {
             width - 104.
+        } else {
+            width - f32::from(p.grow(104.))
         };
-        let pad = if width < 258. { 5. } else { 10. };
-        let font_size = p.mono.px(if width < 258. { 11. } else { 12. });
+        let tight = width < f32::from(p.grow(258.));
+        let pad = if tight { 5. } else { 10. };
+        let font_size = p.mono.px(if tight { 11. } else { 12. });
+        let line = if tight { 18. } else { READOUT_LINE };
         let label_width = 2. * (pad + 1.) + label.chars().count() as f32 * f32::from(font_size) * 0.65;
         let label_x = if pointer.x + 16. + label_width < right {
             pointer.x + 16.
@@ -230,21 +246,23 @@ impl Overlay {
             (pointer.x - 16. - label_width).clamp(4., (right - label_width).max(4.))
         };
         let pointer_y = pointer.y;
+        let taller = f32::from(p.grow(line)) - line;
+        let tools = taller_tools(p);
         let label_y = if picker.dragging() && matches!(selected, Some(Selection::Region { .. })) {
-            if b + 44. <= height && (pointer_y >= t.midpoint(b) || t < 44.) {
+            if b + 44. + taller <= height && (pointer_y >= t.midpoint(b) || t < 44. + taller) {
                 b + 8.
-            } else if t >= 44. {
-                t - 40.
+            } else if t >= 44. + taller {
+                t - 40. - taller
             } else if pointer_y < height * 0.5 {
-                (height - 36.).max(4.)
+                (height - 36. - taller).max(4.)
             } else {
                 4.
             }
         } else {
-            let top = if picker.tools_at_top { 86. } else { 4. };
-            let bottom = (height - if picker.tools_at_top { 38. } else { 120. }).max(top);
+            let top = if picker.tools_at_top { 86. + tools } else { 4. };
+            let bottom = (height - taller - if picker.tools_at_top { 38. } else { 120. + tools }).max(top);
             if pointer_y + 18. > bottom {
-                (pointer_y - 44.).clamp(top, bottom)
+                (pointer_y - 44. - taller).clamp(top, bottom)
             } else {
                 (pointer_y + 18.).max(top)
             }
@@ -299,9 +317,10 @@ impl Overlay {
                             })
                             .role(Role::Status)
                             .aria_label(label.clone())
-                            .whitespace_nowrap()
+                            .truncate()
                             .left(px(label_x))
                             .top(px(label_y))
+                            .max_w(px((right - label_x).max(1.)))
                             .px(px(pad))
                             .py(px(5.))
                             .rounded(px(6.))
@@ -311,6 +330,7 @@ impl Overlay {
                             .border_color(rgb(p.line))
                             .font(p.mono.font())
                             .text_size(font_size)
+                            .line_height(p.mono.line(line))
                             .child(label),
                     )
                 },
@@ -327,7 +347,7 @@ impl Overlay {
     }
 
     fn editor(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
-        let viewport = editor.viewport(canvas(size));
+        let viewport = editor.viewport(canvas(size, p.text_size()));
         let image_size = viewport.size();
         let origin = viewport.origin;
         let cursor = match editor.tool {

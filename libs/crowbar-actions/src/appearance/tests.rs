@@ -113,6 +113,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
             studio: false,
             reduced_motion: true,
             high_contrast: false,
+            text_size: Default::default(),
             contrast_adjusted: false,
             custom_wallpaper: false,
             automation_paused: false,
@@ -169,6 +170,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             studio: false,
             reduced_motion: false,
             high_contrast: false,
+            text_size: Default::default(),
             contrast_adjusted: false,
             custom_wallpaper: false,
             automation_paused: false,
@@ -1032,6 +1034,7 @@ fn a_shadowed_builtin_keeps_its_own_thumbnails_and_selected_artwork() {
         studio: Some(true),
         reduced_motion: Some(false),
         high_contrast: None,
+        text_size: None,
     };
     let base = revision(&fx);
     assert_eq!(
@@ -1071,6 +1074,7 @@ fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
         studio: None,
         reduced_motion: None,
         high_contrast: None,
+        text_size: None,
     };
     let saved = save_catalog_checked(&fx.paths, &expected, edit, &NoAnimations).unwrap();
     assert_eq!(saved.appearance.selected_background.as_deref(), Some("second.png"));
@@ -1099,6 +1103,7 @@ fn a_catalog_picture_and_accent_edit_is_an_appearance_change() {
         studio: None,
         reduced_motion: None,
         high_contrast: None,
+        text_size: None,
     };
     let saved = save_catalog_checked(&fx.paths, &base, edit, &NoAnimations).unwrap();
     let history = store.appearance_history().unwrap();
@@ -1161,6 +1166,7 @@ fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
         studio: Some(true),
         reduced_motion: Some(false),
         high_contrast: None,
+        text_size: None,
     };
     let motion = FakeMotion {
         reduced: Cell::new(true),
@@ -1203,6 +1209,7 @@ fn a_catalog_draft_refuses_replaced_art_or_design_and_merges_untouched_fields() 
         studio: None,
         reduced_motion: None,
         high_contrast: None,
+        text_size: None,
     };
     let dir = store.user_themes_dir().join("fixture");
     let path = dir.join("backgrounds/second.png");
@@ -1257,6 +1264,7 @@ fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_
         studio: None,
         reduced_motion: None,
         high_contrast: None,
+        text_size: None,
     };
     let saved = save_catalog_checked(&fx.paths, &base, draft, &NoAnimations).unwrap();
     assert_eq!(saved.appearance.wallpaper_origin, WallpaperKind::Personal);
@@ -2463,14 +2471,14 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                     "adjustment": {"treatment":null,"folder":null}
                 },
                 "typography": {
-                    "interface": { "family": "manrope", "size": "medium", "weight": "regular", "source": "default", "adjustment": null },
-                    "monospace": { "family": "ibm-plex-mono", "size": "medium", "weight": "regular", "source": "default", "adjustment": null },
+                    "interface": { "family": "manrope", "weight": "regular", "source": "default", "adjustment": null },
+                    "monospace": { "family": "ibm-plex-mono", "weight": "regular", "source": "default", "adjustment": null },
                 },
                 "background": case.expected.background, "background_revision": case.expected.background_revision,
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "wallpaper_pinned": matches!(origin,"personal"|"ambiguous"),
                 "theme": "dark", "wallpaper": "signal-feather", "studio": false,
-                "reduced_motion": true, "high_contrast": false, "contrast_adjusted": false, "custom_wallpaper": case.pixels.is_some(), "automation_paused": false
+                "reduced_motion": true, "high_contrast": false, "text_size": 13, "contrast_adjusted": false, "custom_wallpaper": case.pixels.is_some(), "automation_paused": false
             }),
             "{}",
             case.name
@@ -3805,14 +3813,15 @@ fn typography_actions_retain_a_locked_choice_and_expose_the_adjustment_underneat
     let first = call(
         "set",
         json!({"typography":{
-            "pairing":"modern","lock_monospace":true,"monospace_weight":"bold","interface_size":"large"
+            "pairing":"modern","lock_monospace":true,"monospace_weight":"bold","interface_weight":"bold"
         }}),
     )
     .unwrap();
     assert_eq!(first["revision"], 1);
     let saved = &first["typography"];
     assert_eq!(saved["interface"]["family"], "inter");
-    assert_eq!(saved["interface"]["size"], "large");
+    assert_eq!(saved["interface"]["weight"], "bold");
+    assert!(saved["interface"].get("size").is_none());
     assert_eq!(saved["interface"]["source"], "adjustment");
     assert_eq!(saved["monospace"]["family"], "jetbrains-mono");
     assert_eq!(saved["monospace"]["weight"], "bold");
@@ -3830,12 +3839,12 @@ fn typography_actions_retain_a_locked_choice_and_expose_the_adjustment_underneat
     assert!(unlocked.get("applications").is_none());
     let back = call(
         "set",
-        json!({"theme":"dark","typography":{"interface_weight":"semibold","monospace_size":"small"}}),
+        json!({"theme":"dark","typography":{"interface_weight":"semibold","monospace_weight":"regular"}}),
     )
     .unwrap();
     assert_eq!(back["typography"]["interface"]["weight"], "semibold");
     assert_eq!(back["typography"]["interface"]["family"], "inter");
-    assert_eq!(back["typography"]["monospace"]["size"], "small");
+    assert_eq!(back["typography"]["monospace"]["weight"], "regular");
     assert_eq!(back["typography"]["monospace"]["source"], "adjustment");
     for bad in [
         json!({}),
@@ -3862,6 +3871,62 @@ fn typography_actions_retain_a_locked_choice_and_expose_the_adjustment_underneat
 }
 
 #[test]
+fn undoing_and_restoring_a_text_size_rewrite_the_terminal_settings_that_carry_it() {
+    let fx = Fixture::new("text-size-terminal");
+    let foot = || fs::read_to_string(fx.paths.xdg_config_dir().join("foot/theme.ini")).unwrap();
+    let larger = "font=IBM Plex Mono:size=16\n";
+    run_json("appearance", "set", json!({"text_size": 20}), &fx.paths).unwrap();
+    assert!(foot().contains(larger), "{}", foot());
+    let undone = undo(&fx.paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(undone.fields, [AppearanceField::TextSize]);
+    assert_eq!(undone.appearance.text_size.px(), 13);
+    assert!(undone.applications.is_some());
+    assert!(!foot().contains("font="), "{}", foot());
+    let restored = restore(
+        &fx.paths,
+        &AppearanceRestoreArgs {
+            revision: 1,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(restored.appearance.text_size.px(), 20);
+    assert!(foot().contains(larger), "{}", foot());
+}
+
+#[test]
+fn reviewing_an_undo_of_a_text_size_names_the_size_now_and_the_size_it_would_restore() {
+    let fx = Fixture::new("text-size-review");
+    let set = |px| {
+        run_json("appearance", "set", json!({"text_size": px}), &fx.paths)
+            .unwrap()
+            .1
+    };
+    assert_eq!(set(16)["revision"], 1);
+    assert_eq!(set(18)["revision"], 2);
+    let request = ThemeUndoArgs {
+        revision: Some(1),
+        expected_revision: Some(2),
+        ..Default::default()
+    };
+    let review = undo(&fx.paths, &request).unwrap();
+    assert_eq!(review.status, HistoryStatus::NeedsDecision);
+    assert_eq!(review.conflicts, [AppearanceField::TextSize]);
+    let size = review
+        .values
+        .iter()
+        .find(|value| value.field == AppearanceField::TextSize)
+        .unwrap();
+    assert_eq!((size.current.as_str(), size.proposed.as_str()), ("18 px", "13 px"));
+    assert!(
+        review
+            .undo_overlaps()
+            .any(|line| line.contains("18 px") && line.contains("13 px"))
+    );
+    assert_eq!(get(&fx.paths).unwrap().text_size.px(), 18);
+}
+
+#[test]
 fn typography_lock_is_idempotent_and_a_preset_rechecks_the_reviewed_choice() {
     let fx = Fixture::new("font-pin");
     let set = |args| run_json("appearance", "set", args, &fx.paths).unwrap().1;
@@ -3878,7 +3943,7 @@ fn typography_lock_is_idempotent_and_a_preset_rechecks_the_reviewed_choice() {
     let identical: AppearanceSetArgs =
         serde_json::from_value(json!({"theme":"dark","typography":{"interface_family":"inter"}})).unwrap();
     let other: AppearanceSetArgs =
-        serde_json::from_value(json!({"theme":"dark","typography":{"monospace_size":"large"}})).unwrap();
+        serde_json::from_value(json!({"theme":"dark","typography":{"monospace_weight":"bold"}})).unwrap();
     set(json!({"theme":"dark","typography":{"interface_family":"ibm-plex-sans"}}));
     assert_eq!(
         identical.save_preset(&fx.paths, &expected, &NoAnimations).unwrap_err(),
@@ -3907,7 +3972,7 @@ fn typography_trials_show_the_target_design_and_cannot_keep_a_replaced_adjustmen
     let fonts = trial.active(true).typography.requested();
     assert_eq!(fonts.interface.choice.family.name(), "Source Sans 3");
     assert_eq!(fonts.monospace.choice.family.name(), "JetBrains Mono");
-    set(json!({"typography":{"interface_size":"small"}}));
+    set(json!({"typography":{"monospace_weight":"semibold"}}));
     let kept = trial.apply(&fx.paths, false, || true).unwrap();
     assert_eq!(kept.active_theme.typography.requested(), fonts);
     let stale = ThemeTrial::stage(&fx.paths, "nullkeel-light", None).unwrap();
@@ -4292,6 +4357,7 @@ fn an_existing_catalog_picture_and_a_contrast_edit_share_a_revision() {
         studio: None,
         reduced_motion: None,
         high_contrast: Some(true),
+        text_size: None,
     };
     let saved = save_catalog_checked(&fx.paths, &prior.revision, draft, &NoAnimations).unwrap();
     assert!(saved.appearance.high_contrast);
@@ -4374,6 +4440,7 @@ fn pinning_over_a_draft_keeps_the_selected_catalog_background_for_follow() {
             studio: None,
             reduced_motion: None,
             high_contrast: None,
+            text_size: None,
         };
         let result = save_catalog_checked(&fx.paths, &current, edit, &NoAnimations).unwrap();
         assert!(result.appearance.wallpaper_pinned);

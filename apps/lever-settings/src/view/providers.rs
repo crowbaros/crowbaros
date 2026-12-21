@@ -233,7 +233,7 @@ pub(crate) fn render(
                     .child(
                         div()
                             .text_color(rgb(palette.muted))
-                            .text_size(px(crowbar_ui::TEXT_SUPPORTING))
+                            .text_size(palette.interface.px(crowbar_ui::TEXT_SUPPORTING))
                             .child(detail),
                     ),
             )
@@ -243,7 +243,7 @@ pub(crate) fn render(
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(palette.muted))
-                    .text_size(px(crowbar_ui::TEXT_TECHNICAL))
+                    .text_size(palette.interface.px(crowbar_ui::TEXT_TECHNICAL))
                     .child(provider.base_url.clone()),
             );
         list = list.child(attach_activation(

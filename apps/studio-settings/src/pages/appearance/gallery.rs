@@ -4,7 +4,7 @@ use super::Tools;
 use super::catalog::{origin, picture_label};
 use super::{AppearancePage, AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
 use crate::layout::Layout;
-use crowbar_actions::appearance::AppearancePaths;
+use crowbar_actions::appearance::{AppearancePaths, TextSize};
 use crowbar_ui::{
     TextInput, TextInputEvent,
     compact::{choice_frame, focus_ring, search_field, signal},
@@ -22,12 +22,12 @@ const SCROLL_WIDTH: f32 = 18.;
 const ROW_GAP: f32 = 4.;
 const FOCUS_OUTSET: f32 = 4.;
 
-fn search_height(window: &Window) -> f32 {
-    if Layout::short(window) { 34. } else { 38. }
+fn search_height(window: &Window, text: TextSize) -> f32 {
+    text.grow(if Layout::short(window) { 34. } else { 38. })
 }
 
-fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
-    let width = super::content_width(window);
+fn theme_grid(window: &Window, text: TextSize, expanded: bool, count: usize) -> (usize, usize) {
+    let width = super::content_width(window, text);
     let columns = if width < 336. {
         1
     } else if width < 460. {
@@ -43,7 +43,7 @@ fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
     };
     let height = window.viewport_size().height;
     let rows = if expanded {
-        let header = super::HeaderLayout::new(window);
+        let header = super::HeaderLayout::new(window, text);
         let extra_row = if header.stack {
             960.
         } else {
@@ -74,8 +74,8 @@ impl Row {
         }
     }
 
-    fn uses_arrows(self, window: &Window) -> bool {
-        self == Self::Wallpaper || super::content_width(window) < 456.
+    fn uses_arrows(self, state: &AppearanceState, window: &Window) -> bool {
+        self == Self::Wallpaper || state.content_width(window) < 456.
     }
 
     fn size(self) -> usize {
@@ -178,7 +178,7 @@ impl Strip {
         let count = row.count(state);
         let selected = row.selected(state);
         let focused = self.choices.iter().position(|f| f.is_focused(window));
-        let lost_pager = self.pager_focused(window) && (count <= capacity || !row.uses_arrows(window));
+        let lost_pager = self.pager_focused(window) && (count <= capacity || !row.uses_arrows(state, window));
         let resized = self.capacity != capacity || self.columns != columns;
         if resized {
             self.capacity = capacity;
@@ -384,12 +384,11 @@ impl AppearancePage {
         true
     }
 
-    pub(crate) fn prepare_gallery(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+    pub(crate) fn prepare_gallery(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Settings>) {
         if let Some(history) = &mut self.history {
             history.prepare(&self.state, window, cx);
             return;
         }
-        let palette = self.state.active_palette();
         let gallery = &mut self.gallery;
         gallery.search.update(cx, |input, _| {
             input.set_palette(palette);
@@ -404,7 +403,12 @@ impl AppearancePage {
         {
             window.focus(&gallery.search.focus_handle(cx), cx);
         }
-        let grid = theme_grid(window, self.inspector.expanded(), self.state.results().len());
+        let grid = theme_grid(
+            window,
+            self.state.text_size(),
+            self.inspector.expanded(),
+            self.state.results().len(),
+        );
         let search = gallery.search.focus_handle(cx).is_focused(window);
         let searching = search && !gallery.search.read(cx).text().trim().is_empty();
         if search && !gallery.search_focused {
@@ -432,7 +436,7 @@ impl AppearancePage {
                 window.focus(gallery.themes.reveal(selected), cx);
             }
         }
-        let available = self.inspector.wallpaper_width(window);
+        let available = self.inspector.wallpaper_width(window, self.state.text_size());
         let pictures = if available < 248. {
             1
         } else if available < 324. {
@@ -658,20 +662,18 @@ impl AppearancePage {
         let end = (first + self.gallery.strip(row).capacity).min(count);
         let tools = Tools { palette: p, window, cx };
         let themes = row == Row::Theme;
-        let small = Row::Theme.uses_arrows(window);
+        let small = Row::Theme.uses_arrows(&self.state, window);
         let paged = count > self.gallery.strip(row).capacity;
-        let separate = !themes && paged && self.inspector.wallpaper_width(window) < 340.;
+        let separate = !themes && paged && self.inspector.wallpaper_width(window, self.state.text_size()) < 340.;
         div()
             .flex()
             .items_center()
             .gap_1()
-            .h(px(if themes {
-                search_height(window)
-            } else if separate {
-                64.
+            .h(if themes {
+                px(search_height(window, p.text_size()))
             } else {
-                32.
-            }))
+                p.grow(if separate { 64. } else { 32. })
+            })
             .when(separate, gpui::Styled::flex_wrap)
             .when(themes, |d| {
                 let clear = (!self.gallery.search.read(cx).is_empty()).then(|| {
@@ -700,7 +702,8 @@ impl AppearancePage {
                         .when(show_key, |field| {
                             field.child(crowbar_ui::compact::keycap("Ctrl+F", p).mr_1())
                         })
-                        .when(!small, |d| d.ml_2().w(px(204.)))
+                        .h(p.grow(34.))
+                        .when(!small, |d| d.ml_2().w(p.grow(204.)))
                         .when(small, gpui::Styled::flex_1),
                 )
             })
@@ -735,7 +738,7 @@ impl AppearancePage {
                         .child(format!("{}–{end} of {count}", first + 1)),
                 )
             })
-            .when(paged && row.uses_arrows(window), |d| {
+            .when(paged && row.uses_arrows(&self.state, window), |d| {
                 d.child(self.pager(row, false, p, window, cx))
                     .child(self.pager(row, true, p, window, cx))
             })
@@ -743,11 +746,11 @@ impl AppearancePage {
 
     fn mini_card(&self, row: Row, window: &Window) -> Option<f32> {
         let height = Layout::height(window);
-        if super::content_width(window) >= 336. && height >= 194. {
+        if self.state.content_width(window) >= 336. && height >= 194. {
             return None;
         }
         let search = if row == Row::Theme {
-            search_height(window) + ROW_GAP + FOCUS_OUTSET
+            search_height(window, self.state.text_size()) + ROW_GAP + FOCUS_OUTSET
         } else {
             0.
         };
@@ -778,7 +781,7 @@ impl AppearancePage {
             .p_1()
             .rounded(px(10.))
             .when_some(self.mini_card(row, window), |d, h| {
-                d.flex_row().items_center().gap_2().p(px(2.)).h(px(h))
+                d.flex_row().items_center().gap_2().p(px(2.)).h(p.grow(h))
             });
         choice_frame(tile, p, selected, focused && window.last_input_was_keyboard())
             .cursor_pointer()
@@ -820,12 +823,12 @@ impl AppearancePage {
         let strip = &self.gallery.themes;
         let columns = strip.columns as f32;
         let compact = self.mini_card(Row::Theme, window);
-        let gutter = if self.state.results().len() > strip.capacity && !Row::Theme.uses_arrows(window) {
+        let gutter = if self.state.results().len() > strip.capacity && !Row::Theme.uses_arrows(&self.state, window) {
             SCROLL_WIDTH
         } else {
             0.
         };
-        let width = (super::content_width(window) - gutter - 8. * (columns - 1.)) / columns - 12.;
+        let width = (self.state.content_width(window) - gutter - 8. * (columns - 1.)) / columns - 12.;
         let mut height = width * 9. / 16.;
         if strip.capacity > strip.columns && self.state.results().len() > strip.columns {
             let available = f32::from(window.viewport_size().height);
@@ -854,7 +857,7 @@ impl AppearancePage {
                     .gap(px(6.))
                     .items_center()
                     .min_w_0()
-                    .h(px(21.))
+                    .h(p.grow(21.))
                     .when(favorite, |row| row.child(crowbar_ui::compact::favorite_star(p)))
                     .child(
                         div()
@@ -881,7 +884,7 @@ impl AppearancePage {
         let tile = self.pictures.tile(index - self.gallery.wallpapers.first);
         let preview = div()
             .w_full()
-            .h(px((super::content_width(window) * 0.1 - 18.).clamp(58., 90.)))
+            .h(px((self.state.content_width(window) * 0.1 - 18.).clamp(58., 90.)))
             .rounded(px(6.))
             .border_1()
             .border_color(gpui::rgba((p.text << 8) | 0x30))
@@ -918,7 +921,7 @@ impl AppearancePage {
                     .when(compact.is_some(), |d| d.flex_1().min_w_0())
                     .flex()
                     .items_center()
-                    .h(px(21.))
+                    .h(p.grow(21.))
                     .gap_1()
                     .text_size(p.interface.px(12.))
                     .child(
@@ -953,7 +956,7 @@ impl AppearancePage {
                     .aria_label(empty)
                     .py_3()
                     .when(self.mini_card(row, window).is_some(), |d| {
-                        d.py(px(2.)).line_height(px(20.))
+                        d.py(px(2.)).line_height(p.interface.line(20.))
                     })
                     .text_color(rgb(p.muted))
                     .text_size(p.interface.px(13.))
@@ -972,7 +975,7 @@ impl AppearancePage {
             ));
         }
         let strip = self.gallery.strip(row);
-        let scrollable = count > strip.capacity && !row.uses_arrows(window);
+        let scrollable = count > strip.capacity && !row.uses_arrows(&self.state, window);
         let mut choices = div()
             .id(row.label())
             .role(Role::RadioGroup)
@@ -1012,7 +1015,7 @@ impl AppearancePage {
         let strip = &self.gallery.themes;
         let together = strip.capacity == strip.columns
             && self.mini_card(Row::Theme, window).is_some_and(|height| {
-                search_height(window) + ROW_GAP + height + FOCUS_OUTSET
+                search_height(window, p.text_size()) + ROW_GAP + height + FOCUS_OUTSET
                     <= super::compact_content_height(&self.state, window)
             });
         let choices = self

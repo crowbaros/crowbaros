@@ -1,6 +1,8 @@
-//! Saved colour scheme and contrast for the Settings portal.
+//! Saved colour scheme, contrast and text size for the Settings portal.
 
-use crowbar_theme::{ActiveTheme, ThemeStore, ThemeSubscription, accessibility::ContrastMode, store::WatchHandle};
+use crowbar_theme::{
+    ActiveTheme, ThemeStore, ThemeSubscription, accessibility::ContrastMode, store::WatchHandle, typography::TextSize,
+};
 
 /// The portal's `color-scheme` values, from the Settings interface.
 const PREFER_DARK: u32 = 1;
@@ -20,6 +22,7 @@ fn color_scheme(active: &ActiveTheme) -> u32 {
 pub(crate) struct Appearance {
     pub(crate) scheme: u32,
     pub(crate) contrast: u32,
+    pub(crate) text_size: TextSize,
 }
 
 impl From<&ActiveTheme> for Appearance {
@@ -27,6 +30,7 @@ impl From<&ActiveTheme> for Appearance {
         Self {
             scheme: color_scheme(active),
             contrast: u32::from(active.contrast == ContrastMode::High),
+            text_size: active.text_size,
         }
     }
 }

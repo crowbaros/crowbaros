@@ -140,7 +140,7 @@ symbolic links.
 | File in `appearance/` | Purpose |
 | --- | --- |
 | `active.json` | Store schema version 2, revision number, SHA-256 of the committed record, pins and predecessor links for removed entries |
-| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, personal accents and lock, selected background, wallpaper choice and pixel metadata, Studio Mode, reduced motion and high contrast |
+| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, personal accents and lock, selected background, wallpaper choice and pixel metadata, Studio Mode, reduced motion, high contrast and text size |
 | `wallpaper-<sha256>.rgba` | Immutable header and pixels for a personal or bundled image |
 
 The [actions](../crowbar-actions/README.md#concurrent-edits) take
@@ -249,17 +249,17 @@ back the style, density, effects and overrides at the selected revision.
 
 ### Typography
 
-[Typography](src/typography.rs) keeps a family, size and weight for each
+[Typography](src/typography.rs) keeps a family and weight for each
 of two roles. A [pair](../../apps/studio-settings/README.md#typography)
 chooses both families. Per-role edits keep the other role intact.
-Manrope and IBM Plex Mono at Medium and Regular are the defaults.
+Manrope and IBM Plex Mono at Regular are the defaults.
 
 The [store](src/store/revisions/personalization/fonts.rs) tracks up to
 128 designs by ID and installed or personal origin, plus a separate
 lock for each role. A lock holds the requested font even if this app
 has to use a bundled family. `Typography::requested` returns the saved
 choices. `Typography::resolve` takes a local availability check and can
-replace a family for display while retaining the size and weight.
+replace a family for display while retaining the weight.
 
 Changes to different roles, locks or designs can be saved and undone
 independently. A concurrent change to the same role in the same place
@@ -271,6 +271,48 @@ Empty font maps are omitted. Records without font settings use the
 defaults. Earlier readers reject font fields in saved settings and
 history. Upgrade readers and writers together and keep a copy of the
 store from before the first font edit if you need to roll back.
+
+### Text size
+
+`TextSize` is the person's body text size in pixels: 11, 12, 13, 14, 15,
+16, 18 or 20, with 13 the default. `scale` gives any size designed
+beside 13 px body text its size at the person's choice, in proportion and
+rounded to a whole pixel, never below 9 px for a size designed at 9 or
+more. `grow` is the same measure for something that holds text, and
+never returns less than the design.
+
+It is one field of the saved appearance beside reduced motion, not part
+of a theme or of the per-design font choices, so selecting a theme keeps
+it. `ActiveTheme` and `AppearancePreferences` both carry it to readers.
+History names a change `text-size` and undoes it like the switches.
+Recovery returns it to 13 px, as it does every other size. A
+record at the default omits the field, and a record without it reads as
+13. Font records written with a size of their own still load, and that
+size is dropped. Earlier readers reject the text size in saved settings
+and history, and need the size each font record used to carry. Upgrade
+readers and writers together and keep a copy of the store from before
+the upgrade if you need to roll back.
+
+`gtk_text_scaling_factor` is GTK's factor for a text size, and
+`GTK_INTERFACE_SETTINGS` and `GTK_TEXT_SCALING_KEY` name where GTK reads
+it. The portal serves it and the launcher sets it in GSettings.
+
+The generated foot settings add a `font` line at any size but the
+default, scaling Base's own 10.5 point to the half point, so a new
+terminal follows it while Base's setting applies unchanged at 13 px.
+That line names Base's font and replaces a `font` a personal `foot.ini`
+sets before its include line. A `font` set after the include wins.
+
+A linked Ghostty gets a `font-size` line in `crowbaros/ghostty.conf` at
+any size but the default. Ghostty reads an included file after the file
+that includes it, so that line would replace the person's own size. It
+is therefore their own size scaled, to the half point: the last
+`font-size` their `config` or `config.ghostty` sets, or Ghostty's 12
+points where neither sets one. At 13 px the line is left out and their
+setting applies as written. The line is written when the terminal
+settings are, so a size the person changes in their own file takes
+effect at the next change of theme, colors or text size, at
+`crowbar appearance sync`, or at once at 13 px.
 
 ### Icons
 

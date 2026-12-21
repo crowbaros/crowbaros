@@ -6,6 +6,7 @@ use crate::{
     theme::Palette,
     ui::{Close, LayerArea, Next, Previous, hint},
 };
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use crowbar_ui::{
     TextInput,
@@ -23,26 +24,28 @@ pub(super) struct Layout {
     search: f32,
     footer: f32,
     compact: bool,
+    text: TextSize,
     pub(super) row: f32,
     pub(super) rows: usize,
 }
 
 impl Layout {
-    pub(super) fn fit(size: Size<Pixels>, kind: Kind) -> Self {
-        let area = LayerArea::new(size);
-        let compact = area.height < 256. || area.width < 360.;
+    pub(super) fn fit(size: Size<Pixels>, kind: Kind, text: TextSize) -> Self {
+        let area = LayerArea::new(size).below_bar(text);
+        let grow = |designed| text.grow(designed);
+        let compact = area.height < grow(256.) || area.width < grow(360.);
         let (title, search, row, footer, margin, room) = if compact {
             if kind == Kind::History {
-                (32., 30., 28., 2., 8., 4.)
+                (grow(32.), grow(30.), grow(28.), 2., 8., 4.)
             } else {
-                (0., 34., 28., 30., 8., 4.)
+                (0., grow(34.), grow(28.), grow(30.), 8., 4.)
             }
-        } else if area.height < 512. {
-            (48., 40., ROW_HEIGHT, FOOTER, 12., 16.)
+        } else if area.height < grow(512.) {
+            (grow(48.), grow(40.), grow(ROW_HEIGHT), grow(FOOTER), 12., 16.)
         } else {
-            (56., 48., ROW_HEIGHT, FOOTER, 12., 16.)
+            (grow(56.), grow(48.), grow(ROW_HEIGHT), grow(FOOTER), 12., 16.)
         };
-        let width = area.width_inside(margin, 520.);
+        let width = area.width_inside(margin, grow(520.));
         let fixed = title + search + footer + if compact { 0. } else { 8. };
         let stride = row + ROW_GAP;
         let rows = area.rows(fixed + room, stride, MAX_ROWS);
@@ -55,8 +58,13 @@ impl Layout {
             row,
             footer,
             compact,
+            text,
             rows,
         }
+    }
+
+    fn holds(self, designed: f32) -> bool {
+        self.width >= self.text.grow(designed)
     }
 
     pub(super) fn placeholder(self, kind: Kind) -> &'static str {
@@ -121,9 +129,9 @@ impl Picker {
             .id("history-summary")
             .role(Role::Status)
             .aria_label(spoken)
-            .h(px(15.))
+            .h(p.grow(15.))
             .text_size(p.interface.px(12.))
-            .line_height(px(15.))
+            .line_height(p.interface.line(15.))
             .font_weight(p.interface.emphasis())
             .text_ellipsis()
             .child(text)
@@ -138,8 +146,8 @@ impl Picker {
                 .id("picker-title")
                 .role(Role::Heading)
                 .aria_label(self.title())
-                .text_size(p.interface.px(if layout.width < 350. { 15. } else { 16. }))
-                .line_height(px(21.))
+                .text_size(p.interface.px(if layout.holds(350.) { 16. } else { 15. }))
+                .line_height(p.interface.line(21.))
                 .font_weight(p.interface.emphasis())
                 .text_ellipsis()
                 .child(self.title())
@@ -166,7 +174,7 @@ impl Picker {
                                 .whitespace_nowrap()
                                 .text_color(rgb(p.muted))
                                 .text_size(p.interface.px(11.5))
-                                .line_height(px(15.))
+                                .line_height(p.interface.line(15.))
                                 .child("Clears on lock"),
                         )
                     }),
@@ -185,7 +193,7 @@ impl Picker {
                         .aria_label(label)
                         .track_focus(&self.action_focus)
                         .aria_disabled(!enabled)
-                        .h(px(29.))
+                        .h(p.grow(29.))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -286,7 +294,7 @@ impl Picker {
             Row::Character(symbol) => (symbol.name.into(), symbol.category.into(), symbol.name.to_owned()),
         };
         let compact = self.layout.compact;
-        let show_detail = self.layout.width >= 306.
+        let show_detail = self.layout.holds(306.)
             && (i == self.first
                 || !matches!((self.rows[i - 1], row), (Row::Character(a), Row::Character(b)) if a.category == b.category));
         let ready = self.history.can_copy();
@@ -314,13 +322,13 @@ impl Picker {
             .when(self.kind == Kind::Characters, |d| {
                 d.child(
                     div()
-                        .w(px(if compact { 24. } else { 34. }))
+                        .w(p.grow(if compact { 24. } else { 34. }))
                         .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(if compact { 20. } else { 24. }))
-                        .when(compact, |d| d.line_height(px(26.)))
+                        .text_size(p.interface.px(if compact { 20. } else { 24. }))
+                        .when(compact, |d| d.line_height(p.interface.line(26.)))
                         .when(detail == "Emoji", |d| d.font_family("Noto Color Emoji"))
                         .when(selected && detail != "Emoji", |d| d.text_color(rgb(color)))
                         .child(text.to_owned()),
@@ -423,27 +431,26 @@ impl Picker {
                 .when(self.history.failed.is_some(), |d| {
                     d.child(shortcut("Tab", "retry", p.ui))
                 })
-                .when(
-                    total == 0 || layout.width >= 375. || self.history.failed.is_none(),
-                    |d| d.child(shortcut("Esc", "close", p.ui)),
-                );
+                .when(total == 0 || layout.holds(375.) || self.history.failed.is_none(), |d| {
+                    d.child(shortcut("Esc", "close", p.ui))
+                });
         }
         if total == 0 {
             let hint = match self.kind {
                 Kind::History if self.history.items.is_empty() => "Copy text in an app to keep it here.",
                 Kind::History => "Try different text or reset the search.",
-                Kind::Characters if layout.width < 286. => "Try another name.",
+                Kind::Characters if !layout.holds(286.) => "Try another name.",
                 Kind::Characters => "Try another name or keyword.",
             };
             return bar
                 .child(div().min_w_0().text_ellipsis().child(hint))
-                .when(layout.width >= 355., |d| d.child(shortcut("Esc", "close", p.ui)));
+                .when(layout.holds(355.), |d| d.child(shortcut("Esc", "close", p.ui)));
         }
         if self.selected == super::Selection::Lost {
             return bar
                 .child("Selection removed")
                 .child(shortcut("↑ ↓", "choose", p.ui))
-                .when(layout.width >= 355., |d| d.child(shortcut("Esc", "close", p.ui)));
+                .when(layout.holds(355.), |d| d.child(shortcut("Esc", "close", p.ui)));
         }
         let count = self.count();
         bar.child(
@@ -456,18 +463,18 @@ impl Picker {
                 .text_ellipsis()
                 .child(count),
         )
-        .when(total > 1 && layout.width >= 355., |d| {
+        .when(total > 1 && layout.holds(355.), |d| {
             d.child(shortcut("↑ ↓", "choose", p.ui))
         })
         .child(shortcut("Enter", "copy", p.ui))
-        .when(layout.width >= 286., |d| d.child(shortcut("Esc", "close", p.ui)))
+        .when(layout.holds(286.), |d| d.child(shortcut("Esc", "close", p.ui)))
     }
 }
 
 impl Render for Picker {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::fit(w.viewport_size(), self.kind);
         let p = self.model.read(cx).palette();
+        let layout = Layout::fit(w.viewport_size(), self.kind, p.text_size());
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
             if layout.compact != self.layout.compact {

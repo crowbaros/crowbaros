@@ -348,6 +348,7 @@ fn apply(
                 | AppearanceField::Studio
                 | AppearanceField::Accent
                 | AppearanceField::HighContrast
+                | AppearanceField::TextSize
         )
     }) {
         let report = super::projection::project(paths, lock, super::projection::Projection::Changes);

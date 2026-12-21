@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{BAR_HEIGHT, DOCK_HEIGHT, Layout, card, follow_agent, resize, show, window};
+use crate::ui::{bar_strip, display_palette, text_sizes};
 use crate::{launcher_client::LauncherClient, tests::test_model};
 use crowbar_protocol::notifications::Urgency;
 use gpui::{FontWeight, TestAppContext, TestDispatcher, TextRun, font, px, size};
@@ -13,26 +14,34 @@ fn even_three_persistent_cards_leave_the_dock_clear_at_high_scale(cx: &mut TestA
         for scale in (120..=360).rev().step_by(30) {
             let (width, height) = (640 * 120 / scale, 400 * 120 / scale);
             resize(width, height, cx);
-            cx.update(|cx| follow_agent(&model, cx));
-            cx.run_until_parked();
-            let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
-            assert!(
-                place.top > BAR_HEIGHT && place.top + place.height + DOCK_HEIGHT < height as f32,
-                "{id} cards at {width}×{height}: {place:?}"
-            );
-            let mut view = window(&model, cx);
-            let mut bottom = px(0.);
-            let selectors = [
-                "notification-source-1",
-                "notification-source-2",
-                "notification-source-3",
-            ];
-            for &selector in selectors[..id as usize].iter().rev() {
-                let app = view.debug_bounds(selector).unwrap();
-                assert!(app.top() > bottom && app.size.height >= px(15.), "{app:?}");
-                bottom = app.bottom();
+            for pixels in text_sizes::WALK {
+                let p = display_palette(text_sizes::set(&model, pixels, cx), width as f32);
+                cx.update(|cx| follow_agent(&model, cx));
+                cx.run_until_parked();
+                let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
+                let at = format!("{id} cards at {width}×{height} and {pixels} px");
+                assert!(
+                    place.top > bar_strip(p.text_size(), width as f32)
+                        && place.top + place.height + DOCK_HEIGHT < height as f32,
+                    "{at}: {place:?}"
+                );
+                let mut view = window(&model, cx);
+                let mut bottom = px(0.);
+                let selectors = [
+                    "notification-source-1",
+                    "notification-source-2",
+                    "notification-source-3",
+                ];
+                for &selector in selectors[..id as usize].iter().rev() {
+                    let app = view.debug_bounds(selector).unwrap();
+                    assert!(
+                        app.top() > bottom && app.size.height >= p.interface.px(16.) - px(1.),
+                        "{at}: {app:?}"
+                    );
+                    bottom = app.bottom();
+                }
+                assert!(bottom < px(place.height), "{at}");
             }
-            assert!(bottom < px(place.height));
         }
     }
 }
@@ -192,8 +201,8 @@ fn long_messages_keep_their_inset_on_a_short_desktop(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn a_visible_notification_reflows_when_the_interface_font_changes() {
-    use crowbar_theme::typography::{FontEdits, Size, Weight};
+fn a_visible_notification_reflows_when_the_text_size_changes() {
+    use crowbar_theme::typography::{FontEdits, TextSize, Weight};
 
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
@@ -202,8 +211,8 @@ fn a_visible_notification_reflows_when_the_interface_font_changes() {
     resize(1280, 800, &mut cx);
     let apply = |size, weight, cx: &mut TestAppContext| {
         let mut update = crate::theme_catalog::fallback(false, None);
+        update.saved.catalog.active.text_size = TextSize::new(size).unwrap();
         FontEdits {
-            interface_size: Some(size),
             interface_weight: Some(weight),
             ..Default::default()
         }
@@ -211,7 +220,7 @@ fn a_visible_notification_reflows_when_the_interface_font_changes() {
         cx.update(|cx| assert!(crate::apply_appearance(&model, update, cx)));
         cx.run_until_parked();
     };
-    apply(Size::Small, Weight::Regular, &mut cx);
+    apply(11, Weight::Regular, &mut cx);
     show(
         &model,
         1,
@@ -226,11 +235,73 @@ fn a_visible_notification_reflows_when_the_interface_font_changes() {
     };
     let (handle, small) = model.read_with(&cx, |m, _| m.notify_window.unwrap());
     assert_eq!(lines(&cx), 1);
-    apply(Size::Large, Weight::Bold, &mut cx);
-    let (current, large) = model.read_with(&cx, |m, _| m.notify_window.unwrap());
+    apply(13, Weight::Bold, &mut cx);
+    let (current, medium) = model.read_with(&cx, |m, _| m.notify_window.unwrap());
     assert_eq!(current, handle);
     assert_eq!(lines(&cx), 2);
-    assert!(large.height > small.height + 12., "{small:?} to {large:?}");
-    apply(Size::Small, Weight::Regular, &mut cx);
+    assert!(medium.height > small.height + 12., "{small:?} to {medium:?}");
+    apply(20, Weight::Bold, &mut cx);
+    let large = model.read_with(&cx, |m, _| m.notify_window.unwrap().1);
+    assert!(lines(&cx) >= 2);
+    assert!(large.height > medium.height + 12., "{medium:?} to {large:?}");
+    let strip = |pixels| crate::ui::bar_strip(TextSize::new(pixels).unwrap(), 1280.);
+    assert_eq!(large.top - small.top, strip(20) - strip(11));
+    assert!(strip(20) > BAR_HEIGHT && strip(11) == BAR_HEIGHT);
+    apply(11, Weight::Regular, &mut cx);
     assert_eq!(model.read_with(&cx, |m, _| m.notify_window.unwrap().1), small);
+}
+
+#[test]
+fn three_cards_hold_their_lines_between_the_bar_and_dock_at_every_text_size() {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut cx);
+    for (width, height) in [(1280, 800), (640, 400)] {
+        resize(width, height, &mut cx);
+        for id in 1..=3 {
+            show(
+                &model,
+                id,
+                "Copy complete",
+                "The selected files are ready in your project folder.",
+                &mut cx,
+            );
+        }
+        let mut heights = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&model, pixels, &mut cx);
+            cx.update(|cx| follow_agent(&model, cx));
+            cx.run_until_parked();
+            let place = model.read_with(&cx, |m, _| m.notify_window.unwrap().1);
+            assert!(
+                place.top > bar_strip(p.text_size(), width as f32)
+                    && place.top + place.height + DOCK_HEIGHT < height as f32,
+                "{pixels} at {width}×{height}: {place:?}"
+            );
+            let (rows, pad) = model.read_with(&cx, |m, cx| {
+                let layout = &super::super::cards_window(m).unwrap().read(cx).unwrap().layout;
+                let rows = layout
+                    .rows
+                    .iter()
+                    .map(|row| row.height(layout.spacing, p.interface))
+                    .collect::<Vec<_>>();
+                (rows, layout.spacing.pad)
+            });
+            let mut view = window(&model, &mut cx);
+            let mut bottom = px(0.);
+            for (id, row) in [1, 2, 3].into_iter().zip(rows).rev() {
+                let app = view.debug_bounds(&*format!("notification-source-{id}").leak()).unwrap();
+                assert!(app.top() > bottom, "{pixels}: {app:?} under {bottom:?}");
+                assert_eq!(app.size.height, p.interface.px(16.), "{pixels}");
+                bottom = app.top() - px(pad + 1.) + px(row);
+                assert!(
+                    bottom <= px(place.height) + px(0.5),
+                    "{pixels}: {bottom:?} in {place:?}"
+                );
+            }
+            heights.push(place.height);
+        }
+        assert!(heights[2] > heights[1] && heights[1] > heights[0], "{heights:?}");
+    }
 }

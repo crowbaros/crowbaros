@@ -364,3 +364,53 @@ fn keyboard_shortcuts_still_work_when_a_focused_approval_disappears(cx: &mut Tes
     let tree = assert_window_tree(cx);
     assert_eq!(tree.find(Role::Tab, "Recent").unwrap().selected, Some(true));
 }
+
+#[gpui::test]
+fn every_page_draws_its_text_at_the_persons_size_and_keeps_its_controls_apart(cx: &mut TestAppContext) {
+    use crowbar_ui::{UiPalette, crowbar_theme::typography::TextSize};
+
+    let (app, cx) = window(cx);
+    let scale = f64::from(cx.update(|w, _| w.scale_factor()));
+    for (width, height) in [(520_f32, 420_f32), (900., 640.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for page in ["Send", "Recent", "Settings"] {
+            click(cx, Role::Tab, page);
+            let mut widths = Vec::new();
+            for text in [11, 13, 20] {
+                let text_size = TextSize::new(text).unwrap();
+                app.update(cx, |app, cx| {
+                    app.set_palette(UiPalette::default().with_text_size(text_size), cx);
+                });
+                cx.run_until_parked();
+                let at = format!("{page} at {width}x{height} and {text}px");
+                let tree = assert_window_tree(cx);
+                let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (&a.name, &b.name)).collect();
+                assert!(crossings.is_empty(), "{at}: {crossings:?}");
+                for control in tree.controls.iter().filter(|c| !c.hidden) {
+                    if let Some(b) = control.bounds {
+                        assert!(
+                            b.x0 >= 0.
+                                && b.y0 >= 0.
+                                && b.x1 <= f64::from(width) * scale
+                                && b.y1 <= f64::from(height) * scale,
+                            "{at}: {} {b:?}",
+                            control.name
+                        );
+                    }
+                }
+                let tab = tree.find(Role::Tab, page).unwrap().bounds.unwrap();
+                assert_eq!(tab.height() / scale, f64::from(text_size.grow(34.)), "{at}");
+                let label = f64::from(text_size.scale(13.) * std::f32::consts::GOLDEN_RATIO);
+                assert!(
+                    tab.height() / scale >= label - 0.5,
+                    "{at}: a tab holds a line of its text"
+                );
+                widths.push(tab.width());
+            }
+            assert!(
+                widths[0] < widths[1] && widths[1] < widths[2],
+                "{page} at {width}: {widths:?}"
+            );
+        }
+    }
+}

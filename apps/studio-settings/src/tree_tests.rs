@@ -18,6 +18,7 @@ mod network;
 mod sound;
 mod storage;
 mod styles;
+mod text_size;
 mod typography;
 mod windows;
 
@@ -2400,7 +2401,8 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("end down right");
         keypress(cx, "ctrl-shift-t");
         super::styles::choose(cx, "Font pair", "Modern");
-        super::styles::choose(cx, "Interface size", "Large");
+        let text_size = crowbar_theme::typography::TextSize::new(15).unwrap();
+        super::typography::step_to(cx, text_size);
         super::styles::choose(cx, "Monospace weight", "Semibold");
         click_control(cx, Role::Switch, "Lock interface font");
         keypress(cx, "ctrl-shift-o");
@@ -2445,6 +2447,7 @@ pub(crate) mod tests {
             assert_eq!(current.colors(), &harbor.colors);
             assert_eq!(current.preferences().reduced_motion, revision == 1);
             assert_eq!(current.preferences().studio, studio);
+            assert_eq!(current.preferences().text_size, text_size);
             let cursor = current.cursor().resolve();
             assert_eq!(cursor.family.value, crowbar_theme::cursor::Family::Solid);
             assert_eq!(cursor.size.value.pixels(), 40);

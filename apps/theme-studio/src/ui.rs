@@ -461,6 +461,7 @@ impl Studio {
         UiPalette {
             interface: self.palette.interface,
             mono: self.palette.mono,
+            room: self.palette.room,
             ..UiPalette::from_display(&self.samples.draft(self.palette, draft))
         }
     }
@@ -1450,7 +1451,7 @@ impl ControlSpec {
             },
         )
         .h(px(32.))
-        .px_3()
+        .px(px(12.))
         .rounded(px(7.))
         .whitespace_nowrap()
         .flex_shrink_0()

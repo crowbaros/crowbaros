@@ -177,12 +177,12 @@ pub(super) fn compact(
     cx: &mut TestAppContext,
     store: ThemeStore,
 ) -> (gpui::Entity<super::Studio>, &mut VisualTestContext) {
-    use crowbar_theme::typography::{Size, Weight};
+    use crowbar_theme::typography::Weight;
     cx.update(init);
     let (studio, cx) = window(cx, store, None);
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
-            s.palette.interface.size = Size::Large;
+            s.palette = s.palette.with_text_size(super::large_text());
             s.palette.interface.weight = Weight::Bold;
             s.palette.contrast = crowbar_theme::accessibility::ContrastMode::High;
             cx.notify();
@@ -239,7 +239,7 @@ fn draft_samples_and_comparison_honor_a_locked_accent_without_painting_it_into_t
     cx.update(|_, cx| {
         studio.update(cx, |s, cx| {
             s.palette.interface.weight = crowbar_theme::typography::Weight::Bold;
-            s.palette.mono.size = crowbar_theme::typography::Size::Large;
+            s.palette = s.palette.with_text_size(super::largest_text());
             let sample = s.preview_palette();
             assert_eq!(sample.accent, expected.colors.accent);
             assert_eq!(sample.interface, s.palette.interface);

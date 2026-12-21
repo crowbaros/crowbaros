@@ -1,5 +1,5 @@
 use super::MAX_INPUT_BYTES;
-use crowbar_actions::appearance::{Theme, Wallpaper};
+use crowbar_actions::appearance::{TextSize, Theme, Wallpaper};
 use crowbar_actions::describe::ActionId;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::transfer::item_from_path;
@@ -373,8 +373,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                         }
                     }
                     "--font-pair" | "--reset-fonts" | "--interface-family" | "--monospace-family"
-                    | "--interface-size" | "--monospace-size" | "--interface-weight" | "--monospace-weight"
-                    | "--lock-interface" | "--lock-monospace" => {
+                    | "--interface-weight" | "--monospace-weight" | "--lock-interface" | "--lock-monospace" => {
                         let key = match flag {
                             "--font-pair" => "pairing".to_owned(),
                             "--reset-fonts" => "reset".to_owned(),
@@ -416,6 +415,14 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     "--reduced-motion" => {
                         let val = take_val(&mut i)?;
                         map.insert("reduced_motion".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
+                    "--text-size" => {
+                        let size = take_val(&mut i)?
+                            .parse::<TextSize>()
+                            .map_err(|error| ActionError::invalid_input(error.to_string()))?;
+                        if map.insert("text_size".into(), Value::from(size.px())).is_some() {
+                            return Err(ActionError::invalid_input("Supply --text-size only once."));
+                        }
                     }
                     other => {
                         return Err(ActionError::invalid_input(format!(

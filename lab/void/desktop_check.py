@@ -22,7 +22,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots, text_size
 from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
@@ -206,6 +206,15 @@ def run_portal(session, built):
     portal.portal(session)
 
 
+def run_text_size(session, built):
+    """Unlock, and run the text size scenario alone (`--only text-size`)."""
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher',
+                                    'crowbaros-studio-settings', 'crowbar-portal', 'crowbar'),
+                   'The shell, Fulcrum, launcher service, Studio Settings, portal and crowbar match the build')
+    text_size.text_size(session)
+
+
 def run_launcher_entries(session, built):
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher',
@@ -240,7 +249,8 @@ ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer'
         'project-organization': run_project_organization,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'project-preferences': run_project_preferences,
-        'notifications': run_notifications, 'screenshot': run_screenshot, 'side': run_side, 'thread-links': run_thread_links,
+        'notifications': run_notifications, 'screenshot': run_screenshot, 'side': run_side,
+        'text-size': run_text_size, 'thread-links': run_thread_links,
         'turn-changes': run_turn_changes, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions,
         'viewer-originals': run_viewer_originals, 'windows': run_windows}
 

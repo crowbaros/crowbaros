@@ -387,8 +387,21 @@ The appearance watch and trial commands check the most recent reset
 number. An immediate status query or cancellation after a terminal
 reset cannot reuse an old preview while notification is pending.
 
+`set_text_size` takes `px`, the body text size in pixels, and saves it as
+the person's [text size](../../libs/crowbar-theme/README.md#text-size)
+through the appearance action. A value that is not one of the eight stops
+is refused. It changes no theme, wallpaper or display.
+
+GTK 3 apps read text scaling from GSettings, not from the portal, which
+GTK 4 apps and Chromium follow. So whenever the saved text size changes, whoever changed it, and
+when the shell first connects, the launcher runs
+`gsettings set org.gnome.desktop.interface text-scaling-factor` as the
+person on their session bus, with the same factor the
+[portal](../portal/README.md) serves. It runs once for each new size. A
+failure is logged and tried again at the next change.
+
 Successful `apply_theme`, `set_background`, `cycle_background`,
-`follow_theme_wallpaper` and `reset_appearance` replies include the
+`set_text_size`, `follow_theme_wallpaper` and `reset_appearance` replies include the
 `theme_id` and `revision` that request committed. If writing app
 configuration fails after the choice commits, the successful reply
 includes a short `notice` naming the app to check. Replies omit the person's file paths.

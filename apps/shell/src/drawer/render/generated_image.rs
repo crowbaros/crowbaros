@@ -67,7 +67,7 @@ impl AgentSurface {
                 .aria_label(label)
                 .aria_disabled(!enabled)
                 .max_w_full()
-                .min_h(px(style::CONTROL))
+                .min_h(p.grow(style::CONTROL))
                 .border_2()
                 .border_color(transparent_black())
                 .rounded(px(style::RADIUS_M))
@@ -148,7 +148,7 @@ impl AgentSurface {
             .items_start()
             .gap(px(4.))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.muted))
             .child(preview)
             .child(

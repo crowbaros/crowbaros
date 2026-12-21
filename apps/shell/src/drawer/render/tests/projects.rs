@@ -1892,24 +1892,19 @@ fn chooser_tips_only_expand_a_title_that_did_not_fit(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_activity_chooser_scales_its_heading_and_both_lines_of_each_choice(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
     bind(cx);
     let mut previous = None;
-    for scale in [Size::Small, Size::Medium, Size::Large] {
+    for scale in [11, 13, 20] {
         let model = new_thread_before_inventory(cx);
         model.update(cx, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
             catalog.active = crate::theme::embedded(&m.preferences);
-            FontEdits {
-                interface_size: Some(scale),
-                ..Default::default()
-            }
-            .apply(&mut catalog.active.typography);
+            catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
-        win.simulate_resize(size(px(360.), px(480.)));
+        win.simulate_resize(size(px(360.), px(640.)));
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         deliver(&view, win, projects());
         deliver(&view, win, waiting_threads(true, true));
@@ -1932,7 +1927,7 @@ fn the_activity_chooser_scales_its_heading_and_both_lines_of_each_choice(cx: &mu
                 option.size.height
             );
         }
-        assert!(option.bottom() <= px(480.));
+        assert!(option.bottom() <= px(640.));
         previous = Some((height, option.size.height));
         win.simulate_keystrokes("end enter");
         deliver(&view, win, request_source("second"));
@@ -2603,17 +2598,13 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
                 m.preferences.theme = theme;
                 let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
                 catalog.active = crate::theme::embedded(&m.preferences);
-                crowbar_theme::typography::FontEdits {
-                    interface_size: Some(crowbar_theme::typography::Size::Large),
-                    ..Default::default()
-                }
-                .apply(&mut catalog.active.typography);
+                catalog.active.text_size = super::text_size(20);
                 m.themes = Some(catalog);
                 m.drawer_columns.threads = std::num::NonZeroU16::new(224);
             });
             let (view, win) =
                 cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, popped, cx));
-            win.simulate_resize(size(px(width), px(760.)));
+            win.simulate_resize(size(px(width), px(super::text_size(20).grow(760.))));
             win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
             deliver(
                 &view,
@@ -2654,7 +2645,8 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             let stop = control_bounds(&view, win, "stop-thread:notes").unwrap();
             let details = control_bounds(&view, win, "thread-details:notes").unwrap();
             let path = control_bounds(&view, win, "project-details:one").unwrap();
-            assert!(row.size.height <= px(32.) && row.size.width > px(124.), "{row:?}");
+            let one_line = model.read_with(win, |m, _| m.palette().grow(32.));
+            assert!(row.size.height <= one_line && row.size.width > px(124.), "{row:?}");
             assert!(
                 row.right() <= stop.left() && stop.right() <= details.left(),
                 "{row:?} {stop:?} {details:?}"
@@ -2672,7 +2664,8 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             assert_eq!(harness.left(), model_name.left());
             let id = win.debug_bounds("detail-value-Model ID").unwrap();
             let palette = model.read_with(win, |m, _| m.palette());
-            assert_eq!(harness.size.height, palette.interface.px(18.));
+            let line = palette.interface.line(18.);
+            assert!(harness.size.height >= line && harness.size.height % line == px(0.));
             assert!(id.size.height >= palette.mono.px(18.));
             assert_eq!(id.size.height % palette.mono.px(18.), px(0.));
             let mark = win.debug_bounds("detail-harness-icon").unwrap();
@@ -3398,8 +3391,6 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
 
 #[gpui::test]
 fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut TestAppContext) {
-    use crowbar_theme::typography::{FontEdits, Size};
-
     bind(cx);
     cx.update(crowbar_ui::load_fonts);
     let model = new_thread_before_inventory(cx);
@@ -3437,15 +3428,11 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
         assert!(hint.bottom() <= button.top(), "{hint:?} over {button:?}");
         win.simulate_mouse_move(gpui::point(px(5.), px(100.)), None, Default::default());
     }
-    for scale in [Size::Medium, Size::Large] {
+    for scale in [11, 13, 20] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
             catalog.active = crate::theme::embedded(&m.preferences);
-            FontEdits {
-                interface_size: Some(scale),
-                ..Default::default()
-            }
-            .apply(&mut catalog.active.typography);
+            catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });
         for width in [320., 340., 360., 427., 520., 580., 640., 670., 680., 900.] {

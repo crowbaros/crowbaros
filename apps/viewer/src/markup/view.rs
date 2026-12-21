@@ -82,8 +82,8 @@ fn outlines(m: &Markup, view: Viewport, p: UiPalette) -> Vec<Div> {
 impl Viewer {
     fn markup_button(&self, name: &'static str, w: &Window) -> Stateful<Div> {
         button(name, None, name, self.palette, w, ButtonVariant::Ghost, !self.busy)
-            .h(px(32.))
-            .px_2()
+            .h(self.palette.grow(32.))
+            .px(px(8.))
             .rounded(px(7.))
             .whitespace_nowrap()
             .flex_none()
@@ -98,7 +98,7 @@ impl Viewer {
             .items_center()
             .justify_center()
             .gap(px(3.))
-            .h(px(TOOLS_HEIGHT))
+            .h(p.grow(TOOLS_HEIGHT))
             .bg(rgb(p.surface));
         if m.discard.is_some() {
             return toolbar;
@@ -189,9 +189,9 @@ impl Viewer {
             .flex_none()
             .flex()
             .items_center()
-            .gap_1()
-            .px_3()
-            .h(px(FOOT_HEIGHT))
+            .gap(px(4.))
+            .px(px(12.))
+            .h(p.grow(FOOT_HEIGHT))
             .bg(rgb(p.surface));
         if m.discard.is_some() {
             return row
@@ -252,7 +252,7 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .ml_2()
+                .ml(px(8.))
                 .text_color(rgb(p.muted))
                 .child(status),
         )
@@ -281,8 +281,8 @@ impl Viewer {
                     ButtonVariant::Ghost,
                     !self.busy,
                 )
-                .h(px(32.))
-                .px_2()
+                .h(p.grow(32.))
+                .px(px(8.))
                 .rounded(px(7.))
                 .flex_none()
                 .aria_label("Save a copy and create a theme in Theme Studio")
@@ -305,8 +305,8 @@ impl Viewer {
                 w.remove_window();
             }
         });
-        let mut viewport = m.editor.viewport(canvas(w));
-        viewport.origin.y -= canvas_top(w);
+        let mut viewport = m.editor.viewport(canvas(w, p));
+        viewport.origin.y -= canvas_top(w, p);
         let picture = rect(viewport.origin, viewport.size())
             .id("markup-picture")
             .role(Role::Image)

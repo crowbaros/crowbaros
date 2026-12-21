@@ -6,7 +6,7 @@ use gpui::{Div, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) fn section(p: Palette, w: &Window) -> Div {
     if Layout::fit(w) == Layout::Compact {
-        div().flex().flex_col().gap_3().line_height(px(17.))
+        div().flex().flex_col().gap_3().line_height(p.interface.line(17.))
     } else {
         card(p)
     }

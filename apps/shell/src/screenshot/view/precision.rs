@@ -105,8 +105,10 @@ pub(super) fn loupe(
     p: Palette,
 ) -> Div {
     let room = viewport.x.max(viewport.y) / 2.;
-    let side = (viewport.x.min(viewport.y).min(room) - 8.).floor().clamp(1., 144.);
-    let compact = side < 120.;
+    let side = (viewport.x.min(viewport.y).min(room) - 8.)
+        .floor()
+        .clamp(1., p.grow(144.).into());
+    let compact = side < f32::from(p.grow(120.));
     let x = position(pointer.x, viewport.x, side);
     let y = position(pointer.y, viewport.y, side);
     let color = frozen.rgb(center).unwrap_or_default();
@@ -129,8 +131,8 @@ pub(super) fn loupe(
         .shadow_md()
         .bg(rgb(p.canvas))
         .font(p.mono.font())
-        .text_size(px(if compact { 10. } else { 11. }))
-        .line_height(px(14.))
+        .text_size(p.mono.px(if compact { 10. } else { 11. }))
+        .line_height(p.mono.line(14.))
         .child(
             canvas(
                 |_, _, _| (),
@@ -148,11 +150,23 @@ pub(super) fn loupe(
                 .flex()
                 .flex_col()
                 .px(px(2.))
-                .child(div().flex().justify_between().child(coords).when(!compact, |d| {
-                    d.child(div().text_color(rgb(p.muted)).child(format!("{scale}×")))
-                }))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap(px(5.))
+                        .child(div().min_w_0().truncate().child(coords))
+                        .when(!compact, |d| {
+                            d.child(div().flex_none().text_color(rgb(p.muted)).child(format!("{scale}×")))
+                        }),
+                )
                 .when_some(dimensions, |d, text| {
-                    d.child(div().debug_selector(|| "Selection dimensions".into()).child(text))
+                    d.child(
+                        div()
+                            .debug_selector(|| "Selection dimensions".into())
+                            .truncate()
+                            .child(text),
+                    )
                 })
                 .child(
                     div()
@@ -162,9 +176,10 @@ pub(super) fn loupe(
                         .child(
                             crowbar_ui::compact::color_sample(p.ui, color)
                                 .size(px(10.))
+                                .flex_none()
                                 .rounded_full(),
                         )
-                        .child(hex),
+                        .child(div().min_w_0().truncate().child(hex)),
                 ),
         )
 }

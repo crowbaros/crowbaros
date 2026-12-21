@@ -33,9 +33,11 @@ emphasized labels use the same bundled family.
 `watch_user_palette` and `watch_component_theme` react to both the
 saved appearance and a completed font scan. Use `UiPalette.interface`
 for ordinary text and `UiPalette.mono` for paths and code. Each
-`Typeface` supplies its own font, weight, emphasis and size. Medium
-keeps the base size. Large adds two logical pixels. Small takes one
-pixel off text above 10px and leaves smaller labels alone.
+`Typeface` supplies its own font, weight and emphasis, and carries the
+person's text size: `px(designed)` is a size designed beside 13 px body
+text at that size, and `line(designed)` a pixel line height.
+`UiPalette::grow(designed)` is a measure that holds text, never smaller
+than designed.
 
 The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
 behind two sample windows, a bar and a dock. The front window shows the

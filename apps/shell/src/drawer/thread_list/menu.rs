@@ -120,7 +120,7 @@ impl AgentSurface {
                 div()
                     .relative()
                     .w_full()
-                    .h(px(style::CONTROL))
+                    .h(p.grow(style::CONTROL))
                     .px(px(6.))
                     .rounded(px(style::RADIUS_S))
                     .bg(rgb(p.canvas))
@@ -198,7 +198,8 @@ impl AgentSurface {
         }
         self.dispatch_intent(AgentIntent::MenuOpened, window, cx);
         let within: f32 = window.viewport_size().width.into();
-        let (menu_left, _) = place_menu((at.x.into(), 0.), (MENU_WIDTH, 0.), (within, f32::MAX));
+        let measure = MenuMeasure::new(self.palette(cx));
+        let (menu_left, _) = place_menu((at.x.into(), 0.), (measure.width, 0.), (within, f32::MAX));
         let reply = (kind == RowKind::Thread)
             .then(|| {
                 let state = self.model.read(cx).agent.state();
@@ -218,7 +219,7 @@ impl AgentSurface {
             at,
             row: matches!(kind, RowKind::Project { .. }).then_some(0),
             copy_open: false,
-            copy_beside: kind != RowKind::Draft && copy_menu_beside(menu_left, COPY_WIDTH, within).is_some(),
+            copy_beside: kind != RowKind::Draft && copy_menu_beside(menu_left, within, measure).is_some(),
             kind,
             copy_row: None,
         });
@@ -266,7 +267,8 @@ impl AgentSurface {
             return;
         };
         let size = window.viewport_size();
-        let at = point((size.width - px(MENU_WIDTH)) / 2., (size.height * 0.16).min(px(120.)));
+        let width = MenuMeasure::new(self.palette(cx)).width;
+        let at = point((size.width - px(width)) / 2., (size.height * 0.16).min(px(120.)));
         self.open_thread_menu(thread, at, window, cx);
         if let Some(menu) = &mut self.thread_menu {
             menu.query = Some(String::new());
@@ -552,7 +554,7 @@ impl AgentSurface {
             .when(on, StatefulInteractiveElement::aria_active_descendant)
             .relative()
             .w_full()
-            .h(px(MENU_ITEM))
+            .h(p.grow(MENU_ITEM))
             .px(px(10.))
             .rounded(px(style::RADIUS_S))
             .flex()
@@ -639,15 +641,21 @@ impl AgentSurface {
         let (groups, copies) = self.menu_entries(cx)?;
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
-        let header = if menu.query.is_some() { MENU_ITEM } else { 0. };
+        let measure = MenuMeasure::new(p);
+        let header = if menu.query.is_some() { measure.item } else { 0. };
         let (left, top) = place_menu(
             (menu.at.x.into(), menu.at.y.into()),
-            (MENU_WIDTH, menu_height(&groups) + header),
+            (measure.width, menu_height(&groups, measure) + header),
             within,
         );
 
         let mut panel = self
-            .menu_panel("thread-menu", if project { "Project" } else { "Thread" }, MENU_WIDTH, p)
+            .menu_panel(
+                "thread-menu",
+                if project { "Project" } else { "Thread" },
+                measure.width,
+                p,
+            )
             .left(px(left))
             .top(px(top));
         if let Some(query) = &menu.query {
@@ -685,7 +693,7 @@ impl AgentSurface {
             for entry in group {
                 let opens = matches!(entry.item, MenuItem::Copy | MenuItem::ProjectIcon);
                 if opens {
-                    copy_row_top = top + MENU_PAD + index as f32 * MENU_ITEM + group_ix as f32 * MENU_GROUP_GAP;
+                    copy_row_top = top + MENU_PAD + index as f32 * measure.item + group_ix as f32 * MENU_GROUP_GAP;
                 }
                 let on = menu.row == Some(index) || (opens && menu.copy_open);
                 panel = panel.child(self.menu_item(entry, on, opens, p, cx));
@@ -694,13 +702,12 @@ impl AgentSurface {
         }
 
         let copy_panel = menu.copy_open.then(|| {
-            let size = (COPY_WIDTH, 2. * MENU_PAD + copies.len() as f32 * MENU_ITEM);
-            let (x, y) = place_copy_menu((left, top), copy_row_top, size, within);
+            let (x, y) = place_copy_menu((left, top), copy_row_top, copies.len(), within, measure);
             let mut copy_panel = self
                 .menu_panel(
                     "thread-copy-menu",
                     if project { "Project icon" } else { "Copy" },
-                    COPY_WIDTH,
+                    measure.copy_width,
                     p,
                 )
                 .left(px(x))

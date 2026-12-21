@@ -138,6 +138,32 @@ def scheme(session):
     return out.split()[-1] if out.split() else ''
 
 
+def scaling_factor(reply):
+    """The double `dbus-send` printed last, or None."""
+    words = reply.split()
+    try:
+        return float(words[-1])
+    except (IndexError, ValueError):
+        return None
+
+
+def text_scaling(session):
+    """GTK's text scaling factor, as the portal gives it to the person."""
+    out = session.run(_as_app('dbus-send --session --print-reply=literal '
+                              '--dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop '
+                              'org.freedesktop.portal.Settings.ReadOne '
+                              'string:org.gnome.desktop.interface string:text-scaling-factor'), timeout=40)
+    return scaling_factor(out)
+
+
+def changed_share(before, after):
+    """The share, 0 to 1, of the pixels of one area that differ between two
+    captures of it."""
+    count = min(len(before), len(after)) // 3
+    changed = sum(1 for i in range(0, count * 3, 3) if before[i:i + 3] != after[i:i + 3])
+    return changed / count if count else 0.0
+
+
 def _as_app(command):
     """A guest command that runs `command` as the launcher runs an app: as
     the person, with their groups, in the apps' environment and their home."""

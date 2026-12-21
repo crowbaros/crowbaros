@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod fields;
+mod size;
 
 use super::{
     AppearanceState, Settings, Tools,
@@ -21,6 +22,7 @@ fn change(this: &mut Settings, edit: FontEdits, cx: &mut Context<Settings>) {
 
 pub(super) struct Controls {
     pair: Field,
+    size: size::Stepper,
     interface: Fields,
     monospace: Fields,
 }
@@ -29,6 +31,7 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
             pair: Field::new("Font pair", cx),
+            size: size::Stepper::new(cx),
             interface: Fields::new(Kind::Interface, cx),
             monospace: Fields::new(Kind::Monospace, cx),
         }
@@ -39,7 +42,10 @@ impl Controls {
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.pair.is_focused(window) || self.interface.focused(window) || self.monospace.focused(window)
+        self.pair.is_focused(window)
+            || self.size.focused(window)
+            || self.interface.focused(window)
+            || self.monospace.focused(window)
     }
 
     pub(super) fn prepare(&mut self, state: &AppearanceState, w: &mut Window, cx: &mut Context<Settings>) {
@@ -66,7 +72,7 @@ impl Controls {
             editable,
             ..
         } = *editor;
-        let Tools { palette: p, window, cx } = *tools;
+        let Tools { palette: p, cx, .. } = *tools;
         let fonts = state.typography();
         let resolved = FontBook::current(cx).resolve(fonts);
         let hint = match (fonts.locked.interface, fonts.locked.monospace) {
@@ -81,7 +87,7 @@ impl Controls {
         }
         .requested()
         .pairing();
-        let stack = super::content_width(window) < 600.;
+        let stack = tools.width() < 600.;
         div().flex().flex_col().child(
             div()
                 .id("typography-details")
@@ -123,6 +129,7 @@ impl Controls {
                             .child(hint),
                     )
                 })
+                .child(self.size.render(state.displayed().text_size, editable, tools))
                 .child(
                     div()
                         .when(stack, |d| d.flex().flex_col().gap_1())
@@ -174,7 +181,7 @@ fn preview<F: std::fmt::Display>(
     stack: bool,
 ) -> Div {
     let p = tools.palette;
-    let compact = super::content_width(tools.window) < 320. || crate::layout::Layout::short(tools.window);
+    let compact = tools.width() < 320. || crate::layout::Layout::short(tools.window);
     let (size, example) = match (fields.kind, compact) {
         (Kind::Interface, false) => (TEXT_BODY, "Search files and folders"),
         (Kind::Interface, true) => (TEXT_BODY, "Search files"),
@@ -182,12 +189,7 @@ fn preview<F: std::fmt::Display>(
         (Kind::Monospace, true) => (TEXT_TECHNICAL, "0O 1lI {42} ~/src"),
     };
     let mut source = match font.choice_source {
-        Source::Locked => format!(
-            "{:?} · {:?} · {}",
-            font.value.size,
-            font.value.weight,
-            font.choice_source.label()
-        ),
+        Source::Locked => format!("{:?} · {}", font.value.weight, font.choice_source.label()),
         source => source.label().to_owned(),
     };
     if let Some(note) = FontBook::current(tools.cx).weight_note(face.family) {
@@ -227,21 +229,21 @@ fn preview<F: std::fmt::Display>(
                     .child(
                         div()
                             .text_size(face.px(if compact { 13. } else { 20. }))
-                            .line_height(px(if compact { 20. } else { 30. }))
+                            .line_height(face.line(if compact { 20. } else { 30. }))
                             .child(face.family),
                     )
                     .child(
                         div()
                             .text_size(face.px(size))
-                            .line_height(px(if compact { 19. } else { 22. }))
+                            .line_height(face.line(if compact { 19. } else { 22. }))
                             .child(example),
                     )
                     .when(compact && missing, |d| {
                         d.child(
                             div()
                                 .font(p.interface.font())
-                                .text_size(p.interface.px(11.).min(px(12.)))
-                                .line_height(px(16.))
+                                .text_size(p.interface.px(11.))
+                                .line_height(p.interface.line(16.))
                                 .text_color(rgb(p.muted))
                                 .child(format!("Missing {}", font.choice.family)),
                         )

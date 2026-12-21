@@ -154,7 +154,7 @@ impl BluetoothPage {
             .aria_label("Bluetooth power")
             .aria_description(details)
             .aria_toggled(toggled(powered))
-            .min_h(px(26.))
+            .min_h(p.grow(26.))
             .px(px(4.))
             .py_0()
             .gap_1()
@@ -230,7 +230,12 @@ impl BluetoothPage {
 
 fn section(p: Palette, w: &Window) -> Div {
     if Layout::fit(w) == Layout::Compact {
-        div().flex().flex_col().min_w_0().line_height(px(16.)).gap_1()
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .line_height(p.interface.line(16.))
+            .gap_1()
     } else {
         card(p)
     }

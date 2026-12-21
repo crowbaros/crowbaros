@@ -26,6 +26,53 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 288.;
 /// The widest a thread's column grows, so lines stay readable.
 pub(crate) const COLUMN_MAX: f32 = 680.;
 
+/// A field without chrome of its own, as one of the drawer's bars or rows
+/// holds it: its text's designed size, and its height with that text's line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Field {
+    pub(crate) text: f32,
+    pub(crate) height: f32,
+    pub(crate) padding: f32,
+}
+
+impl Field {
+    const LINE: f32 = 20.;
+
+    /// `input` with this field's measures at the person's text size.
+    pub(crate) fn fit(self, input: crowbar_ui::TextInput, p: crowbar_ui::UiPalette) -> crowbar_ui::TextInput {
+        let mut input = input
+            .with_style(crowbar_ui::TextInputStyle::Bare)
+            .with_text_size(self.text)
+            .with_line_height(Self::LINE)
+            .with_inner_height(self.height)
+            .with_inner_padding(self.padding);
+        input.set_palette(p);
+        input
+    }
+}
+
+/// The height below which a drawer is cramped: too short to hold larger text in taller rows.
+const CRAMPED_BELOW: f32 = 560.;
+/// The largest body text a cramped drawer draws, in pixels, in rows of their designed height.
+const CRAMPED_TEXT: u8 = 13;
+
+/// `p` as a drawer `height` tall draws it: the person's text size, capped while the drawer is cramped.
+pub(crate) fn fitted(mut p: Palette, height: Option<f32>) -> Palette {
+    let most = crowbar_theme::typography::TextSize::new(CRAMPED_TEXT);
+    if let (Some(height), Some(most)) = (height, most)
+        && height < CRAMPED_BELOW
+    {
+        p.ui = p.ui.cramped(most);
+    }
+    p
+}
+
+/// Whether a surface is shorter than `designed`, a height that holds what it
+/// must beside the default text: larger text needs more room for the same.
+pub(crate) fn shorter_than(window: &Window, designed: f32, p: Palette) -> bool {
+    window.viewport_size().height < p.grow(designed)
+}
+
 pub(crate) fn column_inset(width: f32) -> f32 {
     ((width - COLUMN_MAX) / 2.).max(0.) + GUTTER
 }

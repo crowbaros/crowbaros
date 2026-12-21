@@ -885,10 +885,8 @@ fn typography_flags_and_json_keep_the_requested_font_visible_through_switching_a
     for (flag, value) in [
         ("--font-pair", "modern"),
         ("--interface-family", "ibm-plex-sans"),
-        ("--interface-size", "large"),
         ("--interface-weight", "semibold"),
         ("--monospace-family", "space-mono"),
-        ("--monospace-size", "small"),
         ("--monospace-weight", "bold"),
         ("--lock-interface", "false"),
         ("--lock-monospace", "true"),
@@ -898,12 +896,9 @@ fn typography_flags_and_json_keep_the_requested_font_visible_through_switching_a
     }
     let first = result(&home, &args);
     let summary = run(&home, &["appearance", "get"], None);
+    assert!(summary.contains("IBM Plex Sans · Semibold · This theme"), "{summary}");
     assert!(
-        summary.contains("IBM Plex Sans · Large · Semibold · This theme"),
-        "{summary}"
-    );
-    assert!(
-        summary.contains("Space Mono · Small · Bold · Locked across themes"),
+        summary.contains("Space Mono · Bold · Locked across themes"),
         "{summary}"
     );
     let switched = result(
@@ -932,7 +927,8 @@ fn typography_flags_and_json_keep_the_requested_font_visible_through_switching_a
     assert_eq!(reset["typography"]["monospace"]["family"], "space-mono");
     for bad in [
         "--lock-interface=auto",
-        "--monospace-size=99",
+        "--monospace-size=small",
+        "--interface-size=large",
         "--font-pair=unknown",
         "--interface-family=space-mono",
     ] {
@@ -941,6 +937,53 @@ fn typography_flags_and_json_keep_the_requested_font_visible_through_switching_a
     refused(
         &home,
         &["appearance", "set", "--font-pair=modern", "--font-pair=industrial"],
+        ErrorKind::InvalidInput,
+    );
+    assert_eq!(result(&home, &["appearance", "get"])["revision"], 4);
+}
+
+#[test]
+fn the_text_size_flag_sets_one_size_that_outlives_a_theme_change_until_it_is_undone() {
+    let home = TempHome::new("text-size");
+    let help = run(&home, &["appearance", "set", "--help"], None);
+    assert!(help.contains("--text-size <11|12|13|14|15|16|18|20>"), "{help}");
+    assert_eq!(result(&home, &["appearance", "get"])["text_size"], 13);
+    assert_eq!(
+        result(&home, &["appearance", "set", "--text-size", "18"])["text_size"],
+        18
+    );
+    let switched = result(&home, &["appearance", "set", "--theme", "light"]);
+    assert_eq!(
+        (&switched["theme"], &switched["text_size"]),
+        (&json!("light"), &json!(18))
+    );
+    let summary = run(&home, &["appearance", "get"], None);
+    assert!(summary.contains("text-size: 18 px"), "{summary}");
+    let smaller = result(&home, &["appearance", "set", "--input", r#"{"text_size":11}"#]);
+    assert_eq!(smaller["text_size"], 11);
+    let history = result(&home, &["appearance", "history"]);
+    assert_eq!(history["entries"][0]["fields"], json!(["text-size"]));
+    assert_eq!(history["entries"][0]["before"]["text_size"], 18);
+    assert_eq!(history["entries"][0]["after"]["text_size"], 11);
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(report.contains("18 px → 11 px"), "{report}");
+    assert_eq!(result(&home, &["theme", "undo"])["text_size"], 18);
+    for bad in [
+        "--text-size=17",
+        "--text-size=large",
+        "--text-size=",
+        "--text-size=13.5",
+    ] {
+        refused(&home, &["appearance", "set", bad], ErrorKind::InvalidInput);
+    }
+    refused(
+        &home,
+        &["appearance", "set", "--text-size=12", "--text-size=14"],
+        ErrorKind::InvalidInput,
+    );
+    refused(
+        &home,
+        &["appearance", "set", "--input", r#"{"text_size":17}"#],
         ErrorKind::InvalidInput,
     );
     assert_eq!(result(&home, &["appearance", "get"])["revision"], 4);

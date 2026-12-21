@@ -42,7 +42,7 @@ fn file_name(path: &str, p: Palette) -> Div {
         .flex()
         .flex_wrap()
         .min_w_0()
-        .text_size(px(style::UI))
+        .text_size(p.interface.px(style::UI))
         .text_color(rgb(p.text))
         .font_weight(FontWeight::MEDIUM)
         .child(
@@ -85,8 +85,8 @@ impl AgentSurface {
             .when(!open, |d| d.rounded(px(style::RADIUS_S)))
             .px(px(5.))
             .py(px(2.))
-            .text_size(px(style::SMALL))
-            .line_height(px(18.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.text))
             .cursor_pointer()
             .focus_visible(move |s| s.border_color(rgb(p.focus)))
@@ -137,7 +137,7 @@ impl AgentSurface {
                 .focus_visible(move |s| s.border_color(rgb(p.focus)))
                 .when(state.task_parent().is_none(), |button| {
                     button
-                        .w(px(128.))
+                        .w(p.grow(128.))
                         .child(icon(glyph, p.text, 15.).mr(px(6.)))
                         .child(title)
                 })
@@ -173,7 +173,7 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .text_size(px(style::UI))
+            .text_size(p.interface.px(style::UI))
             .text_color(rgb(p.muted));
         let number = format!("Turn {turn}");
         if previous.is_none() && later.is_none() {
@@ -209,8 +209,7 @@ impl AgentSurface {
                         .role(Role::Button)
                         .aria_label(title)
                         .aria_disabled(true)
-                        .w(px(style::CONTROL))
-                        .h(px(style::CONTROL))
+                        .size(px(style::CONTROL))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -227,6 +226,7 @@ impl AgentSurface {
                     .focus_visible(move |s| s.border_color(rgb(p.focus)))
                     .aria_label(title)
                     .w(px(style::CONTROL))
+                    .min_h(px(style::CONTROL))
                     .px_0()
                     .justify_center()
                     .bg(rgb(style::block_fill(p)))
@@ -242,7 +242,7 @@ impl AgentSurface {
             "Previous turn",
             &back,
         ))
-        .child(div().font(face).text_size(px(style::UI)).child(number))
+        .child(div().font(face).text_size(p.interface.px(style::UI)).child(number))
         .child(arrow(
             later.map(jump),
             "later-change",
@@ -275,8 +275,8 @@ impl AgentSurface {
             .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
-            .text_size(px(style::UI))
-            .line_height(px(20.))
+            .text_size(p.interface.px(style::UI))
+            .line_height(p.interface.line(20.))
             .child(
                 div()
                     .flex()
@@ -299,8 +299,8 @@ impl AgentSurface {
                                     .aria_label(heading.clone())
                                     .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(style::TITLE))
-                                    .line_height(px(23.))
+                                    .text_size(p.interface.px(style::TITLE))
+                                    .line_height(p.interface.line(23.))
                                     .text_color(rgb(if summary.incomplete { p.warning() } else { p.text }))
                                     .child(heading),
                             )
@@ -320,7 +320,7 @@ impl AgentSurface {
                                 .id("change-gap")
                                 .role(Role::Status)
                                 .aria_label(text.clone())
-                                .text_size(px(style::SMALL))
+                                .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.muted))
                                 .child(text),
                         )
@@ -339,8 +339,8 @@ impl AgentSurface {
         let note = |text| {
             div()
                 .pt(px(24.))
-                .text_size(px(style::UI))
-                .line_height(px(20.))
+                .text_size(p.interface.px(style::UI))
+                .line_height(p.interface.line(20.))
                 .text_color(rgb(p.muted))
                 .child(text)
         };
@@ -363,8 +363,8 @@ impl AgentSurface {
                 .child(self.changed_files(view, files, sel, p, window, cx))
                 .child(
                     div()
-                        .text_size(px(style::SMALL))
-                        .line_height(px(18.))
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.line(18.))
                         .text_color(rgb(p.muted))
                         .child(
                             "This compares the start and end of the turn. It can include edits by you or other apps.",
@@ -387,8 +387,8 @@ impl AgentSurface {
             .min_w_0()
             .flex()
             .flex_col()
-            .text_size(px(style::SMALL))
-            .line_height(px(18.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.muted));
         let turn = view.turn;
         let preview = view
@@ -477,7 +477,7 @@ impl AgentSurface {
             row = row.child(
                 self.change_button(action, format!("{kind} {}", file.path), diff.is_some(), p, window, cx)
                     .w_full()
-                    .min_h(px(36.))
+                    .min_h(p.grow(36.))
                     .items_start()
                     .gap(px(8.))
                     .py(px(6.))

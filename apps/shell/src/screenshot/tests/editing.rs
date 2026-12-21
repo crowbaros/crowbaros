@@ -68,7 +68,7 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
             let Screen::Edit(editor) = &v.read(cx).screen else {
                 panic!("not editing")
             };
-            let view = editor.viewport(canvas(Pt::from_xy(width, height)));
+            let view = editor.viewport(canvas(Pt::from_xy(width, height), Default::default()));
             (view, editor.crop_handles(view))
         });
         assert!(view.size().y >= min_h, "{:?} on {width} × {height}", view.size());
@@ -224,6 +224,33 @@ fn resize_follows_tool_focus_and_dismissal_never_draws_or_exports(cx: &mut TestA
         assert!(v.sheet.is_none() && !v.busy);
     });
     assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn a_label_near_the_bottom_stays_clear_of_the_actions_at_every_text_size(cx: &mut TestAppContext) {
+    use crate::ui::text_sizes;
+
+    let mut win = open(cx);
+    let model = win.update(|w, cx| w.root::<Overlay>().unwrap().unwrap().read(cx).model.clone());
+    fit(&mut win, 640., 400.);
+    win.simulate_keystrokes("t");
+    let mut tops = Vec::new();
+    for pixels in text_sizes::WALK {
+        text_sizes::set(&model, pixels, &mut win);
+        win.simulate_keystrokes("t");
+        win.simulate_click(point(px(300. + f32::from(pixels) * 3.), px(285.)), Default::default());
+        win.run_until_parked();
+        win.simulate_input("Draft");
+        separate(&mut win, &["Finish label", "Cancel label", "Label field"]);
+        let field = bounds(&mut win, "Label field");
+        assert!(
+            field.bottom() <= bounds(&mut win, "Finish label").top(),
+            "{pixels}: {field:?}"
+        );
+        tops.push(field.top());
+        click(&mut win, "Cancel label");
+    }
+    assert!(tops[2] < tops[1], "{tops:?}");
 }
 
 #[gpui::test]
@@ -511,7 +538,7 @@ fn holding_an_arrow_in_the_picker_does_not_pan_the_new_picture(cx: &mut TestAppC
             let Screen::Edit(e) = &v.screen else {
                 panic!("not editing")
             };
-            e.viewport(canvas(Pt::from_xy(800., 600.))).origin
+            e.viewport(canvas(Pt::from_xy(800., 600.), Default::default())).origin
         })
     };
     let at = origin(cx);
@@ -588,7 +615,7 @@ fn keyboard_zoom_keeps_the_middle_of_the_canvas_still(cx: &mut TestAppContext) {
                 let Screen::Edit(e) = &v.screen else {
                     panic!("not editing")
                 };
-                e.viewport(canvas(Pt::from_xy(width, height)))
+                e.viewport(canvas(Pt::from_xy(width, height), Default::default()))
                     .screen(Pt::from_xy(600., 450.))
             })
         };
@@ -726,4 +753,120 @@ fn a_compact_tool_hint_fits_the_desktop() {
             .1;
         assert!(tip.origin.x.0 >= 0. && tip.right().0 <= 213. * scale, "{tip:?}");
     });
+}
+
+#[test]
+fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
+    use crate::{screenshot::editor::EditorLayout, ui::text_sizes};
+    use gpui::Font;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut win = open(&mut cx);
+    win.simulate_keystrokes("a");
+    let model = win.update(|w, cx| w.root::<Overlay>().unwrap().unwrap().read(cx).model.clone());
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let mut layouts = Vec::new();
+    for (width, height) in [(1280., 800.), (640., 400.), (320., 200.), (213., 133.)] {
+        let mut rows = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = crate::ui::display_palette(text_sizes::set(&model, pixels, &mut win), width);
+            let text = p.text_size();
+            fit(&mut win, width, height);
+            let layout = EditorLayout::new(Pt::from_xy(width, height), text);
+            layouts.push((layout.inline, layout.single));
+            let chips = ["Standard", "Pointed", "Curved", "Double"];
+            let mut buttons = if layout.inline {
+                let mut tools: Vec<_> = TOOLS.map(|tool| tool.details().0).into();
+                tools.extend(chips);
+                tools.extend(["Color 1", "Color 8", "Decrease size", "Increase size"]);
+                tools
+            } else {
+                vec!["Drawing tools", "Color and size"]
+            };
+            buttons.extend(["Undo", "Redo"]);
+            if layout.single {
+                buttons.push("Finish");
+            } else {
+                buttons.extend([
+                    "Fit to screen",
+                    "Shortcuts",
+                    "Cancel",
+                    "Ask Agent",
+                    "Pin",
+                    "Save",
+                    "Copy",
+                    "Copy and save",
+                ]);
+            }
+            separate(&mut win, &buttons);
+            for name in &buttons {
+                assert_eq!(bounds(&mut win, name).size.height, px(layout.row), "{pixels}: {name}");
+            }
+            let size = p.interface.px(if layout.single { 12. } else { 13. });
+            assert!(px(layout.row) >= text_sizes::line(size), "{pixels}: {}", layout.row);
+            let view = win.update(|w, cx| {
+                let v = w.root::<Overlay>().unwrap().unwrap();
+                let Screen::Edit(editor) = &v.read(cx).screen else {
+                    panic!("not editing")
+                };
+                editor.viewport(canvas(Pt::from_xy(width, height), text))
+            });
+            let (top, bottom) = (px(view.origin.y), px(view.origin.y + view.size().y));
+            let last = bounds(&mut win, buttons[buttons.len() - 1]);
+            assert!(
+                bottom <= last.top(),
+                "{pixels} at {width} × {height}: {view:?} under {last:?}",
+                view = view.size()
+            );
+            if !layout.single {
+                let lowest = if layout.inline { "Color 1" } else { "Drawing tools" };
+                assert!(
+                    top >= bounds(&mut win, lowest).bottom(),
+                    "{pixels} at {width} × {height}"
+                );
+            }
+            if width >= text.grow(213.) {
+                let emphasis = Font {
+                    weight: p.interface.emphasis(),
+                    ..p.interface.font()
+                };
+                if layout.inline {
+                    let size = p.interface.px(if layout.icon < 28. { 12. } else { 13. });
+                    for chip in chips {
+                        let needed = text_sizes::shaped(&mut win, chip, emphasis.clone(), size);
+                        let has = f64::from(f32::from(bounds(&mut win, chip).size.width)) * scale;
+                        assert!(
+                            has >= needed,
+                            "{pixels} at {width} × {height}: {chip} needs {needed}, has {has}"
+                        );
+                    }
+                    let report = crowbar_ui::assert_window_tree(&mut win);
+                    let width = report
+                        .controls
+                        .iter()
+                        .find(|c| c.role == gpui::Role::Status && c.name.starts_with("Size "))
+                        .and_then(|c| c.bounds)
+                        .unwrap();
+                    let needed = text_sizes::shaped(&mut win, "3 px", p.mono.font(), p.mono.px(12.));
+                    assert!(width.width() >= needed, "{pixels}: {width:?} needs {needed}");
+                }
+                let label = if layout.single { "Finish" } else { "Cancel" };
+                let compact = layout.single || width < text.grow(465.);
+                let size = p.interface.px(if compact { 12. } else { 13. });
+                let needed = text_sizes::shaped(&mut win, label, emphasis, size);
+                let has = f64::from(f32::from(bounds(&mut win, label).size.width)) * scale;
+                assert!(
+                    has >= needed,
+                    "{pixels} at {width} × {height}: {label} needs {needed}, has {has}"
+                );
+            }
+            rows.push(f64::from(layout.row));
+        }
+        assert!(text_sizes::grows_unless_cramped(&rows, width), "{rows:?}");
+    }
+    for shape in [(true, false), (false, false), (false, true)] {
+        assert!(layouts.contains(&shape), "{shape:?} in {layouts:?}");
+    }
 }

@@ -5,7 +5,7 @@
 
 use gpui::{prelude::*, *};
 
-use super::fit::{EXCERPT_INSET, EXCERPT_LINE};
+use super::fit::{self, EXCERPT_INSET};
 use crate::{
     agent::{QuoteSource, quote_place::QuotePlace},
     theme::{Palette, literal_font},
@@ -59,14 +59,14 @@ pub(super) fn block(excerpt: &Excerpt, lines: usize, width: f32, p: Palette, win
         .border_color(rgb(tokens::accent_ink(p)))
         .rounded_r(px(tokens::RADIUS_S))
         .bg(rgb(tokens::block_fill(p)))
-        .text_size(px(tokens::SMALL))
-        .line_height(px(EXCERPT_LINE))
+        .text_size(p.interface.px(tokens::SMALL))
+        .line_height(fit::excerpt_line(p))
         .text_color(rgb(p.muted));
     match &excerpt.place {
         Some(place) => {
             let fit = Fit {
                 ground: tokens::block_fill(p),
-                size: px(tokens::SMALL),
+                size: p.interface.px(tokens::SMALL),
                 width: width - 20.,
                 lines,
             };

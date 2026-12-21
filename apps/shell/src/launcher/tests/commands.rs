@@ -16,13 +16,13 @@ use std::{
     sync::Arc,
 };
 
-fn query(win: &mut VisualTestContext, text: &str) {
+pub(super) fn query(win: &mut VisualTestContext, text: &str) {
     win.simulate_keystrokes("ctrl-a");
     win.simulate_input(text);
     win.run_until_parked();
 }
 
-fn devices(on: bool) -> QuickStatus {
+pub(super) fn devices(on: bool) -> QuickStatus {
     let mut status = QuickStatus::default();
     status.wifi.available = true;
     status.wifi.powered = on;
@@ -542,6 +542,51 @@ fn scale_uses_the_active_output_and_back_preserves_the_original_query(cx: &mut T
         assert_eq!(m.quick_status.display_scale.scale_of("DP-1"), Some(126));
     });
     peer.join().unwrap();
+}
+
+#[gpui::test]
+fn text_size_lists_every_stop_marks_the_current_one_and_saves_the_choice(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::TextSize;
+
+    let reply = json!({"ok":true,"theme_id":"nullkeel-dark","revision":4});
+    let seen = requests(cx, reply, |win| {
+        for text in ["font size", "text size", "larger text"] {
+            query(win, text);
+            win.update(|w, cx| {
+                let view = w.root::<Launcher>().unwrap().unwrap();
+                assert_eq!(
+                    view.read(cx).selected_item().unwrap().kind,
+                    ItemKind::Command(Command::TextSize),
+                    "{text}"
+                );
+            });
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(Role::Heading, "Text Size").is_some());
+        assert!(tree.find(Role::MenuItem, "13 px · Current").is_some());
+        win.update(|w, cx| {
+            let view = w.root::<Launcher>().unwrap().unwrap();
+            let v = view.read(cx);
+            let menu = v.menu.as_ref().unwrap();
+            let labels = (0..menu.matches.len())
+                .map(|index| menu.action(index).unwrap().label().to_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(labels, TextSize::STOPS.map(|size| size.to_string()));
+            assert_eq!(menu.selected, 2);
+        });
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let view = w.root::<Launcher>().unwrap().unwrap();
+            assert_eq!(view.read(cx).error.as_deref(), Some("Already set. No change needed."));
+        });
+        win.simulate_keystrokes("enter down down enter");
+        win.run_until_parked();
+        assert!(!win.update(|w, _| w.is_layer_mapped()));
+    });
+    assert_eq!(seen, [json!({"op":"set_text_size","px":15})]);
 }
 
 #[gpui::test]

@@ -63,6 +63,15 @@ pub(crate) enum ImageScale {
 
 pub(crate) const INSPECTOR_WIDTH: f32 = 240.;
 pub(crate) const FOOTER_HEIGHT: f32 = 32.;
+pub(crate) const ROOMY_WINDOW: f32 = 1000.;
+
+pub(crate) fn fitted_palette(chosen: UiPalette, width: Pixels) -> UiPalette {
+    if width < px(ROOMY_WINDOW) {
+        chosen.cramped(crowbar_ui::crowbar_theme::typography::TextSize::DEFAULT)
+    } else {
+        chosen
+    }
+}
 pub(crate) const PDF_SCROLLBAR_HEIGHT: f32 = 14.;
 pub(crate) const CANVAS_PADDING: f32 = 16.;
 
@@ -82,6 +91,7 @@ pub(crate) struct Viewer {
     pub(crate) text_field: Entity<TextareaState>,
     window: AnyWindowHandle,
     pub(crate) palette: UiPalette,
+    chosen: UiPalette,
     pub(crate) wallpaper_source: Option<crowbar_theme::wallpaper::Status>,
     pub(crate) path: Option<PathBuf>,
     collection: Collection,
@@ -158,14 +168,16 @@ pub(crate) struct Viewer {
 }
 impl Viewer {
     pub(crate) fn new(paths: impl IntoIterator<Item = PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (_, palette) = watch_component_theme(cx, |s, _, palette, cx| {
-            s.palette = palette;
-            cx.notify();
-        });
+        let (_, palette) = watch_component_theme(cx, |s, _, palette, cx| s.set_palette(palette, cx));
         let wallpaper_source = crowbar_ui::watch_user_wallpaper(cx, |viewer, source, cx| {
             viewer.wallpaper_source = source;
             cx.notify();
         });
+        let chosen = palette;
+        let palette = fitted_palette(chosen, w.viewport_size().width);
+        if palette != chosen {
+            crowbar_ui::sync_component_theme(palette, cx);
+        }
         let mut s = Self {
             fill: Default::default(),
             wallpaper_source,
@@ -176,6 +188,7 @@ impl Viewer {
             text_field: cx.new(|cx| TextareaState::new(w, cx)),
             window: w.window_handle(),
             palette,
+            chosen,
             path: None,
             collection: Collection::default(),
             grid: grid::Grid::default(),
@@ -248,8 +261,9 @@ impl Viewer {
                 let (old_pane_w, _) = s.pdf_pane_size();
                 let center_norm = view_model::horizontal_center_norm(s.pdf_page_placement(s.page), old_pane_w);
                 s.viewport = w.viewport_size();
+                s.fit_palette(cx);
                 if let Some(session) = &mut s.lightbox {
-                    session.clamp_pan(s.viewport);
+                    session.clamp_pan(s.viewport, s.palette);
                 }
                 s.window_scale_factor = w.scale_factor();
                 s.sync_fullscreen(w, cx);
@@ -1854,7 +1868,7 @@ impl Viewer {
     pub(crate) fn pdf_pane_size(&self) -> (f32, f32) {
         let chrome = self.layers().chrome_shown();
         let bars = if chrome {
-            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT
+            f32::from(crowbar_ui::titlebar_height(self.palette) + self.palette.grow(FOOTER_HEIGHT))
         } else {
             0.
         };
@@ -1867,11 +1881,15 @@ impl Viewer {
             f32::from(self.viewport.height),
             bars + scrollbar
                 + if self.fill.active {
-                    fill_sign::TOOLBAR_HEIGHT
+                    self.palette.grow(fill_sign::TOOLBAR_HEIGHT).into()
                 } else {
                     0.
                 },
-            chrome && !self.matches.is_empty(),
+            if chrome && !self.matches.is_empty() {
+                self.palette.grow(view_model::MATCH_ROW_HEIGHT).into()
+            } else {
+                0.
+            },
             self.prompt.is_some(),
         );
         (self.pdf_pane_width(), pane_h)
@@ -2148,6 +2166,29 @@ impl Viewer {
         self.flash(self.view.percentage(), cx);
         cx.notify();
     }
+    pub(crate) fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
+        self.chosen = palette;
+        self.fit_palette(cx);
+        crowbar_ui::sync_component_theme(self.palette, cx);
+        cx.notify();
+    }
+    fn fit_palette(&mut self, cx: &mut Context<Self>) {
+        let before = self.palette;
+        self.palette = fitted_palette(self.chosen, self.viewport.width);
+        if self.palette == before {
+            return;
+        }
+        crowbar_ui::sync_component_theme(self.palette, cx);
+        if before.text_size() != self.palette.text_size()
+            || before.grow(FOOTER_HEIGHT) != self.palette.grow(FOOTER_HEIGHT)
+        {
+            if let Some(session) = &mut self.lightbox {
+                session.clamp_pan(self.viewport, self.palette);
+            }
+            self.fit_image();
+            self.refresh_pdf_layout(cx);
+        }
+    }
     pub(crate) fn fit_image(&mut self) {
         let Some(Document::Image(image, _)) = &self.document else {
             return;
@@ -2158,7 +2199,7 @@ impl Viewer {
         let chrome = self.layers().chrome_shown();
         let inspector = if chrome && self.inspector { INSPECTOR_WIDTH } else { 0. };
         let bars = if chrome {
-            crowbar_ui::TITLEBAR_HEIGHT + FOOTER_HEIGHT
+            f32::from(crowbar_ui::titlebar_height(self.palette) + self.palette.grow(FOOTER_HEIGHT))
         } else {
             0.
         };
@@ -2435,9 +2476,9 @@ impl Viewer {
             crowbar_ui::ButtonVariant::Ghost,
             enabled,
         )
-        .h(px(32.))
+        .h(self.palette.grow(32.))
         .rounded(px(7.))
-        .px_2()
+        .px(px(8.))
         .whitespace_nowrap()
         .when(enabled, |b| {
             b.on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))

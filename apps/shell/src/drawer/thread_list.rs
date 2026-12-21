@@ -97,11 +97,33 @@ impl Controls {
 const MENU_WIDTH: f32 = 216.;
 const COPY_WIDTH: f32 = 168.;
 const MENU_ITEM: f32 = 30.;
+/// The height of a thread's row, and of the line of its title.
+const ROW: f32 = 30.;
+const ROW_LINE: f32 = 20.;
 const MENU_PAD: f32 = 6.;
 /// A rule between two groups of items, with the room around it.
 const MENU_GROUP_GAP: f32 = 8.;
 /// The room kept between a menu and the surface's edge.
 const MENU_EDGE: f32 = 8.;
+
+/// The menu's width, the width of the menu Copy opens and the height of an
+/// item, beside the person's text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MenuMeasure {
+    pub(crate) width: f32,
+    pub(crate) copy_width: f32,
+    pub(crate) item: f32,
+}
+
+impl MenuMeasure {
+    pub(crate) fn new(p: Palette) -> Self {
+        Self {
+            width: p.grow(MENU_WIDTH).into(),
+            copy_width: p.grow(COPY_WIDTH).into(),
+            item: p.grow(MENU_ITEM).into(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum RowKind {
@@ -203,9 +225,9 @@ pub(crate) fn step_row(entries: &[MenuEntry], from: Option<usize>, down: bool) -
 }
 
 /// How tall the menu is, for `groups` of items.
-fn menu_height(groups: &[Vec<MenuEntry>]) -> f32 {
+fn menu_height(groups: &[Vec<MenuEntry>], measure: MenuMeasure) -> f32 {
     let items: usize = groups.iter().map(Vec::len).sum();
-    2. * MENU_PAD + items as f32 * MENU_ITEM + groups.len().saturating_sub(1) as f32 * MENU_GROUP_GAP
+    2. * MENU_PAD + items as f32 * measure.item + groups.len().saturating_sub(1) as f32 * MENU_GROUP_GAP
 }
 
 /// Where a menu of `size` goes so that it opens at `at` and stays inside a
@@ -218,18 +240,26 @@ pub(crate) fn place_menu(at: (f32, f32), size: (f32, f32), within: (f32, f32)) -
 /// Where the menu Copy opens goes: to the right of the menu where there is
 /// room, to its left where there is that, and over it, under Copy, in a
 /// surface too narrow for either.
-pub(crate) fn place_copy_menu(menu: (f32, f32), copy_row_top: f32, size: (f32, f32), within: (f32, f32)) -> (f32, f32) {
-    match copy_menu_beside(menu.0, size.0, within.0) {
+pub(crate) fn place_copy_menu(
+    menu: (f32, f32),
+    copy_row_top: f32,
+    copies: usize,
+    within: (f32, f32),
+    measure: MenuMeasure,
+) -> (f32, f32) {
+    let size = (measure.copy_width, 2. * MENU_PAD + copies as f32 * measure.item);
+    match copy_menu_beside(menu.0, within.0, measure) {
         Some(x) => place_menu((x, copy_row_top - MENU_PAD), size, within),
-        None => place_menu((menu.0 + 24., copy_row_top + MENU_ITEM), size, within),
+        None => place_menu((menu.0 + 24., copy_row_top + measure.item), size, within),
     }
 }
 
 /// Where the menu Copy opens starts when it has room beside the menu, to
 /// its right or else its left. With none, it opens over the menu's own
 /// items, and so only when the person asks for it.
-pub(crate) fn copy_menu_beside(menu_left: f32, width: f32, within: f32) -> Option<f32> {
-    let right = menu_left + MENU_WIDTH - 4.;
+pub(crate) fn copy_menu_beside(menu_left: f32, within: f32, measure: MenuMeasure) -> Option<f32> {
+    let width = measure.copy_width;
+    let right = menu_left + measure.width - 4.;
     let left = menu_left - width + 4.;
     if right + width + MENU_EDGE <= within {
         Some(right)
@@ -350,7 +380,7 @@ fn row_number(place: &RowPlace<'_>, p: Palette) -> Option<Stateful<Div>> {
             .flex_none()
             .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
-            .line_height(px(20.))
+            .line_height(p.interface.line(20.))
             .child(number)
     })
 }
@@ -398,7 +428,7 @@ fn row_label(row: &ThreadRow, place: &RowPlace<'_>, expanded: bool, number: Opti
         stand => stand.label().to_owned(),
     };
     body.flex_col()
-        .line_height(px(20.))
+        .line_height(p.interface.line(20.))
         .child(
             div()
                 .w_full()
@@ -512,126 +542,136 @@ impl AgentSurface {
         } else {
             (None, number)
         };
-        let primary =
-            div()
-                .id(SharedString::from(format!("thread-{id}")))
-                .role(Role::ListItem)
-                .aria_label(name)
-                .aria_description(match (current, expanded) {
-                    (true, true) => "Current thread. Left arrow to close details.",
-                    (true, false) => "Current thread. Right arrow for details.",
-                    (false, true) => "Left arrow to close details.",
-                    (false, false) => "Right arrow for details.",
-                })
-                .aria_disabled(!enabled)
-                .track_focus(&controls.push_if(&control, project, false, enabled && !renaming, cx))
-                .tab_index(0)
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .when(!expanded, |r| r.h(px(30.)).items_center())
-                .when(expanded, |r| r.min_h(px(30.)).py(px(4.)).items_start())
-                .pl(px(if leading.is_some() { 0. } else { 28. }))
-                .pr(px(3.))
-                .border_1()
-                .border_color(transparent_black())
-                .rounded(px(style::RADIUS_S))
-                .focus(style::button_focus(p))
-                .when(enabled && !renaming, |r| {
-                    r.cursor_pointer().hover(move |s| s.bg(rgb(fill)))
-                })
-                .when(!enabled, |r| r.opacity(0.55))
-                .flex()
-                .gap(px(6.))
-                .when(current, |r| {
-                    r.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(5.))
-                            .bottom(px(5.))
-                            .w(px(2.))
-                            .rounded_full()
-                            .bg(rgb(p.focus)),
-                    )
-                })
-                .when(renaming, |r| {
-                    r.child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(24.))
-                            .px(px(4.))
-                            .rounded(px(style::RADIUS_S))
-                            .bg(rgb(p.canvas))
-                            .border_1()
-                            .border_color(rgb(p.focus))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(self.rename_input.clone())
-                            .child(tracked(&self.frame, "thread-rename".into(), in_thread_area)),
-                    )
-                })
-                .children(leading.map(|n| n.min_w(px(22.)).text_right()))
-                .when(!renaming, |r| {
-                    r.child(div().flex_none().size(px(6.)).when(expanded, |d| d.mt(px(7.))).map(
-                        |slot| match row.stand {
+        let row_height = p.grow(ROW);
+        let line_height = p.interface.line(ROW_LINE);
+        let primary = div()
+            .id(SharedString::from(format!("thread-{id}")))
+            .role(Role::ListItem)
+            .aria_label(name)
+            .aria_description(match (current, expanded) {
+                (true, true) => "Current thread. Left arrow to close details.",
+                (true, false) => "Current thread. Right arrow for details.",
+                (false, true) => "Left arrow to close details.",
+                (false, false) => "Right arrow for details.",
+            })
+            .aria_disabled(!enabled)
+            .track_focus(&controls.push_if(&control, project, false, enabled && !renaming, cx))
+            .tab_index(0)
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .when(!expanded, |r| r.h(row_height).items_center())
+            .when(expanded, |r| {
+                r.min_h(row_height)
+                    .py(px(4.))
+                    .pt((row_height - line_height) / 2. - px(1.))
+                    .items_start()
+            })
+            .pl(px(if leading.is_some() { 0. } else { 28. }))
+            .pr(px(3.))
+            .border_1()
+            .border_color(transparent_black())
+            .rounded(px(style::RADIUS_S))
+            .focus(style::button_focus(p))
+            .when(enabled && !renaming, |r| {
+                r.cursor_pointer().hover(move |s| s.bg(rgb(fill)))
+            })
+            .when(!enabled, |r| r.opacity(0.55))
+            .flex()
+            .gap(px(6.))
+            .when(current, |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(p.focus)),
+                )
+            })
+            .when(renaming, |r| {
+                r.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h(p.grow(24.))
+                        .px(px(4.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgb(p.focus))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.rename_input.clone())
+                        .child(tracked(&self.frame, "thread-rename".into(), in_thread_area)),
+                )
+            })
+            .children(leading.map(|n| n.min_w(p.grow(22.)).text_right()))
+            .when(!renaming, |r| {
+                r.child(
+                    div()
+                        .flex_none()
+                        .size(px(6.))
+                        .when(expanded, |d| d.mt((line_height - px(6.)) / 2.))
+                        .map(|slot| match row.stand {
                             Stand::Draft | Stand::Ago(_) => slot,
                             Stand::Stopped | Stand::Interrupted if !row.unread => slot,
                             Stand::Queued => slot.rounded_full().border_1().border_color(rgb(p.muted)),
                             _ => slot.child(style::state_dot(stand_color(&row.stand, p))),
-                        },
-                    ))
-                    .child(row_label(&row, &place, expanded, trailing, p))
-                })
-                .when(!expanded && !renaming && place.hint.is_some(), |r| {
-                    r.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip_title.clone(), p)).into())
-                })
-                .child(tracked(&self.frame, control, in_thread_area))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                        cx.stop_propagation();
-                        if draft {
-                            this.open_draft_menu(menu_id.clone(), event.position, w, cx);
-                        } else {
-                            this.open_thread_menu(menu_id.clone(), event.position, w, cx);
-                        }
-                    }),
+                        }),
                 )
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                    if this.renaming.is_some() || this.thread_menu.is_some() {
-                        return;
+                .child(row_label(&row, &place, expanded, trailing, p))
+            })
+            .when(!expanded && !renaming && place.hint.is_some(), |r| {
+                r.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip_title.clone(), p)).into())
+            })
+            .child(tracked(&self.frame, control, in_thread_area))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    if draft {
+                        this.open_draft_menu(menu_id.clone(), event.position, w, cx);
+                    } else {
+                        this.open_thread_menu(menu_id.clone(), event.position, w, cx);
                     }
-                    let key = event.keystroke.key.as_str();
-                    if key == "f2" && !draft {
-                        cx.stop_propagation();
-                        this.start_rename(key_id.clone(), w, cx);
-                    } else if key == "menu" || (key == "f10" && event.keystroke.modifiers.shift) {
-                        cx.stop_propagation();
-                        let at = this.row_corner(&key_id);
-                        if draft {
-                            this.open_draft_menu(key_id.clone(), at, w, cx);
-                        } else {
-                            this.open_thread_menu(key_id.clone(), at, w, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                if this.renaming.is_some() || this.thread_menu.is_some() {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                if key == "f2" && !draft {
+                    cx.stop_propagation();
+                    this.start_rename(key_id.clone(), w, cx);
+                } else if key == "menu" || (key == "f10" && event.keystroke.modifiers.shift) {
+                    cx.stop_propagation();
+                    let at = this.row_corner(&key_id);
+                    if draft {
+                        this.open_draft_menu(key_id.clone(), at, w, cx);
+                    } else {
+                        this.open_thread_menu(key_id.clone(), at, w, cx);
+                    }
+                } else if matches!(key, "right" | "left") && !event.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    this.toggle_details(&key_id, key == "right", cx);
+                }
+            }))
+            .when(enabled && !renaming, |button| {
+                activate_button(
+                    button,
+                    move |this, w, cx| {
+                        if this.renaming.is_none() {
+                            this.action(open.clone(), w, cx);
                         }
-                    } else if matches!(key, "right" | "left") && !event.keystroke.modifiers.modified() {
-                        cx.stop_propagation();
-                        this.toggle_details(&key_id, key == "right", cx);
-                    }
-                }))
-                .when(enabled && !renaming, |button| {
-                    activate_button(
-                        button,
-                        move |this, w, cx| {
-                            if this.renaming.is_none() {
-                                this.action(open.clone(), w, cx);
-                            }
-                        },
-                        cx,
-                    )
-                });
+                    },
+                    cx,
+                )
+            });
         let mut line = div()
             .w_full()
             .flex_none()
@@ -658,7 +698,7 @@ impl AgentSurface {
                     .tab_index(0)
                     .flex_none()
                     .size(px(26.))
-                    .when(expanded, |s| s.mt(px(2.)))
+                    .when(expanded, |s| s.mt((row_height - px(26.)) / 2.))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
                     .border_color(transparent_black())
@@ -706,7 +746,7 @@ impl AgentSurface {
             line = line.child(
                 style::icon_control(button_id, label.clone(), true, p)
                     .ml(px(8.))
-                    .when(expanded, |button| button.mt(px(1.)))
+                    .when(expanded, |button| button.mt((row_height - px(style::CONTROL)) / 2.))
                     .when(expanded, |button| button.bg(rgb(fill)))
                     .when(!expanded, |button| {
                         button.tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
@@ -765,7 +805,7 @@ impl AgentSurface {
                             d.child(
                                 inline_harness_icon(&row.harness, p.canvas, p)
                                     .debug_selector(|| "detail-harness-icon".into())
-                                    .mt((p.interface.px(18.) - px(14.)) / 2.),
+                                    .mt((p.interface.line(18.) - px(14.)) / 2.),
                             )
                         }),
                 )
@@ -781,7 +821,7 @@ impl AgentSurface {
                         .when(matches!(key, "Model ID" | "Folder"), |d| {
                             d.font(literal_font(p.mono))
                                 .text_size(p.mono.px(style::SMALL))
-                                .line_height(p.mono.px(18.))
+                                .line_height(p.mono.line(18.))
                         })
                         .child(
                             div()
@@ -803,7 +843,7 @@ impl AgentSurface {
             .gap(px(4.))
             .text_color(rgb(p.muted))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .child(field("Harness", harness.clone(), harness))
             .when_some(row.model.as_deref(), |d, model| {
                 d.child(field("Model", model.to_owned(), format!("Model {model}")))
@@ -1148,7 +1188,7 @@ impl AgentSurface {
             .relative()
             .min_w_0()
             .flex_1()
-            .h(px(style::CONTROL))
+            .h(p.grow(style::CONTROL))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
@@ -1287,7 +1327,13 @@ impl AgentSurface {
                 panel = panel.child(div().w_full().pl(px(22.)).flex().items_center().child(item));
             }
         }
-        let mut status = div().w_full().pl(px(38.)).h(px(25.)).flex().items_center().gap(px(6.));
+        let mut status = div()
+            .w_full()
+            .pl(px(38.))
+            .h(p.grow(25.))
+            .flex()
+            .items_center()
+            .gap(px(6.));
         if !expanded && let Some((id, current)) = &group.current {
             let title = format!("Current · {current}");
             let number = group
@@ -1333,7 +1379,7 @@ impl AgentSurface {
                     .min_w_0()
                     .flex_1()
                     .px(px(4.))
-                    .h(px(25.))
+                    .h(p.grow(25.))
                     .rounded(px(style::RADIUS_S))
                     .border_1()
                     .border_color(transparent_black())
@@ -1432,7 +1478,7 @@ impl AgentSurface {
             return div()
                 .px(px(10.))
                 .text_size(p.interface.px(style::UI))
-                .line_height(px(20.))
+                .line_height(p.interface.line(20.))
                 .text_color(rgb(p.muted))
                 .child(says)
                 .into_any_element();
@@ -1648,7 +1694,7 @@ impl AgentSurface {
             .relative()
             .w_full()
             .flex_none()
-            .min_h(px(style::CONTROL))
+            .min_h(p.grow(style::CONTROL))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -1672,8 +1718,8 @@ impl AgentSurface {
 mod tests {
     // Named one by one: GPUI's own `test` would stand in for Rust's.
     use super::{
-        COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, copy_menu_beside, copy_open_after_press,
-        harness_tip, place_copy_menu, place_menu, step_row, title_was_typed,
+        COPY_WIDTH, Dimmed, HarnessMark, MENU_EDGE, MenuEntry, MenuItem, MenuMeasure, copy_menu_beside,
+        copy_open_after_press, harness_tip, place_copy_menu, place_menu, step_row, title_was_typed,
     };
 
     fn entries(enabled: &[bool]) -> Vec<MenuEntry> {
@@ -1710,16 +1756,22 @@ mod tests {
 
     #[test]
     fn the_copy_menu_opens_beside_the_menu_or_over_it_where_there_is_no_room() {
-        let size = (COPY_WIDTH, 102.);
-        assert_eq!(place_copy_menu((100., 200.), 305., size, (900., 800.)), (312., 299.));
-        assert_eq!(place_copy_menu((676., 200.), 305., size, (900., 800.)), (512., 299.));
-        let (x, y) = place_copy_menu((100., 200.), 305., size, (420., 800.));
+        let measure = MenuMeasure::new(super::Palette::default());
+        assert_eq!(
+            place_copy_menu((100., 200.), 305., 3, (900., 800.), measure),
+            (312., 299.)
+        );
+        assert_eq!(
+            place_copy_menu((676., 200.), 305., 3, (900., 800.), measure),
+            (512., 299.)
+        );
+        let (x, y) = place_copy_menu((100., 200.), 305., 3, (420., 800.), measure);
         assert_eq!((x, y), (124., 335.));
         assert!(x + COPY_WIDTH + MENU_EDGE <= 420.);
         // Hover only opens beside the menu; overlapping it would cover Archive and Delete.
-        assert_eq!(copy_menu_beside(100., COPY_WIDTH, 900.), Some(312.));
-        assert_eq!(copy_menu_beside(676., COPY_WIDTH, 900.), Some(512.));
-        assert_eq!(copy_menu_beside(100., COPY_WIDTH, 420.), None);
+        assert_eq!(copy_menu_beside(100., 900., measure), Some(312.));
+        assert_eq!(copy_menu_beside(676., 900., measure), Some(512.));
+        assert_eq!(copy_menu_beside(100., 420., measure), None);
         assert!(copy_open_after_press(true, true));
         assert!(copy_open_after_press(true, false));
         assert!(copy_open_after_press(false, false));

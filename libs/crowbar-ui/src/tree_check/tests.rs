@@ -407,3 +407,53 @@ fn a_control_with_no_area_is_not_hidden_with_what_it_holds(cx: &mut TestAppConte
     let inside = report.find(Role::Button, "Inside").expect("button in tree");
     assert!(!inside.hidden, "the button the group holds is drawn");
 }
+
+struct PlacedView {
+    second_left: f32,
+    second_width: f32,
+}
+
+impl Render for PlacedView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let placed = |id: &'static str, left: f32, width: f32| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(id)
+                .absolute()
+                .top(px(10.))
+                .left(px(left))
+                .w(px(width))
+                .h(px(30.))
+        };
+        div()
+            .size_full()
+            .child(placed("First", 10., 100.).child(placed("Held", 4., 20.).top(px(4.)).h(px(20.))))
+            .child(placed("Second", self.second_left, self.second_width))
+    }
+}
+
+#[gpui::test]
+fn controls_drawn_across_each_other_are_reported(cx: &mut TestAppContext) {
+    let (view, cx): (Entity<PlacedView>, &mut VisualTestContext) = cx.add_window_view(|_, _| PlacedView {
+        second_left: 110.,
+        second_width: 50.,
+    });
+    let report = assert_window_tree(cx);
+    assert!(report.crossings().is_empty(), "neighbours and a held control are fine");
+
+    view.update(cx, |placed, cx| {
+        placed.second_left = 90.;
+        cx.notify();
+    });
+    let report = assert_window_tree(cx);
+    let names = |pair: &(&TreeControl, &TreeControl)| {
+        let mut names = [pair.0.name.clone(), pair.1.name.clone()];
+        names.sort();
+        names
+    };
+    assert_eq!(
+        report.crossings().iter().map(names).collect::<Vec<_>>(),
+        [["First".to_string(), "Second".to_string()]]
+    );
+}

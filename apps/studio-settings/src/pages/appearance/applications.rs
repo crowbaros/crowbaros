@@ -97,7 +97,7 @@ impl Controls {
             .flex_col()
             .gap_2()
             .p_3()
-            .when(super::content_width(editor.tools.window) < 568., Styled::p_2)
+            .when(editor.tools.width() < 568., Styled::p_2)
             .bg(rgb(p.surface))
             .rounded(px(10.))
             .child(editor.heading("Applications"))

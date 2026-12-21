@@ -272,27 +272,27 @@ impl Render for TextInput {
             TextInputStyle::Field => {
                 root = root
                     .items_center()
-                    .h(px(38.))
-                    .px_3()
+                    .h(p.grow(38.))
+                    .px(px(12.))
                     .rounded(px(8.))
                     .bg(rgb(p.surface))
                     .border_2()
                     .border_color(rgb(if focused { p.focus } else { p.line }))
                     .when(focused, gpui::Styled::border_dashed)
                     .text_size(face.px(self.text_size_px.unwrap_or(TEXT_LABEL)))
-                    .line_height(px(self.line_height_px.unwrap_or(20.)));
+                    .line_height(face.line(self.line_height_px.unwrap_or(20.)));
             }
             TextInputStyle::Bare => {
                 root = root
                     .items_center()
                     .when_some(self.text_size_px, |d, s| d.text_size(face.px(s)))
-                    .when_some(self.line_height_px, |d, h| d.line_height(px(h)));
+                    .when_some(self.line_height_px, |d, h| d.line_height(face.line(h)));
             }
         }
 
         let inner = div()
             .w_full()
-            .when_some(self.inner_height_px, |d, h| d.h(px(h)))
+            .when_some(self.inner_height_px, |d, h| d.h(p.grow(h)))
             .when_some(self.inner_padding_px, |d, pad| d.p(px(pad)))
             .overflow_hidden()
             .child(TextElement { input: cx.entity() });

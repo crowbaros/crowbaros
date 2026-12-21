@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_markup::{Arrow, Canvas, Font, Point, Redaction, Shape, Spotlight};
 pub(super) use crowbar_markup::{COLORS, TOOLS, Tool, Viewport, color_for_key, times};
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::TextInput;
 use gpui::Entity;
 
@@ -16,8 +17,8 @@ pub(super) struct LabelInput {
 
 pub(super) type Editor = crowbar_markup::Editor<LabelInput>;
 
-pub(super) fn canvas(window: Point) -> Canvas {
-    let layout = EditorLayout::new(window);
+pub(super) fn canvas(window: Point, text: TextSize) -> Canvas {
+    let layout = EditorLayout::new(window, text);
     Canvas {
         center: layout.center(window),
         area: layout.area(window),
@@ -29,22 +30,24 @@ pub(super) struct EditorLayout {
     pub single: bool,
     pub inline: bool,
     pub row: f32,
+    pub icon: f32,
     pub inset: f32,
     pub padding: f32,
     pub gap: f32,
 }
 
 impl EditorLayout {
-    pub(super) fn new(window: Point) -> Self {
-        let inline = window.x >= 640. && window.y >= 192.;
-        let single = !inline && (window.x < 360. || window.y < 250.);
+    pub(super) fn new(window: Point, text: TextSize) -> Self {
+        let grow = |designed| text.grow(designed);
+        let inline = window.x >= grow(640.) && window.y >= grow(192.);
+        let single = !inline && (window.x < grow(360.) || window.y < grow(250.));
         let (row, inset, padding, gap) = if single {
             (24., 4., 3., 2.)
         } else if !inline {
             (28., 6., 4., 4.)
-        } else if window.x < 760. || window.y < 500. {
+        } else if window.x < grow(760.) || window.y < grow(500.) {
             (24., 2., 2., 2.)
-        } else if window.x < 900. || window.y < 840. {
+        } else if window.x < grow(900.) || window.y < grow(840.) {
             (28., 4., 3., 2.)
         } else {
             (32., 12., 5., 4.)
@@ -52,7 +55,8 @@ impl EditorLayout {
         Self {
             single,
             inline,
-            row,
+            row: grow(row),
+            icon: row,
             inset,
             padding,
             gap,

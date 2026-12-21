@@ -16,7 +16,8 @@ fn layer(view: &Entity<Overlay>, cx: &TestAppContext) -> Mark {
 
 #[test]
 fn the_wide_toolbar_keeps_every_tool_and_the_longest_style_row_in_reach() {
-    use crowbar_theme::typography::{Font, Size, Weight};
+    use crate::{screenshot::editor::EditorLayout, ui::text_sizes};
+    use crowbar_theme::typography::{Font, Weight};
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
@@ -25,12 +26,10 @@ fn the_wide_toolbar_keeps_every_tool_and_the_longest_style_row_in_reach() {
         let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
         catalog.active.typography.locked.interface = Some(Font {
             weight: Weight::Bold,
-            size: Size::Large,
             ..Default::default()
         });
         catalog.active.typography.locked.monospace = Some(Font {
             weight: Weight::Bold,
-            size: Size::Large,
             ..Default::default()
         });
         m.themes = Some(catalog);
@@ -46,68 +45,75 @@ fn the_wide_toolbar_keeps_every_tool_and_the_longest_style_row_in_reach() {
         win.simulate_keystrokes("enter");
     }
     win.simulate_keystrokes("escape");
-    for (width, height) in [(640., 192.), (640., 400.), (759., 600.), (760., 500.), (1280., 960.)] {
-        fit(&mut win, width, height);
-        let tools = [
-            "Select",
-            "Arrow",
-            "Line",
-            "Pen",
-            "Highlight",
-            "Text",
-            "Number",
-            "Rectangle",
-            "Ellipse",
-            "Spotlight",
-            "Redact",
-            "Crop",
-            "Cut",
-            "Sample",
-            "Undo",
-            "Redo",
-            "Fit to screen",
-            "Shortcuts",
-        ];
-        let styles = [
-            "Standard",
-            "Pointed",
-            "Curved",
-            "Double",
-            "Color 1",
-            "Color 2",
-            "Color 3",
-            "Color 4",
-            "Color 5",
-            "Color 6",
-            "Color 7",
-            "Color 8",
-            "Sampled color",
-            "Decrease size",
-            "Increase size",
-        ];
-        for row in [tools.as_slice(), styles.as_slice()] {
-            let mut edge = px(0.);
-            for name in row {
-                let rect = bounds(&mut win, name);
-                assert!(rect.left() >= edge, "{name} at {rect:?} after {edge:?}");
-                assert!(
-                    rect.size.width >= px(24.) && rect.size.height >= px(24.),
-                    "{name} at {rect:?}"
-                );
-                edge = rect.right();
+    for pixels in text_sizes::WALK {
+        let text = text_sizes::set(&model, pixels, &mut win).text_size();
+        for (width, height) in [(640., 192.), (640., 400.), (759., 600.), (760., 500.), (1280., 960.)] {
+            let (width, height) = (text.grow(width), text.grow(height));
+            fit(&mut win, width, height);
+            let layout = EditorLayout::new(Pt::from_xy(width, height), text);
+            assert!(layout.inline, "{pixels} at {width} × {height}");
+            let tools = [
+                "Select",
+                "Arrow",
+                "Line",
+                "Pen",
+                "Highlight",
+                "Text",
+                "Number",
+                "Rectangle",
+                "Ellipse",
+                "Spotlight",
+                "Redact",
+                "Crop",
+                "Cut",
+                "Sample",
+                "Undo",
+                "Redo",
+                "Fit to screen",
+                "Shortcuts",
+            ];
+            let styles = [
+                "Standard",
+                "Pointed",
+                "Curved",
+                "Double",
+                "Color 1",
+                "Color 2",
+                "Color 3",
+                "Color 4",
+                "Color 5",
+                "Color 6",
+                "Color 7",
+                "Color 8",
+                "Sampled color",
+                "Decrease size",
+                "Increase size",
+            ];
+            for row in [tools.as_slice(), styles.as_slice()] {
+                let mut edge = px(0.);
+                for name in row {
+                    let rect = bounds(&mut win, name);
+                    assert!(rect.left() >= edge, "{pixels}: {name} at {rect:?} after {edge:?}");
+                    assert!(
+                        rect.size.width >= px(24.) && rect.size.height == px(layout.row),
+                        "{pixels}: {name} at {rect:?}"
+                    );
+                    edge = rect.right();
+                }
             }
+            assert!(layout.row >= 24.);
+            assert!(bounds(&mut win, "Arrow").bottom() < bounds(&mut win, "Standard").top());
+            let view = editing(&mut win);
+            let top = view.read_with(&cx, |v, _| {
+                let Screen::Edit(editor) = &v.screen else {
+                    panic!("not editing")
+                };
+                assert_eq!(editor.width, 46.5);
+                editor.viewport(canvas(Pt::from_xy(width, height), text)).origin.y
+            });
+            assert!(bounds(&mut win, "Color 1").bottom() <= px(top - 6.));
+            assert!(bounds(&mut win, "Cancel").top() >= px(height - top + 6.));
         }
-        assert!(bounds(&mut win, "Arrow").bottom() < bounds(&mut win, "Standard").top());
-        let view = editing(&mut win);
-        let top = view.read_with(&cx, |v, _| {
-            let Screen::Edit(editor) = &v.screen else {
-                panic!("not editing")
-            };
-            assert_eq!(editor.width, 46.5);
-            editor.viewport(canvas(Pt::from_xy(width, height))).origin.y
-        });
-        assert!(bounds(&mut win, "Color 1").bottom() <= px(top - 6.));
-        assert!(bounds(&mut win, "Cancel").top() >= px(height - top + 6.));
     }
 }
 

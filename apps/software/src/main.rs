@@ -187,11 +187,11 @@ impl Render for Packages {
                         let reason = if package.manual { "Manual" } else { "Dependency" };
                         div()
                             .w_full()
-                            .h(px(64.))
-                            .px_4()
+                            .h(p.grow(64.))
+                            .px(px(16.))
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap(px(12.))
                             .border_b_1()
                             .border_color(rgb(p.line))
                             .child(
@@ -217,7 +217,7 @@ impl Render for Packages {
                             )
                             .child(
                                 div()
-                                    .w(px(100.))
+                                    .w(p.grow(100.))
                                     .text_right()
                                     .text_size(p.interface.px(14.))
                                     .text_color(rgb(p.muted))
@@ -253,9 +253,9 @@ impl Render for Packages {
             .child(
                 div()
                     .flex()
-                    .px_4()
-                    .pt_2()
-                    .gap_2()
+                    .px(px(16.))
+                    .pt(px(8.))
+                    .gap(px(8.))
                     .child(self.workflow_button("repositories".into(), "Repositories", true, w, cx, Self::repository))
                     .child(
                         self.workflow_button("updates".into(), "Check updates", true, w, cx, |app, _, cx| {
@@ -266,10 +266,10 @@ impl Render for Packages {
             )
             .child(
                 div()
-                    .p_4()
+                    .p(px(16.))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap(px(12.))
                     .child(
                         div()
                             .flex()
@@ -279,12 +279,12 @@ impl Render for Packages {
                             .child(self.control(Control::Refresh, w, cx)),
                     )
                     .child(crowbar_ui::component_input(&self.input, w, cx))
-                    .child(div().flex().gap_2().children(filters)),
+                    .child(div().flex().gap(px(8.)).children(filters)),
             )
             .child(
                 div()
-                    .px_4()
-                    .pb_2()
+                    .px(px(16.))
+                    .pb(px(8.))
                     .text_size(p.interface.px(14.))
                     .text_color(rgb(p.muted))
                     .child(summary),

@@ -581,3 +581,68 @@ fn clicking_the_search_icon_takes_focus_off_clear(cx: &mut TestAppContext) {
     panel.win.simulate_keystrokes("enter");
     assert_eq!(copied(cx).as_deref(), Some("third"));
 }
+
+#[test]
+fn the_picker_grows_its_rows_and_stays_between_the_bar_and_dock_at_every_text_size() {
+    use crate::ui::{DOCK_HEIGHT, bar_strip, text_sizes};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut panel = characters(&mut cx);
+    let scale = f64::from(panel.win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(800., 600.), (640., 400.), (320., 200.)] {
+        let mut rows = Vec::new();
+        for pixels in text_sizes::WALK {
+            let p = text_sizes::set(&panel.model, pixels, &mut panel.win);
+            let text = p.text_size();
+            panel.win.simulate_resize(size(px(width), px(height)));
+            panel.win.run_until_parked();
+            let report = crowbar_ui::assert_window_tree(&mut panel.win);
+            text_sizes::assert_apart(
+                &mut panel.win,
+                &report,
+                &[
+                    Role::Button,
+                    Role::ListBoxOption,
+                    Role::TextInput,
+                    Role::Heading,
+                    Role::Status,
+                ],
+            );
+            let frame = panel.win.debug_bounds("Picker panel").unwrap();
+            let bottom = if height >= text.grow(196.) {
+                height - DOCK_HEIGHT
+            } else {
+                height - 4.
+            };
+            assert!(
+                frame.top() >= px(bar_strip(text, width)) && frame.bottom() <= px(bottom),
+                "{pixels} at {width} × {height}: {frame:?}"
+            );
+            let options: Vec<_> = report
+                .controls
+                .iter()
+                .filter(|c| c.role == Role::ListBoxOption && !c.hidden)
+                .map(|c| c.bounds.unwrap())
+                .collect();
+            assert!(!options.is_empty(), "{pixels} at {width} × {height}");
+            let line = text_sizes::line(p.interface.px(13.5));
+            let name = panel.win.debug_bounds("Picker result name").unwrap();
+            assert_eq!(name.size.height, line, "{pixels}");
+            let glyph = f64::from(f32::from(p.interface.px(20.))) * scale;
+            for row in &options {
+                assert!(
+                    row.height() >= f64::from(f32::from(line)) * scale && row.height() >= glyph,
+                    "{pixels}: {row:?}"
+                );
+                assert!(
+                    row.y0 >= f64::from(f32::from(frame.top())) * scale
+                        && row.y1 <= f64::from(f32::from(frame.bottom())) * scale
+                );
+            }
+            rows.push(options[0].height());
+        }
+        assert!(text_sizes::grows(&rows), "{width} × {height}: {rows:?}");
+    }
+}

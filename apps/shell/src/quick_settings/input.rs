@@ -12,6 +12,7 @@ use crate::{
 };
 use crowbar_actions::power::PowerAct;
 use crowbar_protocol::launcher::power_word;
+use crowbar_theme::typography::TextSize;
 use gpui::*;
 
 enum Update {
@@ -23,6 +24,7 @@ enum Update {
     Transfer(TransferQuickState),
     DisplayScales(DisplayScaleQuickState),
     DisplayScale { output: String, scale_120: u32 },
+    TextSize { size: TextSize, revision: u64 },
 }
 
 impl DeviceRequest {
@@ -59,6 +61,7 @@ impl DeviceRequest {
                 Self::Set(Change::DisplayScale { output: a, .. }),
                 Some(Self::Set(Change::DisplayScale { output: b, .. })),
             ) => a == b,
+            (Self::Set(Change::TextSize(_)), Some(Self::Set(Change::TextSize(_)))) => true,
             _ => false,
         }
     }
@@ -84,6 +87,9 @@ impl Change {
                 .set_output_scale(&output, scale_120)
                 .map(|()| Update::DisplayScale { output, scale_120 })
                 .map_err(|e| e.to_string()),
+            Self::TextSize(size) => launcher
+                .set_text_size(size)
+                .map(|revision| Update::TextSize { size, revision }),
         }
     }
 
@@ -96,15 +102,19 @@ impl Change {
             Self::Bluetooth(_) => Control::Bluetooth,
             Self::Transfer(_) => Control::Transfer,
             Self::DisplayScale { .. } => Control::DisplayScaleDown,
+            Self::TextSize(_) => Control::TextSizeDown,
         }
     }
 }
 
 impl Update {
-    fn publish(self, status: &mut QuickStatus) -> Option<Event> {
+    fn publish(self, status: &mut QuickStatus, appearance_shown: u64) -> Option<Event> {
         match self {
             Self::All(current) => {
-                *status = current;
+                *status = QuickStatus {
+                    text_size: status.text_size,
+                    ..current
+                };
                 None
             }
             Self::Audio(audio, kind) => {
@@ -144,6 +154,10 @@ impl Update {
             }
             Self::DisplayScale { output, scale_120 } => {
                 status.display_scale.update_scale(&output, scale_120);
+                None
+            }
+            Self::TextSize { size, revision } => {
+                status.text_size_saved(size, revision, appearance_shown);
                 None
             }
         }
@@ -215,8 +229,9 @@ fn run(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
                 let outcome = result.as_ref().map(drop).map_err(Clone::clone);
                 let next = model.update(cx, |m, _| {
                     let next = m.quick_requests.finish(outcome);
+                    let shown = m.appearance_revision;
                     if let Ok(update) = result
-                        && let Some(event) = update.publish(&mut m.quick_status)
+                        && let Some(event) = update.publish(&mut m.quick_status, shown)
                         && !request.superseded_by(next.as_ref())
                     {
                         let _ = m.tx.send(event);
@@ -293,6 +308,9 @@ impl QuickSettingsPopover {
             Change::DisplayScale { .. } => self
                 .pending(cx)
                 .is_some_and(|pending| !matches!(pending, Change::DisplayScale { .. })),
+            Change::TextSize(_) => self
+                .pending(cx)
+                .is_some_and(|pending| !matches!(pending, Change::TextSize(_))),
             _ => self.disabled(request.control(), cx),
         };
         if blocked {
@@ -347,6 +365,29 @@ impl QuickSettingsPopover {
         self.set_display_scale(next, window, cx);
     }
 
+    pub(super) fn set_text_size(&mut self, next: TextSize, window: &mut Window, cx: &mut Context<Self>) {
+        if next == self.text_size(cx) {
+            return;
+        }
+        self.change(Change::TextSize(next), cx);
+        let (ended, other) = if next.smaller().is_none() {
+            (Control::TextSizeDown, Control::TextSizeUp)
+        } else if next.larger().is_none() {
+            (Control::TextSizeUp, Control::TextSizeDown)
+        } else {
+            return;
+        };
+        if self.controls.get(&ended).is_some_and(|h| h.is_focused(window)) {
+            window.focus(&self.controls.handle(other, cx), cx);
+        }
+    }
+
+    pub(super) fn step_text_size(&mut self, steps: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let step = if steps < 0 { TextSize::smaller } else { TextSize::larger };
+        let next = (0..steps.unsigned_abs()).fold(self.text_size(cx), |size, _| step(size).unwrap_or(size));
+        self.set_text_size(next, window, cx);
+    }
+
     pub(super) fn switch_page(&mut self, power: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
         self.power = power;
@@ -366,6 +407,8 @@ impl QuickSettingsPopover {
             Control::Mute => self.change(Change::Mute, cx),
             Control::DisplayScaleDown => self.step_display_scale(-1, window, cx),
             Control::DisplayScaleUp => self.step_display_scale(1, window, cx),
+            Control::TextSizeDown => self.step_text_size(-1, window, cx),
+            Control::TextSizeUp => self.step_text_size(1, window, cx),
             Control::Microphone => self.change(Change::Microphone, cx),
             Control::Wifi => self.change(Change::Wifi(!status.wifi.powered), cx),
             Control::Bluetooth => self.change(Change::Bluetooth(!status.bluetooth.powered), cx),
@@ -463,6 +506,22 @@ impl QuickSettingsPopover {
                 _ => {}
             }
         }
+        if let Some(Control::TextSizeDown | Control::TextSizeUp) = focused.map(|index| order[index]) {
+            let target = match key.key.as_str() {
+                "left" => Some(self.text_size(cx).smaller()),
+                "right" => Some(self.text_size(cx).larger()),
+                "home" => Some(TextSize::STOPS.first().copied()),
+                "end" => Some(TextSize::STOPS.last().copied()),
+                _ => None,
+            };
+            if let Some(size) = target {
+                cx.stop_propagation();
+                if let Some(size) = size {
+                    self.set_text_size(size, window, cx);
+                }
+                return;
+            }
+        }
         let count = order.len();
         let next = match (key.key.as_str(), mods.shift) {
             ("tab", true) | ("up", _) => (focused.unwrap_or(0) + count - 1) % count,
@@ -483,5 +542,43 @@ impl QuickSettingsPopover {
         window.focus(&self.controls.handle(target, cx), cx);
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QuickStatus, TextSize, Update};
+    use crate::quick_status::SavedTextSize;
+
+    #[test]
+    fn a_device_read_and_an_older_reply_leave_the_newest_saved_text_size() {
+        let size = |px| TextSize::new(px).unwrap();
+        let newest = Some(SavedTextSize {
+            size: size(16),
+            revision: 11,
+        });
+        let mut status = QuickStatus::default();
+        let _ = Update::TextSize {
+            size: size(20),
+            revision: 9,
+        }
+        .publish(&mut status, 9);
+        assert_eq!(status.text_size, None);
+        let _ = Update::TextSize {
+            size: size(16),
+            revision: 11,
+        }
+        .publish(&mut status, 9);
+        assert_eq!(status.text_size, newest);
+        let mut read = QuickStatus::default();
+        read.audio.volume = 40;
+        let _ = Update::All(read).publish(&mut status, 9);
+        assert_eq!((status.audio.volume, status.text_size), (40, newest));
+        let _ = Update::TextSize {
+            size: size(12),
+            revision: 10,
+        }
+        .publish(&mut status, 9);
+        assert_eq!(status.text_size, newest);
     }
 }
