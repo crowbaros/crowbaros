@@ -528,6 +528,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             if let Ok(state) = serde_json::from_value::<IdleArtState>(output.clone()) {
                 [
                     format!("enabled: {}", state.enabled),
+                    format!("installed: {}", state.installed),
                     format!("profile: {:?}", state.settings.profile).to_lowercase(),
                     format!("fixed: {}", state.settings.fixed),
                     format!("gentle: {}", state.settings.gentle),

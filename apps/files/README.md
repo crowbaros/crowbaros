@@ -25,8 +25,9 @@ the window leave the caller's selection empty. Browsing in the picker
 leaves saved preferences alone. Archives are selected as files.
 
 **Open** a file with Enter, a double-click or the action button. Ctrl+click
-and Shift+click select several when the caller allows it. Ctrl+Enter
-confirms a selection, including a folder. Ctrl+L accepts a local path.
+and Shift+click select several when the caller allows it. In that case,
+Ctrl+A selects all the listed files or folders the caller accepts.
+Ctrl+Enter confirms the selection. Ctrl+L accepts a local path.
 Press Ctrl+3 for the thumbnail grid and Ctrl+2 to return to the list.
 
 ![Choosing Caldera in the Files grid on One Light](docs/assets/open.webp)

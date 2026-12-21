@@ -94,10 +94,15 @@ def open_draft(view, text, quotes=0):
             and quote_count(view) == quotes and not view['state']['turns'] and not view['state']['sending'])
 
 
+def thread_links(view, target):
+    return [c for c in view['controls'] if c['id'] == 'thread-link:' + target]
+
+
 def select_link(stub, target, action):
     session = stub.session
-    link = session.wait('the answer has a selectable thread link',
-                        lambda: stub.control(session.agent_view(), 'thread-link:' + target))
+    links = session.wait('the answer has a selectable thread link',
+                         lambda: thread_links(session.agent_view(), target))
+    link = max(links, key=lambda c: c['y'])
     y = (link['y'] + link['h'] / 2) / 960
     session.qmp.pointer((link['x'] + 1) / 1280, y)
     session.button(True)
@@ -208,6 +213,8 @@ def exercise(stub, parent, reference):
                   len(source) == 1 and len(copy) == 2 and copy[:-1] == source
                   and read(stub, 'access') == 'readOnly/never' and NOTES not in read(stub, 'reviews'))
     picture(session, '02-native')
+    session.check('the quote and the answer both show the thread link',
+                  len(thread_links(session.agent_view(), reference)) == 2)
     select_link(stub, reference, 'add-to-conversation')
     home()
     fixture_file(stub, 'side-answer')

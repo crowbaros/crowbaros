@@ -12,7 +12,7 @@ use crowbar_ui::{
 };
 use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgb};
 
-pub(super) fn save_location(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> gpui::Div {
+pub(super) fn picker_location(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> gpui::Div {
     let bar = div()
         .flex()
         .flex_none()
@@ -49,7 +49,7 @@ pub(super) fn save_location(app: &FilesApp, p: UiPalette, cx: &mut Context<Files
     )
     .child(
         div()
-            .id("save-location")
+            .id("picker-location")
             .role(gpui::Role::Button)
             .aria_label(format!("Location · {title}"))
             .aria_keyshortcuts("Control+L")

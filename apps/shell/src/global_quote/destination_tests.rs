@@ -133,7 +133,11 @@ fn opening_the_staged_quote_uses_the_quotes_display_and_width(cx: &mut TestAppCo
 #[gpui::test]
 fn keyboard_search_opens_a_fresh_project_draft_for_review_and_leaves_the_source_draft_alone(cx: &mut TestAppContext) {
     let (model, mut win) = opened(cx);
-    win.simulate_input("Please check this");
+    win.simulate_input("Please ");
+    win.simulate_keystrokes("tab");
+    win.simulate_input("check ");
+    win.simulate_keystrokes("shift-tab");
+    win.simulate_input("this");
     win.simulate_keystrokes("ctrl-p");
     win.simulate_input("new field maps");
     win.simulate_keystrokes("down up enter");

@@ -10,10 +10,10 @@ use common::{Compositor, control::Control, json::Json, own_uid};
 use crowbar_compositor::{InputSource, geometry::Rect};
 use crowbar_probe::{Client, LayerRequest};
 use fulcrum_wire::{
-    Arg, ObjectId,
+    Arg, Fixed, ObjectId,
     protocol::{
         fractional_scale_v1::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
-        wayland::{wl_compositor, wl_output, wl_region, wl_surface},
+        wayland::{wl_compositor, wl_output, wl_region, wl_subsurface, wl_surface},
         wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::anchor::{BOTTOM, LEFT, RIGHT, TOP},
         xdg_shell::{xdg_positioner, xdg_surface, xdg_wm_base},
     },
@@ -217,6 +217,186 @@ fn the_gpu_draws_a_scaled_output_as_the_cpu_does() {
         assert_eq!(gpu.pixel(x, y), cpu.pixel(x, y), "at {x},{y}");
     }
     assert_eq!(gpu.pixel(100, 100), Some(GREEN));
+}
+
+fn wallpaper(shell: &mut Client) -> crowbar_probe::LayerWindow {
+    shell
+        .open_layer(
+            LayerRequest {
+                namespace: "wallpaper",
+                layer: BACKGROUND,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            GREEN,
+        )
+        .unwrap()
+}
+
+#[test]
+fn the_far_corner_of_the_wallpaper_survives_every_scale_step_before_redraw() {
+    let compositor = scaled((600, 300), 120);
+    let mut shell = compositor.shell();
+    let layer = wallpaper(&mut shell);
+    let marker = shell
+        .painted_buffer(
+            (600, 300),
+            |x, y| {
+                if x >= 588 && y >= 288 { GREEN } else { 0xff11_2233 }
+            },
+        )
+        .unwrap();
+    shell.show(layer.surface, Some(&marker)).unwrap();
+    shell.roundtrip().unwrap();
+    let output = compositor.with(|state| state.outputs()[0].number);
+    for step in (0..=40).chain((0..40).rev()) {
+        let scale = 120 + step * 6;
+        compositor.with(move |state| state.set_output_scale(output, scale).unwrap());
+        let image = screen(&compositor);
+        assert_eq!(image.pixel(594, 294), Some(GREEN), "scale {scale}/120");
+        assert_eq!(image.pixel(580, 280), Some(0xff11_2233), "scale {scale}/120");
+    }
+}
+
+#[test]
+fn a_layer_keeps_covering_the_output_until_the_latest_resize_gets_a_buffer() {
+    let compositor = scaled((600, 300), 240);
+    let mut shell = compositor.shell();
+    let layer = wallpaper(&mut shell);
+    let output = compositor.with(|state| state.outputs()[0].number);
+    compositor.with(move |state| state.set_output_scale(output, 180).unwrap());
+    shell.roundtrip().unwrap();
+    assert_eq!(shell.layer_sizes[&layer.layer_surface], (400, 200));
+    compositor.with(move |state| state.set_output_scale(output, 120).unwrap());
+    assert_eq!(screen(&compositor).pixel(599, 299), Some(GREEN));
+
+    let intermediate = shell.shm_buffer((400, 200), GREEN).unwrap();
+    shell.show(layer.surface, Some(&intermediate)).unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(shell.layer_sizes[&layer.layer_surface], (600, 300));
+    assert_eq!(screen(&compositor).pixel(599, 299), Some(GREEN));
+
+    shell.request(layer.surface, wl_surface::Request::Commit).unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(screen(&compositor).pixel(599, 299), Some(GREEN));
+
+    let smaller = shell.shm_buffer((500, 250), GREEN).unwrap();
+    shell.show(layer.surface, Some(&smaller)).unwrap();
+    shell.roundtrip().unwrap();
+    let image = screen(&compositor);
+    assert_eq!(image.pixel(499, 249), Some(GREEN));
+    assert_ne!(image.pixel(500, 250), Some(GREEN));
+}
+
+#[test]
+fn layer_input_tracks_the_shown_buffer_even_when_the_pointer_stays_still() {
+    let compositor = scaled((600, 300), 240);
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    let layer = wallpaper(&mut shell);
+    compositor.pointer(200, 100);
+    shell.take_pointer_events().unwrap();
+    let output = compositor.with(|state| state.outputs()[0].number);
+    compositor.with(move |state| state.set_output_scale(output, 120).unwrap());
+    let events = shell.take_pointer_events().unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            event.args.as_slice(),
+            [_, Arg::Fixed(x), Arg::Fixed(y)] if *x == Fixed::from_int(100) && *y == Fixed::from_int(50)
+        )),
+        "{events:?}"
+    );
+
+    let wl_comp = shell.bind(wl_compositor::NAME, 4).unwrap();
+    let region = shell.new_id(wl_region::NAME);
+    shell
+        .request(wl_comp, wl_compositor::Request::CreateRegion { id: region })
+        .unwrap();
+    shell
+        .request(
+            region.0,
+            wl_region::Request::Add {
+                x: 290,
+                y: 140,
+                width: 10,
+                height: 10,
+            },
+        )
+        .unwrap();
+    shell
+        .request(
+            layer.surface,
+            wl_surface::Request::SetInputRegion {
+                region: Some(ObjectId(region.0)),
+            },
+        )
+        .unwrap();
+    shell.request(layer.surface, wl_surface::Request::Commit).unwrap();
+    shell.roundtrip().unwrap();
+    shell.take_pointer_events().unwrap();
+    compositor.pointer(579, 280);
+    assert!(shell.take_pointer_events().unwrap().is_empty());
+    compositor.pointer(580, 280);
+    compositor.pointer(598, 298);
+    compositor.with(|state| state.pointer_button_from(InputSource::Human, BTN_LEFT, true, 1));
+    let events = shell.take_pointer_events().unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            event.args.as_slice(),
+            [_, Arg::Object(Some(ObjectId(surface))), Arg::Fixed(x), Arg::Fixed(y)]
+                if *surface == layer.surface && *x == Fixed::from_int(290) && *y == Fixed::from_int(140)
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event.args.as_slice(),
+            [_, Arg::Fixed(x), Arg::Fixed(y)] if *x == Fixed::from_int(299) && *y == Fixed::from_int(149)
+        )),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|event| event.name == "button"));
+}
+
+#[test]
+fn adjacent_layer_children_share_edges_and_receive_their_own_coordinates() {
+    let compositor = scaled((600, 300), 180);
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    let layer = wallpaper(&mut shell);
+    let mut children = Vec::new();
+    for (x, colour) in [(101, 0xff11_2233), (102, 0xff44_5566)] {
+        let child = shell.create_surface().unwrap();
+        let sub = shell.subsurface(child, layer.surface).unwrap();
+        shell
+            .request(sub, wl_subsurface::Request::SetPosition { x, y: 20 })
+            .unwrap();
+        let buffer = shell.shm_buffer((1, 10), colour).unwrap();
+        shell.show(child, Some(&buffer)).unwrap();
+        children.push(child);
+    }
+    shell.request(layer.surface, wl_surface::Request::Commit).unwrap();
+    shell.roundtrip().unwrap();
+    let output = compositor.with(|state| state.outputs()[0].number);
+    compositor.with(move |state| state.set_output_scale(output, 120).unwrap());
+    shell.roundtrip().unwrap();
+    shell.take_pointer_events().unwrap();
+    let image = screen(&compositor);
+    assert_eq!(image.pixel(151, 33), Some(0xff11_2233));
+    assert_eq!(image.pixel(152, 33), Some(0xff11_2233));
+    assert_eq!(image.pixel(153, 33), Some(0xff44_5566));
+    compositor.pointer(152, 33);
+    let events = shell.take_pointer_events().unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            event.args.as_slice(),
+            [_, Arg::Object(Some(ObjectId(surface))), Arg::Fixed(x), Arg::Fixed(y)]
+                if *surface == children[0] && *x == Fixed::from_f64(0.5) && *y == Fixed::from_int(2)
+        )),
+        "{events:?}"
+    );
 }
 
 fn next_event(control: &mut Control, name: &str) -> Json {

@@ -379,6 +379,7 @@ pub(crate) mod tests {
         .expect("seed saved appearance preferences");
         let backends = Backends {
             watch_settings: false,
+            idle_paths: Ok(crowbar_actions::idle_art::IdleArtPaths::in_home(root.path())),
             spelling_available: || true,
             trial_invitation: None,
             start_app: Arc::new(|_| panic!("unexpected app launch")),

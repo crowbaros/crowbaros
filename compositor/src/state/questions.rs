@@ -19,7 +19,7 @@ use crate::{
         cursor::Cursor,
         grabs::Grab,
         ids::{BufferId, ClientId, SurfaceId},
-        layer::LayerSurface,
+        layer::{CAPTURE_NAMESPACE, LayerSurface},
         lock::LOCK_NAMESPACE,
         modes::Mode,
         output::Output,
@@ -36,7 +36,11 @@ impl State {
     }
 
     pub(crate) fn capturing_desktop(&self) -> bool {
-        self.captures.active_stream_sessions().next().is_some() || !self.capture_outline_targets().is_empty()
+        self.layers
+            .iter()
+            .any(|layer| layer.mapped && layer.namespace == CAPTURE_NAMESPACE)
+            || self.captures.active_stream_sessions().next().is_some()
+            || !self.capture_outline_targets().is_empty()
     }
 
     pub(crate) fn idle_visit_mut(&mut self) -> &mut Option<crate::model::lock::IdleVisit> {
@@ -209,6 +213,16 @@ impl State {
 
     pub(crate) fn layer_of(&self, surface: SurfaceId) -> Option<&LayerSurface> {
         self.layers.iter().find(|layer| layer.surface == surface)
+    }
+
+    pub(crate) fn layer_placement(&self, layer: &LayerSurface, origin: (i32, i32)) -> crate::geometry::TreePlacement {
+        if layer.pending_resize.is_some()
+            && let Some(root) = self.surface(layer.surface)
+        {
+            return crate::geometry::TreePlacement::new(origin)
+                .resized(root.current.size(), (layer.rect.width, layer.rect.height));
+        }
+        crate::geometry::TreePlacement::new(origin)
     }
 
     pub(crate) fn layer_is_shown(&self, layer: &LayerSurface) -> bool {

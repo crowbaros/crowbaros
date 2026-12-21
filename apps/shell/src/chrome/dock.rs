@@ -130,6 +130,7 @@ impl Hover {
 pub(crate) struct Dock {
     model: Entity<Model>,
     pub(crate) hovered: Option<Hover>,
+    picker_pointer: Option<Point<Pixels>>,
     paging: paging::Paging,
     input_region: Option<Bounds<Pixels>>,
     /// The width the dock's layer was last asked to take.
@@ -276,6 +277,7 @@ impl Render for Dock {
         }
         if tip.is_none() {
             self.hovered = None;
+            self.picker_pointer = None;
         }
         if !self.drawn {
             let dock = cx.entity();
@@ -331,9 +333,9 @@ impl Render for Dock {
                 fit.icon(),
             ))
             .child(div().h(px(4.)))
-            .on_hover(
-                cx.listener(move |this, entered: &bool, _, cx| this.hover(Target::Applications, start, *entered, cx)),
-            )
+            .on_hover(cx.listener(move |this, entered: &bool, w, cx| {
+                this.hover(Target::Applications, start, *entered, w, cx);
+            }))
             .drag_over::<DockDrag>(move |s, _, _, _| s.bg(rgb(p.surface)))
             .on_drop(cx.listener(|this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, 0, cx)))
             .on_click(self.click(cx, |this, _, cx| launcher::toggle(this.model.clone(), cx)));
@@ -410,8 +412,8 @@ impl Render for Dock {
                     .hover(move |s| s.bg(rgb(p.surface)))
                     .child(glyph)
                     .child(indicator)
-                    .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                        this.hover(target.clone(), offset, *entered, cx);
+                    .on_hover(cx.listener(move |this, entered: &bool, w, cx| {
+                        this.hover(target.clone(), offset, *entered, w, cx);
                     }))
                     .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<DockDrag>(move |s, _, _, _| s.border_1().border_color(rgb(p.focus)))
@@ -477,8 +479,8 @@ impl Render for Dock {
                                 .child(glyph),
                         )
                         .child(indicator)
-                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            this.hover(target.clone(), offset, *entered, cx);
+                        .on_hover(cx.listener(move |this, entered: &bool, w, cx| {
+                            this.hover(target.clone(), offset, *entered, w, cx);
                         }))
                         .on_click(self.click(cx, move |this, event, cx| {
                             if !event.is_keyboard() {
@@ -523,8 +525,8 @@ impl Render for Dock {
                         .font_weight(p.interface.emphasis())
                         .text_color(rgb(p.text))
                         .child(format!("+{overflow_count}"))
-                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            this.hover(Target::Overflow, overflow_offset, *entered, cx);
+                        .on_hover(cx.listener(move |this, entered: &bool, w, cx| {
+                            this.hover(Target::Overflow, overflow_offset, *entered, w, cx);
                         }))
                         .on_click(self.click(cx, move |this, _, cx| {
                             this.hovered = None;
@@ -546,7 +548,15 @@ impl Render for Dock {
             .pb(px(5.))
             .font(p.interface.font())
             .text_color(rgb(p.text))
-            .when_some(tip, |d, label| {
+            .when_some(self.picker_pointer, |d, point| {
+                d.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    if event.position != point {
+                        this.picker_pointer = None;
+                        cx.notify();
+                    }
+                }))
+            })
+            .when_some(tip.filter(|_| self.picker_pointer.is_none()), |d, label| {
                 d.child(
                     anchored()
                         .anchor(gpui::Anchor::BottomCenter)
@@ -555,7 +565,7 @@ impl Render for Dock {
                         .child(
                             div()
                                 .id("dock-tip")
-                                .debug_selector(|| "Dock label".into())
+                                .debug_selector(|| "dock-tip".into())
                                 .max_w((viewport.width - px(8.)).min(p.grow(288.)))
                                 .px(px(9.))
                                 .py(px(3.))
@@ -619,6 +629,7 @@ impl Dock {
             model,
             width,
             hovered: None,
+            picker_pointer: None,
             paging: Default::default(),
             input_region: None,
             drawn: false,
@@ -636,7 +647,7 @@ impl Dock {
         }
     }
 
-    fn hover(&mut self, target: Target, offset: f32, entered: bool, cx: &mut Context<Self>) {
+    fn hover(&mut self, target: Target, offset: f32, entered: bool, w: &Window, cx: &mut Context<Self>) {
         let hover = Hover { target, offset };
         let next = if entered && self.model.read(cx).active_popover.is_none() {
             Some(hover)
@@ -646,6 +657,8 @@ impl Dock {
             return;
         };
         if self.hovered != next {
+            self.picker_pointer =
+                (next.is_some() && self.model.read(cx).agent.file_picker_open()).then(|| w.mouse_position());
             self.hovered = next;
             cx.notify();
         }

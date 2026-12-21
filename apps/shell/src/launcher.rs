@@ -99,6 +99,7 @@ impl Launcher {
         });
         self.rank(cx);
         self.selected = 0;
+        self.navigated = false;
         self.scroll_rows = 0.;
         self.error = None;
         w.focus(&self.input.focus_handle(cx), cx);
@@ -139,7 +140,7 @@ impl Launcher {
             self.themes.browser.refresh(cx);
             self.themes.requested = false;
             self.set_apps(apps, cx);
-            self.themes.highlighted = self.selected_theme();
+            self.themes.highlighted = self.themes.highlighted.and(self.selected_theme());
         }
         if !self.themes.requested
             && self
@@ -157,12 +158,15 @@ impl Launcher {
         if selected == self.themes.highlighted {
             return;
         }
-        let Some(index) = selected else {
-            self.themes.cancel(cx);
-            return;
-        };
-        self.themes.highlighted = selected;
-        self.preview_theme(index, w, cx);
+        let chosen = self.navigated && (self.themes.parent.is_some() || self.menu.is_some());
+        match selected.filter(|_| chosen) {
+            Some(index) => {
+                self.themes.highlighted = selected;
+                self.preview_theme(index, w, cx);
+            }
+            None if self.themes.highlighted.is_some() => self.themes.cancel(cx),
+            None => {}
+        }
     }
 
     fn preview_theme(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -209,6 +213,7 @@ impl Launcher {
                 self.themes.browser.operate(Operation::Keep(owner), w, cx);
             }
             ThemePrimary::Preview => {
+                self.themes.highlighted = Some(index);
                 let browser = &self.themes.browser;
                 if browser.pending.is_none() && !browser.live.as_ref().is_some_and(|live| live.choice.index == index) {
                     self.preview_theme(index, w, cx);

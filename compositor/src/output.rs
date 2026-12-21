@@ -107,12 +107,13 @@ impl State {
         {
             self.cancel_timer(timer);
         }
+        let had_idle_view = self.idle_view(number).is_some();
         let output = self.outputs.remove(index);
         if let Some(retry) = output.frame_retry {
             self.cancel_timer(retry);
         }
-        if self.outputs.is_empty() {
-            self.end_idle_art();
+        if self.outputs.is_empty() || (had_idle_view && !self.showing_idle_art()) {
+            self.defer_idle_art();
         }
         self.clear_output_redraw(number);
         self.forget_output_first_draws(number);

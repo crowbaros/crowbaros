@@ -466,6 +466,9 @@ pub enum Request {
         /// Whether multiple files may be selected at once.
         #[serde(default)]
         multiple: bool,
+        /// Whether the picker inserts paths only. Omitted for attachments.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reference: bool,
     },
     /// Inspect an attachment path as the person's account when the shell cannot
     /// stat or read it directly. Returns bounded metadata for documents (never
@@ -1435,8 +1438,18 @@ mod tests {
                 json!({"op": "open_file", "path": "/home/alex/spec.pdf"}),
             ),
             (
-                Request::PickFiles { multiple: true },
+                Request::PickFiles {
+                    multiple: true,
+                    reference: false,
+                },
                 json!({"op": "pick_files", "multiple": true}),
+            ),
+            (
+                Request::PickFiles {
+                    multiple: true,
+                    reference: true,
+                },
+                json!({"op": "pick_files", "multiple": true, "reference": true}),
             ),
             (
                 Request::InspectAttachment {

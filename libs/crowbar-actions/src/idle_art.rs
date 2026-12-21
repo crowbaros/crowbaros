@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! Murmuration idle-art preferences.
 
+mod edition;
+
 use crate::error::ActionError;
 use crate::settings_store::{self, StoreSpec};
+pub use edition::{EDITION, PACK, PLAYER, installed, verify_pair};
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const PLAYER_PATH: &str = "/usr/local/lib/murmuration/fjord";
 pub const IDLE_ART_FILE_NAME: &str = "idle.json";
 pub const IDLE_ART_SCHEMA_VERSION: u32 = 1;
 
@@ -82,6 +87,7 @@ pub struct IdleArtDisableArgs {}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdleArtState {
     pub enabled: bool,
+    pub installed: bool,
     #[serde(flatten)]
     pub settings: IdleArtSettings,
 }
@@ -129,9 +135,7 @@ impl IdleArtPaths {
     }
 
     pub fn in_home(home: &Path) -> Self {
-        Self {
-            config_dir: home.join(".config/murmuration"),
-        }
+        Self::in_dir(home.join(".config/murmuration"))
     }
 
     pub fn in_dir(config_dir: PathBuf) -> Self {
@@ -152,6 +156,7 @@ impl IdleArtPaths {
 }
 
 pub fn load_saved(paths: &IdleArtPaths) -> Result<Option<IdleArtSettings>, ActionError> {
+    check_path(paths.config_dir())?;
     settings_store::load_bounded_json(
         &IDLE_ART_SPEC,
         &paths.idle_path(),
@@ -160,16 +165,30 @@ pub fn load_saved(paths: &IdleArtPaths) -> Result<Option<IdleArtSettings>, Actio
     )
 }
 
+fn check_path(path: &Path) -> Result<(), ActionError> {
+    crowbar_fs::refuse_symlink_ancestors(path).map_err(|error| ActionError::io(error.to_string()))
+}
+
+fn lock(paths: &IdleArtPaths) -> Result<fs::File, ActionError> {
+    check_path(&paths.lock_path())?;
+    settings_store::open_and_acquire_lock(&IDLE_ART_SPEC, paths.config_dir(), &paths.lock_path())
+}
+
+fn state(saved: Option<IdleArtSettings>) -> IdleArtState {
+    IdleArtState {
+        enabled: saved.is_some(),
+        installed: installed(),
+        settings: saved.unwrap_or_default(),
+    }
+}
+
 pub fn get(paths: &IdleArtPaths) -> Result<IdleArtState, ActionError> {
-    let settings = load_saved(paths)?.unwrap_or_default();
-    Ok(IdleArtState {
-        enabled: paths.idle_path().symlink_metadata().is_ok(),
-        settings,
-    })
+    Ok(state(load_saved(paths)?))
 }
 
 pub fn set_with(paths: &IdleArtPaths, args: &IdleArtSetArgs) -> Result<IdleArtState, ActionError> {
     args.validate()?;
+    let guard = lock(paths)?;
     let current = load_saved(paths)?.unwrap_or_default();
     let settings = IdleArtSettings {
         schema_version: IDLE_ART_SCHEMA_VERSION,
@@ -179,15 +198,38 @@ pub fn set_with(paths: &IdleArtPaths, args: &IdleArtSetArgs) -> Result<IdleArtSt
         dim: args.dim.unwrap_or(current.dim),
         natural: args.natural.unwrap_or(current.natural),
     };
-    Ok(IdleArtState {
-        settings: set(paths, &settings)?,
-        enabled: true,
-    })
+    commit(paths, &settings)?;
+    drop(guard);
+    Ok(state(Some(settings)))
+}
+
+pub fn save_if_unchanged(
+    paths: &IdleArtPaths,
+    expected: &IdleArtState,
+    next: Option<&IdleArtSettings>,
+) -> Result<IdleArtState, ActionError> {
+    let guard = lock(paths)?;
+    if load_saved(paths)?.as_ref() != expected.enabled.then_some(&expected.settings) {
+        return Err(ActionError::conflict(
+            "Idle art settings changed. Review the latest choices and try again.",
+        ));
+    }
+    match next {
+        Some(settings) => commit(paths, settings)?,
+        None => remove(paths)?,
+    }
+    drop(guard);
+    Ok(state(next.cloned()))
 }
 
 pub fn set(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<IdleArtSettings, ActionError> {
+    let _guard = lock(paths)?;
+    commit(paths, settings)?;
+    Ok(settings.clone())
+}
+
+fn commit(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<(), ActionError> {
     settings.validate()?;
-    let _lock = settings_store::open_and_acquire_lock(&IDLE_ART_SPEC, paths.config_dir(), &paths.lock_path())?;
     settings_store::commit_staged_json(
         &IDLE_ART_SPEC,
         paths.config_dir(),
@@ -195,12 +237,15 @@ pub fn set(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<IdleArtSe
         settings,
         || Ok(()),
         |_, error| ActionError::io(format!("Could not save idle art settings: {error}")),
-    )?;
-    Ok(settings.clone())
+    )
 }
 
 pub fn disable(paths: &IdleArtPaths) -> Result<(), ActionError> {
-    let _lock = settings_store::open_and_acquire_lock(&IDLE_ART_SPEC, paths.config_dir(), &paths.lock_path())?;
+    let _guard = lock(paths)?;
+    remove(paths)
+}
+
+fn remove(paths: &IdleArtPaths) -> Result<(), ActionError> {
     match fs::remove_file(paths.idle_path()) {
         Ok(()) => {
             let _ = crowbar_fs::sync_parent_dir(&paths.idle_path());
@@ -209,12 +254,6 @@ pub fn disable(paths: &IdleArtPaths) -> Result<(), ActionError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(ActionError::io(format!("Could not disable idle art: {error}"))),
     }
-}
-
-pub fn installed() -> bool {
-    Path::new("/usr/local/lib/murmuration/pair.sha256")
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
 }
 
 #[cfg(test)]
@@ -279,5 +318,91 @@ mod tests {
         assert_eq!(get(&paths).unwrap(), second);
         disable(&paths).unwrap();
         assert!(!get(&paths).unwrap().enabled);
+    }
+
+    #[test]
+    fn independent_writers_merge_their_choices_under_the_save_lock() {
+        let root = tempdir().unwrap();
+        let paths = IdleArtPaths::in_home(root.path());
+        let edits = [
+            IdleArtSetArgs {
+                profile: Some(Profile::Eco),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                fixed: Some(true),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                dim: Some(true),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                gentle: Some(true),
+                ..Default::default()
+            },
+            IdleArtSetArgs {
+                natural: Some(true),
+                ..Default::default()
+            },
+        ];
+        let start = std::sync::Barrier::new(edits.len());
+        std::thread::scope(|scope| {
+            for edit in &edits {
+                scope.spawn(|| {
+                    start.wait();
+                    set_with(&paths, edit).unwrap();
+                });
+            }
+        });
+        let merged = load_saved(&paths).unwrap().unwrap();
+        assert_eq!(merged.profile, Profile::Eco);
+        assert!(merged.fixed && merged.dim && merged.gentle && merged.natural);
+    }
+
+    #[test]
+    fn a_stale_edit_cannot_overwrite_a_new_choice_or_restore_a_disabled_visit() {
+        let root = tempdir().unwrap();
+        let paths = IdleArtPaths::in_home(root.path());
+        let off = get(&paths).unwrap();
+        let enabled = save_if_unchanged(&paths, &off, Some(&IdleArtSettings::default())).unwrap();
+        let external = set_with(
+            &paths,
+            &IdleArtSetArgs {
+                dim: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for stale in [&off, &enabled] {
+            for next in [None, Some(&enabled.settings)] {
+                assert!(save_if_unchanged(&paths, stale, next).is_err());
+                assert_eq!(get(&paths).unwrap(), external);
+            }
+        }
+        assert_eq!(save_if_unchanged(&paths, &external, None).unwrap(), off);
+        assert!(save_if_unchanged(&paths, &external, Some(&external.settings)).is_err());
+        assert_eq!(get(&paths).unwrap(), off);
+    }
+
+    #[test]
+    fn preference_reads_writes_and_removal_reject_a_linked_config_root() {
+        let home = tempdir().unwrap();
+        let other = tempdir().unwrap();
+        symlink(other.path(), home.path().join(".config")).unwrap();
+        let paths = IdleArtPaths::in_home(home.path());
+        assert!(get(&paths).is_err());
+        assert!(set(&paths, &IdleArtSettings::default()).is_err());
+        assert!(disable(&paths).is_err());
+        assert!(other.path().read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn the_limit_in_the_diagnostic_matches_the_limit_on_disk() {
+        let root = tempdir().unwrap();
+        let paths = IdleArtPaths::in_home(root.path());
+        fs::create_dir_all(paths.config_dir()).unwrap();
+        fs::write(paths.idle_path(), vec![b' '; 1025]).unwrap();
+        assert!(get(&paths).unwrap_err().message.contains("1 KiB"));
     }
 }

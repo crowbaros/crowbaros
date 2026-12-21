@@ -11,7 +11,7 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
-    geometry::{Rect, subtract_rect},
+    geometry::{Rect, TreePlacement, subtract_rect},
     image::Image,
     model::{
         cursor::Cursor,
@@ -138,7 +138,12 @@ impl State {
                 .iter()
                 .filter(|layer| layer.output == number && layer.mapped && self.is_lock_screen(layer.surface))
             {
-                self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), &mut elements, 0);
+                self.push_placed_tree(
+                    layer.surface,
+                    self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
+                    &mut elements,
+                    0,
+                );
             }
             return Some(Scene {
                 output: Some(OutputView::Live(number)),
@@ -165,7 +170,12 @@ impl State {
                     .iter()
                     .filter(|layer| layer.output == number && layer.layer() == *kind && self.layer_is_shown(layer))
                 {
-                    self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), elements, 0);
+                    self.push_placed_tree(
+                        layer.surface,
+                        self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
+                        elements,
+                        0,
+                    );
                 }
             }
         };
@@ -404,7 +414,12 @@ impl State {
                         && layer.layer() == *kind
                         && !self.is_capture_excluded_layer(layer)
                 }) {
-                    self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), elements, 0);
+                    self.push_placed_tree(
+                        layer.surface,
+                        self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
+                        elements,
+                        0,
+                    );
                 }
             }
         };
@@ -774,6 +789,10 @@ impl State {
     /// surface's corner at `at`. A surface that shows nothing hides its
     /// subsurfaces too.
     fn push_tree(&self, id: SurfaceId, at: (i32, i32), elements: &mut Vec<Element>, depth: usize) {
+        self.push_placed_tree(id, TreePlacement::new(at), elements, depth);
+    }
+
+    fn push_placed_tree(&self, id: SurfaceId, placement: TreePlacement, elements: &mut Vec<Element>, depth: usize) {
         let Some(surface) = self.surface(id) else {
             return;
         };
@@ -782,24 +801,15 @@ impl State {
         }
         for member in &surface.stack {
             if *member == id {
-                let (width, height) = surface.current.size();
                 elements.push(Element::Surface {
                     surface: id,
-                    rect: Rect::new(at.0, at.1, width, height),
+                    rect: placement.rect(surface.current.size()),
                     clip: None,
                 });
             } else if depth < MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
             {
-                self.push_tree(
-                    *member,
-                    (
-                        at.0.saturating_add(child.position.0),
-                        at.1.saturating_add(child.position.1),
-                    ),
-                    elements,
-                    depth + 1,
-                );
+                self.push_placed_tree(*member, placement.child(child.position), elements, depth + 1);
             }
         }
     }

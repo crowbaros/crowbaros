@@ -101,6 +101,107 @@ fn launcher_browses_themes_debounces_arrows_and_keeps_only_a_visible_receipt(cx:
 }
 
 #[gpui::test]
+fn typing_never_starts_a_desktop_preview_until_a_theme_is_chosen(cx: &mut TestAppContext) {
+    for (browse, query) in [
+        (false, "nullkeel light"),
+        (false, "switch to light"),
+        (false, "nord"),
+        (true, "light"),
+        (true, "nord"),
+    ] {
+        let mut ui = open(Reply::Ready, cx);
+        if browse {
+            search(&mut ui, "themes");
+            ui.keys("enter");
+        }
+        for character in query.chars() {
+            search(&mut ui, &character.to_string());
+            ui.window.executor().advance_clock(std::time::Duration::from_secs(1));
+            ui.window.run_until_parked();
+        }
+        assert!(ui.trials().is_empty(), "{query}");
+        let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(tree.find(Role::Status, "Enter preview").is_some(), "{query}");
+        ui.keys(if browse { "escape escape" } else { "escape" });
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()), "{query}");
+    }
+
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "themes");
+    ui.keys("enter");
+    search(&mut ui, "light");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    let scale = ui.window.update(|w, _| w.scale_factor());
+    let at = tree
+        .find(Role::ListBoxOption, "Nullkeel Light")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    ui.window.simulate_mouse_move(at, None, Default::default());
+    ui.window.run_until_parked();
+    ui.window
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    ui.window.run_until_parked();
+    show_light(&mut ui, cx);
+    ui.keys("ctrl-a n o r d");
+    assert_reverted(&ui, cx);
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(Role::Status, "Enter preview").is_some());
+}
+
+#[gpui::test]
+fn arrowing_onto_a_theme_in_the_main_search_never_previews_it(cx: &mut TestAppContext) {
+    for query in ["theme", "light", "nord"] {
+        let mut ui = open(Reply::Ready, cx);
+        search(&mut ui, query);
+        for _ in 0..8 {
+            ui.keys("down");
+            ui.window.executor().advance_clock(std::time::Duration::from_secs(1));
+            ui.window.run_until_parked();
+        }
+        assert!(ui.trials().is_empty(), "{query}");
+        ui.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn a_desktop_change_does_not_stop_tab_from_previewing_an_unpreviewed_row(cx: &mut TestAppContext) {
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "nullkeel light");
+    ui.model.update(cx, |m, _| {
+        let catalog = m.themes.as_mut().unwrap();
+        let mut extra = catalog.themes[0].clone();
+        extra.id = "nullkeel-extra".into();
+        catalog.themes.push(extra);
+    });
+    cx.update(gpui::App::refresh_windows);
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(
+        tree.find(Role::Alert, "The desktop changed. Review the current choice.")
+            .is_none()
+    );
+    ui.keys("tab");
+    show_light(&mut ui, cx);
+    ui.keys("escape escape");
+    assert_reverted(&ui, cx);
+}
+
+#[gpui::test]
+fn page_keys_preview_inside_themes(cx: &mut TestAppContext) {
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "themes");
+    ui.keys("enter");
+    assert!(ui.trials().is_empty());
+    ui.keys("pagedown");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["action"], "browse");
+    ui.keys("escape escape");
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
 fn launcher_tab_scopes_search_and_empty_backspace_releases_the_trial(cx: &mut TestAppContext) {
     let mut ui = open(Reply::Ready, cx);
     search(&mut ui, "palette");
@@ -234,11 +335,21 @@ fn launcher_never_displaces_an_external_trial_or_keeps_a_receipt_after_reconnect
 fn launcher_dismissal_cancels_both_the_debounce_and_an_unanswered_trial(cx: &mut TestAppContext) {
     let mut ui = open(Reply::Withhold, cx);
     search(&mut ui, "nord");
+    ui.window.simulate_keystrokes("enter");
+    ui.window.run_until_parked();
+    assert!(ui.window.update(|w, cx| {
+        w.root::<launcher::Launcher>()
+            .unwrap()
+            .unwrap()
+            .update(cx, |this, _| this.browser().pending.is_some())
+    }));
     ui.keys("escape");
     assert!(ui.trials().is_empty());
     cx.update(|cx| launcher::toggle(ui.model.clone(), cx));
     cx.run_until_parked();
     search(&mut ui, "nullkeel light");
+    ui.window.simulate_keystrokes("enter");
+    ui.window.run_until_parked();
     let start = ui.window.update(|w, cx| {
         w.root::<launcher::Launcher>()
             .unwrap()

@@ -266,3 +266,198 @@ fn a_new_default_keeps_an_explicit_draft_pick_and_an_existing_threads_model() {
     assert_eq!(ctrl.state().thread(), Some("first"));
     assert_eq!(ctrl.state().shown_model().as_deref(), Some(PICKLE));
 }
+
+#[test]
+fn a_late_catalog_cannot_move_a_model_pick_to_another_harness() {
+    for intent in [
+        AgentIntent::Enter,
+        AgentIntent::TakeMenuRow,
+        AgentIntent::ClickMenuRow(1),
+    ] {
+        let mut ctrl = cold_composer();
+        let AgentEvent::Instances(mut snapshot) = settings(PICKLE, &[]) else {
+            unreachable!()
+        };
+        snapshot
+            .instances
+            .push(crate::agent::tests::harness_instance("other", "opencode", "Other"));
+        ctrl.handle_event(AgentEvent::Instances(snapshot));
+        let catalog = |instance: &str| {
+            AgentEvent::Offer(Offer {
+                instance: Some(instance.into()),
+                ..sample_offer()
+            })
+        };
+        ctrl.handle_event(catalog("other"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+        ctrl.handle_intent(AgentIntent::HoverMenuRow(1));
+        assert_eq!(ctrl.menu().unwrap().items[1].id, "choice:other:acme/large");
+        ctrl.handle_event(catalog("opencode"));
+        assert_eq!(ctrl.state().offer_models("opencode").unwrap().len(), 3);
+        let effects = ctrl.handle_intent(intent);
+        assert!(has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::SetLastPick { instance: Some(instance), model: Some(model), .. }
+                if instance == "other" && model == "acme/large"
+        )));
+        assert_eq!(ctrl.state().pending_instance(), Some("other"));
+        assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
+    }
+}
+
+#[test]
+fn incoming_models_cannot_replace_the_selected_model() {
+    for remove in [false, true] {
+        let mut ctrl = controller_with_two_threads();
+        let mut offer = sample_offer();
+        ctrl.handle_event(AgentEvent::Offer(offer.clone()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+        let selected = ctrl
+            .menu()
+            .unwrap()
+            .items
+            .iter()
+            .position(|item| item.id == "choice:acme/large")
+            .unwrap();
+        ctrl.handle_intent(AgentIntent::HoverMenuRow(selected));
+        if remove {
+            offer.models.remove(1);
+        } else {
+            offer.models.swap(0, 1);
+        }
+        ctrl.handle_event(AgentEvent::Offer(offer));
+        let menu = ctrl.menu().unwrap();
+        assert_eq!(menu.items[selected].id, "choice:acme/large");
+        assert_eq!(menu.items[selected].refusal.is_some(), remove);
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        let picked = effects.iter().find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::SetModel { model, .. }) => Some(model.as_str()),
+            _ => None,
+        });
+        assert_eq!(picked, (!remove).then_some("acme/large"), "remove {remove}");
+        assert_eq!(ctrl.current_draft().is_empty(), !remove);
+        if remove {
+            ctrl.handle_intent(AgentIntent::StepProvider(1));
+            let other = ctrl.menu().unwrap();
+            assert_eq!(other.items.len(), 1);
+            assert_eq!(other.items[0].id, "choice:beta/pro");
+            ctrl.handle_intent(AgentIntent::StepProvider(-1));
+            let fresh = ctrl.menu().unwrap();
+            assert_eq!(fresh.items.len(), 1);
+            assert_eq!(fresh.items[0].id, "choice:acme/small");
+        }
+    }
+}
+
+#[test]
+fn an_implicit_provider_stays_selected_when_the_catalog_changes_its_default() {
+    for (mut ctrl, instance) in [
+        (controller_with_two_threads(), None),
+        (cold_composer(), Some("opencode")),
+    ] {
+        for initially_single in [true, false] {
+            let mut initial = sample_offer();
+            initial.instance = instance.map(str::to_owned);
+            if initially_single {
+                initial.models.retain(|m| m.provider.as_deref() == Some("acme"));
+            }
+            ctrl.handle_event(AgentEvent::Offer(initial));
+            ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+            assert_eq!(ctrl.menu().unwrap().rail.is_empty(), initially_single);
+            ctrl.handle_intent(AgentIntent::HoverMenuRow(1));
+            assert_eq!(ctrl.menu().unwrap().items[1].id, "choice:acme/large");
+            let mut refresh = sample_offer();
+            refresh.instance = instance.map(str::to_owned);
+            refresh.models.reverse();
+            refresh.default_model = Some("beta/pro".into());
+            ctrl.handle_event(AgentEvent::Offer(refresh));
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.provider.as_deref(), Some("acme"));
+            assert_eq!(menu.items.len(), 2);
+            assert_eq!(menu.items[1].id, "choice:acme/large");
+            assert!(menu.items[1].refusal.is_none());
+            assert_eq!(ctrl.render_snapshot().highlight, 1);
+            ctrl.handle_intent(AgentIntent::StepProvider(1));
+            let beta = ctrl.menu().unwrap();
+            assert_eq!(beta.provider.as_deref(), Some("beta"));
+            assert_eq!(beta.items.len(), 1);
+            assert_eq!(beta.items[0].id, "choice:beta/pro");
+            ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+        }
+    }
+}
+
+#[test]
+fn losing_a_provider_keeps_its_model_disabled_until_another_is_chosen() {
+    let mut ctrl = controller_with_two_threads();
+    let mut offer = sample_offer();
+    ctrl.handle_event(AgentEvent::Offer(offer.clone()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+    ctrl.handle_intent(AgentIntent::HoverMenuRow(1));
+    assert_eq!(ctrl.menu().unwrap().items[1].id, "choice:acme/large");
+    offer.models.retain(|m| m.id == "beta/pro");
+    offer.default_model = Some("beta/pro".into());
+    ctrl.handle_event(AgentEvent::Offer(offer));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        !has_command(&effects, |cmd| matches!(cmd, AgentCommand::SetModel { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(ctrl.current_draft(), "/model ");
+    let menu = ctrl.menu().unwrap();
+    let selected = &menu.items[ctrl.render_snapshot().highlight];
+    assert_eq!(selected.id, "choice:acme/large");
+    assert!(selected.refusal.is_some());
+    ctrl.handle_intent(AgentIntent::StepMenu(1));
+    let pick = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &pick,
+        |cmd| matches!(cmd, AgentCommand::SetModel { model, .. } if model == "beta/pro")
+    ));
+}
+
+#[test]
+fn arriving_choices_cannot_replace_a_skill_or_send_the_unfinished_draft() {
+    let skills = |names: &[&str]| AgentEvent::Commands {
+        thread: Some("t-1".into()),
+        instance: None,
+        commands: names
+            .iter()
+            .map(|name| CommandInfo {
+                kind: crowbar_protocol::lever::CommandKind::Skill,
+                name: (*name).into(),
+                ..Default::default()
+            })
+            .collect(),
+        known: true,
+    };
+    for after in [vec!["lint"], vec!["chart"], vec!["check", "chart"]] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(skills(&["chart", "check"]));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Use $ch".into()));
+        let pick = ctrl
+            .menu()
+            .unwrap()
+            .items
+            .iter()
+            .position(|i| i.id == "skill:check")
+            .unwrap();
+        ctrl.handle_intent(AgentIntent::HoverMenuRow(pick));
+        ctrl.handle_event(skills(&after));
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            !has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+            "{effects:?}"
+        );
+        if after.contains(&"check") {
+            assert_eq!(ctrl.current_draft(), "Use $check ");
+        } else {
+            assert_eq!(ctrl.current_draft(), "Use $ch");
+            let menu = ctrl.menu().unwrap();
+            assert_eq!(menu.items[pick].id, "skill:check");
+            assert!(menu.items[pick].refusal.is_some());
+            ctrl.handle_intent(AgentIntent::DraftChanged("Use $li".into()));
+            assert_eq!(ctrl.menu().is_some(), after.contains(&"lint"));
+        }
+    }
+}

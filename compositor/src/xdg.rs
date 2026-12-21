@@ -504,10 +504,15 @@ impl State {
                 self.set_mode(surface, crate::model::modes::Mode::Fullscreen);
             }
             xdg_toplevel::Request::UnsetFullscreen => {
+                let idle_art = self.idle_art_client(client_id);
                 self.xdg_mut(surface).toplevel.fullscreen = false;
                 self.xdg_mut(surface).toplevel.idle_output = None;
                 if self.mode_of(surface) == crate::model::modes::Mode::Fullscreen {
                     self.set_mode(surface, crate::model::modes::Mode::Floating);
+                }
+                if idle_art {
+                    self.update_outputs_of(surface);
+                    self.queue_redraw_all();
                 }
             }
             xdg_toplevel::Request::Resize { edges, .. } if edges > xdg_toplevel::resize_edge::BOTTOM_RIGHT => {

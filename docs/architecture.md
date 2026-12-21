@@ -531,6 +531,9 @@ on an unlocked desktop with a locally installed player and world. Fulcrum
 owns the idle clock, the waking input and the decision to show a picture.
 The [launcher](../base/launcher/README.md#idle-art) checks the person's
 preference and the installed pair and runs the player as the person.
+The launcher starts before the person's shell. Studio Settings and
+`crowbar idle-art` share its account file at `~/.config/murmuration/idle.json`
+regardless of a terminal's `XDG_CONFIG_HOME`.
 
 For one idle period Fulcrum can send the launcher a
 [private invitation](../compositor/tests/fixtures/idle-art/README.md).
@@ -540,8 +543,13 @@ outputs and drawing, with no seat, clipboard, capture, idle inhibitor or
 lock interface. This limits that connection. The player still runs with
 the person's ordinary file permissions.
 
-Input, a protected ask, lock, switching away, the suspend deadline or loss
-of every output ends the visit. Fulcrum removes the picture and closes the
+Input, a protected ask, a screenshot or stream, a visible idle inhibitor,
+lock, switching away, the suspend deadline or unplugging the last display
+showing the art ends the visit. Fulcrum consumes waking input and hides
+the pointer while showing a picture. Each output drives its own picture's
+frame callbacks.
+Temporary blockers defer another offer by the art delay. A failed launch
+waits for new activity. Fulcrum removes the picture and closes the
 invitation without waiting for the player. The launcher closes the player's
 input pipe and reaps it. A missing, failed or stalled player cannot move
 the lock or suspend deadline. Only the shell can draw the lock screen.
@@ -2234,7 +2242,7 @@ the programs a crate starts is
   apart from who starts it (`started_by`). Entries with `spelled_by` are held
   wherever a string spells them as a whole word: `xbps-query`,
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
-  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `net.connman.iwd`, and `org.bluez`
+  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
@@ -2246,12 +2254,12 @@ the programs a crate starts is
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
-  (`apps/viewer`), `btrfs` (`base/helpers`), `dbus-daemon`
+  (`apps/viewer`), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,
   and so does a `started_by` crate that no longer starts its program.
-  `PROGRAMS_ANYONE_RUNS` names the one program any crate may start,
-  `timeout`, with why.
+  `PROGRAMS_ANYONE_RUNS` names any program any crate may start, each with
+  why; it is currently empty.
 - **What the test reads as a start.** A program is started where
   `Command::new` is given its name, or a function that hands a parameter on
   to such a start is called. The name is read where it is a string, a

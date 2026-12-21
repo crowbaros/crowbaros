@@ -601,11 +601,7 @@ fn setup_composer_window(
     cx: &mut TestAppContext,
 ) -> (Entity<FocusProbeWindow>, Entity<Composer>, &mut VisualTestContext) {
     cx.update(bind);
-    let composer = cx.new(|cx| {
-        let mut c = Composer::new("Write", 4096, cx);
-        c.is_thread_input = true;
-        c
-    });
+    let composer = cx.new(|cx| Composer::for_thread("Write", 4096, cx));
     let (view, win) = cx.add_window_view(|window, cx| {
         let before = cx.focus_handle().tab_index(0).tab_stop(true);
         let after = cx.focus_handle().tab_index(0).tab_stop(true);

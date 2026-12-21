@@ -472,6 +472,8 @@ impl Render for GlobalQuotePopover {
                     this.close(w, cx);
                 }
             }))
+            .on_action(|_: &crate::composer::Take, _, cx| cx.stop_propagation())
+            .on_action(|_: &crate::composer::Outdent, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|this, _: &crate::composer::Dismiss, w, cx| {
                 if this.comment_input.read(cx).has_context_menu() {
                     this.comment_input.update(cx, Composer::close_context_menu);

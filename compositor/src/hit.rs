@@ -1,6 +1,14 @@
-use crate::{State, geometry::Rect, model::ids::SurfaceId};
+use crate::{
+    State,
+    geometry::{Rect, TreePlacement},
+    model::ids::SurfaceId,
+};
 
-use crate::model::frame::{self, Part};
+use crate::model::{
+    frame::{self, Part},
+    layer::LayerSurface,
+    surface::Role,
+};
 
 enum Hit {
     Surface(SurfaceId, (i32, i32)),
@@ -71,7 +79,7 @@ impl State {
         if self.locked() {
             let hit = self.layers.iter().rev().find_map(|surface| {
                 (surface.mapped && self.is_lock_screen(surface.surface))
-                    .then(|| self.tree_hit(surface.surface, (surface.rect.x, surface.rect.y), point, 0))
+                    .then(|| self.layer_hit(surface, (x, y)))
                     .flatten()
             })?;
             return Some(hit.into());
@@ -84,7 +92,7 @@ impl State {
                         .iter()
                         .rev()
                         .filter(|surface| surface.layer() == kind && self.layer_is_shown(surface))
-                        .find_map(|surface| self.tree_hit(surface.surface, (surface.rect.x, surface.rect.y), point, 0))
+                        .find_map(|surface| self.layer_hit(surface, (x, y)))
                 })
                 .map(Hit::from)
         };
@@ -166,6 +174,11 @@ impl State {
             .or_else(|| layers([layer::BOTTOM, layer::BACKGROUND]))
     }
 
+    fn layer_hit(&self, layer: &LayerSurface, point: (f64, f64)) -> Option<(SurfaceId, (i32, i32))> {
+        let placement = self.layer_placement(layer, (layer.rect.x, layer.rect.y));
+        self.placed_tree_hit(layer.surface, placement, point, 0)
+    }
+
     /// The surface of a tree at a point, topmost first, with its corner.
     pub(crate) fn tree_hit(
         &self,
@@ -174,31 +187,69 @@ impl State {
         point: (i32, i32),
         depth: usize,
     ) -> Option<(SurfaceId, (i32, i32))> {
+        self.placed_tree_hit(
+            id,
+            TreePlacement::new(origin),
+            (f64::from(point.0), f64::from(point.1)),
+            depth,
+        )
+    }
+
+    fn placed_tree_hit(
+        &self,
+        id: SurfaceId,
+        placement: TreePlacement,
+        point: (f64, f64),
+        depth: usize,
+    ) -> Option<(SurfaceId, (i32, i32))> {
         let surface = self.surface(id)?;
         surface.current.content.as_ref()?;
         for member in surface.stack.iter().rev() {
             if *member == id {
-                let (width, height) = surface.current.size();
-                let local = (point.0 - origin.0, point.1 - origin.1);
-                let inside = local.0 >= 0 && local.1 >= 0 && local.0 < width && local.1 < height;
-                let accepts = surface
+                let size = surface.current.size();
+                let rect = placement.rect(size);
+                if !rect.contains(point.0.floor() as i32, point.1.floor() as i32) {
+                    continue;
+                }
+                let local = rect.source_point(size, (point.0 - f64::from(rect.x), point.1 - f64::from(rect.y)));
+                if surface
                     .current
                     .input
                     .as_ref()
-                    .is_none_or(|region| region.contains(local.0, local.1));
-                if inside && accepts {
-                    return Some((id, origin));
+                    .is_none_or(|region| region.contains(local.0.floor() as i32, local.1.floor() as i32))
+                {
+                    return Some((id, (rect.x, rect.y)));
                 }
             } else if depth < crate::surface::MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
+                && let Some(hit) = self.placed_tree_hit(*member, placement.child(child.position), point, depth + 1)
             {
-                let at = (origin.0 + child.position.0, origin.1 + child.position.1);
-                if let Some(hit) = self.tree_hit(*member, at, point, depth + 1) {
-                    return Some(hit);
-                }
+                return Some(hit);
             }
         }
         None
+    }
+
+    pub(crate) fn surface_local_at(&self, id: SurfaceId, origin: (f64, f64), point: (f64, f64)) -> (f64, f64) {
+        let local = (point.0 - origin.0, point.1 - origin.1);
+        let Some(surface) = self.surface(id) else { return local };
+        if !matches!(surface.role, Role::Layer | Role::Subsurface) {
+            return local;
+        }
+        let root = self.root_of(id);
+        let Some(layer) = self.layer_of(root).filter(|layer| layer.pending_resize.is_some()) else {
+            return local;
+        };
+        let mut placement = self.layer_placement(layer, (layer.rect.x, layer.rect.y));
+        let mut at = id;
+        while at != root {
+            let Some(child) = self.surface(at) else { return local };
+            placement = placement.child(child.position);
+            let Some(parent) = child.parent else { return local };
+            at = parent;
+        }
+        let size = surface.current.size();
+        placement.rect(size).source_point(size, local)
     }
 
     /// Returns the topmost mapped window on `workspace` whose surface tree (or

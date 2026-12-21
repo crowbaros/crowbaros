@@ -63,7 +63,9 @@ pub struct TrustedParts {
 impl State {
     pub(crate) fn invite_idle_player(&mut self, path: &Path) -> Option<crate::model::lock::IdleVisit> {
         let (server, display) = UnixStream::pair().ok()?;
-        let permission = crate::idle_art::invite(path, &display).ok()?;
+        let permission = crate::idle_art::invite(path, &display)
+            .inspect_err(|error| log::warning!("could not invite the idle player: {error}"))
+            .ok()?;
         self.add_client(server, Identity::IdleArt, None);
         let client = self.next_client;
         self.client(client)?;

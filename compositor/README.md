@@ -344,17 +344,20 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the session locked, or after a second where one shows nothing, so the
   suspend hook, which waits for the answer, never sleeps on the desktop.
 - **Idle art** is optional. With `--idle-art-socket PATH`, Fulcrum can
-  [invite the launcher](tests/fixtures/idle-art/README.md) once per idle
-  period after `--idle-art-after SECONDS` (120 by default). The
+  [invite the launcher](tests/fixtures/idle-art/README.md) after
+  `--idle-art-after SECONDS` (120 by default). The
   [launcher checks the person's settings and installed world](../base/launcher/README.md#idle-art).
   Only the invited connection can place a fullscreen picture on each
   requested output. The desktop remains visible until the first picture
   maps. Other outputs stay dark until their pictures arrive. The player
-  gets no input and has no windows in the shell's list.
+  gets frame callbacks on each output, no input and no windows in the
+  shell's list. The pointer disappears, including on a hardware cursor plane.
   Activity, a protected ask, capture, a visible idle inhibitor, switching
   away, losing all outputs, lock and the suspend deadline take precedence.
   Fulcrum stops showing the pictures immediately and disconnects a client
   still present two seconds later. The lock never waits for that timeout.
+  A temporary blocker defers the next offer by the idle-art delay without
+  moving lock or suspend. A failed launch waits for new activity.
 - **Self-rendered asks and the confirm chord.**
   With `--root-helper-socket`, Base's root helper connects on a
   root-only socket (checked against `--root-helper-uid`, `0` in Base) and
@@ -1320,6 +1323,20 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo clippy --all-targets --features nested --locked -- -D warnings
 cargo fmt --all --check
 ```
+
+To exercise a private Void pair, use a fresh private trial folder outside
+Git. Set `CROWBAR_IDLE_TRIAL` to its absolute path in two terminals. Use
+[Base's verification and installation](../base/README.md#murmuration-idle-art)
+to prepare an `edition` directory there owned by the test user. Save a
+Balanced preference with `HOME="$CROWBAR_IDLE_TRIAL" crowbar idle-art set --profile balanced`.
+Start the launcher peer from the repository root with
+`cargo test --locked -p crowbar-launcher nested_idle_visit -- --ignored`.
+Once the trial folder contains the `idle` socket, run
+`CROWBAR_IDLE_OUTPUTS=60 cargo test --locked --test suite private_fjord_playback -- --ignored --nocapture`
+from this directory. Repeat in fresh folders with `120` and `60+60`. The
+test checks changing pictures on each simulated output and Escape dismissal.
+The draw count and the player's private `player.log` measure this setup
+only. Keep the log, the weather state and the pair private.
 
 What only the tests use of the compositor's library is behind its
 `test-support` feature. The tests turn it on through the package's

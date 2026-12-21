@@ -40,6 +40,7 @@ pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Syn
 /// Injected OS ports used across Studio Settings pages.
 pub(crate) struct Backends {
     pub(crate) watch_settings: bool,
+    pub(crate) idle_paths: Result<IdleArtPaths, crowbar_actions::ActionError>,
     pub(crate) spelling_available: fn() -> bool,
     pub(crate) trial_invitation: Option<String>,
     pub(crate) start_app: AppStarter,
@@ -58,6 +59,7 @@ impl Backends {
     pub(crate) fn system() -> Self {
         Self {
             watch_settings: true,
+            idle_paths: IdleArtPaths::for_user(),
             spelling_available: || crowbar_spelling::Checker::load().is_ok(),
             trial_invitation: std::env::var(crowbar_actions::appearance::TRIAL_INVITATION_ENV).ok(),
             start_app: Arc::new(|args| crowbar_actions::apps::start(args).map(drop)),
@@ -274,13 +276,6 @@ impl Pages {
     ) -> Self {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
-        let idle_paths = IdleArtPaths::in_dir(
-            paths
-                .config_dir()
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("murmuration"),
-        );
         Self {
             appearance: appearance::AppearancePage::new(
                 paths,
@@ -300,7 +295,7 @@ impl Pages {
                 backends.spelling_available,
                 cx,
             ),
-            power: power::PowerPage::new(power_paths, idle_paths, backends.settings_bridge, cx),
+            power: power::PowerPage::new(power_paths, backends.idle_paths, backends.settings_bridge, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
             storage: storage::StoragePage::new(backends.collect_storage, backends.snapshot_action, cx),
             about: about::AboutPage::new(backends.collect_system_info),

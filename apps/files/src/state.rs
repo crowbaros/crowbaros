@@ -245,6 +245,23 @@ impl Pane {
         self.selected = Some(idx);
     }
 
+    pub(crate) fn select_all_matching(&mut self, accepts: impl Fn(&Entry) -> bool) {
+        if self.loading || self.error.is_some() || self.location.is_trash() {
+            return;
+        }
+        self.marked = self
+            .entries
+            .iter()
+            .filter(|e| accepts(e))
+            .map(|e| e.path.clone())
+            .collect();
+        self.selected = self
+            .selected
+            .filter(|&i| self.entries.get(i).is_some_and(|e| self.marked.contains(&e.path)))
+            .or_else(|| self.entries.iter().position(|e| self.marked.contains(&e.path)));
+        self.anchor = self.selected;
+    }
+
     pub(crate) fn extend_selection(&mut self, delta: isize) {
         if !self.entries.is_empty() {
             let next = self

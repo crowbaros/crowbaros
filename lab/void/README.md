@@ -402,7 +402,7 @@ keystroke after each switch and the space around Back and Stop.
 | Input | Frames | What to look for |
 | --- | --- | --- |
 | `/side`, `/btw Why`, clear and go Back, then drag across a link and choose **Ask in Side** | 01 | The empty questions left no thread. Only the selected passage is staged in Side. |
-| Type a question, send it, then select part of the answer and choose **Add to conversation** | 02–03 | Side identifies a native copy. The parent’s draft and the new quote are together, still unsent. |
+| Type a question, send it, then select part of the answer and choose **Add to conversation** | 02–03 | Side identifies a native copy. The quote and the answer each show the linked thread’s title and status. The parent’s draft and the new quote are together, still unsent. |
 | Start work on the parent, ask two more questions with **Side**, go Back and switch between them | 04 | The narrow drawer has Back. Each Side reports a handoff of recent parent text. |
 | Widen with Ctrl+Alt+Left | 05–06 | Parent and Side have separate Stop controls. When the list fits too, attached questions stay under the parent. |
 | Choose **Make independent**, confirm, stop the parent, then stop the independent thread separately | 07 | The confirmation explains which work continues. Check the saved states in `results.json`. |

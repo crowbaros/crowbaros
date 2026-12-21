@@ -78,6 +78,15 @@ fn line_height(p: crate::theme::Palette) -> Pixels {
 pub(crate) fn box_height(lines: usize, p: crate::theme::Palette) -> Pixels {
     line_height(p) * lines as f32 + px(BOX_INSET)
 }
+
+/// The tallest box of whole lines that fits in `available`, at the person's text size.
+pub(crate) fn whole_line_height(available: f32, p: crate::theme::Palette) -> f32 {
+    let line = f32::from(line_height(p));
+    let one = f32::from(box_height(1, p));
+    let more = ((available - one) / line).floor();
+    one + more.clamp(0., (MAX_LINES - 1) as f32) * line
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ComposerEvent {
     AcceptSuggestion(String),
@@ -202,10 +211,9 @@ pub(crate) struct Composer {
     pub(crate) list_open: bool,
     /// The list has a rail beside it, which takes Left and Right.
     pub(crate) rail_open: bool,
-    /// When true, Tab does not move focus out of this composer (used in modal popovers).
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
-    pub(crate) is_thread_input: bool,
+    is_thread_input: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -241,6 +249,13 @@ impl Composer {
             auto_closed_backtick_at: None,
             writing: Writing::default(),
         }
+    }
+
+    pub(crate) fn for_thread(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(placeholder, max_len, cx);
+        input.focus_handle = input.focus_handle.tab_stop(true);
+        input.is_thread_input = true;
+        input
     }
 
     pub(crate) fn check_spelling(&mut self, ignored: IgnoredWords, cx: &mut Context<Self>) {
@@ -297,6 +312,10 @@ impl Composer {
 
     pub(crate) fn text(&self) -> String {
         self.state.text().to_string()
+    }
+
+    pub(crate) fn cursor_offset(&self) -> usize {
+        self.state.cursor_offset()
     }
 
     /// Puts `text` in the box, with the caret after it.
@@ -536,7 +555,9 @@ impl Composer {
             && let Some(edit) = markdown_edit::list_indent_edit(self.state.text(), self.state.selected_range(), false)
             && self.apply_text_edit(edit, Input::Finished, cx)
         {
-        } else if !self.trap_tab {
+        } else if self.trap_tab {
+            cx.propagate();
+        } else {
             window.focus_next(cx);
         }
     }
@@ -554,10 +575,7 @@ impl Composer {
         {
             return;
         }
-        if self.trap_tab {
-            return;
-        }
-        if self.is_thread_input {
+        if self.trap_tab || self.is_thread_input {
             cx.propagate();
         } else {
             window.focus_prev(cx);
@@ -1343,6 +1361,25 @@ mod tests {
     use crowbar_ui::spelling::Editing as ContextMenuItems;
     use crowbar_ui::text_input::ime;
 
+    #[test]
+    fn the_field_fits_as_many_complete_lines_as_the_space_allows() {
+        use super::{MAX_LINES, box_height, whole_line_height};
+
+        for size in crowbar_theme::typography::TextSize::STOPS {
+            let mut p = crate::theme::Palette::default();
+            p.ui = p.ui.with_text_size(size);
+            let mut last = f32::from(box_height(1, p));
+            for n in 1..=MAX_LINES {
+                let height = f32::from(box_height(n, p));
+                assert_eq!(whole_line_height(height.next_down(), p), last, "{size}");
+                assert_eq!(whole_line_height(height, p), height, "{size}");
+                assert_eq!(whole_line_height(height.next_up(), p), height, "{size}");
+                last = height;
+            }
+            assert_eq!(whole_line_height(last * 2., p), last, "{size}");
+        }
+    }
+
     #[gpui::test]
     fn composer_fits_the_current_draft_on_its_first_frame(cx: &mut gpui::TestAppContext) {
         use gpui::{AppContext, ParentElement, Styled, div, point, px, size};
@@ -1380,8 +1417,7 @@ mod tests {
         let window = cx.add_empty_window();
         window.simulate_resize(size(px(360.), px(480.)));
         let input = window.new(|cx| {
-            let mut input = super::Composer::new("", 4096, cx);
-            input.is_thread_input = true;
+            let mut input = super::Composer::for_thread("", 4096, cx);
             input.set_text("One\nTwo\nThree\nFour\nFive\nSix", cx);
             input
         });
@@ -1430,8 +1466,7 @@ mod tests {
         let window = cx.add_empty_window();
         window.simulate_resize(size(px(420.), px(480.)));
         let input = window.new(|cx| {
-            let mut input = super::Composer::new("", 4096, cx);
-            input.is_thread_input = true;
+            let mut input = super::Composer::for_thread("", 4096, cx);
             input.set_text(
                 "Recheck turn 1 against the current files. What changed and what still holds?",
                 cx,

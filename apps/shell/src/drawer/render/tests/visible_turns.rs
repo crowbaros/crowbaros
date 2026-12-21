@@ -364,6 +364,71 @@ fn growing_a_draft_keeps_the_latest_reply_or_the_passage_being_read(cx: &mut Tes
 }
 
 #[gpui::test]
+fn adding_material_to_a_draft_preserves_following_during_a_live_reply(cx: &mut TestAppContext) {
+    for (count, following) in [(1, true), (1, false), (60, true), (60, false)] {
+        let model = review_drawer(cx);
+        let mut history = turns(1..=count);
+        *history.last_mut().unwrap() = json!({
+            "turn":count,"message":"Check the dates","state":"working","answer":"A line in the reply.\n".repeat(90)
+        });
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,"turns":history
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(760.)));
+        win.run_until_parked();
+        if !following {
+            wheel(&view, win, 360.);
+        }
+        let place =
+            |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+        let before = place(win);
+        assert_eq!(before.at_bottom, following);
+        let check = |win: &mut gpui::VisualTestContext| {
+            let after = place(win);
+            assert_eq!(after.at_bottom, following, "{count} turns: {before:?} -> {after:?}");
+            if !following {
+                assert_eq!((after.turn, after.distance), (before.turn, before.distance));
+            }
+        };
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.dispatch_intent(
+                    crate::agent::AgentIntent::AddQuote {
+                        preview: "Thursday".into(),
+                        markdown: "Thursday".into(),
+                        is_code: false,
+                        code_language: None,
+                        comment: "Check the date".into(),
+                    },
+                    w,
+                    cx,
+                );
+            });
+        });
+        win.run_until_parked();
+        assert!(win.debug_bounds("staged-material").is_some());
+        check(win);
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"event":"text","thread":"parent","turn":count,"text":"\nFriday"}),
+        );
+        next_frame(win);
+        check(win);
+        assert_eq!(
+            super::projects::control_bounds(&view, win, "newest").is_none(),
+            following
+        );
+    }
+}
+
+#[gpui::test]
 fn reviewing_and_stopping_a_command_keeps_the_live_end_or_the_passage_in_view(cx: &mut TestAppContext) {
     use super::{click_drawer_control, projects::deliver};
     use gpui::Focusable;

@@ -317,6 +317,7 @@ impl State {
             .map(|window| window.surface)
             .chain(self.layer_surfaces())
             .filter(|surface| self.surface(*surface).and_then(|s| s.entered.first()) == Some(&number))
+            .chain(self.idle_view(number))
             .collect();
         let pointer_here = self
             .outputs()

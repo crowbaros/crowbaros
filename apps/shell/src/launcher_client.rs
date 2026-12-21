@@ -257,11 +257,14 @@ impl LauncherClient {
         })
     }
 
-    pub(crate) fn pick_files(&self, multiple: bool) -> Result<Vec<PathBuf>> {
+    pub(crate) fn pick_files_for_draft(&self, reference: bool) -> Result<Vec<PathBuf>> {
         let path = self.socket.as_deref().context("No launcher service")?;
         let reply: Value = line_exchange_with_timeouts(
             path,
-            &Request::PickFiles { multiple },
+            &Request::PickFiles {
+                multiple: true,
+                reference,
+            },
             MAX_REPLY_BYTES,
             Duration::from_secs(300),
             Duration::from_secs(2),
@@ -798,6 +801,14 @@ mod tests {
                 (json!({"op":"power","action":"suspend"}), json!({"ok":true})),
                 (json!({"op":"open_terminal"}), json!({"ok":true})),
                 (
+                    json!({"op":"pick_files","multiple":true}),
+                    json!({"ok":true,"paths":[]}),
+                ),
+                (
+                    json!({"op":"pick_files","multiple":true,"reference":true}),
+                    json!({"ok":true,"paths":["/docs/a.txt"]}),
+                ),
+                (
                     json!({"op":"open_folder","folder":{"app":"files","path":"/docs","identity":"1:3"}}),
                     json!({"ok":false,"error":"Folder moved"}),
                 ),
@@ -832,6 +843,11 @@ mod tests {
         let (tx, rx) = crate::channel::channel();
         client.open_terminal(CompositorClient::disconnected(), tx.clone());
         assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
+        assert!(client.pick_files_for_draft(false).unwrap().is_empty());
+        assert_eq!(
+            client.pick_files_for_draft(true).unwrap(),
+            [PathBuf::from("/docs/a.txt")]
+        );
         client.open_folder(
             7,
             wire::FolderLaunch {

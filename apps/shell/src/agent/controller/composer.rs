@@ -2,11 +2,12 @@
 mod archive;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use super::project::same_destination;
 use super::types::{
-    AgentEffect, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, StagedDocument, StagedImage, StagedQuote,
-    Submission, UnsentThreadDraft,
+    AgentEffect, FileIntake, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit, StagedDocument,
+    StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -41,6 +42,8 @@ pub(super) struct Composer {
     /// they were staged on and the place each held, so they can be put back.
     removed_quotes: Option<(String, Vec<(usize, StagedQuote)>)>,
     next_quote_id: u64,
+    pending_files: Vec<(Weak<str>, FileIntake)>,
+    pub(super) file_picker: Option<Weak<str>>,
     next_image_id: u64,
     next_document_id: u64,
     next_unsent_id: u64,
@@ -73,6 +76,8 @@ impl Composer {
             sticky_quote_target: None,
             removed_quotes: None,
             next_quote_id: 1,
+            pending_files: Vec::new(),
+            file_picker: None,
             next_image_id: 1,
             next_document_id: 1,
             next_unsent_id: 1,
@@ -80,6 +85,32 @@ impl Composer {
             retired_unsent: HashSet::new(),
             sent_unsent_threads: HashMap::new(),
         }
+    }
+
+    pub(super) fn track_files(&mut self, key: &str, source: FileIntake) -> Arc<str> {
+        let target = Arc::<str>::from(key);
+        self.pending_files.retain(|(file, _)| file.strong_count() > 0);
+        if source != FileIntake::Paste {
+            self.file_picker = Some(Arc::downgrade(&target));
+        }
+        self.pending_files.push((Arc::downgrade(&target), source));
+        target
+    }
+
+    pub(super) fn file_picker_busy(&self) -> bool {
+        self.pending_files
+            .iter()
+            .any(|(file, source)| *source != FileIntake::Paste && file.strong_count() > 0)
+    }
+
+    pub(super) fn file_progress(&self, state: &AgentState) -> Option<&'static str> {
+        self.pending_files.iter().find_map(|(target, source)| {
+            self.matches_paste_target(state, &target.upgrade()?)
+                .then_some(match source {
+                    FileIntake::Reference => "Inserting paths…",
+                    FileIntake::Paste | FileIntake::Attach => "Preparing files…",
+                })
+        })
     }
 
     pub(super) fn active_key(&self, state: &AgentState) -> String {
@@ -280,8 +311,8 @@ impl Composer {
         let mut staged_docs = self.attached_documents.get(&key).cloned().unwrap_or_default();
         let mut added = false;
         let mut extra_notices: Vec<String> = Vec::new();
-        let mut skipped_img_cap = false;
-        let mut skipped_doc_cap = false;
+        let mut skipped_img_cap = SkippedAtLimit::default();
+        let mut skipped_doc_cap = SkippedAtLimit::default();
         let mut skipped_dup = 0usize;
 
         for mut img in images {
@@ -292,7 +323,7 @@ impl Composer {
                 continue;
             }
             if quote_image_count + staged_images.len() >= MAX_SEND_IMAGES {
-                skipped_img_cap = true;
+                skipped_img_cap.record(img.label.as_deref().unwrap_or("image.png"));
                 continue;
             }
             if img.source_path.is_none()
@@ -318,7 +349,7 @@ impl Composer {
                 continue;
             }
             if staged_docs.len() >= MAX_SEND_DOCUMENTS {
-                skipped_doc_cap = true;
+                skipped_doc_cap.record(&doc.name);
                 continue;
             }
             doc.id = self.next_document_id;
@@ -327,12 +358,8 @@ impl Composer {
             added = true;
         }
 
-        if skipped_img_cap {
-            extra_notices.push(format!("Image limit reached (max {MAX_SEND_IMAGES})"));
-        }
-        if skipped_doc_cap {
-            extra_notices.push(format!("Document limit reached (max {MAX_SEND_DOCUMENTS})"));
-        }
+        extra_notices.extend(skipped_img_cap.notice("Image", MAX_SEND_IMAGES));
+        extra_notices.extend(skipped_doc_cap.notice("Document", MAX_SEND_DOCUMENTS));
         if skipped_dup > 0 {
             extra_notices.push(if skipped_dup == 1 {
                 "Skipped 1 duplicate file".to_string()

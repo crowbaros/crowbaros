@@ -5,7 +5,7 @@ installs in `/usr/local/bin`. Its runit service is
 [`../desktop/launcher-run`](../desktop/launcher-run). The desktop's other
 helpers are in [`../helpers/`](../helpers/README.md).
 
-It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance and their Input and Power preferences with size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`, described below), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it accepts requests only from the person's user ID. It serves `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. It also serves [desktop previews](#desktop-previews) and native palette subscriptions. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. `crowbar-launcher pick-files BUS-ADDRESS single|multiple` asks the file chooser portal on that bus and prints the chosen paths as a JSON array. The launcher runs it for the shell's `pick_files`: the launcher dropped from root without starting a new program, so the kernel keeps its `/proc` entries root's, and the portal, which identifies a caller by them, refuses it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing). On a machine with no NVIDIA display device, it also gets what keeps NVIDIA's Vulkan and EGL drivers out of it (`VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_FILENAMES`; [`../person/`](../person/README.md)), read again at each start.
+It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance and their Input and Power preferences with size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`, described below), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it accepts requests only from the person's user ID. It serves `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. It also serves [desktop previews](#desktop-previews) and native palette subscriptions. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. `crowbar-launcher pick-files BUS-ADDRESS single|multiple [--reference]` asks the file chooser portal on that bus and prints the chosen paths as a JSON array. With `--reference`, Files offers **Insert path**. Otherwise it offers **Attach**. The launcher runs it for the shell's `pick_files`: the launcher dropped from root without starting a new program, so the kernel keeps its `/proc` entries root's, and the portal, which identifies a caller by them, refuses it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing). On a machine with no NVIDIA display device, it also gets what keeps NVIDIA's Vulkan and EGL drivers out of it (`VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_FILENAMES`; [`../person/`](../person/README.md)), read again at each start.
 
 It checks peers with `SO_PEERCRED`. Each shell or person request starts with a JSON
 line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell),
@@ -45,21 +45,33 @@ an invitation.
 
 ### Choosing playback
 
-Idle art is off unless the person supplies
-`~/.config/murmuration/idle.json`. The launcher reads this file afresh at
-each invitation. Use all five fields, no others, in at most 1,024 bytes.
-A missing, malformed or symlinked file leaves playback off. Remove the
-file to turn it off for future visits.
+Idle art is off until the person enables **Fjord idle art** in Studio
+Settings under **Power** or runs `crowbar idle-art set --profile automatic`.
+`crowbar idle-art get` reports the saved opt-in and whether the installed
+pair verifies. `crowbar idle-art disable` removes the preference.
+
+The launcher reads `~/.config/murmuration/idle.json` before launch and
+again after the player greets it. The launcher starts before the person's
+shell. It uses the home directory in the account record. Studio Settings
+and `crowbar idle-art` use the same file under `$HOME`, even when a terminal
+sets `XDG_CONFIG_HOME`.
+
+The record contains the five choices below and an optional
+`schema_version` of 1, in at most 1,024 bytes. A missing, malformed or
+symlinked file leaves playback off.
 
 ```json
-{"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
+{"schema_version":1,"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
 ```
 
 Choose `eco` for a 30 fps cap or `balanced` for 60 fps. `automatic` selects
 Eco on a discharging system battery and Balanced otherwise. Device
 batteries do not count. The four switches hold the camera, reduce motion,
-dim the scene and omit spectacles. Idle playback is silent. Its weather
-checkpoint lives under `~/.local/state/murmuration/idle`.
+dim the scene and omit spectacles. Desktop v1 specifies silent playback.
+The launcher starts the player with a clean environment, no session bus
+or desktop settings socket, and the PipeWire and PulseAudio server paths
+pointed at `/dev/null`. The player still has the person's file permissions.
+Its weather checkpoint lives under `~/.local/state/murmuration/idle`.
 
 ### The installed pair
 
@@ -68,13 +80,16 @@ Keep the release revision, source records, licences and digests with the
 package. The exact contents of `pair.sha256` are the output of
 `sha256sum fjord Fjord.pack` in that order, from the verified release.
 The directory, pins and both regular files must belong to root, with no
-group or other write permissions. The launcher compares both SHA-256
-digests on every visit. A mismatch skips that visit.
+group or other write permissions. The player must be executable. On each
+check the launcher and the settings actions open the files and check access
+and size. Each process reuses a successful SHA-256 check only while the
+device, inode, size, change and modification times of all three files match.
+A mismatch skips that visit.
 
-Install or replace the complete directory while the desktop services
-are stopped. Retain the preceding directory for rollback. Neither a
-player nor a world is bundled in Base. Without the pins, the service
-scripts leave the feature off.
+Use the [Base image build](../README.md#murmuration-idle-art) with the
+independent Void build record for installation and upgrades. Keep the
+preceding image or system snapshot for rollback. Without the pins the
+service scripts leave the feature off.
 
 The player gets the private Wayland stream through `WAYLAND_SOCKET` and
 two pipes for the [v1 session](https://github.com/crowbaros/murmuration/blob/main/studies/fjord/native/README.md#desktop-idle-session-v1).

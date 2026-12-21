@@ -42,6 +42,7 @@ const MAX_ERROR_BYTES: u64 = 4096;
 pub(super) const PICK_FILES: &str = "pick-files";
 const ONE_FILE: &str = "single";
 const MANY_FILES: &str = "multiple";
+const REFERENCE: &str = "--reference";
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -200,7 +201,7 @@ fn close_portal_request(conn: &Connection, request_path: &str) {
     }
 }
 
-pub(super) fn pick_files_on_bus(bus_address: &str, multiple: bool) -> Result<Vec<String>, String> {
+fn pick_files_on_bus(bus_address: &str, multiple: bool, reference: bool) -> Result<Vec<String>, String> {
     let conn: Connection = Builder::address(bus_address)
         .map_err(|e| format!("Invalid session bus address: {e}"))?
         .method_timeout(PORTAL_METHOD_TIMEOUT)
@@ -253,10 +254,15 @@ pub(super) fn pick_files_on_bus(bus_address: &str, multiple: bool) -> Result<Vec
     options.insert("multiple", Value::from(multiple));
     options.insert("directory", Value::from(false));
     options.insert("modal", Value::from(true));
-    options.insert("accept_label", Value::from("Attach"));
+    let (title, label) = if reference {
+        ("Insert file paths", "Insert path")
+    } else {
+        ("Attach files", "Attach")
+    };
+    options.insert("accept_label", Value::from(label));
 
     let handle: OwnedObjectPath = proxy
-        .call("OpenFile", &("", "Attach files", options))
+        .call("OpenFile", &("", title, options))
         .map_err(|e| format!("Could not open file picker: {e}"))?;
     let target_path = ObjectPath::try_from(handle.as_str()).map_or(expected_path, |p| p.to_string());
 
@@ -333,19 +339,22 @@ pub(super) fn pick_files_in_new_process(
     program: &Path,
     bus_address: &str,
     multiple: bool,
+    reference: bool,
 ) -> Result<Vec<String>, String> {
-    pick_files_in_new_process_within(program, bus_address, multiple, PICKER_PROCESS_DEADLINE)
+    pick_files_in_new_process_within(program, bus_address, multiple, reference, PICKER_PROCESS_DEADLINE)
 }
 
 fn pick_files_in_new_process_within(
     program: &Path,
     bus_address: &str,
     multiple: bool,
+    reference: bool,
     deadline: Duration,
 ) -> Result<Vec<String>, String> {
     let mut command = Command::new(program);
     command
         .args([PICK_FILES, bus_address, if multiple { MANY_FILES } else { ONE_FILE }])
+        .args(reference.then_some(REFERENCE))
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::null())
@@ -440,19 +449,21 @@ fn read_prefix(mut from: impl Read + Send + 'static, limit: u64) -> mpsc::Receiv
     rx
 }
 
-/// `crowbar-launcher pick-files ADDRESS single|multiple`: asks the portal on
+/// `crowbar-launcher pick-files ADDRESS single|multiple [--reference]`: asks the portal on
 /// the bus at `ADDRESS` and prints the chosen paths as a JSON array.
 pub(super) fn run_pick_files(args: &[String]) -> Result<(), String> {
-    let usage = || format!("usage: crowbar-launcher {PICK_FILES} BUS-ADDRESS {ONE_FILE}|{MANY_FILES}");
-    let [address, count] = args else {
-        return Err(usage());
+    let usage = || format!("usage: crowbar-launcher {PICK_FILES} BUS-ADDRESS {ONE_FILE}|{MANY_FILES} [{REFERENCE}]");
+    let (address, count, reference) = match args {
+        [address, count] => (address, count, false),
+        [address, count, flag] if flag == REFERENCE => (address, count, true),
+        _ => return Err(usage()),
     };
     let multiple = match count.as_str() {
         ONE_FILE => false,
         MANY_FILES => true,
         _ => return Err(usage()),
     };
-    let paths = pick_files_on_bus(address, multiple)?;
+    let paths = pick_files_on_bus(address, multiple, reference)?;
     println!("{}", serde_json::Value::from(paths));
     Ok(())
 }
@@ -494,7 +505,7 @@ mod tests {
                 args.display()
             ),
         );
-        let paths = pick_files_in_new_process(&picker, "unix:path=/run/user/1000/bus", true).unwrap();
+        let paths = pick_files_in_new_process(&picker, "unix:path=/run/user/1000/bus", true, false).unwrap();
         assert_eq!(paths, ["/home/alex/a.png", "/home/alex/b.pdf"]);
         assert_eq!(
             fs::read_to_string(&args).unwrap().trim(),
@@ -510,12 +521,12 @@ mod tests {
             "echo 'crowbar-launcher: Could not open file picker: denied' >&2; exit 1",
         );
         assert_eq!(
-            pick_files_in_new_process(&picker, "unix:path=/x", false).unwrap_err(),
+            pick_files_in_new_process(&picker, "unix:path=/x", false, false).unwrap_err(),
             "Could not open file picker: denied"
         );
         let silent = stub_picker(dir.path(), "exit 1");
         assert_eq!(
-            pick_files_in_new_process(&silent, "unix:path=/x", false).unwrap_err(),
+            pick_files_in_new_process(&silent, "unix:path=/x", false, false).unwrap_err(),
             "The file picker ended without an answer"
         );
     }
@@ -525,7 +536,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let picker = stub_picker(dir.path(), r#"[ "$3" = single ] && echo '["/home/alex/a.png"]'"#);
         assert_eq!(
-            pick_files_in_new_process(&picker, "unix:path=/x", false).unwrap(),
+            pick_files_in_new_process(&picker, "unix:path=/x", false, false).unwrap(),
             ["/home/alex/a.png"]
         );
     }
@@ -536,7 +547,8 @@ mod tests {
         let picker = stub_picker(dir.path(), "exec sleep 30");
         let started = Instant::now();
         assert_eq!(
-            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_millis(200)).unwrap_err(),
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, false, Duration::from_millis(200))
+                .unwrap_err(),
             "File picker timed out"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -547,7 +559,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let picker = stub_picker(dir.path(), "exec yes");
         assert_eq!(
-            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_secs(10)).unwrap_err(),
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, false, Duration::from_secs(10))
+                .unwrap_err(),
             "The file picker's answer was too long"
         );
     }
@@ -558,7 +571,8 @@ mod tests {
         let picker = stub_picker(dir.path(), "sleep 30 &");
         let started = Instant::now();
         assert_eq!(
-            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_millis(300)).unwrap_err(),
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, false, Duration::from_millis(300))
+                .unwrap_err(),
             "File picker timed out"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -570,7 +584,8 @@ mod tests {
         let picker = stub_picker(dir.path(), "trap '' PIPE; head -c 70000 /dev/zero; exec sleep 30");
         let started = Instant::now();
         assert_eq!(
-            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_secs(20)).unwrap_err(),
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, false, Duration::from_secs(20))
+                .unwrap_err(),
             "The file picker's answer was too long"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -583,7 +598,7 @@ mod tests {
             dir.path(),
             "echo 'crowbar-launcher: Could not open file picker' >&2; head -c 10000 /dev/zero | tr '\\0' x >&2; exit 1",
         );
-        let error = pick_files_in_new_process(&picker, "unix:path=/x", true).unwrap_err();
+        let error = pick_files_in_new_process(&picker, "unix:path=/x", true, false).unwrap_err();
         assert!(error.starts_with("Could not open file picker\nxxx"), "{error}");
         assert!(error.len() < 4200, "{}", error.len());
     }
@@ -594,6 +609,7 @@ mod tests {
             vec![],
             vec!["unix:path=/x".to_string()],
             vec!["unix:path=/x".into(), "all".into()],
+            vec!["unix:path=/x".into(), "multiple".into(), "--other".into()],
         ] {
             assert!(run_pick_files(&args).unwrap_err().starts_with("usage:"), "{args:?}");
         }

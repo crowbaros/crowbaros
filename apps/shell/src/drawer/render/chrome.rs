@@ -2351,8 +2351,15 @@ impl AgentSurface {
                         .child(icon("arrow-up", p.on_accent, if show_quote_pill { 14. } else { 16. }))
                 })
                 .when(!can_send, |btn| {
-                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28)))
-                        .child(icon("arrow-up", p.muted, 16.))
+                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28))).child(icon(
+                        if controller.file_progress.is_some() {
+                            "clock"
+                        } else {
+                            "arrow-up"
+                        },
+                        p.muted,
+                        16.,
+                    ))
                 })
                 .child(tracked(&self.frame, "send".into(), false));
             if let Some(stop_btn) = stop_control {
@@ -2368,9 +2375,13 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
-        let short = style::shorter_than(window, 560., p);
+        let available = attachments::decision_height(controller, window);
+        let short = available < p.grow(560.);
         let ask = self.docked_ask(controller);
-        let tight = short_display(window, p) && ask.is_some_and(|a| !a.collapsed);
+        let tight = available < p.grow(448.) && ask.is_some_and(|a| !a.collapsed);
+        let compact = tight || short_display(window, p);
+        let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
+            || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let inline_actions = tight && stacked && !review && !state.in_side();
         let inline_settings = inline_actions && controller.pending_question.is_none();
@@ -2383,11 +2394,25 @@ impl AgentSurface {
         );
         let mut buttons = self.composer_action_buttons(controller, p, cx);
         let beside_input = if inline_actions { buttons.take() } else { None };
+        let progress = controller
+            .file_progress
+            .filter(|_| controller.pending_question.is_none() && !inline_settings)
+            .map(|label| {
+                div()
+                    .id("file-progress")
+                    .role(Role::Status)
+                    .aria_label(label)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(p.interface.px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(label)
+            });
         let mut toolbar = div()
             .w_full()
             .pl(px(12.))
             .pr(px(8.))
-            .pb(px(if tight { 4. } else { 8. }))
+            .pb(px(if compact { 4. } else { 8. }))
             .when(inline_actions, |row| row.px(px(6.)).pb(px(2.)))
             .flex();
         toolbar = if review && let Some(q) = &controller.pending_question {
@@ -2421,11 +2446,12 @@ impl AgentSurface {
                 .items_center()
                 .justify_between()
                 .child(buttons.unwrap_or_else(div))
+                .children(progress)
                 .child(send)
         } else if stacked && !inline_settings {
             toolbar
                 .flex_col()
-                .gap(px(if tight {
+                .gap(px(if compact {
                     2.
                 } else if short {
                     6.
@@ -2448,6 +2474,7 @@ impl AgentSurface {
                             row.flex_wrap().gap_y(px(4.))
                         })
                         .child(buttons.unwrap_or_else(div))
+                        .children(progress)
                         .child(send),
                 )
         } else {
@@ -2456,6 +2483,7 @@ impl AgentSurface {
                 .gap(px(4.))
                 .child(settings)
                 .when_some(buttons, |row, btns| row.child(btns.mr(px(8.))))
+                .children(progress)
                 .child(send)
         };
         let question = ask.and_then(|ask| match &ask.kind {
@@ -2474,8 +2502,8 @@ impl AgentSurface {
                 gpui::Styled::flex_none,
             )
             .w_full()
-            .pt(px(if tight { 2. } else { 4. }))
-            .pb(px(if tight { 4. } else { 12. }));
+            .pt(px(if compact { 2. } else { 4. }))
+            .pb(px(if compact { 4. } else { 12. }));
         area.child(
             div()
                 .min_h_0()
@@ -2580,18 +2608,16 @@ impl AgentSurface {
                                 })
                                 .when(question.is_none(), |b| {
                                     b.when_some(
-                                        self.staged_quotes_strip(
+                                        self.staged_material(
                                             controller,
                                             column - 2. * style::GUTTER - 2.,
+                                            list_open || ask.is_some_and(|a| !a.collapsed),
                                             p,
                                             window,
                                             cx,
                                         ),
                                         gpui::ParentElement::child,
                                     )
-                                    .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
-                                        box_div.child(strip)
-                                    })
                                 })
                                 .when_some(controller.recheck.filter(|_| ask.is_none()), |b, recheck| {
                                     let Some(child) = state.thread() else {
@@ -2687,7 +2713,7 @@ impl AgentSurface {
                                         .pt(px(10.))
                                         .pb(px(6.))
                                         .min_h(p.grow(40.))
-                                        .when(short && ask.is_some_and(|a| !a.collapsed), |d| {
+                                        .when(limit_input, |d| {
                                             d.flex()
                                                 .flex_col()
                                                 .py(px(5.))
@@ -2791,7 +2817,7 @@ impl AgentSurface {
         }
         let mut row = div().flex_none().flex().items_center().gap(px(2.));
         if show_attach {
-            let enabled = !self.is_file_picker_open();
+            let enabled = !self.model.read(cx).agent.file_picker_busy();
             let hover_bg = if p.is_dark() {
                 style::mix(field_fill(p), p.text, 0.08)
             } else {
@@ -2838,7 +2864,9 @@ impl AgentSurface {
                                 })
                         })
                         .when(!enabled, |b| b.opacity(0.45))
-                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+                        .when(enabled && self.attachment_tips_ready(), |b| {
+                            b.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+                        })
                         .when(reference, |b| {
                             b.text_color(rgb(p.muted)).text_size(p.interface.px(15.)).child("@")
                         })
@@ -2851,275 +2879,6 @@ impl AgentSurface {
             row = row.child(shares.when(show_attach, |d| d.ml(px(6.))));
         }
         Some(row)
-    }
-
-    fn staged_attachments_strip(
-        &self,
-        controller: &AgentRenderSnapshot,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let total = controller.staged_images.len() + controller.staged_documents.len();
-        if total == 0 && controller.staged_delegate.is_none() && controller.attachment_notice.is_none() {
-            return None;
-        }
-        let hover_bg = style::hover_fill(p);
-        let mut container = div()
-            .w_full()
-            .px(px(10.))
-            .pt(px(8.))
-            .pb(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(6.));
-
-        if total > 0 || controller.staged_delegate.is_some() {
-            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
-            if let Some(delegate) = &controller.staged_delegate {
-                let label = delegate.label();
-                let aria = format!("Delegation target: {label}");
-                let bg = style::mix(p.surface, p.focus, 0.12);
-                let border = style::mix(p.line, p.focus, 0.45);
-                row = row.child(
-                    div()
-                        .id("staged-delegate")
-                        .role(Role::Group)
-                        .aria_label(aria)
-                        .relative()
-                        .h(p.grow(26.))
-                        .pl(px(8.))
-                        .pr(px(4.))
-                        .rounded(px(style::RADIUS_S))
-                        .bg(rgb(bg))
-                        .border_1()
-                        .border_color(rgb(border))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(div().flex_none().child(icon("robot", p.focus, 13.)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(p.interface.px(style::META))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.focus))
-                                .child("Delegate"),
-                        )
-                        .child(
-                            div()
-                                .max_w(p.grow(260.))
-                                .text_ellipsis()
-                                .text_size(p.interface.px(style::SMALL))
-                                .text_color(rgb(p.text))
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .id("staged-delegate-rm")
-                                .role(Role::Button)
-                                .aria_label("Remove delegate target")
-                                .relative()
-                                .size(px(18.))
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.canvas)))
-                                .child(icon("close", p.muted, 11.))
-                                .child(tracked(&self.frame, "remove-staged-delegate".into(), false))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.dispatch_intent(AgentIntent::RemoveStagedDelegate, w, cx);
-                                })),
-                        ),
-                );
-            }
-            let all_images = controller.staged_images.clone();
-            for (idx, img) in controller.staged_images.iter().enumerate() {
-                let img_id = img.id;
-                let imgs_for_lb = all_images.clone();
-                let label = img
-                    .label
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("image.png")
-                    .to_string();
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("staged-att-img-{img_id}")))
-                        .h(p.grow(26.))
-                        .pl(px(8.))
-                        .pr(px(4.))
-                        .rounded(px(style::RADIUS_S))
-                        .bg(rgb(p.surface))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .cursor_pointer()
-                        .hover(move |s| s.border_color(rgb(p.line)).bg(rgb(hover_bg)))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.open_lightbox_staged_list(&imgs_for_lb, idx, w, cx);
-                        }))
-                        .child(div().flex_none().child(icon("image", p.muted, 13.)))
-                        .child(
-                            div()
-                                .max_w(p.grow(176.))
-                                .text_ellipsis()
-                                .text_size(p.interface.px(style::SMALL))
-                                .text_color(rgb(p.text))
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("staged-att-img-rm-{img_id}")))
-                                .size(px(18.))
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.canvas)))
-                                .child(icon("close", p.muted, 11.))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.dispatch_intent(AgentIntent::RemoveStagedImage(img_id), w, cx);
-                                })),
-                        ),
-                );
-            }
-
-            for doc in &controller.staged_documents {
-                let doc_id = doc.id;
-                let doc_path = doc.path.clone();
-                let size_label = doc.size.map(crate::composer_attachments::format_byte_size);
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("staged-att-doc-{doc_id}")))
-                        .h(p.grow(26.))
-                        .pl(px(8.))
-                        .pr(px(4.))
-                        .rounded(px(style::RADIUS_S))
-                        .bg(rgb(p.surface))
-                        .border_1()
-                        .border_color(transparent_black())
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .cursor_pointer()
-                        .hover(move |s| s.border_color(rgb(p.line)).bg(rgb(hover_bg)))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.dispatch_intent(AgentIntent::OpenDocument(doc_path.clone()), w, cx);
-                        }))
-                        .child(div().flex_none().child(icon("file", p.muted, 13.)))
-                        .child(
-                            div()
-                                .max_w(p.grow(176.))
-                                .text_ellipsis()
-                                .text_size(p.interface.px(style::SMALL))
-                                .text_color(rgb(p.text))
-                                .child(doc.name.clone()),
-                        )
-                        .when_some(size_label, |el, sz| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(p.interface.px(style::META))
-                                    .text_color(rgb(p.muted))
-                                    .child(sz),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("staged-att-doc-rm-{doc_id}")))
-                                .size(px(18.))
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.canvas)))
-                                .child(icon("close", p.muted, 11.))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.dispatch_intent(AgentIntent::RemoveStagedDocument(doc_id), w, cx);
-                                })),
-                        ),
-                );
-            }
-
-            if total > 1 {
-                row = row.child(
-                    div()
-                        .id("composer-clear-attachments")
-                        .h(p.grow(24.))
-                        .px(px(7.))
-                        .rounded(px(style::RADIUS_S))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(p.interface.px(style::META))
-                        .text_color(rgb(p.muted))
-                        .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(p.text)))
-                        .child("Clear")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.dispatch_intent(AgentIntent::ClearAttachments, w, cx);
-                        })),
-                );
-            }
-            container = container.child(row);
-        }
-
-        if let Some(notice) = controller.attachment_notice.clone() {
-            container = container.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .child(div().flex_none().child(icon("alert", p.warning(), 12.)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .text_size(p.interface.px(style::META))
-                                    .text_color(rgb(p.muted))
-                                    .child(notice),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("composer-dismiss-att-notice")
-                            .size(px(18.))
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(hover_bg)))
-                            .child(icon("close", p.muted, 10.))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.dispatch_intent(AgentIntent::DismissAttachmentNotice, w, cx);
-                            })),
-                    ),
-            );
-        }
-
-        Some(container)
     }
 
     pub(super) fn column_handle(

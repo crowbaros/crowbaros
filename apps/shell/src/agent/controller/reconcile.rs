@@ -64,9 +64,6 @@ impl AgentController {
             self.slash_menu.last_menu_kind = menu_kind;
         }
 
-        self.slash_menu
-            .reconcile(menu.as_ref(), &self.composer.current_draft, &self.state);
-
         self.fetches.prefetch_offer(&mut self.state, effects);
 
         self.fetches.ask_for_open_picker(&mut self.state, effects);
@@ -75,6 +72,8 @@ impl AgentController {
 
         let list_open = menu.is_some();
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
+        self.slash_menu
+            .reconcile(menu, &self.composer.current_draft, &self.state);
         effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
 
         self.sync_placeholder(effects);

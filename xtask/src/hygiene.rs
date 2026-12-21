@@ -176,7 +176,7 @@ struct OutsideInterface {
 const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "fjord",
-        spelled_by: &["base/launcher"],
+        spelled_by: &["libs/crowbar-actions"],
         started_by: &["base/launcher"],
     },
     OutsideInterface {
@@ -443,10 +443,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
 
 /// Programs that are no interface of their own, which any crate may start,
 /// each with why. One that no crate starts must leave the list.
-const PROGRAMS_ANYONE_RUNS: &[(&str, &str)] = &[(
-    "timeout",
-    "it runs the program it is given and ends it after a time, and knows nothing of that program",
-)];
+const PROGRAMS_ANYONE_RUNS: &[(&str, &str)] = &[];
 
 /// Strings outside its owners' crates that still name something of
 /// [`OUTSIDE_INTERFACE_OWNERS`] while it moves to an owner, each as its

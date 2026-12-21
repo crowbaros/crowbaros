@@ -116,10 +116,7 @@ impl State {
         if objects.is_empty() {
             return;
         }
-        self.ensure_human_pointer_wire_focus(
-            surface,
-            (self.pointer_at().0 - origin.0, self.pointer_at().1 - origin.1),
-        );
+        self.ensure_human_pointer_wire_focus(surface, self.surface_local_at(surface, origin, self.pointer_at()));
         if !self.agent_input.client_has_human_pointer_focus(client_id, surface) {
             return;
         }
