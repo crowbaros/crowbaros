@@ -4457,6 +4457,38 @@ fn drawer_test_model(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model
 }
 
 #[gpui::test]
+fn a_docked_drawer_reuses_only_the_layer_on_the_same_output(cx: &mut gpui::TestAppContext) {
+    use crate::drawer::{agent_window, open_to_target, put_agent_surface_away};
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| m.agent = crate::agent::connected_controller());
+    let open = |cx: &mut gpui::TestAppContext, output: &str| {
+        cx.update(|cx| open_to_target(&model, None, output.into(), 1280., None, cx));
+        model.read_with(cx, |m, _| agent_window(m)).unwrap()
+    };
+    let first = open(cx, "Left");
+    let input = first.read_with(cx, |view, _| view.input.entity_id()).unwrap();
+    cx.update(|cx| put_agent_surface_away(&model, cx));
+    assert!(model.read_with(cx, |m, _| m.agent_window.is_none() && !m.agent.drawer_up()));
+    assert!(first.read_with(cx, |_, _| ()).is_err());
+    assert!(cx.update(|cx| (*first).update(cx, |_, window, _| !window.is_layer_mapped()).unwrap()));
+    let second = open(cx, "Left");
+    assert_eq!(second, first);
+    second
+        .update(cx, |view, window, _| {
+            assert!(window.is_layer_mapped());
+            assert_ne!(view.input.entity_id(), input);
+        })
+        .unwrap();
+    cx.update(|cx| put_agent_surface_away(&model, cx));
+    let third = open(cx, "Right");
+    assert_ne!(third, second);
+    assert!(cx.update(|cx| (*second).update(cx, |_, _, _| ()).is_err()));
+    cx.update(|cx| put_agent_surface_away(&model, cx));
+    cx.update(|cx| (*third).update(cx, |_, window, _| window.remove_window()).unwrap());
+    assert_ne!(open(cx, "Right"), third);
+}
+
+#[gpui::test]
 fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut gpui::TestAppContext) {
     let buttons = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
         let update = cx.activate_a11y().expect("AccessKit tree update");
