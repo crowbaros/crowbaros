@@ -1377,33 +1377,57 @@ fn returning_to_a_quote_before_the_paste_finishes_keeps_it_editable(cx: &mut Tes
 
 #[gpui::test]
 fn a_paste_that_cannot_replace_a_new_selection_leaves_the_comment_for_review(cx: &mut TestAppContext) {
-    let (view, win) = editing_schedule(cx, true);
-    win.simulate_keystrokes("ctrl-a");
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    win.run_until_parked();
-    win.executor().advance_clock(std::time::Duration::from_secs(3));
-    win.run_until_parked();
-    view.read_with(win, |v, cx| {
-        assert!(v.has_quote_popover());
-        let field = v.quote_comment_entity();
-        assert_eq!(field.read(cx).comment_paste_status(), Some("Paste failed. Try again."));
-        assert_eq!(field.read(cx).text(), "See page ");
-        assert_eq!(v.model.read(cx).agent.render_snapshot().staged_quotes[0].comment, "See");
-    });
-    assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
-    assert!(!super::projects::has(win, Role::Status, "Pasting text…"));
-    assert!(super::projects::has(win, Role::Label, "Source, This thread"));
-    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
-    win.simulate_keystrokes("tab");
-    win.run_until_parked();
-    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
-    win.simulate_input("See page three");
-    win.run_until_parked();
-    assert!(!super::projects::has(win, Role::Status, "Paste failed. Try again."));
-    assert!(super::projects::has(win, Role::Label, "Source, This thread"));
-    win.simulate_keystrokes("enter");
-    win.run_until_parked();
-    assert_schedule_saved(&view, win);
+    for key in ["tab", "enter"] {
+        let (view, win) = editing_schedule(cx, true);
+        win.simulate_keystrokes("ctrl-a");
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+        assert_eq!(view.read_with(win, |v, cx| v.input.read(cx).text()), "Keep this draft");
+        win.executor().advance_clock(std::time::Duration::from_secs(3));
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(v.has_quote_popover());
+            let field = v.quote_comment_entity();
+            assert_eq!(field.read(cx).comment_paste_status(), Some("Paste failed. Try again."));
+            assert_eq!(field.read(cx).text(), "See page ");
+            assert_eq!(v.model.read(cx).agent.render_snapshot().staged_quotes[0].comment, "See");
+        });
+        assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+        assert!(!super::projects::has(win, Role::Status, "Pasting text…"));
+        assert!(super::projects::has(win, Role::Label, "Source, This thread"));
+        assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+        let tree = crowbar_ui::assert_window_tree(win);
+        let send = tree.find(Role::Button, "Send message").unwrap();
+        assert!(send.disabled);
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Send message")
+                    && n.description() == Some("Review the quote before sending"))
+        );
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+        assert_eq!(view.read_with(win, |v, cx| v.input.read(cx).text()), "Keep this draft");
+        win.simulate_input("See page three");
+        win.run_until_parked();
+        assert!(!super::projects::has(win, Role::Status, "Paste failed. Try again."));
+        assert!(super::projects::has(win, Role::Label, "Source, This thread"));
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_schedule_saved(&view, win);
+        assert!(
+            !crowbar_ui::assert_window_tree(win)
+                .find(Role::Button, "Send message")
+                .unwrap()
+                .disabled
+        );
+    }
 }
 
 #[gpui::test]

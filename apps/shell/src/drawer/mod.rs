@@ -1042,7 +1042,7 @@ impl AgentSurface {
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if matches!(intent, AgentIntent::Enter) && self.pasting_comment(cx) {
+        if matches!(intent, AgentIntent::Enter) && self.quote_send_blocker(cx).is_some() {
             return false;
         }
         if !matches!(intent, AgentIntent::TakeKeyboard) {
@@ -1659,6 +1659,17 @@ impl AgentSurface {
 
     fn pasting_comment(&self, cx: &App) -> bool {
         self.has_quote_popover() && self.quotes.card.pasting(cx)
+    }
+
+    fn quote_send_blocker(&self, cx: &App) -> Option<&'static str> {
+        self.quotes.popover.as_ref()?;
+        let field = self.quotes.card.comment().read(cx);
+        let status = field.comment_paste_status()?;
+        Some(if field.pasting_comment() {
+            status
+        } else {
+            "Review the quote before sending"
+        })
     }
 
     pub(crate) fn quote_popover_snapshot(&self) -> Option<selection::QuotePopoverState> {

@@ -1163,6 +1163,11 @@ impl Render for AgentSurface {
                     if key == "escape" {
                         cx.stop_propagation();
                         this.cancel_quote_popover(w, cx);
+                    } else if key == "enter" && !modifiers.modified() && this.input.focus_handle(cx).is_focused(w) {
+                        cx.stop_propagation();
+                        if !event.is_held && !this.pasting_comment(cx) {
+                            this.quote_card().focus_comment(w, cx);
+                        }
                     }
                     return;
                 }

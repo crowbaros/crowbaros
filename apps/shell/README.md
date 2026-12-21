@@ -837,7 +837,8 @@ historical behavior evidence, not a current Fedora workflow.
   still in progress, finish it or cancel before switching threads.
   You can keep writing your message while you wait. A successful paste
   saves the comment without moving the keyboard. If the paste fails,
-  Tab returns to the comment so you can try again.
+  Send waits for you to review the quote. Tab or Enter from the
+  message returns to the comment so you can try again.
   Adding a quote from a reply returns the keyboard to the message.
   If a question is waiting, you can keep drafting. Choose **Answer**
   to return to the question before sending the message.
