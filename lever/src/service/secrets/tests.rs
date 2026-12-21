@@ -135,6 +135,35 @@ fn visible_fields_leave_ordinary_output_intact_and_a_skipped_single_field_has_no
 }
 
 #[test]
+fn a_buffered_match_stays_private_when_a_shorter_value_expires_first() {
+    let runtime = Runtime::new();
+    for (first, longer, held, tail, expected) in [
+        ("repeat", "repeated", "repeat", "", "[redacted]"),
+        ("repeat", "repeated", "repeat", " now", "[redacted] now"),
+        ("repeat", "repeated", "repeat", "ed", "[redacted]"),
+        ("repeat", "repeated", "repeate", "!", "[redacted]e!"),
+        ("αβγ", "aαβγ-plus", "aαβγ", " later", "a[redacted] later"),
+        ("repeat", "repeated", "re", "turn", "return"),
+    ] {
+        let mut secrets = runtime.secrets();
+        provide(&mut secrets, "t-1", first);
+        provide(&mut secrets, "t-1", longer);
+        let expiry = secrets.active[0].expires;
+        secrets.active[1].expires = expiry + Duration::from_secs(1);
+        let mut stream = OutputRedactor::default();
+        assert!(stream.push(&secrets, "t-1", held).is_empty());
+        secrets.expire(expiry);
+        assert_eq!(secrets.redact("t-1", first), first);
+        let mut result = String::new();
+        for ch in tail.chars() {
+            result.push_str(&stream.push(&secrets, "t-1", &ch.to_string()));
+        }
+        result.push_str(&stream.flush(&secrets, "t-1"));
+        assert_eq!(result, expected);
+    }
+}
+
+#[test]
 fn every_utf8_chunk_boundary_preserves_public_text_and_hides_the_longest_active_value() {
     let runtime = Runtime::new();
     let mut secrets = runtime.secrets();

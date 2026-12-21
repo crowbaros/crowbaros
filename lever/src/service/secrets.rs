@@ -292,12 +292,7 @@ impl Secrets {
         if self.patterns(thread).next().is_none() {
             return Cow::Borrowed(text);
         }
-        Cow::Owned(redact(text, self.patterns(thread), false).0)
-    }
-
-    fn still_pending(&self, thread: &str, prefix: &SecretValue) -> bool {
-        self.patterns(thread)
-            .any(|pattern| pattern.starts_with(prefix.as_str().as_bytes()))
+        Cow::Owned(redact(text, self.patterns(thread), false, &[]).0)
     }
 }
 
@@ -311,31 +306,61 @@ fn private_directory(runtime: &Path, thread: &str) -> Option<(OwnedFd, PathBuf)>
     in_memory(directory.as_fd()).then(|| (directory, runtime.join("crowbar-lever/secrets").join(thread)))
 }
 
+struct PendingPrefix {
+    text: SecretValue,
+    matches: Vec<usize>,
+}
+
+impl PendingPrefix {
+    fn new<'a>(text: &str, patterns: impl Iterator<Item = &'a [u8]>, known: &[usize]) -> Self {
+        let mut matches = known.to_vec();
+        for pattern in patterns {
+            for (index, bytes) in text.as_bytes().windows(pattern.len()).enumerate() {
+                if bytes == pattern {
+                    if matches.len() <= index {
+                        matches.resize(index + 1, 0);
+                    }
+                    matches[index] = matches[index].max(pattern.len());
+                }
+            }
+        }
+        Self {
+            text: SecretValue::new(text),
+            matches,
+        }
+    }
+}
+
 fn redact<'a>(
     mut text: &str,
     patterns: impl Iterator<Item = &'a [u8]> + Clone,
     streaming: bool,
-) -> (String, Option<SecretValue>) {
-    if patterns.clone().next().is_none() {
+    mut known: &[usize],
+) -> (String, Option<PendingPrefix>) {
+    if known.is_empty() && patterns.clone().next().is_none() {
         return (text.to_owned(), None);
     }
     let mut result = String::with_capacity(text.len());
     while !text.is_empty() {
-        let mut matched = 0;
+        let mut matched = known.first().copied().unwrap_or_default();
         for pattern in patterns.clone() {
             if text.as_bytes().starts_with(pattern) {
                 matched = matched.max(pattern.len());
             } else if streaming && pattern.starts_with(text.as_bytes()) {
-                return (result, Some(SecretValue::new(text)));
+                return (result, Some(PendingPrefix::new(text, patterns, known)));
             }
         }
-        if matched > 0 {
+        let consumed = if matched > 0 {
             result.push_str("[redacted]");
-            text = &text[matched..];
+            matched
         } else if let Some(ch) = text.chars().next() {
             result.push(ch);
-            text = &text[ch.len_utf8()..];
-        }
+            ch.len_utf8()
+        } else {
+            break;
+        };
+        text = &text[consumed..];
+        known = known.get(consumed..).unwrap_or_default();
     }
     (result, None)
 }
@@ -343,7 +368,7 @@ fn redact<'a>(
 #[derive(Default)]
 pub(super) struct OutputRedactor {
     images: StreamingPngRedactor,
-    prefix: Option<SecretValue>,
+    prefix: Option<PendingPrefix>,
 }
 
 impl OutputRedactor {
@@ -352,29 +377,21 @@ impl OutputRedactor {
             return self.images.push(text);
         }
         let joined;
-        let input = if let Some(prefix) = self.prefix.take() {
-            let start = if secrets.still_pending(thread, &prefix) {
-                prefix.as_str()
-            } else {
-                "[redacted]"
-            };
-            joined = SecretValue::new(format!("{start}{text}"));
-            joined.as_str()
+        let (input, known) = if let Some(prefix) = &self.prefix {
+            joined = SecretValue::new(format!("{}{text}", prefix.text.as_str()));
+            (joined.as_str(), prefix.matches.as_slice())
         } else {
-            text
+            (text, &[][..])
         };
-        let (safe, prefix) = redact(input, secrets.patterns(thread), true);
+        let (safe, prefix) = redact(input, secrets.patterns(thread), true, known);
         self.prefix = prefix;
         self.images.push(&safe)
     }
 
     pub(super) fn flush(&mut self, secrets: &Secrets, thread: &str) -> String {
         let mut text = if let Some(prefix) = self.prefix.take() {
-            if secrets.still_pending(thread, &prefix) {
-                self.images.push(&secrets.redact(thread, prefix.as_str()))
-            } else {
-                self.images.push("[redacted]")
-            }
+            let (safe, _) = redact(prefix.text.as_str(), secrets.patterns(thread), false, &prefix.matches);
+            self.images.push(&safe)
         } else {
             String::new()
         };
