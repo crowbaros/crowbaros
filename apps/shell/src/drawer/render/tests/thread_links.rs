@@ -1598,6 +1598,44 @@ fn reopening_a_comment_keeps_it_beside_the_same_words(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn opening_a_thread_waits_for_its_reply_before_restoring_the_highlight(cx: &mut TestAppContext) {
+    let (view, win) = ferry_reply(cx);
+    quote_first_reply(&view, win);
+    win.simulate_input("Keep the map.");
+    win.simulate_keystrokes("left left left left");
+    win.run_until_parked();
+    let before = win.debug_bounds("quote-card-comment").unwrap();
+    let open = |thread: &str, win: &mut VisualTestContext| {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx)));
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().loading()));
+    };
+    let loaded = |thread: &str, win: &mut VisualTestContext| {
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":thread,"turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":"Take the ferry at noon."}
+            ]}),
+        );
+    };
+    open("t-other", win);
+    loaded("t-other", win);
+    assert!(!view.read_with(win, |v, _| v.has_selection() || v.has_quote_popover()));
+    open(super::thread_quotes::THREAD, win);
+    assert_eq!(win.debug_bounds("quote-card-comment"), Some(before));
+    assert!(!view.read_with(win, |v, _| v.has_selection()));
+    loaded(super::thread_quotes::THREAD, win);
+    assert_eq!(win.debug_bounds("quote-card-comment"), Some(before));
+    assert!(view.read_with(win, |v, _| v.has_non_empty_selection()));
+    win.simulate_input("paper ");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.quote_comment_entity().read(cx).text(), "Keep the paper map.");
+        assert!(v.model.read(cx).agent.render_snapshot().staged_quotes.is_empty());
+    });
+}
+
+#[gpui::test]
 fn a_changed_reply_cannot_inherit_a_suspended_quotes_highlight(cx: &mut TestAppContext) {
     let (view, win) = ferry_reply(cx);
     quote_first_reply(&view, win);

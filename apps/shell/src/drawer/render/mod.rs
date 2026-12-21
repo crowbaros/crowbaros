@@ -1755,11 +1755,12 @@ impl Render for AgentSurface {
             let frame = self.frame.clone();
             let parent_scroll = parent.map(|_| self.scroll.beside.clone());
             let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
-            let restoring = self
-                .quote_selection()
-                .popover
-                .as_ref()
-                .is_some_and(|p| p.resume_at.is_some());
+            let restoring = !state.loading()
+                && self
+                    .quote_selection()
+                    .popover
+                    .as_ref()
+                    .is_some_and(|p| p.resume_at.is_some());
             let surface = this;
             let left = self.left;
             let output = (!self.popped).then(|| self.output.clone());
