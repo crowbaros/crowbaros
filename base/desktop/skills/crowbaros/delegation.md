@@ -63,7 +63,10 @@ question in the child that asked it.
 Use research for any remaining work under the person's latest instructions.
 Cite the assigned turn when using its evidence. For reviews, give one answer
 with actionable findings and cite the assigned turns. Flag disagreement,
-missing answers and any limits from truncated evidence.
+missing answers and any limits from truncated evidence. For a failed or
+interrupted task, use its `error` to explain what is known and what to
+do next. Check the child for partial work before trying again. Never
+infer which tool failed from the outcome alone.
 
 Use `task_result` with the task ID for a specific assignment, even after
 a follow-up. If a finding needs evidence beyond the excerpt, follow

@@ -2063,6 +2063,13 @@ fn claude_review_withholds_the_brief_when_any_check_fails() {
         review(&mut peer, &parent, "bad");
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{script} {task}");
+        let reason = task["task"]["error"].as_str().unwrap();
+        assert!(reason.len() <= 160 && !reason.contains("Review fixture"));
+        if script["review_init"]["tools"].is_array() {
+            assert!(reason.contains("tools"), "{reason}");
+        }
+        let history = resume(&mut peer, &parent);
+        assert_eq!(history["turns"][0]["tasks"][0]["error"], reason);
         assert!(
             !live_log_entries(&dir.0.join("log"))
                 .iter()

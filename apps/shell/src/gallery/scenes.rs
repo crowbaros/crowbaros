@@ -1855,7 +1855,8 @@ fn reviews(name: &str) -> Scene {
             }),
             started: row.started,
             ended: (!row.working).then_some(row.updated),
-            error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
+            error: (status == "failed")
+                .then(|| "The harness exited unexpectedly. Check the child thread before trying again.".into()),
             activity: row.working.then(|| {
                 if row.waiting {
                     "Waiting on scope clarification".into()

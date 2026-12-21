@@ -5689,6 +5689,51 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
 }
 
 #[gpui::test]
+fn a_failed_review_leaves_room_for_the_reason_and_opens_by_keyboard(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let reason = "The harness exited unexpectedly. Check the child thread before trying again.";
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","turns":[{"turn":1,"message":"Review","state":"done",
+                "tasks":[{"id":"test","group":"check","turn":1,"position":0,"state":"failed",
+                "purpose":"Review the retry policy for interrupted network requests and timeouts",
+                "instance":"work","model":"example","started":1,"ended":5,"error":reason,
+                "child":{"thread":"child","turn":1}}]}]
+            }))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    view.read_with(win, |view, _| {
+        let frame = view.frame.borrow();
+        let (_, bounds, _) = frame.controls.iter().find(|(id, _, _)| id == "task:test").unwrap();
+        assert!(bounds.size.height >= px(56.), "{bounds:?}");
+    });
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let label = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::Role::Button)
+        .find_map(|(_, node)| node.label().filter(|text| text.contains(reason)))
+        .unwrap();
+    assert_eq!(label.matches("Failed").count(), 1);
+    focus_button(win, label);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
+}
+
+#[gpui::test]
 fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
@@ -7242,6 +7287,54 @@ fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &m
         let status = bounds(label);
         assert!(status.width() > 0. && status.x1 <= bounds("Clear the prepared recheck draft").x0);
     }
+}
+
+#[test]
+fn a_stale_review_keeps_the_status_inside_the_selected_row_at_large_text() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (mut cx, model) = large_text_drawer(|cx| review_with_answer(cx, "Check it"));
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({
+                "reply":"review-evidence","thread":"child",
+                "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":8,
+                    "source":{"observed":127,"access":"read-only+never","entries":10,
+                    "folder_changed":true,"settings_changed":false}},"checked":140}
+            }))
+            .unwrap(),
+        );
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 760., false, cx));
+    win.simulate_resize(size(px(760.), px(960.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let row = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == Role::Button
+                && n.label()
+                    .is_some_and(|s| s.contains("Check the tests") && s.contains("May be stale"))
+        })
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    let status = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == Role::Label
+                && n.label().is_some_and(|s| s.starts_with("Finished ") || s == "Done")
+                && n.bounds().is_some_and(|b| b.y0 >= row.y0 && b.y1 <= row.y1)
+        })
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(status.x1 <= row.x1, "{status:?} in {row:?}");
 }
 
 #[gpui::test]

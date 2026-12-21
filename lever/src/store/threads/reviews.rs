@@ -103,9 +103,6 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
             task: task.id.clone(),
             offset: offset + text.len() as u32,
         });
-    if task.state != TaskState::Refused {
-        task.error = None;
-    }
     task.activity = None;
     task.excerpt = None;
     task.at = None;

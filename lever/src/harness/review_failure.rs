@@ -1,0 +1,44 @@
+use crowbar_protocol::lever::ReviewStatus;
+
+pub(crate) const TOOLS: &str =
+    "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.";
+pub(crate) const ACCESS: &str =
+    "Read-only access could not be verified. Check the child thread and the instance settings.";
+pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Check the choices in Lever Settings.";
+pub(crate) const SETTINGS: &str = "The harness could not verify its settings. Check the instance in Lever Settings.";
+pub(crate) const HOOKS: &str =
+    "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
+pub(crate) const SERVERS: &str =
+    "The harness could not confirm that tool servers are off. Check the instance configuration.";
+pub(crate) const CHANGED: &str = "The session’s access changed. Check the child thread before starting another task.";
+
+pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static str {
+    match error {
+        Some(TOOLS) => TOOLS,
+        Some(ACCESS | "The live session does not match the requested read-only settings.") => ACCESS,
+        Some(MODEL) => MODEL,
+        Some(CHANGED) => CHANGED,
+        Some(SETTINGS) => SETTINGS,
+        Some(HOOKS) => HOOKS,
+        Some(SERVERS) => SERVERS,
+        Some("The harness exited unexpectedly.") => {
+            "The harness exited unexpectedly. Check the child thread before trying again."
+        }
+        Some(
+            "The task’s folder changed before the message was sent."
+            | "The read-only session is no longer in the checked folder."
+            | "Could not check the read-only session’s folder."
+            | "The task folder could not be checked.",
+        ) => "The folder could not be verified. Check the project location before trying again.",
+        Some(reason)
+            if reason == ReviewStatus::DelegationOff.label() || reason == ReviewStatus::ProjectRestricted.label() =>
+        {
+            "Delegation is disabled for this task. Check the project and instance in Lever Settings."
+        }
+        Some(reason) if reason == ReviewStatus::NotSignedIn.label() => {
+            "The harness needs a sign-in. Open Lever Settings to connect it."
+        }
+        _ if !checked_folder => "The task failed during setup. Open the child thread to check what happened.",
+        _ => "The cause is unknown. Open the child thread to check its work.",
+    }
+}

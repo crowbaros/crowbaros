@@ -2910,7 +2910,13 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             };
             assert_eq!(task.state.as_str(), state, "{}", task.id);
             assert_eq!(task.ended, Some(ended), "{}", task.id);
-            assert!(task.error.is_none());
+            if matches!(state, "failed" | "interrupted") && task.child.is_some() {
+                let reason = task.error.as_deref().unwrap();
+                assert!(reason.contains("child thread"));
+                assert!(!reason.contains("Private"));
+            } else {
+                assert!(task.error.is_none());
+            }
         }
         let mut statement = store
             .conn

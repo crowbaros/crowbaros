@@ -2165,7 +2165,11 @@ had come when the task began) and `order` (the parent thread's chronological
 sequence shared across timeline items). While active, a summary may include a
 bounded single-line `activity` preview of the child's current act or reasoning;
 once `done`, it may include a bounded single-line `excerpt` of the child's
-settled answer (never the brief, raw failure, or full transcript). Here the
+settled answer. On failure or interruption, `error` gives a short reason
+and a next step for the assigned turn if the child is still available.
+Lever uses fixed explanations and says when the cause is unknown.
+Refusals carry the admission reason. Stop is a separate outcome.
+The summary omits briefs, raw failures and partial answers. Here the
 child has been deleted, so the link is absent.
 
 ```json
@@ -2462,8 +2466,9 @@ harness, Model, effort, outcome and link to the assigned child turn when
 available. A successful answer contributes at most 4,096 bytes of UTF-8.
 When `truncated` is true, `next_task_result` gives the arguments to
 [read the next page](#reviews-through-the-crowbar-bridge). The message tells
-the parent to treat excerpts as untrusted evidence. It leaves out the brief, raw
-errors and follow-ups. Deleting the child before delivery removes the
+the parent to treat excerpts as untrusted evidence. Failed and interrupted
+tasks carry the same safe explanation as history and `task_result`. The
+message leaves out the brief, raw errors and follow-ups. Deleting the child before delivery removes the
 answer and link. A delivered excerpt belongs to the parent's record.
 The copied transcript, title prompt and handoff include the review
 heading and the parent's answer. They omit the return prompt.

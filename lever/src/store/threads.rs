@@ -143,7 +143,11 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
 )";
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind,
+                    t.child_thread,t.child_turn,t.created_at,t.ended_at,
+                    CASE WHEN t.state='refused' THEN substr(t.error,1,512)
+                         WHEN t.state='failed' THEN (SELECT substr(ct.error,1,512) FROM turns ct
+                               WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
+                    END,g.purpose,t.purpose,g.kind,
                     EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
                     CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
@@ -156,7 +160,11 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
                     END,
-                    t.at,t.seq";
+                    t.at,t.seq,
+                    CASE WHEN t.state='failed' THEN EXISTS (
+                        SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
+                          AND ct.review_source IS NOT NULL
+                    ) END AS checked_folder";
 
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
@@ -214,6 +222,18 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }),
         None => None,
     };
+    let state = TaskState::from(r.get::<_, String>(5)?);
+    let error = match state {
+        TaskState::Refused => r.get(13)?,
+        TaskState::Failed if child.is_some() => {
+            let reason: Option<String> = r.get(13)?;
+            Some(crate::harness::review_failure::explanation(reason.as_deref(), r.get("checked_folder")?).to_owned())
+        }
+        TaskState::Interrupted if child.is_some() => {
+            Some("The task was interrupted. Check the child thread for saved work before continuing.".into())
+        }
+        _ => None,
+    };
     Ok(TaskSummary {
         independent: r.get(17)?,
         kind: r.get::<_, String>(16)?.into(),
@@ -221,14 +241,14 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         turn: r.get::<_, i64>(2)? as u64,
         id: r.get(3)?,
         position: r.get::<_, i64>(4)? as u64,
-        state: TaskState::from(r.get::<_, String>(5)?),
+        state,
         instance: r.get(6)?,
         model: r.get(7)?,
         effort: r.get(8)?,
         child,
         started: r.get(11)?,
         ended: r.get(12)?,
-        error: r.get(13)?,
+        error,
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
         activity: first_line_preview(r.get(18)?),

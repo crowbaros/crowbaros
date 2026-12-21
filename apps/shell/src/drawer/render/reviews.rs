@@ -668,7 +668,7 @@ impl AgentSurface {
                 task.kind.label().to_owned()
             }
         });
-        let preview = task_preview(task, child, state.connected());
+        let mut preview = task_preview(task, child, state.connected());
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Working | Activity::Waiting | Activity::Independent => {
@@ -678,6 +678,7 @@ impl AgentSurface {
                     elapsed.clone()
                 }
             }
+            Activity::Done if stale || has_draft => "Done".into(),
             Activity::Done => task
                 .ended
                 .and_then(|ended| agent::format_finished_time(ended, now))
@@ -705,7 +706,7 @@ impl AgentSurface {
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }
-        if !right_text.is_empty() {
+        if !right_text.is_empty() && right_text != aria_status {
             let _ = write!(label, " · {right_text}");
         }
         let _ = write!(label, " · {} · {model}", mark.name);
@@ -716,6 +717,10 @@ impl AgentSurface {
             label.push_str(" · May be stale");
         }
 
+        let reason = match activity {
+            Activity::Failed | Activity::Refused | Activity::Interrupted if task.error.is_some() => preview.take(),
+            _ => None,
+        };
         let body = div()
             .w_full()
             .flex()
@@ -808,6 +813,18 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
+        let body = match reason {
+            Some(reason) => div().w_full().flex().flex_col().child(body).child(
+                div()
+                    .pl(px(26.))
+                    .pb(px(4.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .child(reason),
+            ),
+            None => body,
+        };
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)

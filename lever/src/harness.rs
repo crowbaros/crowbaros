@@ -20,6 +20,8 @@ use std::time::Duration;
 
 pub use crate::departing::Departing;
 
+pub(crate) mod review_failure;
+
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 

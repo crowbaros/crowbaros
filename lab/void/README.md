@@ -18,6 +18,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 42 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts and waiting requests |
+| [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, keyboard focus and evidence in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
@@ -354,6 +355,17 @@ The check compares harness starts and Model requests before and after
 list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
+
+### Review delegated work
+
+Run `lab/void/project_gallery.py --reviews` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Each set uses fixed records. Read the reason under the failed task and
+check that the completed sibling still offers its answer. Two presses
+of Shift+Tab from the composer should outline the failed row, including
+its reason. The last frame opens a separate scene with evidence expanded.
+Check its text, controls and scrolling space. The gallery uses no
+provider and does not switch between real threads.
 
 ### Review generated images
 

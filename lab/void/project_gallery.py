@@ -205,12 +205,27 @@ def generated_images(*args):
         capture(3, 'missing')
 
 
+def reviews(*args):
+    with gallery_scene('reviews-failed', *args) as (run, capture, _, _):
+        capture(0, 'failed')
+        run('wtype', '-M', 'shift', *(['-s', '100', '-k', 'Tab'] * 2), '-m', 'shift')
+        capture(1, 'task-focus', channels=300)
+    with gallery_scene('review-proof', *args) as (_, capture, _, _):
+        capture(2, 'details')
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--reviews', action='store_true', help='Check review outcomes, keyboard focus and evidence')
+    group.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
     options = parser.parse_args()
-    prefix, check, steps = ('generated-images', generated_images, 4) if options.generated_images else (
-        'project', exercise, 10)
+    if options.reviews:
+        prefix, check, steps = 'reviews', reviews, 3
+    elif options.generated_images:
+        prefix, check, steps = 'generated-images', generated_images, 4
+    else:
+        prefix, check, steps = 'project', exercise, 10
 
     for program in ('sway', 'swaymsg', 'wtype', 'grim'):
         if not shutil.which(program):

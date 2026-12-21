@@ -1,5 +1,5 @@
 use super::{ClaudeTransport, new_uuid_v4, parse_initialize_catalog, user_message_line};
-use crate::harness::ReviewSession;
+use crate::harness::{ReviewSession, review_failure};
 use serde_json::{Value, json};
 
 pub(crate) fn supports_review(version: Option<&str>) -> bool {
@@ -81,9 +81,9 @@ impl Review {
             || body["commands"] != json!([])
             || body["session_state"] != "idle"
         {
-            return Err("Claude Code did not confirm a restricted read-only session.");
+            return Err(review_failure::ACCESS);
         }
-        let error = "Claude Code did not offer the requested Model and effort.";
+        let error = review_failure::MODEL;
         let mut models = body["models"]
             .as_array()
             .ok_or(error)?
@@ -168,11 +168,11 @@ impl Review {
                     .is_some_and(|s| s.starts_with("task_") || s == "commands_changed")
                     || msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk"))
         {
-            return Err("Claude Code changed access or started a helper during the read-only session.");
+            return Err(review_failure::CHANGED);
         }
         if msg["type"] == "system" && msg["subtype"] == "init" {
             if !self.tools(msg) {
-                return Err("Claude Code did not confirm the session’s folder, Model and read-only tools.");
+                return Err(review_failure::TOOLS);
             }
             if matches!(self.step, Step::Tools) {
                 self.step = Step::Result;
@@ -210,7 +210,7 @@ impl Review {
         }
         let response = &msg["response"];
         if response["request_id"] != self.request || response["subtype"] != "success" {
-            return Err("Claude Code could not verify the read-only settings.");
+            return Err(review_failure::SETTINGS);
         }
         let body = &response["response"];
         match self.step {
@@ -220,7 +220,7 @@ impl Review {
             }
             Step::Rules => {
                 if !self.rules(&body["state"]) {
-                    return Err("Claude Code did not confirm the session’s folder and tool restrictions.");
+                    return Err(review_failure::TOOLS);
                 }
                 self.ask(transport, Step::Hooks, "get_hooks_listing");
             }
@@ -229,13 +229,13 @@ impl Review {
                     || body["policy"]["allDisabled"] != true
                     || body["safeMode"]["managedHooksStillApply"] != false
                 {
-                    return Err("Claude Code did not confirm that hooks are disabled.");
+                    return Err(review_failure::HOOKS);
                 }
                 self.ask(transport, Step::Servers, "mcp_status");
             }
             Step::Servers => {
                 if body["mcpServers"] != json!([]) {
-                    return Err("Claude Code did not confirm that tool servers are disabled.");
+                    return Err(review_failure::SERVERS);
                 }
                 self.step = Step::Tools;
                 transport.send_json(&user_message_line(&self.id, &new_uuid_v4(), None, &[], &[], "/cost"));
@@ -249,7 +249,7 @@ impl Review {
                     || applied["ultracode"] != false
                     || !applied.get("advisor").is_some_and(Value::is_null)
                 {
-                    return Err("Claude Code did not confirm the session’s Model, effort and settings.");
+                    return Err(review_failure::SETTINGS);
                 }
                 let catalog = self
                     .catalog

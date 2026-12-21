@@ -656,6 +656,10 @@ fn the_parent_gets_a_bounded_quoted_excerpt_or_just_the_outcome() {
         assert_eq!(result["state"], state);
         assert_eq!(result["child"], json!({"thread":child,"turn":1}));
         assert_eq!(result["truncated"], state == "done");
+        assert_eq!(result.get("error").is_some(), state == "failed");
+        if state == "failed" {
+            assert!(result["error"].as_str().unwrap().contains("child thread"));
+        }
         if state == "done" {
             let excerpt = result["answer"].as_str().unwrap();
             assert!(text.starts_with(excerpt) && (4093..=4096).contains(&excerpt.len()));
