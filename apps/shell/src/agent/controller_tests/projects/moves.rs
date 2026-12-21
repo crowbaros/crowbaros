@@ -548,3 +548,20 @@ fn recovery_includes_hidden_owners_of_a_shared_folder() {
         if r.project=="two" && r.shared==["one"] && r.path==hidden.primary)
     ));
 }
+
+#[test]
+fn hiding_a_project_preserves_a_staged_share_until_the_folder_changes() {
+    use crate::agent::controller::ClipboardShareMode;
+    let mut ctrl = conversation();
+    act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+    let mut visible = destinations();
+    let hidden = visible.remove(0);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden], visible.clone(), None));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![verified("one", "/home/person/Code", "1:9")],
+        visible,
+        None,
+    ));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+}

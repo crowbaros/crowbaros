@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::controller::ProjectFormState;
 use crate::agent::types::{AgentEvent, ErrorCode};
-use crowbar_protocol::lever::ProjectSummary;
 
 impl Shares {
     pub(in crate::agent::controller) fn disconnected(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
@@ -65,7 +65,7 @@ impl Shares {
     pub(in crate::agent::controller) fn check_destinations(
         &mut self,
         state: &AgentState,
-        saved: &[ProjectSummary],
+        saved: &ProjectFormState,
         event: &AgentEvent,
         effects: &mut Vec<AgentEffect>,
     ) {
@@ -94,13 +94,11 @@ impl Shares {
                     .iter()
                     .find(|t| t.thread == thread)
                     .is_some_and(|updated| updated.cwd != row.cwd || updated.project != row.project),
-                AgentEvent::Projects(_, projects, _) => row.project.as_ref().is_some_and(|id| {
-                    let previous = saved
-                        .iter()
-                        .find(|p| p.id == *id)
-                        .and_then(|p| p.folder_identity(&row.cwd));
+                AgentEvent::Projects(hidden, projects, _) => row.project.as_ref().is_some_and(|id| {
+                    let previous = saved.recoverable(id).and_then(|p| p.folder_identity(&row.cwd));
                     let current = projects
                         .iter()
+                        .chain(hidden)
                         .find(|p| p.id == *id)
                         .and_then(|p| p.folder_identity(&row.cwd));
                     previous.is_some() && previous != current

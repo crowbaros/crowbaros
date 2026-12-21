@@ -3436,8 +3436,11 @@ explains how a choice changes what the Agent can find.
   [`update-project`](#list-projects-and-update-project).
 - `{"op":"remove-project","project":"p-book"}` removes a project from
   the lists and returns `ok`. Only the person can remove a project. Lever
-  keeps its files, copies, settings and thread history. Active work continues
-  with the same project access. Reopening the original primary folder or
+  keeps its files, copies, settings and thread history. Verified threads can
+  still read history, send and stop work, and use their own project's saved
+  actions. Forks and side conversations keep their source's membership.
+  Starting a conversation in the folder doesn't select a removed project
+  or inherit its starting choices. Reopening the original primary folder or
   recovering the project explicitly restores it with the same ID. A
   shared folder change requires review of every owner, including hidden
   projects. Other manually removed owners stay hidden.

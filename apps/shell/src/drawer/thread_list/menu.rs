@@ -711,7 +711,7 @@ impl AgentSurface {
                                 .role(Role::Label)
                                 .aria_label(text.clone())
                                 .text_ellipsis()
-                                .child(text),
+                                .child(style::clipped_text(text.clone().into(), text.into(), p)),
                         ),
                 );
             }

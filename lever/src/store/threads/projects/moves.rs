@@ -341,6 +341,10 @@ impl Store {
             [],
         )?;
         tx.execute(
+            "UPDATE project_folders SET missing=0 WHERE path=?1 AND identity=?2",
+            params![folder.path, folder.identity],
+        )?;
+        tx.execute(
             "UPDATE projects SET visibility='visible' WHERE (visibility='missing' OR id=?3)
              AND id IN (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)",
             params![folder.path, folder.identity, request.project],

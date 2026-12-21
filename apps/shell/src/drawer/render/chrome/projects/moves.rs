@@ -142,10 +142,14 @@ pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Di
             lines.push("Undo restores the previous destination. It can’t recall history already read, restore allowances or replay work.".into());
         }
         ProjectPanel::Recover { request, .. } => {
-            let names = std::iter::once(&request.project)
+            let owners: Vec<_> = std::iter::once(&request.project)
                 .chain(&request.shared)
                 .filter_map(|id| proj.recoverable(id))
-                .map(|p| rows::project_name(p, &proj.saved))
+                .cloned()
+                .collect();
+            let names = owners
+                .iter()
+                .map(|p| rows::project_name(p, &owners))
                 .collect::<Vec<_>>()
                 .join(", ");
             lines.push(format!("{} · {}", names, path(&request.path)));

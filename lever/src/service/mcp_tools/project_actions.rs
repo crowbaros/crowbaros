@@ -157,9 +157,10 @@ fn selected_project(service: &Service, caller: &Caller, selected: &str) -> Resul
         return Err(invalid("Choose a project ID or name."));
     }
     let record = service.recorded();
-    let project = record.launch_project(Some(selected), None);
+    let owner = caller.owner(service)?;
+    let project = record.project_for_action(selected, owner.as_deref());
     let selected = if caller.thread().is_some() {
-        let owner = caller.owner(service)?.ok_or_else(|| refused(UNAVAILABLE))?;
+        let owner = owner.ok_or_else(|| refused(UNAVAILABLE))?;
         project
             .ok()
             .filter(|p| p.id == owner)

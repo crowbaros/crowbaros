@@ -46,6 +46,13 @@ checks a reconnected drive, locates a renamed folder or lets the person
 review a replacement. The [move check](../../lab/void/README.md#review-project-moves-and-folder-recovery)
 covers both choices and a lost reply.
 
+Choose **Remove project…** in the heading menu and check the folder before
+confirming. The project leaves the drawer, launcher and Lever Settings.
+Files stay in place and work continues under **Other threads**. Losing
+all registered folders also hides the project until one returns. For a
+project you removed or a folder that moved, open **Recover projects**
+with `Ctrl+P` and choose the project and folder to check.
+
 Find a saved project in the launcher by name or folder. Open its
 primary or additional folders in Files or a terminal. From Files,
 Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)

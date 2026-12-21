@@ -125,6 +125,10 @@ impl<'a> Recorded<'a> {
         self.store.project_start(id)
     }
 
+    pub(super) fn outside_projects(&self, folders: &[Folder]) -> Result<bool, ProjectError> {
+        self.store.outside_projects(folders)
+    }
+
     pub(super) fn starting_project(
         &self,
         requested: Option<&str>,
@@ -254,6 +258,14 @@ impl<'a> Recorded<'a> {
                 .1;
         }
         Ok(rows)
+    }
+
+    pub(super) fn project_for_action(
+        &self,
+        selected: &str,
+        owner: Option<&str>,
+    ) -> Result<crate::store::LaunchProject, ProjectError> {
+        self.store.resolve_project(Some(selected), None, owner)
     }
 
     pub(super) fn launch_project(

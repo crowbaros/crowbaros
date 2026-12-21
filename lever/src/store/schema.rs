@@ -613,6 +613,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         "visibility",
         "TEXT NOT NULL DEFAULT 'visible' CHECK(visibility IN ('visible','missing','removed'))",
     )?;
+    ensure_column(
+        &migration,
+        "project_folders",
+        "missing",
+        "INTEGER NOT NULL DEFAULT 0 CHECK(missing IN (0,1))",
+    )?;
     for column in ["scripts", "trusted_setup"] {
         ensure_column(&migration, "projects", column, "TEXT NOT NULL DEFAULT '[]'")?;
     }

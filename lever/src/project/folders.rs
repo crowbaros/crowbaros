@@ -15,27 +15,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct ProjectPaths {
     pub(crate) folders: Vec<Folder>,
     pub(crate) missing: bool,
+    pub(crate) missing_paths: BTreeSet<String>,
 }
 
 impl ProjectPaths {
     fn refresh(&mut self) -> bool {
-        let mut missing = true;
+        let mut changed = false;
         for folder in &self.folders {
-            match fs::symlink_metadata(&folder.path) {
-                Ok(info) if info.is_dir() && DirectoryIdentity::from(&info).0 == folder.identity => {
-                    missing = false;
-                    break;
+            let path = Path::new(&folder.path);
+            let matches = path.symlink_metadata().and_then(|info| {
+                if !info.is_dir() || DirectoryIdentity::from(&info).0 != folder.identity {
+                    return Ok(false);
                 }
-                Ok(_) => {}
+                path.canonicalize().map(|real| real == path)
+            });
+            match matches {
+                Ok(true) => changed |= self.missing_paths.remove(&folder.path),
                 Err(error)
-                    if matches!(
+                    if !matches!(
                         error.kind(),
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) => {}
-                Err(_) => missing = self.missing,
+                    ) =>
+                {
+                    continue;
+                }
+                _ => changed |= self.missing_paths.insert(folder.path.clone()),
             }
         }
-        std::mem::replace(&mut self.missing, missing) != missing
+        let missing = self.missing_paths.len() == self.folders.len();
+        std::mem::replace(&mut self.missing, missing) != missing || changed
     }
 }
 

@@ -735,3 +735,23 @@ fn matching_folder_names_keep_their_paths_next_to_their_project_actions(cx: &mut
         }
     }
 }
+
+#[gpui::test]
+fn shared_recovery_distinguishes_same_named_hidden_owners(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 427., 920.);
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[],"hidden":[
+            {"id":"one","name":"Books","primary":"/work/Books","folders":["/shared"],"folder_identities":{"/work/Books":"1:1","/shared":"1:3"}},
+            {"id":"two","name":"Books","primary":"/other/Books","folders":["/shared"],"folder_identities":{"/other/Books":"1:2","/shared":"1:3"}}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-p up enter enter");
+    click_drawer_control(&view, win, "recover-folder:/shared");
+    assert!(has(
+        win,
+        Role::Group,
+        "work/Books, other/Books · /shared\nYou can still read the saved conversations."
+    ));
+}
