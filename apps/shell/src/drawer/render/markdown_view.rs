@@ -364,7 +364,18 @@ pub(super) fn inline_code_colors(p: Palette, ink: u32) -> (u32, u32) {
 }
 
 fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
-    styled_segment(spec, sel).map_or_else(|| div().into_any_element(), |(segment, _)| sel.selectable(segment))
+    styled_selectable_with_padding(spec, sel, px(0.))
+}
+
+fn styled_selectable_with_padding(
+    spec: StyledLineSpec<'_>,
+    sel: &SelectionRenderCtx<'_>,
+    padding: Pixels,
+) -> AnyElement {
+    styled_segment(spec, sel).map_or_else(
+        || div().into_any_element(),
+        |(segment, _)| sel.selectable_with_padding(segment, padding),
+    )
 }
 
 fn styled_segment(
@@ -966,12 +977,13 @@ pub(super) fn message_bubble_with(
     let quotes = blocks.iter().any(|(quote, _)| quote.is_some());
     let mut pictures = pictures.into_iter();
     let bubble = format!("bubble-{scope}");
+    let padding = px(14.);
     let mut said = div()
         .debug_selector(move || bubble.clone())
         .when(quotes && !wide, |d| d.w(relative(0.86)))
         .when(quotes && wide, |d| d.min_w(px(320.)))
         .max_w(relative(0.86))
-        .px(px(14.))
+        .px(padding)
         .py(px(if quotes { 12. } else { 9. }))
         .rounded(px(style::RADIUS_L))
         .bg(rgb(bubble_fill(p)))
@@ -1078,7 +1090,7 @@ pub(super) fn message_bubble_with(
                         };
                         had_segment = true;
                         pending_blanks = 0;
-                        col = col.child(styled_selectable(
+                        col = col.child(styled_selectable_with_padding(
                             StyledLineSpec {
                                 scope,
                                 line: &code_spans(line),
@@ -1089,6 +1101,7 @@ pub(super) fn message_bubble_with(
                                 join_markdown: join,
                             },
                             sel,
+                            padding,
                         ));
                     }
                 }

@@ -473,6 +473,35 @@ fn only_an_open_comment_on_this_thread_holds_back_a_question() {
 }
 
 #[test]
+fn each_comment_holds_its_own_question_until_the_thread_ends_or_the_comment_closes() {
+    for ended in [None, Some(false), Some(true)] {
+        let mut ctrl = controller_with_two_threads();
+        let first = ctrl.track_quote();
+        act(&mut ctrl, ThreadAction::Open("t-2".into()));
+        ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"t-2","turns":[]})).unwrap());
+        assert_eq!(ctrl.state().thread(), Some("t-2"));
+        let second = ctrl.track_quote();
+        if let Some(deleted) = ended {
+            ctrl.handle_event(AgentEvent::Lifecycle {
+                thread: "t-1".into(),
+                deleted,
+                warning: None,
+                announced: false,
+            });
+        }
+        assert!(ctrl.tracks_quote(&second));
+        assert_eq!(ctrl.tracks_quote(&first), ended.is_none());
+        if ended.is_none() {
+            act(&mut ctrl, ThreadAction::Open("t-1".into()));
+            assert_eq!(ctrl.state().thread(), Some("t-1"));
+            ctrl.handle_event(incoming_question("t-1"));
+            assert!(ctrl.pending_ask().unwrap().collapsed);
+            assert!(ctrl.pending_question().is_none());
+        }
+    }
+}
+
+#[test]
 fn adding_a_quote_returns_to_its_own_draft_and_keeps_the_unfinished_answer_separate() {
     use crate::agent::controller::QuoteTarget;
     for (desktop_target, closed) in [

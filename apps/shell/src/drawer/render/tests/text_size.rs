@@ -378,7 +378,14 @@ fn staged(
         });
         let last = model.read(cx).agent.render_snapshot().staged_quotes[5].id;
         view.update(cx, |v, cx| {
-            v.remove_staged_quotes(AgentIntent::RemoveQuote(last), w, cx);
+            v.remove_staged_quotes(
+                AgentIntent::RemoveQuote {
+                    id: last,
+                    comment: None,
+                },
+                w,
+                cx,
+            );
         });
         w.refresh();
     });

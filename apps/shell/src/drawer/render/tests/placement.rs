@@ -43,6 +43,25 @@ fn open(cx: &mut TestAppContext, popped: bool, fraction: Option<f64>) -> (Entity
 }
 
 #[gpui::test]
+fn holding_the_window_shortcut_cannot_move_the_drawer_back(cx: &mut TestAppContext) {
+    let (model, mut win) = open(cx, false, None);
+    let drawer = model.read_with(cx, |m, _| m.agent_window.unwrap());
+    win.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("ctrl-o").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    win.run_until_parked();
+    win.executor().advance_clock(std::time::Duration::from_millis(60));
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent_window, Some(drawer));
+        assert!(!m.drawer_place.popped);
+        assert_eq!(m.agent.current_draft(), "Chapter notes");
+    });
+}
+
+#[gpui::test]
 fn docking_uses_the_popped_windows_current_display_and_keeps_the_draft(cx: &mut TestAppContext) {
     let (model, mut win) = open(cx, true, None);
     let display = crate::tests::change_primary_display(&mut win);

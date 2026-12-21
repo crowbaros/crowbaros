@@ -22,6 +22,7 @@ use crate::{
         types::ThreadSummary,
     },
     markdown,
+    model::QuotePopoverState,
     quote_card::QuoteCard,
     theme::Palette,
     ui::SendMessage,
@@ -53,19 +54,6 @@ pub(crate) struct SelectionPillSnapshot {
     pub(crate) anchor: Bounds<Pixels>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     pub(super) copied: Option<Copied>,
-}
-
-/// Open state of the floating Quote comment popover.
-#[derive(Clone, Debug)]
-pub(crate) struct QuotePopoverState {
-    pub(crate) target: Arc<str>,
-    pub(crate) editing_id: Option<u64>,
-    pub(crate) place: Option<QuotePlace>,
-    pub(crate) preview: String,
-    pub(crate) markdown: String,
-    pub(crate) is_code: bool,
-    pub(crate) code_language: Option<String>,
-    pub(crate) anchor: Option<Bounds<Pixels>>,
 }
 
 /// Source for one image inside the full-size lightbox carousel.
@@ -234,6 +222,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
     pub(crate) comment_blur: Option<Subscription>,
+    pub(super) save_after_paste: Option<Subscription>,
     /// The sent quotes whose places the person opened to read in full.
     pub(crate) details_shown: std::collections::HashSet<String>,
     /// Ends the offer to put removed quotes back.
@@ -263,6 +252,7 @@ impl QuoteSelection {
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
+            save_after_paste: None,
             details_shown: std::collections::HashSet::new(),
             undo_lapse: None,
             undo_focus: cx.focus_handle().tab_stop(true),
@@ -280,7 +270,6 @@ impl QuoteSelection {
         self.drag_origin = None;
         self.pending_link = None;
         self.copied = None;
-        self.popover = None;
         self.tray_unfolded = false;
         self.details_shown.clear();
         self.lightbox = None;
@@ -799,12 +788,17 @@ impl<'a> SelectionRenderCtx<'a> {
 
     /// Wraps a `StyledText` element so it participates in thread text selection.
     pub(crate) fn selectable(&self, spec: SelectableSegmentSpec) -> AnyElement {
+        self.selectable_with_padding(spec, px(0.))
+    }
+
+    pub(crate) fn selectable_with_padding(&self, spec: SelectableSegmentSpec, padding: Pixels) -> AnyElement {
         let segment_ix = self.next_segment(&spec.scope);
         let active_range = self
             .active
             .and_then(|sel| sel.range_for_segment(&spec.scope, segment_ix, &spec.display_text));
         SelectableText {
             text: spec.text,
+            padding,
             scope: spec.scope,
             segment_ix,
             display_text: spec.display_text,
@@ -854,6 +848,7 @@ pub(crate) struct SelectionStart {
 /// Custom GPUI element wrapping `StyledText` with selection highlight painting and pointer hit-testing.
 pub(crate) struct SelectableText {
     text: StyledText,
+    padding: Pixels,
     scope: String,
     segment_ix: usize,
     display_text: String,
@@ -966,7 +961,10 @@ impl Element for SelectableText {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.text.prepaint(None, inspector_id, bounds, state, window, cx);
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let mut target = bounds;
+        target.origin.x -= self.padding;
+        target.size.width += self.padding * 2.;
+        let hitbox = window.insert_hitbox(target, HitboxBehavior::Normal);
         self.frame.borrow_mut().segments.push(SegmentMeta {
             scope: self.scope.clone(),
             segment_ix: self.segment_ix,

@@ -344,6 +344,7 @@ impl LiveProgress<'_> {
 
 struct PersonMessageMeta<'a> {
     point: ForkPoint,
+    scope: &'a str,
     text: &'a str,
     is_cut: bool,
     timestamp: Option<i64>,
@@ -1843,6 +1844,7 @@ impl AgentSurface {
                 controller,
                 PersonMessageMeta {
                     point,
+                    scope: &scope,
                     text: &turn.message,
                     is_cut: turn.cut_message.is_some(),
                     timestamp: turn.started,
@@ -2365,6 +2367,7 @@ impl AgentSurface {
     ) -> Option<Div> {
         let PersonMessageMeta {
             point,
+            scope,
             text,
             is_cut,
             timestamp,
@@ -2389,6 +2392,15 @@ impl AgentSurface {
         };
         let thread_tag = state.thread().unwrap_or("");
         let mut row = div().w_full().flex().items_center().justify_end().gap(px(2.));
+        let selecting = view.sel.active.is_some_and(|s| s.scope == scope && !s.is_empty());
+        let side = px(24.);
+        let slot = |button: Stateful<Div>| {
+            if selecting {
+                div().flex_none().size(side).into_any_element()
+            } else {
+                button.into_any_element()
+            }
+        };
         let footer_button = |id: String,
                              glyph: &'static str,
                              label: &'static str,
@@ -2404,7 +2416,7 @@ impl AgentSurface {
                 .aria_disabled(!enabled)
                 .relative()
                 .flex_none()
-                .size(px(24.))
+                .size(side)
                 .rounded(px(style::RADIUS_S))
                 .flex()
                 .items_center()
@@ -2451,7 +2463,7 @@ impl AgentSurface {
                     );
                 }
             }));
-            row = row.child(edit);
+            row = row.child(slot(edit));
         }
         if has_text {
             let control_id = format!("message-copy:{point_key}");
@@ -2484,7 +2496,7 @@ impl AgentSurface {
                     this.copy_code(feedback_id.clone(), body.clone(), cx);
                 }
             }));
-            row = row.child(copy);
+            row = row.child(slot(copy));
         }
         if let Some(url) = link_url {
             let control_id = format!("message-link:{point_key}");
@@ -2508,7 +2520,7 @@ impl AgentSurface {
                 cx.stop_propagation();
                 this.copy_code(feedback_id.clone(), url.clone(), cx);
             }));
-            row = row.child(link);
+            row = row.child(slot(link));
         }
         if let Some(source) = source {
             row = row.child(self.message_menu_button(source, point, view, window, cx));
@@ -2569,6 +2581,7 @@ impl AgentSurface {
                 controller,
                 PersonMessageMeta {
                     point,
+                    scope,
                     text: &steer.text,
                     is_cut: false,
                     timestamp: steer.created_at,

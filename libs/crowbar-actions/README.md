@@ -1402,14 +1402,16 @@ settings take precedence. Locks apply last. Editing a role under an
 existing lock changes its local value. Include the corresponding lock
 flag with `true` to lock the edited value as well. On a theme with no
 local choice, a partial edit starts from the bundled defaults. To keep
-a locked family while changing its size across themes, specify the
-family, size and weight together with the lock flag.
+a locked family while changing its weight across themes, specify the
+family and weight together with the lock flag. The size of type is the
+person's one [text size](#typography), set with `--text-size`, and no
+font carries a size of its own.
 
 Omit unused keys. An empty `typography` object, unknown keys and null
 values are refused.
 
 In the response, `typography.interface` and `typography.monospace` each
-give the requested `family`, `size`, `weight` and `source`. A source of
+give the requested `family`, `weight` and `source`. A source of
 `locked` takes precedence over `adjustment` and `default`. Each role's
 `adjustment` holds the local value or null. Apps check the fonts
 available to them. Studio Settings shows the actual fallback.

@@ -216,7 +216,6 @@ impl Render for AgentSurface {
             )
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
-        self.settle_quote_tray(&controller.staged_quotes, cx);
         let state = &controller.state;
         self.track_list_target(&previous, state.list_revision(), window, cx);
         self.reachable = state.configured() && state.connected();
@@ -245,6 +244,7 @@ impl Render for AgentSurface {
         if state.list_view() {
             self.reset_selection_for_thread_change(window, cx);
         }
+        self.settle_quote_tray(&controller.staged_quotes, cx);
         if self.share_menu_seen != controller.share_menu {
             self.share_menu_seen = controller.share_menu;
             self.share_menu_row = match controller.share_menu {
@@ -1160,10 +1160,16 @@ impl Render for AgentSurface {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                     return;
                 }
-                if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
+                let change_window = modifiers.control && !modifiers.alt && !modifiers.shift && key == "o";
+                if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) && !change_window {
                     if key == "escape" {
                         cx.stop_propagation();
                         this.cancel_quote_popover(w, cx);
+                    } else if key == "enter" && !modifiers.modified() && this.input.focus_handle(cx).is_focused(w) {
+                        cx.stop_propagation();
+                        if !event.is_held && !this.pasting_comment(cx) {
+                            this.quote_card().focus_comment(w, cx);
+                        }
                     }
                     return;
                 }
@@ -1220,9 +1226,11 @@ impl Render for AgentSurface {
                     this.keep_width(cx);
                     return;
                 }
-                if modifiers.control && !modifiers.alt && !modifiers.shift && key == "o" {
+                if change_window {
                     cx.stop_propagation();
-                    this.move_to(!this.popped, w, cx);
+                    if !event.is_held {
+                        this.move_to(!this.popped, w, cx);
+                    }
                     return;
                 }
                 let (needs_choice, form_open, list_view, confirm_delete) = {

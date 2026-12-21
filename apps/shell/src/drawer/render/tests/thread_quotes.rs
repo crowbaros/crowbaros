@@ -1608,6 +1608,47 @@ fn paste_later(view: &Entity<AgentSurface>, win: &mut VisualTestContext, words: 
 }
 
 #[gpui::test]
+fn a_source_link_waits_for_review_of_a_failed_paste(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx);
+    let place = other_place("t-other");
+    stage(&view, win, place.clone(), "other plan");
+    let quote = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().staged_quotes[0].clone()
+    });
+    win.update(|w, cx| view.update(cx, |v, cx| v.edit_staged_quote(&quote, w, cx)));
+    win.simulate_input("Keep");
+    let label = "Open Other plan · reply 1".to_string();
+    assert!(links(win).contains(&label));
+    paste_later(&view, win, " this");
+    win.simulate_keystrokes("ctrl-a");
+    win.executor().advance_clock(std::time::Duration::from_secs(3));
+    win.run_until_parked();
+    assert!(super::projects::has(win, Role::Status, "Paste failed. Try again."));
+    assert!(!links(win).contains(&label));
+    assert!(super::projects::has(win, Role::Label, "Source, Other plan · reply 1"));
+    let source = view.read_with(win, |v, cx| v.quotes.card.handle(crate::quote_card::Stop::Source, cx));
+    win.simulate_keystrokes("shift-tab");
+    win.update(|w, _| assert!(!source.is_focused(w)));
+    win.simulate_keystrokes("tab");
+    win.update(|w, cx| {
+        assert!(view.read(cx).quote_comment_focused(w, cx));
+        view.update(cx, |v, cx| v.open_quote_source(&place, w, cx));
+        assert_eq!(view.read(cx).model.read(cx).agent.state().thread(), Some(THREAD));
+        assert!(view.read(cx).has_quote_popover());
+    });
+    win.simulate_input("Corrected");
+    win.run_until_parked();
+    assert!(links(win).contains(&label));
+    win.simulate_keystrokes("shift-tab enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-other"));
+        assert!(!v.has_quote_popover());
+    });
+}
+
+#[gpui::test]
 fn following_a_source_in_another_thread_waits_for_the_comments_paste(cx: &mut TestAppContext) {
     for by_key in [false, true] {
         let (view, win) = drawer(cx);
