@@ -1002,8 +1002,9 @@ historical behavior evidence, not a current Fedora workflow.
   **Ctrl+C** copies the text, **Ctrl+Shift+C** copies the Markdown and
   **Super+Q** opens the quote card, the same card Quote shows for a quote
   from another app ([Ask Agent](#ask-agent)). Tab and Shift+Tab move
-  between the comment, **Cancel** and **Add**. Enter adds the quote and
-  Escape cancels it. A long comment scrolls inside its field.
+  between the comment, **Cancel**, **Add** and **Close quote** in the
+  title row. Enter adds the quote. Escape or **Close quote** cancels it.
+  A long comment scrolls inside its field.
   Clicking outside closes an empty comment. Once you type, the comment
   stays open even if you click outside or the linked thread changes name.
   Escape cancels the comment. Escape on a selection clears it and puts
@@ -1784,10 +1785,11 @@ decide where the quote goes.
 
 Quote shows the same [quote card](src/quote_card.rs) as a selection in a
 thread, at the pointer and with **From**, **To**, any pictures and
-**Attach visible image** added. Tab and Shift+Tab move through **To**,
-**Attach visible image**, each picture's remove button, the comment,
-**Cancel**, **Stage** and **Open draft** or **Open thread**. A long comment
-scrolls inside its field, above the actions.
+**Attach visible image** added. Tab and Shift+Tab move through
+**Close quote** in the title row, **To**, **Attach visible image**, each
+picture's remove button, the comment, **Cancel**, **Stage** and
+**Open draft** or **Open thread**. A long comment scrolls inside its
+field, above the actions.
 
 Add an optional comment. **Stage** (Enter) saves the quote at that
 destination. **Open draft** or **Open thread** (Ctrl+Enter) also brings

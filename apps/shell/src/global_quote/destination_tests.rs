@@ -705,6 +705,7 @@ fn tab_and_shift_tab_reach_the_comment_and_every_action_of_the_quote_window(cx: 
         Stop::Cancel,
         Stop::Confirm,
         Stop::Open,
+        Stop::Close,
         Stop::Destination,
         Stop::Attach,
         Stop::Picture(1),
@@ -754,7 +755,7 @@ fn stage_and_open_leave_the_keyboard_while_there_is_nothing_to_stage(cx: &mut Te
         popover.remove_image(2, w, cx);
     });
     assert!(focused(&mut win, Stop::Comment));
-    for stop in [Stop::Cancel, Stop::Destination, Stop::Comment] {
+    for stop in [Stop::Cancel, Stop::Close, Stop::Destination, Stop::Comment] {
         win.simulate_keystrokes("tab");
         assert!(focused(&mut win, stop), "Tab reaches {stop:?}");
     }
@@ -902,11 +903,11 @@ fn enter_offers_destinations_that_take_images_while_stage_stays_disabled(cx: &mu
     });
     let (model, mut win) = pictured_for(model, cx, "Selected passage");
     popover(&mut win, |popover, _, _| popover.destination = aside);
-    for stop in [Stop::Cancel, Stop::Destination] {
+    for stop in [Stop::Cancel, Stop::Close, Stop::Destination] {
         win.simulate_keystrokes("tab");
         assert!(focused(&mut win, stop), "Tab reaches {stop:?}");
     }
-    win.simulate_keystrokes("shift-tab shift-tab enter");
+    win.simulate_keystrokes("shift-tab shift-tab shift-tab enter");
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(
@@ -944,7 +945,7 @@ fn a_busy_attach_row_takes_no_keyboard(cx: &mut TestAppContext) {
     assert!(!row.supports_action(gpui::AccessibleAction::Focus));
     click(&mut win, Role::Button, "Preparing preview…");
     assert!(!focused(&mut win, Stop::Attach));
-    for stop in [Stop::Cancel, Stop::Destination, Stop::Picture(1)] {
+    for stop in [Stop::Cancel, Stop::Close, Stop::Destination, Stop::Picture(1)] {
         win.simulate_keystrokes("tab");
         assert!(focused(&mut win, stop), "Tab reaches {stop:?}");
     }
@@ -1135,4 +1136,29 @@ fn enter_offers_nothing_on_a_locked_desktop_or_while_an_image_is_prepared(cx: &m
     win.run_until_parked();
     nothing_offered(&mut win);
     assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+}
+
+#[gpui::test]
+fn tab_reaches_close_in_the_title_row_and_enter_closes_the_quote(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (model, mut win) = opened(cx);
+    win.simulate_input("Not this one");
+    win.simulate_keystrokes("tab tab tab tab");
+    assert!(focused(&mut win, Stop::Close));
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(node.label(), Some("Close quote"));
+    win.simulate_keystrokes("shift-tab tab");
+    assert!(focused(&mut win, Stop::Close));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+}
+
+#[gpui::test]
+fn a_click_on_close_closes_without_taking_the_keyboard_first(cx: &mut TestAppContext) {
+    let (model, mut win) = opened(cx);
+    click(&mut win, Role::Button, "Close quote");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }

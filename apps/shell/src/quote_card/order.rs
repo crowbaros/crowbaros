@@ -4,6 +4,8 @@
 /// A place the keyboard stops in a quote's card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Stop {
+    /// The close button in the card's title row.
+    Close,
     Destination,
     Attach,
     /// The remove button on one of the quote's pictures.
@@ -19,6 +21,7 @@ pub(crate) enum Stop {
 /// and Cancel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parts {
+    pub(crate) close: bool,
     pub(crate) destination: bool,
     pub(crate) attach: bool,
     pub(crate) pictures: Vec<u64>,
@@ -29,10 +32,13 @@ pub(crate) struct Parts {
     pub(crate) disabled: bool,
 }
 
-/// The card's stops in the order they read: what it quotes and where it
-/// goes, the comment, then the actions.
+/// The card's stops in the order they read: its title row's close button,
+/// what it quotes and where it goes, the comment, then the actions.
 pub(crate) fn order(parts: &Parts) -> Vec<Stop> {
     let mut stops = Vec::new();
+    if parts.close {
+        stops.push(Stop::Close);
+    }
     if parts.destination {
         stops.push(Stop::Destination);
     }

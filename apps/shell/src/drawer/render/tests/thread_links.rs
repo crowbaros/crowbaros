@@ -871,11 +871,11 @@ fn tab_walks_a_thread_quote_from_its_comment_through_cancel_and_add(cx: &mut Tes
         win.update(|w, cx| view.read(cx).quote_card().handle(stop, cx).is_focused(w))
     };
     assert!(focused(win, Stop::Comment));
-    for stop in [Stop::Cancel, Stop::Confirm, Stop::Comment] {
+    for stop in [Stop::Cancel, Stop::Confirm, Stop::Close, Stop::Comment] {
         win.simulate_keystrokes("tab");
         assert!(focused(win, stop), "Tab reaches {stop:?}");
     }
-    for stop in [Stop::Confirm, Stop::Cancel] {
+    for stop in [Stop::Close, Stop::Confirm, Stop::Cancel, Stop::Comment, Stop::Close] {
         win.simulate_keystrokes("shift-tab");
         assert!(focused(win, stop), "Shift+Tab reaches {stop:?}");
     }
@@ -1251,7 +1251,7 @@ fn a_long_link_and_comment_leave_the_quote_actions_inside_the_drawer(cx: &mut Te
                 "{height} {bounds:?}"
             );
         }
-        assert_eq!(super::focus_button(win, action), if action == "Add" { 1 } else { 2 });
+        assert_eq!(super::focus_button(win, action), if action == "Add" { 2 } else { 3 });
         super::press_and_hold(win, "enter");
         if action == "Add" {
             win.simulate_input(" and continue");

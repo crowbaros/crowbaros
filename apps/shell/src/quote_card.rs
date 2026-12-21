@@ -183,11 +183,13 @@ impl Card {
     fn parts(&self) -> Parts {
         if self.chooser.is_some() {
             return Parts {
+                close: true,
                 destination: self.destination.is_some(),
                 ..Parts::default()
             };
         }
         Parts {
+            close: true,
             destination: self.destination.is_some(),
             attach: self.attach.as_ref().is_some_and(|a| !a.busy),
             pictures: self.pictures.iter().map(|p| p.id).collect(),
@@ -242,6 +244,7 @@ impl Keys {
 pub(crate) struct QuoteCard {
     comment: Entity<Composer>,
     card: FocusHandle,
+    close: FocusHandle,
     destination: FocusHandle,
     attach: FocusHandle,
     remove: FocusHandle,
@@ -264,6 +267,7 @@ impl QuoteCard {
         Self {
             comment,
             card: cx.focus_handle(),
+            close: cx.focus_handle(),
             destination: cx.focus_handle(),
             attach: cx.focus_handle(),
             remove: cx.focus_handle(),
@@ -326,6 +330,7 @@ impl QuoteCard {
     /// The keyboard's place for `stop`.
     pub(crate) fn handle(&self, stop: Stop, cx: &App) -> FocusHandle {
         match stop {
+            Stop::Close => self.close.clone(),
             Stop::Destination => self.destination.clone(),
             Stop::Attach => self.attach.clone(),
             Stop::Picture(id) => self
@@ -459,6 +464,7 @@ impl QuoteCard {
     fn keep_focus(&self, order: &[Stop], window: &Window, cx: &mut App) {
         let mut pictures = self.pictures.borrow_mut();
         let own = [
+            (Stop::Close, &self.close),
             (Stop::Destination, &self.destination),
             (Stop::Attach, &self.attach),
             (Stop::Remove, &self.remove),
@@ -612,7 +618,7 @@ impl QuoteCard {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(header(code_language, p, &report))
+            .child(self.header(code_language, p, &report))
             .children(source.map(|label| source_line(label, p)))
             .children(destination.map(|to| self.destination_row(to, p, &report)))
             .children(notice.map(|notice| {
@@ -646,6 +652,60 @@ impl QuoteCard {
                 .child(self.footer(actions, mark.as_ref(), p, &report, cx));
         }
         self.keys(body, keys, report, window, cx)
+    }
+
+    fn header(&self, code_language: Option<String>, p: Palette, report: &Report) -> Div {
+        div()
+            .w_full()
+            .h(px(fit::HEADER))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(tokens::UI))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child("Quote"),
+                    )
+                    .children(code_language.map(|language| {
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(tokens::RADIUS_S))
+                            .bg(rgb(tokens::block_fill(p)))
+                            .font(literal_font(p.mono))
+                            .text_size(p.mono.px(tokens::META))
+                            .text_color(rgb(p.muted))
+                            .child(language)
+                    })),
+            )
+            .child(activate(
+                div()
+                    .id("quote-card-close")
+                    .role(Role::Button)
+                    .aria_label("Close quote")
+                    .track_focus(&self.close)
+                    .on_mouse_down(MouseButton::Left, keyboard_only)
+                    .size(px(fit::HEADER))
+                    .rounded(px(tokens::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(tokens::button_focus(p))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(tokens::hover_fill(p))))
+                    .child(icon("close", p.muted, 13.)),
+                Some(CardEvent::Cancel),
+                report,
+            ))
     }
 
     fn destination_row(&self, to: Destination, p: Palette, report: &Report) -> Stateful<Div> {
@@ -881,55 +941,6 @@ fn hint(words: SharedString, apart: bool, p: Palette) -> Stateful<Div> {
         .child(words)
 }
 
-fn header(code_language: Option<String>, p: Palette, report: &Report) -> Div {
-    let report = report.clone();
-    div()
-        .w_full()
-        .h(px(fit::HEADER))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(tokens::UI))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child("Quote"),
-                )
-                .children(code_language.map(|language| {
-                    div()
-                        .px(px(5.))
-                        .py(px(1.))
-                        .rounded(px(tokens::RADIUS_S))
-                        .bg(rgb(tokens::block_fill(p)))
-                        .font(literal_font(p.mono))
-                        .text_size(p.mono.px(tokens::META))
-                        .text_color(rgb(p.muted))
-                        .child(language)
-                })),
-        )
-        .child(
-            div()
-                .id("quote-card-close")
-                .role(Role::Button)
-                .aria_label("Close quote")
-                .size(px(fit::HEADER))
-                .rounded(px(tokens::RADIUS_S))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(tokens::hover_fill(p))))
-                .child(icon("close", p.muted, 13.))
-                .on_click(move |_, w, cx| report(&CardEvent::Cancel, w, cx)),
-        )
-}
-
 fn source_line(label: String, p: Palette) -> Stateful<Div> {
     div()
         .id("quote-card-source")
@@ -966,6 +977,7 @@ fn cancel_or_close_menu(comment: &Entity<Composer>, report: &Report, window: &mu
 
 fn event_for(stop: Stop) -> Option<CardEvent> {
     match stop {
+        Stop::Close => Some(CardEvent::Cancel),
         Stop::Destination => Some(CardEvent::Destination),
         Stop::Attach => Some(CardEvent::Attach),
         Stop::Picture(id) => Some(CardEvent::RemovePicture(id)),
