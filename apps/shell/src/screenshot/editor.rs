@@ -141,6 +141,13 @@ impl ToolStyle {
         }
     }
 
+    pub(super) fn step(self, reverse: bool) -> Option<Self> {
+        let choices = self.choices();
+        let index = choices.iter().position(|(_, option)| *option == self)?;
+        let delta = if reverse { choices.len() - 1 } else { 1 };
+        Some(choices[(index + delta) % choices.len()].1)
+    }
+
     pub(super) fn has_ink(self) -> bool {
         !matches!(self, Self::Redact(_) | Self::Insert(_))
     }

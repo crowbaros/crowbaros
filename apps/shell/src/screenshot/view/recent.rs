@@ -24,6 +24,7 @@ impl Overlay {
             );
         }
         let chip = button("recent-screenshots", format!("Recent ({count})"), p, false)
+            .aria_keyshortcuts("H")
             .px(px(5.))
             .h(px(24.))
             .text_size(px(12.))

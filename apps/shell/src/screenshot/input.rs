@@ -409,6 +409,9 @@ impl Overlay {
                         let mode = picker.mode;
                         self.set_sheet(Some(Sheet::Modes(mode)));
                     }
+                    "h" if !picker.dragging() && !self.model.read(cx).screenshots.recent().is_empty() => {
+                        self.set_sheet(Some(Sheet::Recents(0)));
+                    }
                     "tab" => picker.aspect.cycle(modifiers.shift),
                     "e" | "a" => picker.toggle_edit(),
                     "r" => picker.restore(self.model.read(cx).last_region.as_ref()),
@@ -447,6 +450,13 @@ impl Overlay {
                     "up" => Action::Nudge(Pt::from_xy(0., -step), event.is_held),
                     "down" => Action::Nudge(Pt::from_xy(0., step), event.is_held),
                     _ if event.is_held => return,
+                    "tab" => {
+                        let Some(next) = ToolStyle::current(editor).and_then(|style| style.step(modifiers.shift))
+                        else {
+                            return;
+                        };
+                        Action::Variant(next)
+                    }
                     _ => {
                         if let Some(tool) = Tool::for_key(key) {
                             Action::Choose(tool)

@@ -188,6 +188,21 @@ fn a_selected_arrow_can_change_style_without_moving_or_losing_its_history(cx: &m
 }
 
 #[gpui::test]
+fn tab_cycles_the_tool_or_selected_mark_in_both_directions(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("a shift-tab");
+    drag(&mut win, (300., 240.), (500., 360.));
+    assert_eq!(layer(&view, cx).shape, Shape::Arrow(Arrow::Double));
+    win.simulate_keystrokes("v");
+    win.simulate_click(point(px(400.), px(300.)), Default::default());
+    win.simulate_keystrokes("tab");
+    assert_eq!(layer(&view, cx).shape, Shape::Arrow(Arrow::Standard));
+    win.simulate_keystrokes("ctrl-z");
+    assert_eq!(layer(&view, cx).shape, Shape::Arrow(Arrow::Double));
+}
+
+#[gpui::test]
 fn a_variant_changes_the_selected_shape_and_preserves_its_bounds(cx: &mut TestAppContext) {
     let mut win = open(cx);
     let view = editing(&mut win);

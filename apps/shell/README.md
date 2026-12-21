@@ -2173,7 +2173,8 @@ stay out of the saved image.
 
 Point at a tool in the top row to see its name and key. The row below
 offers the variants, colors and sizes that apply to the tool or selected
-mark. Click a swatch, or sample a color with `I`. Use the minus and plus
+mark. Use **Tab** or **Shift+Tab** to cycle through variants in either
+direction. Click a swatch, or sample a color with `I`. Use the minus and plus
 buttons to set the size. The editor remembers the last ink color and
 stroke width for the session. Undo, Redo, **Fit** with the picture
 dimensions and **Shortcuts** follow the tools. Output actions sit below
@@ -2272,7 +2273,8 @@ as you resize it or change scale. The app you were using keeps focus.
 Press **Shift+Print** or **Super+Shift+E**, or choose **Edit Last Screenshot**
 in the launcher. The shell keeps the last five captures in memory with
 their editable marks and undo history. Press **Print** and click a thumbnail
-on the right to reopen any of them. The strip hides during a drag and
+on the right to reopen any of them. For the same choices from the
+keyboard, press `H`, use the arrows and press Enter. The strip hides during a drag and
 collapses to **Recent** with a count when space is tight. Editing an older
 capture keeps its place in the strip. Closing a preview leaves the capture
 available here until it drops out of the last five or you lock the desktop.

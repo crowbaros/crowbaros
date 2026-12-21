@@ -84,6 +84,23 @@ fn five_captures_keep_their_order_when_reopened_adjusted_or_evicted(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_keyboard_reaches_every_recent_capture_at_either_width(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    history(&model, 5, cx);
+    for width in [800., 360.] {
+        let mut picker = show(&model, cx);
+        picker.simulate_resize(size(px(width), px(540.)));
+        picker.simulate_keystrokes("h");
+        assert!(picker.debug_bounds("Close recents").is_some());
+        picker.simulate_keystrokes("left enter");
+        picker.run_until_parked();
+        editing(&mut picker).read_with(cx, |v, _| assert_eq!(v.origin, (1, 0)));
+        picker.simulate_keystrokes("escape");
+        cx.update(|cx| super::super::close_notice(&model, cx));
+    }
+}
+
+#[gpui::test]
 fn the_recent_strip_disappears_during_drags_and_is_gone_after_lock(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     history(&model, 5, cx);
