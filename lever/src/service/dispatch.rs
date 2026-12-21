@@ -444,6 +444,15 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::AgentHome(request) => {
+                if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
+                    return error_outcome(
+                        ErrorCode::Unauthorized,
+                        "Only the person can inspect or change definitions.",
+                    );
+                }
+                self.agent_home(peer_id, request)
+            }
             ClientRequest::CapabilityStatus => self.capabilities().handle_capability_status(peer_id),
             ClientRequest::ThreadImageStatus { thread } => {
                 let owner = match self.peers.request_sender() {
@@ -750,7 +759,8 @@ fn capability_operation(op: &str) -> bool {
 fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
         op if capability_operation(op) => is_person,
-        "review"
+        "agent-home"
+        | "review"
         | "research"
         | "set-project-delegation"
         | "set-project-start"

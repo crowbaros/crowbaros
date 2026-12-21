@@ -1,6 +1,7 @@
 //! Background worker pool and cancellation tracking for non-root `crowbar` OS actions.
 
 mod capabilities;
+mod definitions;
 mod images;
 mod scripts;
 
@@ -50,6 +51,7 @@ pub(super) struct PendingActions {
     scripts: HashMap<u64, scripts::Running>,
     capabilities: capabilities::CapabilityWorkers,
     image_launches: images::Launches,
+    definitions: definitions::Definitions,
 }
 
 impl Default for PendingActions {
@@ -73,6 +75,7 @@ impl Default for PendingActions {
             scripts: HashMap::new(),
             capabilities: capabilities::CapabilityWorkers::default(),
             image_launches: images::Launches::default(),
+            definitions: definitions::Definitions::default(),
         }
     }
 }
@@ -97,6 +100,18 @@ pub(super) struct ActionInvocationRequest {
 }
 
 impl PendingActions {
+    pub(super) fn set_person_home(&mut self, home: PathBuf) {
+        self.definitions.set_person_home(home);
+    }
+
+    pub(super) fn agent_home(
+        &mut self,
+        peer: u64,
+        request: crowbar_protocol::lever::AgentHomeRequest,
+    ) -> super::wire::RequestOutcome {
+        self.definitions.start(peer, request, self.wake_tx.as_ref())
+    }
+
     pub(super) fn wake_fd(&self) -> Option<RawFd> {
         use std::os::fd::AsRawFd;
         self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
@@ -207,6 +222,7 @@ impl PendingActions {
         let mut offers = Vec::new();
         self.drain_wake();
         let mut replies = self.image_launches.drain_replies();
+        replies.extend(self.definitions.completed());
         while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
             if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id)
                 && let Some(entry) = self.active.remove(&peer_id)
@@ -236,6 +252,7 @@ impl PendingActions {
     pub(super) fn cancel_peer(&mut self, peer_id: u64) {
         self.capabilities.cancel_peer(peer_id);
         self.image_launches.cancel_peer(peer_id);
+        self.definitions.forget(peer_id);
         if let Some(entry) = self.scripts.get(&peer_id) {
             entry.cancel();
         }
