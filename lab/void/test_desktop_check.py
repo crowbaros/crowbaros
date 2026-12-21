@@ -77,6 +77,17 @@ class PlaybackChecks(unittest.TestCase):
 
 
 class ScreenshotChecks(unittest.TestCase):
+    def test_pin_recording_catches_a_drag_that_loses_the_card_between_its_endpoints(self):
+        session = Mock()
+        black = bytes(8 * 8 * 3)
+        session.region.side_effect = lambda _, x, *_rest: black if x != 196 else bytes([255]) * len(black)
+        with tempfile.TemporaryDirectory() as folder, patch.object(desktop_check.screenshot, 'encode_recording') as record:
+            session.work = Path(folder)
+            desktop_check.screenshot.drag_pin(session, 'pin', (100, 100), (300, 300))
+            record.assert_called_once_with(session.work / 'pin-motion', session.work / 'pin-motion.mp4')
+        self.assertFalse(session.check.call_args.args[1])
+        self.assertEqual([call.args for call in session.button.call_args_list], [(True,), (False,)])
+
     def test_interrupted_slide_releases_space_and_the_mouse(self):
         session = Mock()
         session.qmp.pointer.side_effect = [None, None, RuntimeError('interrupted slide')]

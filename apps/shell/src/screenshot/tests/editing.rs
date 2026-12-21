@@ -89,6 +89,7 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
                 "Shortcuts",
                 "Cancel",
                 "Ask Agent",
+                "Pin",
                 "Save",
                 "Copy",
                 "Copy and save",
@@ -178,6 +179,7 @@ fn a_short_editor_can_redact_undo_redo_and_copy_the_same_pixels(cx: &mut TestApp
         &[
             "Discard",
             "Ask Agent",
+            "Pin",
             "Copy",
             "Save",
             "Copy and save",
@@ -406,6 +408,7 @@ fn long_tool_names_and_large_widths_leave_the_actions_in_reach(cx: &mut TestAppC
                     "Shortcuts",
                     "Cancel",
                     "Ask Agent",
+                    "Pin",
                     "Save",
                     "Copy",
                     "Copy and save",

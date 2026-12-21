@@ -23,7 +23,7 @@ use crate::{
     geometry::Rect,
     model::{
         ids::{ClientId, SurfaceId},
-        layer::{CAPTURE_NAMESPACE, LayerSurface, Placement, ScreenshotOutput},
+        layer::{CAPTURE_NAMESPACE, CAPTURE_PINS_NAMESPACE, LayerSurface, Placement, ScreenshotOutput},
         surface::{Role, ShownState},
     },
 };
@@ -228,6 +228,16 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn layer_input_cleared(&mut self, surface: SurfaceId) {
+        if self.desktop_keyboard_focus() == Some(surface)
+            && self
+                .layer_of(surface)
+                .is_some_and(|layer| layer.mapped && layer.namespace == CAPTURE_PINS_NAMESPACE)
+        {
+            self.drop_window_focus_from(surface);
+        }
+    }
+
     /// After a commit on a layer surface: the placement becomes current,
     /// the output is arranged again, and the initial commit after setup or unmapping gets a configure.
     pub(crate) fn layer_committed(&mut self, surface: SurfaceId, detached: bool) -> Result<(), ProtocolError> {
@@ -250,6 +260,8 @@ impl State {
                 message: "a size of zero needs the surface anchored to both opposite edges".into(),
             });
         }
+        let pins = layer.namespace == CAPTURE_PINS_NAMESPACE;
+        let moving_cards = pins && layer.mapped && has_buffer && layer.current == placement;
         let focus_changed = layer.mapped != has_buffer
             || (has_buffer && (layer.current.keyboard != placement.keyboard || layer.current.layer != placement.layer));
         layer.current = placement;
@@ -293,7 +305,11 @@ impl State {
         }
         if newly_mapped && let Some(pos) = self.layers.iter().position(|entry| entry.surface == surface) {
             let entry = self.layers.remove(pos);
-            self.layers.push(entry);
+            if pins {
+                self.layers.insert(0, entry);
+            } else {
+                self.layers.push(entry);
+            }
         }
         if !has_buffer {
             self.forget_surface_first_draws(surface);
@@ -304,9 +320,11 @@ impl State {
                 }
             }
         }
-        self.rearrange(output);
+        if !moving_cards {
+            self.rearrange(output);
+        }
         if !has_buffer {
-            self.drop_focus_from(surface);
+            self.drop_layer_focus(surface, pins);
             self.shares_agent_surface_check();
         } else if focus_changed {
             if !takes_keys && self.desktop_keyboard_focus() == Some(surface) {
@@ -418,7 +436,7 @@ impl State {
         {
             surface.role = Role::None;
         }
-        self.drop_focus_from(surface);
+        self.drop_layer_focus(surface, layer.namespace == CAPTURE_PINS_NAMESPACE);
         self.shares_agent_surface_check();
         self.forget_popups_of(surface);
         self.arrange(layer.output, false);
@@ -433,12 +451,21 @@ impl State {
         };
         layer.mapped = false;
         let (client, object) = (layer.client, layer.object);
+        let pins = layer.namespace == CAPTURE_PINS_NAMESPACE;
         if let Some(client) = self.client_mut(client) {
             client.send(object, zwlr_layer_surface_v1::Event::Closed);
         }
         self.drag_surface_unmapped(surface);
-        self.drop_focus_from(surface);
+        self.drop_layer_focus(surface, pins);
         self.shares_agent_surface_check();
+    }
+
+    fn drop_layer_focus(&mut self, surface: SurfaceId, pins: bool) {
+        if pins {
+            self.drop_window_focus_from(surface);
+        } else {
+            self.drop_focus_from(surface);
+        }
     }
 
     /// Each mapped layer surface's namespace and place, in stacking order.
@@ -541,6 +568,7 @@ mod tests {
             ("capture", CAPTURE_NAMESPACE),
             ("capture_notice", CAPTURE_NOTICE_NAMESPACE),
             ("capture_status", CAPTURE_STATUS_NAMESPACE),
+            ("capture_pins", CAPTURE_PINS_NAMESPACE),
             ("quote", QUOTE_NAMESPACE),
             ("quote_landing", QUOTE_LANDING_NAMESPACE),
         ]

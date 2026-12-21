@@ -23,7 +23,7 @@ impl EditMenu {
 }
 
 impl Choice {
-    fn tile(self, editor: &Editor, p: Palette, labels: bool) -> Stateful<Div> {
+    fn tile(self, editor: &Editor, p: Palette, labels: bool, pinned: bool) -> Stateful<Div> {
         match self {
             Self::Tool(tool) => {
                 let (name, key) = tool.details();
@@ -53,7 +53,10 @@ impl Choice {
             Self::Help => button("keys", "Shortcuts", p, false)
                 .aria_keyshortcuts("?")
                 .child("Shortcuts"),
-            Self::Export(output) => button(output.label(), output.label(), p, false).child(output.label()),
+            Self::Export(output) => {
+                let label = output.label(pinned);
+                button(label, label, p, false).child(label)
+            }
             Self::Discard => button("discard", "Discard", p, false).child("Discard"),
         }
     }
@@ -97,7 +100,7 @@ impl Overlay {
                 };
                 let filled = choice == Choice::Tool(editor.tool);
                 let btn = choice
-                    .tile(editor, p, labels)
+                    .tile(editor, p, labels, self.pin.is_some())
                     .when(!matches!(choice, Choice::Tool(_) | Choice::Color(_)), |el| {
                         el.role(Role::MenuItem)
                     })

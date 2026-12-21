@@ -235,8 +235,14 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **Layer shell** for the shell's bar, dock, launcher, and wallpaper: layers
   placed by anchors and margins, exclusive zones that make the usable area
   where windows open, background and bottom layers below the windows and top
-  and overlay layers above, a layer that maps again moved to the top of its
-  band, popups of layers, and a layer closed when its output goes.
+  and overlay layers above, popups of layers, and a layer closed when its
+  output goes. A layer that maps again moves to the top of its band except
+  for `crowbaros-capture-pins`, which stays below other overlays. The shell
+  uses one such layer per display. Its input region follows the pinned
+  pictures and their controls. Pins stay above windows across workspaces
+  and appear in captures. The layer takes the keyboard only on a click
+  and returns it to the previous visible window when the shell clears
+  the input region or closes the layer.
 - **The pointer's image** comes from a client's cursor surface, a shape
   it names, or the compositor itself. A null surface hides the pointer.
   The [cursor family and size](#cursors) apply to named shapes and the

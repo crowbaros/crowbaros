@@ -5,6 +5,7 @@
   "capture": "crowbaros-capture",
   "capture_notice": "crowbaros-capture-notice",
   "capture_status": "crowbaros-capture-status",
+  "capture_pins": "crowbaros-capture-pins",
   "quote": "crowbaros-global-quote",
   "quote_landing": "crowbaros-quote-landing"
 }

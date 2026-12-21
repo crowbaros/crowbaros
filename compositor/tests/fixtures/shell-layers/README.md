@@ -2,9 +2,9 @@
 
 The shell draws each of its surfaces as a layer, and names each one. Fulcrum
 recognizes the Agent's surface, the mark, the lock screen, the screenshot
-capture, its preview and standalone status, the global Quote popover, and the global Quote
-landing pill. Which display each one goes on, what it may
-cover, and what the lock leaves drawn all follow from the name.
+capture, its preview, standalone status and pinned cards, the global Quote
+popover, and the global Quote landing pill. Which display each one goes on,
+what it may cover, and what the lock leaves drawn all follow from the name.
 
 [`namespaces.json`](namespaces.json) lists those names once. Each
 key is the surface and each value is the layer's namespace. Fulcrum's tests

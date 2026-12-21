@@ -75,8 +75,11 @@ impl Overlay {
     pub(super) fn discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.busy && self.sheet.is_none() && self.active(w, cx) {
             self.close(w, cx);
-            if let Some(previous) = self.previous.take() {
-                self.model.update(cx, |m, _| m.screenshots.update(&previous));
+            if self.pin.is_none()
+                && let Some(previous) = self.previous.take()
+            {
+                self.model
+                    .update(cx, |m, _| m.screenshots.replace_version(&previous.image, &previous));
                 super::notice(&self.model, Some(*previous), cx);
             }
         }
@@ -109,6 +112,10 @@ impl Overlay {
                 }
                 if editor.selected.take().is_some() {
                     cx.notify();
+                    return;
+                }
+                if self.pin.is_some() {
+                    self.action(Action::Export(Output::Pin), w, cx);
                     return;
                 }
                 if let Some(saved) = &mut self.previous
@@ -152,7 +159,8 @@ impl Overlay {
                     let start = editor.picture().layers[index].start;
                     self.begin_text(start, Some(index), w, cx);
                 } else {
-                    self.action(Action::Export(Output::Both), w, cx);
+                    let output = if self.pin.is_some() { Output::Pin } else { Output::Both };
+                    self.action(Action::Export(output), w, cx);
                 }
             }
         }
@@ -363,6 +371,18 @@ impl Overlay {
         }
         if self.sheet.is_some() {
             self.sheet_key(event, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if modifiers.control
+            && !modifiers.shift
+            && !modifiers.alt
+            && !modifiers.platform
+            && key == "p"
+            && !event.is_held
+            && matches!(self.screen, Screen::Edit(_))
+        {
+            self.action(Action::Export(Output::Pin), w, cx);
             cx.stop_propagation();
             return;
         }
