@@ -682,10 +682,13 @@ Turn off **Apply default size** to keep the position and let each app
 choose its size. Saving another frame keeps that choice.
 **Reset to default** restores CrowbarOS's opening rule.
 
-Choose **Add app override…** for an installed or open app. Save a guide,
-use one of that app's open windows, or turn on **Let app choose its own
-size & place**. Turning the switch back off on the same visit restores
-that app's custom frame if it had one. Otherwise the row stays open
+Choose **Add app override…** for an installed or open app. The picker
+uses the exact Wayland app ID from an open window or saved override.
+For an app it has yet to see, it uses the desktop file name without
+`.desktop`. Save a guide, use one of that app's open windows, or turn on
+**Let app choose its own size & place**. Turning the switch back off on
+the same visit restores that app's custom frame if it had one.
+Otherwise the row stays open
 while you choose a frame. **Remove override** returns the app to the global
 rule. Lever Settings always opens beside the drawer and has no override.
 Tab or use the arrow keys to move through controls, Home and End to reach

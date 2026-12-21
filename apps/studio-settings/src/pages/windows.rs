@@ -18,7 +18,7 @@ use crowbar_actions::{
 use crowbar_protocol::{settings::SettingsApp, settings_bridge::valid_app_id};
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Window, WindowHandle};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -79,7 +79,7 @@ struct Desktop {
 }
 
 pub(crate) trait DesktopSource: WindowsPort + Send + Sync {
-    fn installed(&self) -> BTreeMap<String, String>;
+    fn installed(&self) -> Vec<apps::DesktopEntry>;
     fn own(&self, app_id: &str) -> Result<Option<WindowInfo>, String>;
 }
 
@@ -88,34 +88,53 @@ impl DesktopSource for SocketWindows {
         self.own_window(app_id).map_err(|error| error.message)
     }
 
-    fn installed(&self) -> BTreeMap<String, String> {
-        let entries = apps::discover_personal_and_system(
+    fn installed(&self) -> Vec<apps::DesktopEntry> {
+        apps::discover_personal_and_system(
             apps::personal_application_dir().as_deref(),
             &apps::system_application_dirs(),
             &apps::current_locale(),
             apps::is_executable,
-        );
-        let mut names = BTreeMap::new();
-        for entry in entries {
-            let id = if entry.wm_class.is_empty() {
-                entry.id.trim_end_matches(".desktop")
-            } else {
-                &entry.wm_class
-            };
-            if valid_app_id(id) && !placement::is_guide(id) {
-                names.entry(id.to_owned()).or_insert(entry.name);
-            }
-        }
-        names
+        )
     }
 }
 
 impl Desktop {
-    fn load(windows: &dyn DesktopSource) -> Self {
-        let mut desktop = Self {
-            apps: windows.installed(),
-            ..Default::default()
-        };
+    fn app_names(entries: Vec<apps::DesktopEntry>, known: BTreeSet<String>) -> BTreeMap<String, String> {
+        let mut names = BTreeMap::new();
+        for entry in entries {
+            let id = entry.id.strip_suffix(".desktop").unwrap_or(&entry.id);
+            let mut matched = false;
+            for app in known
+                .iter()
+                .filter(|app| apps::matches_app_id(&entry.id, &entry.wm_class, app))
+            {
+                matched = true;
+                if app == id {
+                    names.insert(app.clone(), entry.name.clone());
+                } else {
+                    names.entry(app.clone()).or_insert_with(|| entry.name.clone());
+                }
+            }
+            if !matched
+                && let Some(id) = [id, entry.wm_class.as_str()]
+                    .into_iter()
+                    .find(|id| valid_app_id(id) && !placement::is_guide(id))
+            {
+                names.entry(id.to_owned()).or_insert(entry.name);
+            }
+        }
+        for app in known {
+            names.entry(app.clone()).or_insert(app);
+        }
+        names
+    }
+
+    fn load(windows: &dyn DesktopSource, report: Option<&PlacementReport>) -> Self {
+        let mut desktop = Self::default();
+        let mut known: BTreeSet<_> = report
+            .into_iter()
+            .flat_map(|r| r.settings.apps.keys().cloned())
+            .collect();
         match windows::list(windows) {
             Ok(list) => {
                 for window in list.windows.into_iter().rev() {
@@ -123,10 +142,7 @@ impl Desktop {
                         continue;
                     }
                     if valid_app_id(&window.app_id) {
-                        desktop
-                            .apps
-                            .entry(window.app_id.clone())
-                            .or_insert_with(|| window.app_id.clone());
+                        known.insert(window.app_id.clone());
                     }
                     if placement::captured(&window).is_ok() {
                         desktop.open.push(window);
@@ -135,6 +151,7 @@ impl Desktop {
             }
             Err(error) => desktop.list_error = Some(error.message),
         }
+        desktop.apps = Self::app_names(windows.installed(), known);
         desktop.usable = windows
             .own(SettingsApp::StudioSettings.app_id())
             .ok()
@@ -516,7 +533,7 @@ impl SettingsPage for WindowsPage {
         let executor = cx.background_executor().clone();
         let task = cx.background_executor().spawn(async move {
             let report = placement::get_with(&backend.paths, backend.bridge.as_ref()).map_err(|error| error.message);
-            let mut desktop = Desktop::load(backend.windows.as_ref());
+            let mut desktop = Desktop::load(backend.windows.as_ref(), report.as_ref().ok());
             if desktop.usable.is_none()
                 && desktop.list_error.is_none()
                 && report.as_ref().is_ok_and(|report| report.live)

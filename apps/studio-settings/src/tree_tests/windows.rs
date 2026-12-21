@@ -7,7 +7,7 @@ use crate::{
     pages::{PageId, windows::DesktopSource},
 };
 use crowbar_actions::{
-    ActionError,
+    ActionError, apps,
     fulcrum::SocketFulcrumBridge,
     windows::{
         Answer, CloseOutcome, PlacementState, WindowGeometry, WindowInfo, WindowList, WindowOp, WindowsPort,
@@ -16,8 +16,8 @@ use crowbar_actions::{
 };
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, VisualTestContext};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Desktop {
@@ -67,12 +67,21 @@ impl WindowsPort for Desktop {
 }
 
 impl DesktopSource for Desktop {
-    fn installed(&self) -> BTreeMap<String, String> {
+    fn installed(&self) -> Vec<apps::DesktopEntry> {
         [
-            ("org.example.Writer".into(), "Writer".into()),
-            ("com.crowbaros.LeverSettings".into(), "Lever Settings".into()),
+            ("org.example.Writer", "Writer", "LegacyWriter"),
+            (
+                "com.crowbaros.LeverSettings",
+                "Lever Settings",
+                "com.crowbaros.LeverSettings",
+            ),
         ]
-        .into()
+        .into_iter()
+        .map(|(id, name, class)| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=app\nStartupWMClass={class}\n");
+            apps::parse_desktop_entry(format!("{id}.desktop"), id.into(), &text, "en").unwrap()
+        })
+        .collect()
     }
     fn own(&self, app_id: &str) -> Result<Option<WindowInfo>, String> {
         let state = if placement::is_guide(app_id) && self.guide_maximized.load(Ordering::Relaxed) {
@@ -181,6 +190,60 @@ fn a_display_change_refreshes_the_usable_area_even_at_the_same_resolution(cx: &m
     cx.simulate_display_refresh_interval_change(id, Some(std::time::Duration::from_millis(8)));
     cx.run_until_parked();
     visible(cx, Role::Label, "Left 200 · Top 90 · 600 × 675 px");
+}
+
+#[gpui::test]
+fn installed_apps_use_the_observed_wayland_id_once_with_its_exact_spelling(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    for id in ["org.example.Writer", "LegacyWriter", "legacywriter"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut backends) = fake_backends(&dir);
+        let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+        backends.windows = Arc::new(Desktop {
+            windows: vec![window(id, PlacementState::Floating)],
+            ..Default::default()
+        });
+        let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Button, "Add app override…");
+        focused(cx, Role::Button, &format!("Writer · {id}"));
+        keypress(cx, "down");
+        focused(cx, Role::Button, "Cancel");
+        keypress(cx, "home");
+        keypress(cx, "enter");
+        keypress(cx, "right");
+        keypress(cx, "enter");
+        focused(cx, Role::Button, "Field notes · Writer · Workspace 3");
+        keypress(cx, "enter");
+        let saved = placement::load_saved(&storage).unwrap().unwrap();
+        assert_eq!(saved.apps.keys().collect::<Vec<_>>(), [id]);
+    }
+}
+
+#[gpui::test]
+fn a_saved_wayland_alias_keeps_its_installed_name_without_an_open_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    placement::set_with(
+        &storage,
+        &PlacementSetArgs {
+            app_id: Some("legacywriter".into()),
+            mode: Some("app_default".into()),
+            ..Default::default()
+        },
+        &SocketFulcrumBridge::disabled(),
+    )
+    .unwrap();
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Remove override for Writer")
+            .is_some()
+    );
+    click_control(cx, Role::Button, "Add app override…");
+    visible(cx, Role::Status, "No more apps to add. Open an app, then refresh.");
 }
 
 #[gpui::test]
