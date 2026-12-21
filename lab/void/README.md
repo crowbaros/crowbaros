@@ -22,6 +22,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
+| [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Four `drawer-group-*.png` frames, two groups, one return and a restart |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
@@ -413,6 +414,18 @@ text size, then with larger interface text in a 760-pixel drawer and a
 1,024 × 760 separate window, first in Dark and then in Light.
 Use the [drawer check](#review-a-drawer-change)
 for actual answers, withdrawal and return.
+
+### Review stopping a task group
+
+Run `lab/void/desktop_check.py --only group-stop` on its own. The
+[scenario](scenarios/group_stop.py) uses a scripted Codex harness in
+the disposable guest. It needs no account or live Model.
+
+Open `drawer-group-*.png` in order. In 01, find **Stop group** beside
+the review of the draft. In 02, check the completed answer and the
+stopped review. The other group keeps working. In 03, check its one
+return. In 04, compare the same answers after restarting Lever and
+repeating Stop. Check `results.json` for the matching terminal outcomes.
 
 ### Review Side
 
