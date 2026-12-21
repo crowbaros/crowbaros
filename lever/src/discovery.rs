@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -117,6 +118,8 @@ pub struct Classified {
     /// The soonest a session whose export failed may be tried again, when
     /// one was left for then.
     pub retry_at: Option<Instant>,
+    /// Ask for a fresh listing when this classification finishes in the background.
+    pub rescan_when_done: Option<std::thread::JoinHandle<()>>,
 }
 
 /// What a job found, and a fingerprint of the listing it classified.
@@ -132,6 +135,7 @@ pub struct DiscoveryRunner {
     discoverer: Arc<dyn SessionDiscoverer>,
     wake: WakePipe,
     result: PendingScan,
+    deferred_ready: Arc<AtomicBool>,
     in_flight: bool,
     rescan_wanted: bool,
 }
@@ -143,6 +147,7 @@ impl DiscoveryRunner {
             discoverer: Arc::from(discoverer),
             wake,
             result: Arc::new(Mutex::new(None)),
+            deferred_ready: Arc::default(),
             in_flight: false,
             rescan_wanted: false,
         })
@@ -208,19 +213,33 @@ impl DiscoveryRunner {
         }
         self.in_flight = true;
         let result_slot = Arc::clone(&self.result);
+        let deferred_ready = Arc::clone(&self.deferred_ready);
         let wake = self.wake.sender();
         let spawned = std::thread::Builder::new().name(name.to_string()).spawn(move || {
             // A job that panics still reports, so discovery is never left in flight.
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+            let mut outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
                 .unwrap_or_else(|_| Err("session discovery failed".to_string()));
+            let deferred = outcome
+                .as_mut()
+                .ok()
+                .and_then(|(found, _)| found.rescan_when_done.take());
             if let Ok(mut guard) = result_slot.lock() {
                 *guard = Some(outcome);
             }
             wake.wake();
+            if let Some(worker) = deferred {
+                let _ = worker.join();
+                deferred_ready.store(true, Ordering::Release);
+                wake.wake();
+            }
         });
         if spawned.is_err() {
             self.in_flight = false;
         }
+    }
+
+    pub(crate) fn take_deferred_rescan(&self) -> bool {
+        !self.in_flight && self.deferred_ready.swap(false, Ordering::AcqRel)
     }
 
     /// Drains the wake pipe and returns any completed scan result, the

@@ -1469,11 +1469,16 @@ ACP today:
     `session/list` and classifies each unseen session with OpenCode's own
     `opencode session export --standalone <id>`, without reading OpenCode's
     internal SQLite schema. Sessions are classified newest first. The first
-    export of a pass has the full 15 s, and the rest only what is left of
-    the pass's 2 s, none starting with less than 0.5 s; what is left waits
-    for the next pass, which follows at once. A session becomes a thread
-    only on positive evidence: its export has messages and no parent. Only
-    an export that names a parent marks it a subagent. A session whose
+    export gets up to 15 s. After 0.5 s it can finish in the background so
+    a store change can bring a fresh listing. Each instance runs at most
+    one such export and one other discovery command at a time. Later exports,
+    including those in a new pass while that export runs, share the pass's
+    2 s budget. With less than 0.5 s left, the rest wait for the next pass,
+    which follows at once. When the background export finishes, Lever lists
+    again and uses its result only if the session still needs classification
+    and its stamp matches. An unarchived session becomes a thread only
+    when its export has messages and no parent. Only an export that
+    names a parent marks it a subagent. A session whose
     export fails is tried again after a wait that doubles each time, from 5
     s up to 5 minutes, or at once when the harness changes it. An empty or
     archived one is remembered in Lever's database with its `updated` stamp,

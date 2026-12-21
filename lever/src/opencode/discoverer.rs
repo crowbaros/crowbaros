@@ -9,7 +9,7 @@ use crowbar_fs::dir_watcher::Target;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// The person's name for a provider OpenCode has Models from, which it gives
@@ -190,9 +190,10 @@ pub(crate) fn watch_specs_for(config: &HarnessConfig) -> Vec<Target> {
 /// wait that grows each time, and only an export that names a parent marks it
 /// a subagent for good.
 pub(crate) struct OpenCodeSessionDiscoverer {
-    config: HarnessConfig,
+    config: Arc<HarnessConfig>,
     lister: Box<dyn SessionDiscoverer>,
     cli_timeout: Duration,
+    pending: Mutex<Option<PendingExport>>,
     /// Sessions whose export failed.
     failures: Mutex<HashMap<String, Failures>>,
 }
@@ -223,31 +224,104 @@ impl OpenCodeSessionDiscoverer {
         cli_timeout: Duration,
     ) -> Self {
         Self {
-            config,
+            config: Arc::new(config),
             lister,
             cli_timeout,
+            pending: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Runs `opencode session <args>`, bounded in time and output.
-    fn run_cli(&self, args: &[&str], timeout: Duration) -> Ran {
-        let Ok((env_set, env_remove)) = build_discovery_env(&self.config) else {
-            return Ran::Failed;
-        };
-        let mut cmd = self.config.command(&[], &env_set, &env_remove);
-        cmd.arg("session").args(args);
+    fn run_cli_export(config: &HarnessConfig, session_id: &str, timeout: Duration) -> Export {
+        let (env_set, env_remove) = build_discovery_env(config).map_err(|_| ExportError::Failed)?;
+        let mut cmd = config.command(&[], &env_set, &env_remove);
+        cmd.args(["session", "export", "--standalone", session_id]);
         match sys::bounded_output(cmd, timeout, CLI_MAX_STDOUT) {
-            Ok(out) if out.success => Ran::Printed(String::from_utf8_lossy(&out.stdout).into_owned()),
-            Err(err) if err == sys::TIMED_OUT => Ran::TimedOut,
-            _ => Ran::Failed,
+            Ok(out) if out.success => {
+                parse_cli_session_export(&String::from_utf8_lossy(&out.stdout)).ok_or(ExportError::Failed)
+            }
+            Err(err) if err == sys::TIMED_OUT => Err(ExportError::TimedOut),
+            _ => Err(ExportError::Failed),
         }
     }
 
-    fn run_cli_export(&self, session_id: &str, timeout: Duration) -> Result<ExportSummary, Ran> {
-        match self.run_cli(&["export", "--standalone", session_id], timeout) {
-            Ran::Printed(out) => parse_cli_session_export(&out).ok_or(Ran::Failed),
-            other => Err(other),
+    fn first_export(
+        &self,
+        session: &ExternalSession,
+        pending: &mut Option<PendingExport>,
+        found: &mut Classified,
+    ) -> Option<Export> {
+        let timeout = self.cli_timeout;
+        let id = session.harness_session_id.clone();
+        let config = Arc::clone(&self.config);
+        let (send, result) = mpsc::channel();
+        let Ok(worker) = std::thread::Builder::new().name("lever-export".into()).spawn(move || {
+            let _ = send.send(Self::run_cli_export(&config, &id, timeout));
+        }) else {
+            return Some(Err(ExportError::Failed));
+        };
+        match result.recv_timeout(EXPORT_FLOOR) {
+            Ok(export) => Some(export),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(ExportError::Failed)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                *pending = Some(PendingExport {
+                    id: session.harness_session_id.clone(),
+                    stamp: session.stamp.clone(),
+                    result,
+                });
+                found.rescan_when_done = Some(worker);
+                None
+            }
+        }
+    }
+
+    fn collect_pending(
+        &self,
+        pending: &mut Option<PendingExport>,
+        unseen: &mut Vec<ExternalSession>,
+        found: &mut Classified,
+    ) {
+        let Some(held) = pending.as_ref() else {
+            return;
+        };
+        let export = match held.result.try_recv() {
+            Ok(export) => export,
+            Err(mpsc::TryRecvError::Disconnected) => Err(ExportError::Failed),
+            Err(mpsc::TryRecvError::Empty) => {
+                unseen.retain(|s| s.harness_session_id != held.id);
+                return;
+            }
+        };
+        if let Some(i) = unseen
+            .iter()
+            .position(|s| s.harness_session_id == held.id && s.stamp == held.stamp)
+        {
+            self.finish_export(unseen.remove(i), export, found);
+        }
+        *pending = None;
+    }
+
+    fn finish_export(&self, mut session: ExternalSession, export: Export, found: &mut Classified) {
+        let sid = session.harness_session_id.clone();
+        let Ok(summary) = export else {
+            let retry = self.failed(&session);
+            found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
+            return;
+        };
+        self.failures().remove(&sid);
+        if summary.has_parent {
+            session.is_subagent = true;
+            found.sessions.push(session);
+        } else if summary.archived || !summary.has_messages {
+            if let Some(stamp) = session.stamp {
+                found.quiet.push((sid, stamp));
+            }
+        } else {
+            session.created = summary.created_secs.or(session.created);
+            if session.title.is_none() {
+                session.title = summary.title;
+            }
+            found.sessions.push(session);
         }
     }
 
@@ -309,64 +383,50 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let mut found = Classified::default();
         let (mut unseen, seen): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|s| known.unseen(s));
         found.sessions = seen.into_iter().filter(|s| !known.is_quiet(s)).collect();
+        let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.collect_pending(&mut pending, &mut unseen, &mut found);
         // Sort newest first so recent sessions are not delayed behind older unclassified ones.
         unseen.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.stamp.cmp(&a.stamp)));
-        for mut session in unseen {
-            let sid = session.harness_session_id.clone();
+        for session in unseen {
             if let Some(retry) = self.backing_off(&session) {
                 found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
                 continue;
             }
+            let first = !found.changed_after;
+            let full_timeout = first && pending.is_none();
             let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
-            if found.changed_after && left < EXPORT_FLOOR {
+            if !full_timeout && left < EXPORT_FLOOR {
                 found.more = true;
                 break;
             }
-            // Give the first export full cli_timeout so subsequent slow ones only consume remaining pass budget.
-            let first = !found.changed_after;
-            let timeout = if first {
-                self.cli_timeout
-            } else {
-                left.min(self.cli_timeout)
-            };
             found.changed_after = true;
-            // Export is required to distinguish empty/renamed/child sessions from real user threads.
-            let summary = match self.run_cli_export(&sid, timeout) {
-                Ok(summary) => summary,
-                Err(Ran::TimedOut) if !first => {
-                    found.more = true;
-                    break;
-                }
-                Err(_) => {
-                    let retry = self.failed(&session);
-                    found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
+            let export = if full_timeout && self.cli_timeout > EXPORT_FLOOR {
+                let Some(export) = self.first_export(&session, &mut pending, &mut found) else {
                     continue;
-                }
-            };
-            self.failures().remove(&sid);
-            if summary.has_parent {
-                session.is_subagent = true;
-                found.sessions.push(session);
-            } else if summary.archived || !summary.has_messages {
-                if let Some(stamp) = session.stamp.clone() {
-                    found.quiet.push((sid, stamp));
-                }
+                };
+                export
             } else {
-                session.created = summary.created_secs.or(session.created);
-                if session.title.is_none() {
-                    session.title = summary.title;
-                }
-                found.sessions.push(session);
+                Self::run_cli_export(&self.config, &session.harness_session_id, left.min(self.cli_timeout))
+            };
+            if !first && matches!(export, Err(ExportError::TimedOut)) {
+                found.more = true;
+                break;
             }
+            self.finish_export(session, export, &mut found);
         }
         found
     }
 }
 
-/// How a `session` command ran.
-#[derive(Debug, PartialEq, Eq)]
-enum Ran {
-    Printed(String),
+struct PendingExport {
+    id: String,
+    stamp: Option<String>,
+    result: mpsc::Receiver<Export>,
+}
+
+type Export = Result<ExportSummary, ExportError>;
+
+enum ExportError {
     TimedOut,
     Failed,
 }

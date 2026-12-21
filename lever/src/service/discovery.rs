@@ -571,24 +571,28 @@ impl Service {
     /// Collects completed background discovery for `instance_id`.
     pub(super) fn discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> Effects {
         self.on_store_changed_for(instance_id);
-        let Some((outcome, rescan)) = self
-            .discovery
-            .by_instance
-            .get_mut(instance_id)
-            .and_then(|d| d.runner.as_mut())
-            .and_then(DiscoveryRunner::take_result)
-        else {
+        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
+            return Effects::default();
+        };
+        let Some(runner) = d.runner.as_mut() else {
+            return Effects::default();
+        };
+        let result = runner.take_result();
+        let deferred_ready = runner.take_deferred_rescan();
+        if deferred_ready {
+            d.schedule.request_followup(Instant::now());
+            d.export_retry_pending = true;
+        }
+        let Some((outcome, rescan)) = result else {
             return Effects::default();
         };
         let Ok((found, fingerprint)) = outcome else {
             self.listing_failed(instance_id, rescan, log);
             return Effects::default();
         };
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.export_retry_pending = found.retry_at.is_some();
-            if let Some(retry) = found.retry_at {
-                d.schedule.request_followup(retry);
-            }
+        d.export_retry_pending = deferred_ready || found.retry_at.is_some();
+        if let Some(retry) = found.retry_at {
+            d.schedule.request_followup(retry);
         }
         let mut quiet_failed = false;
         for (sid, stamp) in &found.quiet {
