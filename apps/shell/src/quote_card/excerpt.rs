@@ -204,10 +204,11 @@ fn folded(chars: impl Iterator<Item = char>, limit: usize) -> Vec<char> {
 /// shorter than the words, keeping at least one character of each; or else
 /// their least form with the text around them giving way from its far
 /// ends, down to an ellipsis for each side that had text, even when that
-/// does not fit. `room` bounds how many characters could ever be shown:
-/// what is kept and shaped stays within it however long the selection is,
-/// while a run of whitespace before that limit is scanned in full, without
-/// allocating.
+/// does not fit. `room` bounds how many characters could ever be shown, so
+/// what is kept and shaped grows with `room` and not with the selection:
+/// the words whole only up to `2 * room + 1` folded characters, and the text
+/// around them. A run of whitespace before that limit is scanned in full,
+/// without allocating.
 pub(crate) fn arrange(before: String, words: &str, after: String, room: usize, fits: impl Fn(&Shown) -> bool) -> Shown {
     let ends = Ends::of(words, room);
     let shown = |before: &str, words: String, after: &str| Shown {
@@ -388,78 +389,120 @@ mod tests {
         if shown == words {
             return true;
         }
-        let Some((head, tail)) = shown.split_once('…') else {
-            return false;
-        };
-        !head.is_empty()
-            && !tail.is_empty()
-            && words.starts_with(head)
-            && words.ends_with(tail)
-            && shown.chars().count() < words.chars().count()
+        let length = words.chars().count();
+        shown.char_indices().filter(|&(_, c)| c == '…').any(|(at, _)| {
+            let (head, tail) = (&shown[..at], &shown[at + '…'.len_utf8()..]);
+            !head.is_empty()
+                && !tail.is_empty()
+                && words.starts_with(head)
+                && words.ends_with(tail)
+                && head.chars().count() + tail.chars().count() + 2 <= length
+        })
     }
 
     fn spaced() -> impl Strategy<Value = String> {
         (
             "[ \n\t]{0,300}",
-            "[a-zé😀]{1,12}",
+            "[a-zé😀…]{1,12}",
             "[ \n\t]{0,300}",
-            "[a-zé😀 ]{0,20}",
-            "[a-zé😀]{1,12}",
+            "[a-zé😀… ]{0,20}",
+            "[a-zé😀…]{1,12}",
             "[ \n\t]{0,300}",
         )
             .prop_map(|(a, b, c, d, e, f)| format!("{a}{b}{c}{d}{e}{f}"))
     }
 
+    fn holds(before: &str, words: &str, after: &str, room: usize, budget: usize) -> Result<(), TestCaseError> {
+        let fits = |shown: &Shown| total(shown) <= budget.min(room);
+        let shown = arrange(before.into(), words, after.into(), room, fits);
+        let all: Vec<char> = folded(words).chars().collect();
+        prop_assert!(start_and_end(words, &shown.words), "{:?} from {words:?}", shown.words);
+        let before_kept = kept(before, &shown.before, Front);
+        let after_kept = kept(after, &shown.after, Back);
+        prop_assert!(before_kept.is_some() && after_kept.is_some(), "{shown:?}");
+        let dropped = |text: &str, end: End| {
+            if own(text, end).is_empty() {
+                text.to_string()
+            } else {
+                "…".into()
+            }
+        };
+        prop_assert!(
+            fits(&shown) || (shown.before == dropped(before, Front) && shown.after == dropped(after, Back)),
+            "{shown:?}"
+        );
+        let whole = Shown {
+            before: before.into(),
+            words: folded(words),
+            after: after.into(),
+        };
+        let surrounded = Shown {
+            before: before.into(),
+            words: least_form(words),
+            after: after.into(),
+        };
+        if fits(&whole) {
+            prop_assert_eq!(&shown, &whole);
+        } else if fits(&surrounded) {
+            prop_assert!(
+                fits(&shown) && shown.before == before && shown.after == after,
+                "{shown:?}"
+            );
+            let longest = (2..=all.len() - 2).rev().find(|&k| cut(&all, k) == shown.words);
+            prop_assert!(longest.is_some(), "{shown:?}");
+            let longest = longest.unwrap_or_default();
+            let more = Shown {
+                words: cut(&all, longest + 1),
+                ..shown.clone()
+            };
+            prop_assert!(longest == all.len() - 2 || !fits(&more), "{shown:?} but {more:?} fits");
+        } else {
+            prop_assert_eq!(&shown.words, &least_form(words), "{:?}", shown);
+            let cuts: Vec<usize> = [before_kept, after_kept].into_iter().flatten().flatten().collect();
+            let most = cuts.iter().copied().max().unwrap_or(0);
+            prop_assert!(cuts.iter().all(|&k| k == most), "{shown:?}");
+            prop_assert!(
+                own(before, Front).chars().count() <= most || before_kept == Some(Some(most)),
+                "{shown:?}"
+            );
+            prop_assert!(
+                own(after, Back).chars().count() <= most || after_kept == Some(Some(most)),
+                "{shown:?}"
+            );
+            let more = Shown {
+                before: side(before, most + 1, Front),
+                words: shown.words.clone(),
+                after: side(after, most + 1, Back),
+            };
+            prop_assert!(
+                if fits(&shown) { !fits(&more) } else { most == 0 },
+                "{shown:?} against {more:?}"
+            );
+        }
+        Ok(())
+    }
+
     proptest! {
         #[test]
-        fn an_excerpt_shows_the_words_or_their_start_and_end_and_never_just_an_ellipsis(
+        fn an_excerpt_shows_the_words_or_their_start_and_end_joined_by_one_ellipsis(
             words in prop_oneof![
-                "[a-zé😀][a-zé😀 ]{0,78}[a-zé😀]|[a-zé😀]",
-                "[a-zé😀][a-zé😀 ]{0,3}[a-zé😀]",
+                "[a-zé😀…][a-zé😀… ]{0,78}[a-zé😀…]|[a-zé😀…]",
+                "[a-zé😀…][a-zé😀… ]{0,3}[a-zé😀…]",
                 spaced(),
             ],
-            before in prop_oneof!["", "…{1,3}", "…{0,3}[a-z ]{0,32}"],
-            after in prop_oneof!["", "…{1,3}", "[a-z ]{0,32}…{0,3}"],
+            before in prop_oneof!["", "…{1,3}", "…{0,3}[a-z …]{0,32}"],
+            after in prop_oneof!["", "…{1,3}", "[a-z …]{0,32}…{0,3}"],
             room in 0usize..200,
             budget in 0usize..200,
         ) {
-            let fits = |shown: &Shown| total(shown) <= budget.min(room);
-            let shown = arrange(before.clone(), &words, after.clone(), room, fits);
-            let all: Vec<char> = folded(&words).chars().collect();
-            prop_assert!(start_and_end(&words, &shown.words), "{:?} from {words:?}", shown.words);
-            prop_assert_ne!(shown.words.as_str(), "…");
-            let before_kept = kept(&before, &shown.before, Front);
-            let after_kept = kept(&after, &shown.after, Back);
-            prop_assert!(before_kept.is_some() && after_kept.is_some(), "{shown:?}");
-            let whole = Shown { before: before.clone(), words: folded(&words), after: after.clone() };
-            let surrounded = Shown { before: before.clone(), words: least_form(&words), after: after.clone() };
-            if fits(&whole) {
-                prop_assert_eq!(&shown, &whole);
-            } else if fits(&surrounded) {
-                prop_assert!(fits(&shown) && shown.before == before && shown.after == after, "{shown:?}");
-                let longest = (2..=all.len() - 2).rev().find(|&k| cut(&all, k) == shown.words);
-                prop_assert!(longest.is_some(), "{shown:?}");
-                let longest = longest.unwrap_or_default();
-                let more = Shown { words: cut(&all, longest + 1), ..shown.clone() };
-                prop_assert!(longest == all.len() - 2 || !fits(&more), "{shown:?} but {more:?} fits");
-            } else {
-                prop_assert_eq!(&shown.words, &least_form(&words), "{:?}", shown);
-                let cuts: Vec<usize> = [before_kept, after_kept].into_iter().flatten().flatten().collect();
-                if let Some(&most) = cuts.iter().max() {
-                    prop_assert!(cuts.iter().all(|&k| k == most), "{shown:?}");
-                    prop_assert!(own(&before, Front).chars().count() <= most || before_kept == Some(Some(most)), "{shown:?}");
-                    prop_assert!(own(&after, Back).chars().count() <= most || after_kept == Some(Some(most)), "{shown:?}");
-                    let more = Shown {
-                        before: side(&before, most + 1, Front),
-                        words: shown.words.clone(),
-                        after: side(&after, most + 1, Back),
-                    };
-                    prop_assert!(
-                        if fits(&shown) { !fits(&more) } else { most == 0 },
-                        "{shown:?} against {more:?}"
-                    );
-                }
-            }
+            holds(&before, &words, &after, room, budget)?;
+        }
+    }
+
+    #[test]
+    fn a_side_that_cannot_fit_gives_way_to_one_ellipsis() {
+        for (before, words, after, budget) in [("……", "abcd", "", 0), ("ab", "x", "", 2), ("", "…", "…", 0)] {
+            holds(before, words, after, 1000, budget).unwrap();
         }
     }
 
