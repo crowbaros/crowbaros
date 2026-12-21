@@ -336,9 +336,12 @@ def _controls(session):
 
 
 def _themes(session):
+    def themes_since(offset):
+        return [line.split('SHELL theme=', 1)[1].strip() for line in session.shell_log()[offset:].splitlines()
+                if 'SHELL theme=' in line]
+
     def visible_since(offset):
-        changes = [line.split('SHELL theme=', 1)[1].strip() for line in session.shell_log()[offset:].splitlines()
-                   if 'SHELL theme=' in line]
+        changes = themes_since(offset)
         return changes[-1] if changes else None
 
     saved = session.published_theme()
@@ -362,10 +365,16 @@ def _themes(session):
     _open_launcher(session)
     offset = len(session.shell_log())
     session.type('nullkeel dark')
-    session.wait('a named design previews in the main results', lambda: visible_since(offset) == 'nullkeel-dark')
-    session.capture('launcher-entries-themes-direct')
+    session.capture('launcher-entries-themes-typed')
+    session.check('typing a theme name leaves the desktop alone',
+                  all(theme == saved['theme_id'] for theme in themes_since(offset)) and session.published_theme() == saved)
+    offset = len(session.shell_log())
     session.key('ret')
-    session.wait('Enter keeps the named design', lambda: session.published_theme()['theme_id'] == 'nullkeel-dark')
+    session.wait('Enter previews the named design in search', lambda: visible_since(offset) == 'nullkeel-dark')
+    session.capture('launcher-entries-themes-direct')
+    session.check('previewing the named design leaves the saved revision in place', session.published_theme() == saved)
+    session.key('ret')
+    session.wait('a second Enter keeps the named design', lambda: session.published_theme()['theme_id'] == 'nullkeel-dark')
     session.check('the kept design has a new saved revision', session.published_theme()['revision'] > saved['revision'])
     session.capture('launcher-entries-themes-kept')
 
