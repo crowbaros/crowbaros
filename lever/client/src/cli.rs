@@ -28,6 +28,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --resume ID (--project N [--place DIR] | --path DIR)
                                               make a thread a project in ~/Projects/N or DIR
        crowbar-agent --stop ID                stop a thread and its attached work
+       crowbar-agent home --help              manage personal instructions, skills and their history
        crowbar-agent harnesses                list harness instances and their state
        crowbar-agent harnesses check [ID]     re-check harness instance state
        crowbar-agent harnesses add ID KIND PROGRAM [--name N] [--accent #RRGGBB]
@@ -130,6 +131,12 @@ pub(crate) enum Command {
     DefaultStart {
         update: Option<NewThreadStart>,
     },
+    Home {
+        request: crowbar_protocol::lever::AgentHomeRequest,
+        json: bool,
+    },
+    HomeHelp,
+    HomeProjects,
     Harnesses,
     HarnessesCheck {
         instance: Option<String>,
@@ -514,6 +521,82 @@ fn parse_generate_image(args: &[String]) -> Result<Command, String> {
     }))
 }
 
+fn parse_home(args: &[String]) -> Result<Command, String> {
+    use crowbar_protocol::lever::{
+        AgentHomeRequest as Request, DefinitionContext, DefinitionPath, is_definition_revision, is_valid_instance_id,
+    };
+
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if matches!(args.as_slice(), [] | ["help" | "-h" | "--help"]) {
+        return Ok(Command::HomeHelp);
+    }
+    if args == ["projects"] {
+        return Ok(Command::HomeProjects);
+    }
+    let (args, json) = match args.as_slice() {
+        [args @ .., "--json"] => (args, true),
+        args => (args, false),
+    };
+    let usage = "Check the action and arguments with crowbar-agent home --help.";
+    let path = |raw: &str| DefinitionPath::try_from(raw.to_owned());
+    let revision = |id: &str| {
+        is_definition_revision(id)
+            .then(|| id.to_owned())
+            .ok_or("Use the full commit ID shown by crowbar-agent home read or history.")
+    };
+    let option = |args: &[&str], flag: &str| match args {
+        [] => Ok(None),
+        [key, id] if *key == flag => revision(id).map(Some),
+        _ => Err(usage),
+    };
+    let request = match args {
+        ["list"] => Request::List {},
+        ["resolve", rest @ ..] => {
+            let mut context = DefinitionContext::default();
+            for pair in rest.chunks(2) {
+                let [flag, value] = pair else {
+                    return Err(usage.into());
+                };
+                let slot = match *flag {
+                    "--machine" => &mut context.machine,
+                    "--harness" => &mut context.harness,
+                    "--project" => &mut context.project,
+                    _ => return Err(usage.into()),
+                };
+                if !is_valid_instance_id(value) || slot.is_some() {
+                    return Err("Give one ID per scope. Use letters, digits, hyphens and underscores.".into());
+                }
+                *slot = Some((*value).to_owned());
+            }
+            Request::Resolve { context }
+        }
+        ["read", raw, rest @ ..] => Request::Read {
+            path: path(raw)?,
+            at: option(rest, "--at")?,
+        },
+        ["edit", raw, rest @ ..] => Request::Edit {
+            path: path(raw)?,
+            expected: option(rest, "--expect")?,
+            text: String::new(),
+        },
+        ["remove", raw, "--expect", id] => Request::Remove {
+            path: path(raw)?,
+            expected: revision(id)?,
+        },
+        ["history", raw, rest @ ..] => Request::History {
+            path: path(raw)?,
+            before: option(rest, "--before")?,
+        },
+        ["recover", raw, id, rest @ ..] => Request::Recover {
+            path: path(raw)?,
+            revision: revision(id)?,
+            expected: option(rest, "--expect")?,
+        },
+        _ => return Err(usage.into()),
+    };
+    Ok(Command::Home { request, json })
+}
+
 /// Parses CLI arguments after argv[0]; subcommands apply only as the first word (quote or use `--` for message text).
 pub(crate) fn command(args: &[String]) -> Result<Command, String> {
     if let Some(first) = args.first().map(String::as_str) {
@@ -526,6 +609,9 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Err(format!("{first} needs exactly one thread ID"))
             };
+        }
+        if first == "home" {
+            return parse_home(&args[1..]);
         }
         if first == "harnesses" {
             return parse_harnesses_subcommand(&args[1..]);
@@ -1039,6 +1125,28 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Command, String> {
         command(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn home_requires_explicit_paths_scopes_and_full_revisions() {
+        let path = "global/instructions/style.md";
+        assert_eq!(read(&["home", "--help"]), Ok(Command::HomeHelp));
+        assert_eq!(read(&["home", "projects"]), Ok(Command::HomeProjects));
+        assert!(matches!(read(&["--", "home", "list"]), Ok(Command::Once { .. })));
+        for args in [
+            &["home", "edit", "AGENTS.md"][..],
+            &["home", "edit", path, "--expect", "HEAD"],
+            &["home", "remove", path],
+            &["home", "recover", path, "--expect"],
+            &["home", "read", path, "--at", "ab12"],
+            &["home", "history", path, "--before", "../main"],
+            &["home", "resolve", "--harness", "one", "--harness", "two"],
+            &["home", "resolve", "--project", "/work"],
+            &["home", "resolve", "--machine"],
+            &["home", "resolve", "--folder", "book"],
+        ] {
+            assert!(read(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

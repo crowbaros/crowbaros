@@ -32,7 +32,7 @@ capability each task needs. A whole milestone need not be complete.
 
 | Capability | Milestone | What to check first |
 | --- | --- | --- |
-| Agent’s home | 4 | Scoped, versioned definitions in the Agent’s home, with secrets stored separately. |
+| [Agent’s home](../../lever/README.md#personal-instructions-and-skills) | 4 | Scoped, versioned definitions in the Agent’s home, with secrets stored separately. |
 | Thread workspaces | 6 | Fulcrum must identify a thread’s windows and input and enforce the person’s priority. |
 | Project copies | 8 | Use the [common copy facility](lever-project-issues.md#5-concurrent-work) proposed in [#737](https://github.com/crowbaros/crowbaros/issues/737) for Git and ordinary folders. |
 | Project history | 8 | Keep the project state before a turn and enough evidence to distinguish later contributions. |

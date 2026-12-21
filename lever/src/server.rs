@@ -731,6 +731,12 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     if let Some(keyring_signal) = KeyringSignal::spawn_dbus_watcher() {
         service.set_keyring_signal(keyring_signal);
     }
+    if let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+    {
+        service.set_person_home(home);
+    }
     if let Some(skills_sync) = crate::skills::SkillsSync::from_env() {
         service.set_skills_sync(skills_sync, log);
     }

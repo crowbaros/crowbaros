@@ -614,6 +614,85 @@ to the shipped skill counts as the same version.
 Lever synchronizes at startup and on a background worker when instance
 settings affecting these paths change.
 
+### Personal instructions and skills
+
+Use [`crowbar-agent home`](client/README.md#personal-instructions-and-skills)
+to manage the Agent's home. Lever makes `~/.crowbar-agent` a private Git
+repository on the first save. Each tracked file holds one definition.
+A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
+The rest is `instructions/NAME.md` or `skills/NAME/SKILL.md`. Use a label
+of your choice for a machine, the harness instance ID and the project ID.
+IDs start with a letter or digit and can contain hyphens and underscores.
+Names use lowercase letters and digits with single hyphens between words.
+Both are ASCII, up to 64 characters.
+
+Each definition holds up to 64 KiB of nonempty UTF-8 Markdown. A skill
+starts with four lines, then its instructions. For `global/skills/check/SKILL.md`
+the name must be `check` and the description fits on one line of up to
+1,024 bytes.
+
+```markdown
+---
+name: check
+description: Check the examples in a guide.
+---
+
+Read each example and report any steps it leaves out.
+```
+
+Only the person can use `agent-home` on the person socket. Lever checks
+the caller and runs one operation at a time off the event loop. There is
+no broadcast. Resolve takes a context with any of `machine`, `harness`
+and `project`. An omitted scope contributes nothing. Global always applies.
+
+```json
+{"op":"agent-home","action":"resolve","context":{"harness":"one","project":"p-a"}}
+```
+
+```json
+{"reply":"agent-home","result":"resolved","revision":null,"definitions":[]}
+```
+
+For each kind and name, `selected` gives the path with the highest priority,
+in order of project, harness, machine, global. Each entry in `shadowed`
+gives a lower-priority `path` and `conflict`, true when its bytes differ
+from the selected file. Read either path at the returned revision to
+compare the sources. An instruction and a skill can share a name.
+
+The other actions use the same `op` and `reply`.
+
+- `list` returns `result: "list"`, the saved `paths` and `revision`.
+  Both list and resolve give a null revision before the first commit.
+- `read` takes a `path` and optional commit ID `at`. It returns
+  `result: "read"`, `path`, `text` and `revision`. A missing file is refused.
+- `edit` takes `path` and `text`. `remove` takes `path`. `recover` takes
+  `path` and the `revision` to read. All three require `expected` to
+  replace or remove a saved file. Omit it to create a file or recover
+  a deleted one. Each returns `result: "saved"`, `path` and `revision`.
+- `history` takes a `path` and returns `result: "history"` and `versions`
+  newest first. Each version has a `revision`, `time` in Unix seconds and
+  `change` of `created`, `edited` or `removed`. A page scans up to 256
+  first-parent commits. Pass the returned `before` to continue even if
+  the page is empty. A null `before` ends the history.
+
+Lever reads saved files on `main`. Revisions are full commit IDs in that
+history. The file at `expected` must still match the saved file. Other
+files can change in the meantime. Lever checks the working file and
+staging area, refuses a local edit to the same path and commits only the
+requested change. Recover copies one version forward. Identical text keeps
+the current revision. The repository holds up to 4,096 definitions.
+
+If a manual commit left an invalid definition, use its revision from
+`history` with `--expect` to recover an earlier valid version. Lever can
+keep up to 1 MiB of the original file for rollback while Git saves the
+change. Repair larger files directly in Git before using Lever again.
+
+Lever never imports a project's guidance or the harness's files here.
+It keeps credentials, local folder associations, permissions, command
+trust and thread records separate. Keep secrets out of names and text.
+Removing a definition leaves its history readable. Inspecting definitions
+runs no commands, grants no access and sends no instructions to a harness.
+
 ## The harness
 
 Lever is the client in ACP and the harness is the agent. What Lever does with

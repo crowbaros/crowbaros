@@ -1655,6 +1655,16 @@ today from the deliveries that establish these guarantees.
   the [action layer](#the-action-layer) for acts on the machine. Record
   trust for the actual command and destination before running supplied
   code. Pairing or opening a folder grants no such trust.
+- **Resolve personal definitions once.** Lever owns the
+  [Agent's home](../lever/README.md#personal-instructions-and-skills).
+  A definition is one readable file keyed by scope, kind and name. Resolve
+  a saved revision with explicit IDs. For one kind and name, project takes
+  precedence over harness instance, then machine, then global. Keep the
+  other matching paths and whether their contents differ. The person can
+  inspect each source at that revision. Build a save from the previous Git
+  tree and the one requested change. Preserve unrelated local edits and
+  refuse to replace an edit the person has yet to review. A definition
+  grants no permission and leaves repository guidance alone.
 
 ### Delegation between threads
 
