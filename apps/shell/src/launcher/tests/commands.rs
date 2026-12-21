@@ -798,6 +798,52 @@ fn a_failed_refresh_removes_stale_controls_and_explains_why(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn lever_settings_can_supply_a_global_frame_but_cannot_have_an_override(cx: &mut TestAppContext) {
+    use crate::compositor::{Client, PlacementTarget, Snapshot, Workspace};
+    let (model, handle, mut win) = opened(cx);
+    let id = crowbar_protocol::settings::SettingsApp::LeverSettings.app_id();
+    let snapshot = Snapshot {
+        workspace: 1,
+        connected: true,
+        clients: vec![Client {
+            address: "0x1".into(),
+            class: id.into(),
+            workspace: Workspace { id: 1 },
+            placement: PlacementTarget::Focused,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    query(&mut win, ">default opening");
+    handle
+        .read_with(cx, |view, _| {
+            let item = view.selected_item().unwrap();
+            assert_eq!(item.kind, ItemKind::Command(Command::Placement));
+            assert!(!item.subtitle.contains("Use  for"), "{}", item.subtitle);
+        })
+        .unwrap();
+    query(&mut win, ">default for focused app");
+    assert!(handle.read_with(cx, |v, _| {
+        !v.items.iter().any(|entry| entry.kind == ItemKind::Command(Command::AppPlacement))
+    }).unwrap());
+    query(&mut win, "#leversettings");
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(Role::MenuItem, "Set as default opening place & size")
+            .is_some()
+    );
+    assert!(
+        !tree
+            .controls
+            .iter()
+            .any(|row| row.name.starts_with("Set as default for "))
+    );
+}
+
+#[gpui::test]
 fn placement_commands_and_window_actions_send_only_the_selected_identity_to_the_person(cx: &mut TestAppContext) {
     use crate::compositor::{Client, PlacementTarget, Snapshot, Workspace};
     for (text, keys, id, per_app) in [

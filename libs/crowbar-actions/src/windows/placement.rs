@@ -150,6 +150,12 @@ pub fn is_guide(app_id: &str) -> bool {
         .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
 }
 
+pub fn supports_override(app_id: &str) -> bool {
+    crowbar_protocol::settings_bridge::valid_app_id(app_id)
+        && app_id != crowbar_protocol::settings::SettingsApp::LeverSettings.app_id()
+        && !is_guide(app_id)
+}
+
 pub fn guide_id(target: Option<&str>) -> String {
     target.map_or_else(|| GUIDE_ID.to_owned(), |app| format!("{GUIDE_ID}.{app}"))
 }
@@ -220,6 +226,11 @@ impl PlacementSetArgs {
     fn update(&self, current: &WindowsSettings) -> Result<WindowUpdate, ActionError> {
         if let Some(app) = &self.app_id {
             validate_app_id(app)?;
+            if !supports_override(app) {
+                return Err(ActionError::invalid_input(
+                    "This window uses its own placement and cannot have an app override.",
+                ));
+            }
         }
         let rect = (self.x_bp, self.y_bp, self.width_bp, self.height_bp);
         let placement = match self.mode.as_deref().unwrap_or("custom") {

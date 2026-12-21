@@ -146,6 +146,21 @@ fn malformed_or_oversized_files_are_left_untouched_before_a_live_change() {
 }
 
 #[test]
+fn fixed_placement_apps_cannot_save_ineffective_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = WindowsPaths::in_dir(dir.path().to_owned());
+    let bridge = Bridge::default();
+    for id in ["com.crowbaros.LeverSettings", GUIDE_ID, &guide_id(Some("foot"))] {
+        let args = PlacementSetArgs::custom(Some(id.into()), rect());
+        let error = set_with(&paths, &args, &bridge).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains("own placement"));
+    }
+    assert!(!paths.windows_path().exists());
+    assert!(bridge.changes.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_full_store_accepts_replacements_but_refuses_extras_and_invalid_ids_before_apply() {
     let dir = tempfile::tempdir().unwrap();
     let paths = WindowsPaths::in_dir(dir.path().join("crowbaros"));

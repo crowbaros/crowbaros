@@ -16,11 +16,13 @@ use crowbar_actions::{
 };
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, VisualTestContext};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Desktop {
     windows: Vec<WindowInfo>,
+    guide_maximized: AtomicBool,
 }
 
 fn window(app_id: &str, state: PlacementState) -> WindowInfo {
@@ -65,10 +67,19 @@ impl WindowsPort for Desktop {
 
 impl DesktopSource for Desktop {
     fn installed(&self) -> BTreeMap<String, String> {
-        [("org.example.Writer".into(), "Writer".into())].into()
+        [
+            ("org.example.Writer".into(), "Writer".into()),
+            ("com.crowbaros.LeverSettings".into(), "Lever Settings".into()),
+        ]
+        .into()
     }
     fn own(&self, app_id: &str) -> Result<Option<WindowInfo>, String> {
-        Ok(Some(window(app_id, PlacementState::Floating)))
+        let state = if placement::is_guide(app_id) && self.guide_maximized.load(Ordering::Relaxed) {
+            PlacementState::Maximized
+        } else {
+            PlacementState::Floating
+        };
+        Ok(Some(window(app_id, state)))
     }
 }
 
@@ -85,6 +96,7 @@ fn windows_has_a_keyboard_path_to_capture_toggle_and_reset_on_a_compact_display(
             window("full", PlacementState::Fullscreen),
             window("max", PlacementState::Maximized),
         ],
+        ..Default::default()
     });
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
@@ -155,6 +167,11 @@ fn add_opt_out_and_remove_an_app_without_changing_the_global_default(cx: &mut Te
     resize(cx, 980., 720.);
     let add = "Add app override…";
     click_control(cx, Role::Button, add);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Lever Settings · com.crowbaros.LeverSettings")
+            .is_none()
+    );
     focused(cx, Role::Button, "Writer · org.example.Writer");
     keypress(cx, "escape");
     focused(cx, Role::Button, add);
@@ -173,6 +190,68 @@ fn add_opt_out_and_remove_an_app_without_changing_the_global_default(cx: &mut Te
     keypress(cx, "enter");
     focused(cx, Role::Button, add);
     assert!(placement::load_saved(&storage).unwrap().unwrap().apps.is_empty());
+}
+
+#[gpui::test]
+fn a_guide_resumes_measuring_after_a_refused_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    let desktop = Arc::new(Desktop::default());
+    desktop.guide_maximized.store(true, Ordering::Relaxed);
+    backends.windows = desktop.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    let parent = cx.windows()[0];
+    click_control(cx, Role::Button, "Set with guide window…");
+    let handle = cx.windows().into_iter().find(|w| *w != parent).unwrap();
+    let mut guide = VisualTestContext::from_window(handle, cx);
+    resize(&mut guide, 760., 580.);
+    keypress(&mut guide, "enter");
+    visible(
+        &mut guide,
+        Role::Status,
+        "Float or snap the window first, then save its placement.",
+    );
+    assert!(placement::load_saved(&storage).unwrap().is_none());
+    desktop.guide_maximized.store(false, Ordering::Relaxed);
+    guide.executor().advance_clock(std::time::Duration::from_millis(500));
+    guide.run_until_parked();
+    visible(
+        &mut guide,
+        Role::Status,
+        "Left 20% · Top 10% · 60% × 75%\nLeft 200 · Top 80 · 600 × 600 px",
+    );
+    guide.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(placement::load_saved(&storage).unwrap().unwrap().global.is_some());
+}
+
+#[gpui::test]
+fn leaving_windows_or_closing_settings_cancels_an_idle_guide(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    let parent = cx.windows()[0];
+    for close in [false, true] {
+        click_control(cx, Role::Button, "Set with guide window…");
+        assert_eq!(cx.windows().len(), 2);
+        if close {
+            assert!(cx.update(|w, cx| view.update(cx, |settings, cx| settings.request_window_close(w, cx))));
+        } else {
+            click_control(cx, Role::Tab, "Input");
+            assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Input);
+            assert!(!cx.read(|cx| view.read(cx).pages.any_save_busy()));
+            click_control(cx, Role::Tab, "Windows");
+        }
+        cx.run_until_parked();
+        assert_eq!(cx.windows(), vec![parent]);
+        assert!(placement::load_saved(&storage).unwrap().is_none());
+    }
 }
 
 #[gpui::test]

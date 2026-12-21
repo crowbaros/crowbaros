@@ -27,6 +27,25 @@ pub(super) struct Guide {
 }
 
 impl WindowsPage {
+    pub(crate) fn dismiss_guide(&mut self, cx: &mut Context<Settings>) {
+        if !self.state.busy
+            && let Some(guide) = self.guide.take()
+        {
+            let _ = guide.update(cx, |_, w, _| w.remove_window());
+        }
+    }
+
+    pub(super) fn sync_guide_palette(&self, p: Palette, cx: &mut Context<Settings>) {
+        if let Some(guide) = self.guide
+            && guide.read(cx).is_ok_and(|g| g.palette != p)
+        {
+            let _ = guide.update(cx, |g, _, cx| {
+                g.palette = p;
+                cx.notify();
+            });
+        }
+    }
+
     pub(super) fn show_guide(&mut self, target: Target, p: Palette, window: &Window, cx: &mut Context<Settings>) {
         let Some(parent) = window.window_handle().downcast::<Settings>() else {
             return;
@@ -114,6 +133,9 @@ impl Guide {
                 if this
                     .update(cx, |guide, cx| {
                         if guide.reading.as_ref() != Some(&reading) {
+                            if reading.is_ok() {
+                                guide.error = None;
+                            }
                             guide.reading = Some(reading);
                             cx.notify();
                         }
@@ -122,7 +144,7 @@ impl Guide {
                 {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_millis(140)).await;
+                cx.background_executor().timer(Duration::from_millis(200)).await;
             }
         })
         .detach();
@@ -155,6 +177,14 @@ impl Guide {
         if self.busy {
             return;
         }
+        let started = self.parent.update(cx, |settings, _, cx| {
+            let started = settings.pages.windows.state.begin_mutation("Saving window placement…");
+            cx.notify();
+            started
+        });
+        if !matches!(started, Ok(true)) {
+            return;
+        }
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -174,6 +204,12 @@ impl Guide {
                         w.remove_window();
                     }
                     Err(error) => {
+                        let _ = guide.parent.update(cx, |settings, _, cx| {
+                            let state = &mut settings.pages.windows.state;
+                            state.busy = false;
+                            state.status.clear();
+                            cx.notify();
+                        });
                         guide.error = Some(error);
                         cx.notify();
                     }

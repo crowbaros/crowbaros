@@ -476,6 +476,7 @@ impl Settings {
         if self.pages.any_save_busy() {
             return false;
         }
+        self.pages.windows.dismiss_guide(cx);
         self.pages.appearance.cancel_accent_drag(cx);
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus, cx);

@@ -263,9 +263,10 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         .iter()
         .find(|client| client.placement == crate::compositor::PlacementTarget::Focused)
     {
-        items.push(Command::Placement.item(format!("Use {} for new windows", window.title)));
-        if crowbar_protocol::settings_bridge::valid_app_id(&window.class) {
-            items.push(Command::AppPlacement.item(format!("Use {} for this app", window.title)));
+        let (_, name, title) = super::windows::identity(model, window);
+        items.push(Command::Placement.item(format!("Use {title} for new windows")));
+        if crowbar_actions::windows::placement::supports_override(&window.class) {
+            items.push(Command::AppPlacement.item(format!("Use {title} for {name}")));
         }
     }
     let yolo = model.agent.state().yolo_mode();

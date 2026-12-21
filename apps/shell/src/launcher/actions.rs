@@ -107,7 +107,7 @@ impl Action {
                         label: super::Command::Placement.title().into(),
                         app_id: None,
                     });
-                    if crowbar_protocol::settings_bridge::valid_app_id(&client.class) {
+                    if crowbar_actions::windows::placement::supports_override(&client.class) {
                         let name = app
                             .as_ref()
                             .and_then(|id| m.apps.iter().find(|entry| entry.id == *id))

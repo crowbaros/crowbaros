@@ -216,7 +216,7 @@ impl WindowsPage {
                     .desktop
                     .apps
                     .iter()
-                    .filter(|(id, _)| !report.settings.apps.contains_key(*id))
+                    .filter(|(id, _)| placement::supports_override(id) && !report.settings.apps.contains_key(*id))
                     .collect::<Vec<_>>();
                 apps.sort_by_cached_key(|(_, name)| name.to_lowercase());
                 order.extend(apps.into_iter().map(|(id, _)| Control::App(id.clone())));
@@ -419,7 +419,8 @@ impl SettingsPage for WindowsPage {
         self.refresh(cx);
     }
 
-    fn on_leave(&mut self, _: &mut Context<Settings>) {
+    fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        self.dismiss_guide(cx);
         self.picker = None;
         self.adding = None;
         self.restore = None;
@@ -433,7 +434,8 @@ impl SettingsPage for WindowsPage {
         true
     }
 
-    fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
+        self.sync_guide_palette(p, cx);
         let old = self
             .focus
             .iter()
@@ -523,7 +525,7 @@ impl SettingsPage for WindowsPage {
     }
 
     fn blocks_close(&self) -> bool {
-        self.state.busy || self.guide.is_some()
+        self.state.busy
     }
 
     fn keep_focus_on_refresh(&self, w: &Window) -> bool {
