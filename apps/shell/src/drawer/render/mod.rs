@@ -206,6 +206,7 @@ impl Render for AgentSurface {
             }
         }
         if behind_picker || !model.agent.drawer_up() {
+            self.clear_private_inputs(cx);
             return div().size_full();
         }
         let header_keys = self

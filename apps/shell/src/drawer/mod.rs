@@ -531,7 +531,7 @@ impl AgentSurface {
             composer.set_suggestion(model.read(cx).agent.suggestion().map(str::to_owned), cx);
             composer
         });
-        cx.on_release(|this, cx| this.clear_private_inputs(cx)).detach();
+        cx.on_release(Self::clear_private_inputs).detach();
         let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
             let field = crowbar_ui::TextInput::new("Project name", 128, cx)
@@ -843,6 +843,76 @@ impl AgentSurface {
         } else {
             None
         }
+    }
+
+    fn clear_private_inputs(&mut self, cx: &mut App) {
+        if let Some(form) = self
+            .scroll
+            .decision
+            .as_mut()
+            .and_then(|decision| decision.secret.take())
+        {
+            form.clear(cx);
+        }
+    }
+
+    fn answer_private(
+        &mut self,
+        shown: &agent::PendingAskSnapshot,
+        provide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focus) = self.decision_focus() else { return };
+        if !focus.ready()
+            || !focus.shown.same_request(shown)
+            || !self
+                .answering_ask(&shown.link.thread, cx)
+                .is_some_and(|live| !live.collapsed && shown.same_request(&live))
+        {
+            return;
+        }
+        let Some(form) = focus.secret.as_ref() else { return };
+        let Some(secret) = shown.private_request() else { return };
+        if provide && !form.complete(secret, cx) {
+            return;
+        }
+        let values = provide.then(|| form.take(secret, cx));
+        self.clear_private_inputs(cx);
+        self.dispatch_intent(
+            AgentIntent::AnswerSecret {
+                request: shown.link.request.clone(),
+                values,
+            },
+            window,
+            cx,
+        );
+        self.focus_composer(window, cx);
+    }
+
+    fn private_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(focus) = self.decision_focus() else {
+            return false;
+        };
+        let Some(form) = &focus.secret else { return false };
+        let key = &event.keystroke;
+        let focused = form.focused(window, cx);
+        if key.modifiers.modified() || focused.is_some_and(|idx| form.inputs[idx].read(cx).is_composing()) {
+            return false;
+        }
+        let submit = match key.key.as_str() {
+            "escape" => false,
+            "enter" if focused.is_some() => true,
+            _ => return false,
+        };
+        if !event.is_held {
+            if submit && let Some(next) = focused.and_then(|idx| form.inputs.get(idx + 1)) {
+                window.focus(&next.focus_handle(cx), cx);
+            } else {
+                self.answer_private(&focus.shown.clone(), submit, window, cx);
+            }
+        }
+        true
     }
 
     fn focus_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {

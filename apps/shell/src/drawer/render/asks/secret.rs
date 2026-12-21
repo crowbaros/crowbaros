@@ -1,8 +1,9 @@
+// SPDX-License-Identifier: MIT
 use super::*;
 use crate::drawer::focus::{reveal_on_focus, reveal_picker_row};
 use crowbar_protocol::launcher::web_url_host;
 
-pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palette) -> Div {
+pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palette) -> Stateful<Div> {
     let status = match view {
         agent::RequestView::Answered(status) => status.clone(),
         agent::RequestView::Withdrawn if req.answer.as_deref() == Some("timed_out") => "Timed out".into(),
@@ -11,6 +12,9 @@ pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palett
         agent::RequestView::Sending(_) => "Sending…".into(),
     };
     div()
+        .id(SharedString::from(format!("private-receipt:{}", req.id)))
+        .role(Role::Status)
+        .aria_label(format!("{} · {status}", req.title))
         .w_full()
         .flex()
         .items_center()
@@ -221,7 +225,7 @@ impl AgentSurface {
         }
         panel
             .min_h_0()
-            .child(Self::request_details(body, scroll, false, p))
+            .child(request_details(body, scroll, false, p))
             .child(actions)
     }
 }

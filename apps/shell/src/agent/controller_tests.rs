@@ -9,6 +9,7 @@ mod delegate;
 mod forks;
 mod projects;
 mod requests;
+mod secrets;
 mod side;
 mod visibility;
 

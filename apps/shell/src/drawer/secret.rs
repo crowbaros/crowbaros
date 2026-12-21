@@ -1,4 +1,5 @@
-use super::{AgentIntent, AgentSurface, agent};
+// SPDX-License-Identifier: MIT
+use super::AgentSurface;
 use crowbar_protocol::lever::{
     MAX_SECRET_FIELD_BYTES, MAX_SECRET_FIELDS, SecretRequest, SecretValue, valid_secret_field,
 };
@@ -63,7 +64,7 @@ impl SecretForm {
             })
     }
 
-    fn take(&self, request: &SecretRequest, cx: &mut App) -> BTreeMap<String, SecretValue> {
+    pub(super) fn take(&self, request: &SecretRequest, cx: &mut App) -> BTreeMap<String, SecretValue> {
         request
             .fields
             .iter()
@@ -81,82 +82,9 @@ impl SecretForm {
         }
     }
 
-    fn focused(&self, window: &Window, cx: &App) -> Option<usize> {
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<usize> {
         self.inputs
             .iter()
             .position(|input| input.focus_handle(cx).is_focused(window))
-    }
-}
-
-impl AgentSurface {
-    pub(super) fn clear_private_inputs(&mut self, cx: &mut App) {
-        if let Some(form) = self
-            .scroll
-            .decision
-            .as_mut()
-            .and_then(|decision| decision.secret.take())
-        {
-            form.clear(cx);
-        }
-    }
-
-    pub(super) fn answer_private(
-        &mut self,
-        shown: &agent::PendingAskSnapshot,
-        provide: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(focus) = self.decision_focus() else { return };
-        if !self.reachable
-            || !focus.ready()
-            || !focus.shown.same_request(shown)
-            || !self
-                .answering_ask(&shown.link.thread, cx)
-                .is_some_and(|live| !live.collapsed && shown.same_request(&live))
-        {
-            return;
-        }
-        let Some(form) = focus.secret.as_ref() else { return };
-        let Some(secret) = shown.private_request() else { return };
-        if provide && !form.complete(secret, cx) {
-            return;
-        }
-        let values = provide.then(|| form.take(secret, cx));
-        self.clear_private_inputs(cx);
-        self.dispatch_intent(
-            AgentIntent::AnswerSecret {
-                request: shown.link.request.clone(),
-                values,
-            },
-            window,
-            cx,
-        );
-        self.focus_composer(window, cx);
-    }
-
-    pub(super) fn private_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(focus) = self.decision_focus() else {
-            return false;
-        };
-        let Some(form) = &focus.secret else { return false };
-        let key = &event.keystroke;
-        let focused = form.focused(window, cx);
-        if key.modifiers.modified() || focused.is_some_and(|idx| form.inputs[idx].read(cx).is_composing()) {
-            return false;
-        }
-        let submit = match key.key.as_str() {
-            "escape" => false,
-            "enter" if focused.is_some() => true,
-            _ => return false,
-        };
-        if !event.is_held {
-            if submit && let Some(next) = focused.and_then(|idx| form.inputs.get(idx + 1)) {
-                window.focus(&next.focus_handle(cx), cx);
-            } else {
-                self.answer_private(&focus.shown.clone(), submit, window, cx);
-            }
-        }
-        true
     }
 }
