@@ -376,7 +376,7 @@ with 160 turns. Read the five `search-*.png` frames in order.
 | --- | --- | --- |
 | Start a project draft, type a note, press Ctrl+K and type `heron` | 01 | Both excerpts, distinct project and thread names, and keyboard focus in the search field |
 | Tab | 02 | Only the result in Workshop-01 remains |
-| Enter | 03 | The second reply about the heron is in view with the surrounding messages |
+| Enter | 03 | The second reply is in view with “heron” highlighted and other messages around it |
 | Alt+Left | 04 | The same scope, search text and selected result |
 | Tab, Escape, type ` here` | 05 | The original draft ends with the new text in the same project |
 
@@ -390,15 +390,19 @@ After preparing GPUI, run
 The [driver](search_timing.py) builds Lever and the shell test binary.
 It uses an isolated temporary home, no harnesses and no guest. It
 verifies 2 projects with 20 threads, then 30 projects with 600 threads.
-Both sizes use the same 160-turn conversation and two matching replies.
+Both sizes include a 160-turn conversation and two matching replies.
+The last run uses the same 600 threads with 9,744 turns and more than
+8 MB of replies. The older match falls beyond the first 64 KiB.
 
-Each scope gets one warm-up and 20 measured searches. The clock runs
+Each query gets one warm-up and 20 measured searches. The clock runs
 from the first key in `heron` until GPUI lays out the older reply's
-result inside a 427 × 860 window. The check verifies the accessible
-excerpt, title, project, scope and input focus. It opens the reply,
-checks its position, returns to the selected result and checks the
-draft. The report includes raw microseconds, median and p95 in
-milliseconds. This measures the drawer, socket and local store. It
+result inside a 427 × 860 window, globally and within Workshop-01.
+For `egret` it runs until the global search shows “No matches on this
+machine” in the same window. The check verifies the accessible excerpt,
+title, project, scope and input focus. It opens the reply, checks the
+matching line, returns to the selected result and checks the draft.
+The report includes the turn count, message and answer bytes, raw
+microseconds, median and p95 in milliseconds. This measures the drawer, socket and local store. It
 excludes compositor presentation and physical display latency.
 
 ### Review generated images

@@ -13,8 +13,8 @@ from scenarios import project_timing
 
 class ProjectSearch(unittest.TestCase):
     def test_the_only_two_matching_messages_are_in_separate_projects_and_one_precedes_two_pages(self):
-        for size in ('small', 'large'):
-            with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp:
+        for size, history in [('small', False), ('large', False), ('large', True)]:
+            with self.subTest(size=size, history=history), tempfile.TemporaryDirectory() as tmp:
                 folders, rows = project_timing.fixture(size, tmp)
                 database = str(Path(tmp) / 'lever.sqlite')
                 with closing(sqlite3.connect(database)) as db:
@@ -24,29 +24,42 @@ class ProjectSearch(unittest.TestCase):
                         CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at,
                                             PRIMARY KEY (thread_id, turn_number));
                     ''')
-                    exec(search.seed_script(database, folders, rows), {})
+                    exec(search.seed_script(database, folders, rows, history=history), {})
                     saved = db.execute('''SELECT cwd,thread_id,turn_number,answer FROM threads JOIN turns ON id=thread_id
                                           WHERE message LIKE '%heron%' OR answer LIKE '%heron%' ORDER BY id''').fetchall()
-                    self.assertEqual(saved, [(folders[0], 'timing-0000', 2, search.PASSAGE),
-                                             (folders[1], 'timing-0001', 1, 'Another blue heron.')])
-                    self.assertEqual(db.execute('SELECT count(*) FROM turns').fetchone()[0], len(rows) + 159)
+                    self.assertEqual(len(saved), 2)
+                    self.assertEqual(saved[0][:3], (folders[0], 'timing-0000', 2))
+                    self.assertEqual(saved[1], (folders[1], 'timing-0001', 1, 'Another blue heron.'))
+                    answer = saved[0][3]
+                    if history:
+                        self.assertGreater(answer.index(search.PASSAGE), 65536)
+                        self.assertEqual(answer.lower().count('heron'), 1)
+                        self.assertGreater(db.execute('SELECT sum(length(answer)) FROM turns').fetchone()[0], 8_000_000)
+                    else:
+                        self.assertEqual(answer, search.PASSAGE)
+                    depth = 16 if history else 1
+                    self.assertEqual(db.execute('SELECT count(*) FROM turns').fetchone()[0], 160 + depth * (len(rows) - 1))
+                    self.assertFalse(db.execute("""SELECT 1 FROM turns WHERE message LIKE '%egret%'
+                                                   OR answer LIKE '%egret%'""").fetchone())
                     projects = {folder: str(i) for i, folder in enumerate(folders)}
                     threads = [dict(thread=key, title=title, cwd=folder, project=projects[folder],
-                                    turns=160 if index == 0 else 1, state='done')
+                                    turns=160 if index == 0 else depth, state='done')
                                for index, (key, title, folder, _) in enumerate(rows)]
-                    search.verify(threads, rows, projects)
+                    search.verify(threads, rows, projects, history=history)
                     threads[0]['turns'] = 1
                     with self.assertRaises(AssertionError):
-                        search.verify(threads, rows, projects)
+                        search.verify(threads, rows, projects, history=history)
 
     def test_measurements_need_both_scopes_and_the_exact_fixture(self):
         values = list(range(1000, 21000, 1000))
-        data = dict(projects=2, threads=20, global_us=values, scoped_us=list(reversed(values)))
+        data = dict(projects=2, threads=20, turns=179, text_bytes=8000, global_us=values,
+                    scoped_us=list(reversed(values)), no_match_us=values)
         metrics = search_timing.summarize('small', data)
-        for key in ('global_ms', 'scoped_ms'):
+        for key in ('global_ms', 'scoped_ms', 'no_match_ms'):
             self.assertEqual(metrics[key], {'n': 20, 'median': 10.5, 'p95': 19, 'max': 20})
         for changes in [dict(projects=1), dict(threads=600), dict(global_us=values[:-1]),
-                        dict(scoped_us=values + [1]), dict(scoped_us=[0] * 20), dict(global_us=[True] * 20)]:
+                        dict(scoped_us=values + [1]), dict(scoped_us=[0] * 20), dict(global_us=[True] * 20),
+                        dict(turns=20), dict(no_match_us=[]), dict(text_bytes=0)]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 search_timing.summarize('small', dict(data, **changes))
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Measure input to a visible matching reply in an isolated GPUI drawer and local Lever."""
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -69,9 +70,14 @@ def measure(lever, shell, size, root):
            'CROWBAR_LEVER_SOCKET': str(surface), 'CROWBAR_BIN': ''}
     with service(lever, root, env):
         pass
-    folders, rows = project_timing.fixture(size, root)
-    script = project_search.seed_script(str(root / 'state/lever.sqlite'), folders, rows)
+    history = size == 'history'
+    folders, rows = project_timing.fixture('large' if history else size, root)
+    database = root / 'state/lever.sqlite'
+    script = project_search.seed_script(str(database), folders, rows, history=history)
     subprocess.run([sys.executable, '-c', script], env=env, check=True)
+    with closing(sqlite3.connect(database)) as db:
+        text_bytes = db.execute("""SELECT sum(length(CAST(message AS BLOB)) + length(CAST(answer AS BLOB)))
+                                   FROM turns""").fetchone()[0]
     with service(lever, root, env) as request:
         projects = project_timing.register_projects(request, folders)
         deadline = time.monotonic() + 10
@@ -79,20 +85,23 @@ def measure(lever, shell, size, root):
             threads = request({'op': 'list'})['threads']
             if all(t.get('project') for t in threads):
                 break
-        project_search.verify(threads, rows, projects)
+        project_search.verify(threads, rows, projects, history=history)
         result = subprocess.check_output([shell, '--ignored', '--nocapture',
                                           'projects::search::timing::input_to_visible_passage'],
                                          env=env, text=True, timeout=90)
         data = json.loads(next(line.removeprefix('SEARCH_SAMPLES ') for line in result.splitlines()
                                if line.startswith('SEARCH_SAMPLES ')))
-    return data
+    return dict(data, text_bytes=text_bytes)
 
 
 def summarize(size, data):
-    if (data['projects'], data['threads']) != project_timing.SIZES[size]:
+    history = size == 'history'
+    projects, threads = project_timing.SIZES['large' if history else size]
+    turns = project_timing.LONG_TURNS + (threads - 1) * (project_search.HISTORY_TURNS if history else 1)
+    if (data['projects'], data['threads'], data['turns']) != (projects, threads, turns) or data['text_bytes'] <= 0:
         raise ValueError('unexpected fixture size')
     metrics = {}
-    for scope in ('global', 'scoped'):
+    for scope in ('global', 'scoped', 'no_match'):
         values = data[scope + '_us']
         if len(values) != 20 or any(type(v) is not int or v <= 0 for v in values):
             raise ValueError('expected 20 positive integer samples per scope')
@@ -110,7 +119,7 @@ def main():
     report = {'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
               'dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'])),
               'profile': 'release' if args.release else 'debug', 'target': 'GPUI'}
-    for size in ('small', 'large'):
+    for size in ('small', 'large', 'history'):
         with tempfile.TemporaryDirectory() as directory:
             data = measure(lever, shell, size, Path(directory))
         report[size] = dict(data, metrics=summarize(size, data))

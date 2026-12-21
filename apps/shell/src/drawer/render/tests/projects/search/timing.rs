@@ -20,7 +20,13 @@ fn input_to_visible_passage() {
     }
     let count = controller.project().saved.len();
     let total = controller.state().threads().len();
-    assert!(matches!((count, total), (2, 20) | (30, 600)));
+    let turns = controller
+        .state()
+        .threads()
+        .iter()
+        .map(|thread| thread.turns)
+        .sum::<u64>();
+    assert!(matches!((count, total, turns), (2, 20, 179) | (30, 600, 759 | 9744)));
     assert!(controller.state().no_harness());
     assert!(!controller.state().harness_started());
     let project = controller
@@ -47,6 +53,34 @@ fn input_to_visible_passage() {
     win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
     win.simulate_keystrokes("ctrl-k");
     win.run_until_parked();
+    let mut no_match = Vec::new();
+    for trial in 0..=20 {
+        assert!(!has(win, Role::Status, "No matches on this machine"));
+        let start = Instant::now();
+        win.simulate_input("egret");
+        let (elapsed, bounds) = loop {
+            let event = rx.recv_blocking().unwrap();
+            assert!(!matches!(event, AgentEvent::Disconnected | AgentEvent::Error { .. }));
+            deliver_event(&view, win, event);
+            let ready = start.elapsed().as_micros();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            if let Some(bounds) = tree.nodes.iter().find_map(|(_, node)| {
+                (node.role() == Role::Status && node.label() == Some("No matches on this machine"))
+                    .then(|| node.bounds())
+                    .flatten()
+            }) {
+                break (ready, bounds);
+            }
+        };
+        assert!(bounds.x0 >= 0. && bounds.y0 >= 0. && bounds.x1 <= 427. && bounds.y1 <= 860.);
+        assert!(control_bounds(&view, win, REPLY).is_none());
+        assert_eq!(focused(win), "Find work or a command");
+        if trial > 0 {
+            no_match.push(elapsed);
+        }
+        win.simulate_keystrokes("ctrl-a backspace");
+        win.run_until_parked();
+    }
     let mut measured = [Vec::new(), Vec::new()];
     for (scope, samples) in measured.iter_mut().enumerate() {
         if scope == 1 {
@@ -78,7 +112,7 @@ fn input_to_visible_passage() {
                 tree.nodes.iter().any(|(_, node)| {
                     node.role() == Role::MenuItem
                         && node.label().is_some_and(|text| {
-                            text.starts_with(excerpt) && text.contains(title) && text.contains(project)
+                            text.contains(excerpt) && text.contains(title) && text.contains(project)
                         })
                 })
             };
@@ -108,7 +142,12 @@ fn input_to_visible_passage() {
     }) {
         deliver_event(&view, win, rx.recv_blocking().unwrap());
     }
-    old_visible(&view, win);
+    if turns == 9744 {
+        passages::visible(&view, win, Some("search-passage-2"));
+        assert!(has(win, Role::Label, "Match in the saved reply"));
+    } else {
+        old_visible(&view, win);
+    }
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();
     assert!(selected(win).contains(EXCERPT));
@@ -120,6 +159,7 @@ fn input_to_visible_passage() {
     });
     println!(
         "SEARCH_SAMPLES {}",
-        json!({"projects":count, "threads":total, "global_us":measured[0], "scoped_us":measured[1]})
+        json!({"projects":count, "threads":total, "turns":turns, "global_us":measured[0], "scoped_us":measured[1],
+            "no_match_us":no_match})
     );
 }

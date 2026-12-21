@@ -3,26 +3,36 @@ from scenarios import drafts, project_timing
 from scenarios.agent_threads import StubModelSession
 
 
+HISTORY_TURNS = 16
 PASSAGE = 'The blue heron rests by the water.'
 MATCH = 'search-message:timing-0000:turn-2-reply'
 OTHER = 'search-message:timing-0001:turn-1-reply'
 
 
-def seed_script(database, folders, rows):
+def seed_script(database, folders, rows, *, history=False):
     base = project_timing.seed_script(database, folders, rows, answers={'timing-0001': 'Another blue heron.'})
     return base + f"""
 with closing(sqlite3.connect({('file:' + database + '?mode=rw')!r}, uri=True)) as db, db:
+    passage = {PASSAGE!r}
+    if {history!r}:
+        passage = 'Take the path around the lake, past the old wooden footbridge. ' * 2000 + passage + ' Walk on.' * 200
+        for thread, stamp in db.execute("SELECT id, created_at FROM threads WHERE id != 'timing-0000'"):
+            for number in range(2, {HISTORY_TURNS + 1}):
+                answer = ''.join({project_timing.LONG_ANSWER!r}.format(number=i) for i in range(number,number + 6))
+                db.execute('''INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
+                              VALUES (?,?,?,?,'done',?,?)''',
+                           (thread,number,f'Compare the next six routes starting at {{number}}.',answer,stamp,stamp+1))
     for number in range(2, {project_timing.LONG_TURNS + 1}):
-        answer = {PASSAGE!r} if number == 2 else f'Page {{number}}'
+        answer = passage if number == 2 else f'Page {{number}}'
         db.execute('''INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
                       VALUES ('timing-0000',?,?,?,'done',?,?)''',
                    (number, f'Read page {{number}}', answer, {rows[0][3]}, {rows[0][3] + 1}))
 """
 
 
-def verify(threads, rows, projects):
+def verify(threads, rows, projects, *, history=False):
     project_timing.verify_threads(threads[:1], rows[:1], projects, project_timing.LONG_TURNS)
-    project_timing.verify_threads(threads[1:], rows[1:], projects)
+    project_timing.verify_threads(threads[1:], rows[1:], projects, HISTORY_TURNS if history else 1)
 
 
 def run(session):
