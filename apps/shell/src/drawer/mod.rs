@@ -1385,6 +1385,7 @@ impl AgentSurface {
                     log::warn!("SHELL agent-surface dropped Focus({target:?}) without window");
                 }
             }
+            ViewEffect::OpenUrl(url) => self.open_secret_url(url, cx),
             ViewEffect::OpenFileReferencePicker => {
                 if let Some(window) = window {
                     self.open_file_picker(true, window, cx);

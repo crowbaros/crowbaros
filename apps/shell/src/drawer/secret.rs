@@ -10,7 +10,35 @@ use std::{cell::Cell, collections::BTreeMap};
 pub(super) struct SecretForm {
     pub(super) inputs: Vec<Entity<TextInput>>,
     last_focus: Cell<Option<(usize, Size<Pixels>)>>,
+    pub(super) link_failed: bool,
+    opening: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl AgentSurface {
+    fn private_form_mut(&mut self) -> Option<&mut SecretForm> {
+        self.scroll.decision.as_mut()?.secret.as_mut()
+    }
+
+    pub(super) fn open_secret_url(&mut self, url: String, cx: &mut Context<Self>) {
+        let launcher = self.model.read(cx).launcher_client.clone();
+        let Some(form) = self.private_form_mut() else { return };
+        form.link_failed = false;
+        form.last_focus.set(None);
+        let launch = cx.background_executor().spawn(async move { launcher.open_url(url) });
+        form.opening = Some(cx.spawn(async move |this, cx| {
+            if launch.await.is_err() {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(form) = this.private_form_mut() {
+                        form.link_failed = true;
+                        form.last_focus.set(None);
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+        cx.notify();
+    }
 }
 
 impl SecretForm {
@@ -48,6 +76,8 @@ impl SecretForm {
         Some(Self {
             inputs,
             last_focus: Cell::new(None),
+            link_failed: false,
+            opening: None,
             _subscriptions: subscriptions,
         })
     }

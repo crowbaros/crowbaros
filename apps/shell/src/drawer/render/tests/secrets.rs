@@ -342,6 +342,52 @@ fn private_answers_from_other_clients_and_timeouts_leave_only_the_label_and_outc
 }
 
 #[gpui::test]
+fn disconnecting_during_private_input_clears_the_fields_and_returns_focus_to_the_drawer(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    let fields = inputs(&view, win);
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    win.simulate_input("unfinished-fixture");
+    let model = view.read_with(win, |v, _| v.model.clone());
+    model.update(win, |m, _| {
+        m.agent.handle_event(crate::agent::AgentEvent::Disconnected);
+    });
+    win.update(|w, _| w.refresh());
+    frame(win);
+    assert_cleared(win, &fields);
+    win.simulate_keystrokes("x y z");
+    frame(win);
+    win.update(|w, cx| {
+        let drawer = view.read(cx);
+        assert!(drawer.focus.is_focused(w));
+        assert!(drawer.input.read(cx).text().is_empty());
+        assert!(drawer.model.read(cx).agent.current_draft().is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_failed_sign_in_link_shows_an_alert_only_in_the_active_private_form(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, win) = request_form(cx, json!([{"name":"secret","label":"Passphrase"}]), true, true);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    model.update(win, |m, _| {
+        m.launcher_client = crate::launcher_client::LauncherClient::with_socket(dir.path().join("absent.sock"));
+    });
+    click_drawer_control(&view, win, "subagent:helper");
+    frame(win);
+    click_drawer_control(&view, win, "secret-open:ask");
+    frame(win);
+    let message = "Could not open the link in your browser.";
+    assert!(super::projects::has(win, Role::Alert, message));
+    assert_sending(&view, win, None);
+    click_drawer_control(&view, win, "pending-ask-toggle:ask");
+    frame(win);
+    click_drawer_control(&view, win, "pending-ask-toggle:ask");
+    frame(win);
+    assert!(!super::projects::has(win, Role::Alert, message));
+    assert!(model.read_with(win, |m, _| m.agent.state().error().is_none()));
+}
+
+#[gpui::test]
 fn putting_the_drawer_away_wipes_fields_while_the_request_keeps_waiting(cx: &mut TestAppContext) {
     let (view, win) = single(cx);
     let fields = inputs(&view, win);

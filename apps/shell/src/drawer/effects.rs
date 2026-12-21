@@ -82,7 +82,6 @@ pub(super) enum ShellEffect {
         page: Option<String>,
     },
     OpenFile(String),
-    OpenUrl(String),
     Copy(String),
     AgentKeyboard(bool),
     SyncMarkOverlay,
@@ -105,6 +104,7 @@ pub(super) enum ViewEffect {
     SyncComposerMenu { list_open: bool, rail_open: bool },
     Focus(FocusTarget),
     OpenFileReferencePicker,
+    OpenUrl(String),
     ProjectFormOpened,
     ScrollToBottom,
     ScrollToBottomIfNearBottom,
@@ -164,7 +164,6 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
             RoutedEffect::Shell(Box::new(ShellEffect::OpenFolder(request, folder)))
         }
         AgentEffect::LaunchSettings { page } => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSettings { page })),
-        AgentEffect::OpenUrl(url) => RoutedEffect::Shell(Box::new(ShellEffect::OpenUrl(url))),
         AgentEffect::OpenFile(path) => RoutedEffect::Shell(Box::new(ShellEffect::OpenFile(path))),
         AgentEffect::Copy(text) => RoutedEffect::Shell(Box::new(ShellEffect::Copy(text))),
         AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(Box::new(ShellEffect::AgentKeyboard(to_surface))),
@@ -185,6 +184,7 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         }
         AgentEffect::Focus(target) => RoutedEffect::View(ViewEffect::Focus(target)),
         AgentEffect::OpenFileReferencePicker => RoutedEffect::View(ViewEffect::OpenFileReferencePicker),
+        AgentEffect::OpenUrl(url) => RoutedEffect::View(ViewEffect::OpenUrl(url)),
         AgentEffect::ProjectFormOpened => RoutedEffect::View(ViewEffect::ProjectFormOpened),
         AgentEffect::ScrollToBottom => RoutedEffect::View(ViewEffect::ScrollToBottom),
         AgentEffect::ScrollToBottomIfNearBottom => RoutedEffect::View(ViewEffect::ScrollToBottomIfNearBottom),
@@ -580,25 +580,6 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
             };
             launcher.launch_lever_settings(page.as_deref(), compositor, tx);
-            false
-        }
-        ShellEffect::OpenUrl(url) => {
-            let Some(thread) = model.read(cx).agent.state().thread().map(str::to_owned) else {
-                return false;
-            };
-            let launcher = model.read(cx).launcher_client.clone();
-            let tx = model.read(cx).tx.clone();
-            std::thread::spawn(move || {
-                if launcher.open_url(url).is_err() {
-                    let _ = tx.send(
-                        agent::AgentEvent::RowRefused {
-                            thread,
-                            message: "Could not open the link in your browser.".into(),
-                        }
-                        .into(),
-                    );
-                }
-            });
             false
         }
         ShellEffect::OpenFile(path) => {

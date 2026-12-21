@@ -417,7 +417,7 @@ impl Render for AgentSurface {
         };
         if composing
             && self.scroll.decision.as_ref().is_some_and(|focus| {
-                (changed && focus.panel.contains_focused(window, cx))
+                ((changed || (!self.reachable && focus.secret.is_some())) && focus.panel.contains_focused(window, cx))
                     || ((changed || short || !self.reachable) && focus.review.is_focused(window))
             })
             && let Some(previous) = window.focused(cx)

@@ -145,6 +145,21 @@ impl AgentSurface {
                 },
                 cx,
             )));
+            if form.link_failed {
+                let message = "Could not open the link in your browser.";
+                body = body.child(
+                    div()
+                        .id("secret-link-error")
+                        .role(Role::Alert)
+                        .aria_label(message)
+                        .w_full()
+                        .flex_none()
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.line(18.))
+                        .text_color(rgb(p.danger()))
+                        .child(message),
+                );
+            }
         }
         let reveal = form.field_to_reveal(window, cx);
         for (index, (field, input)) in secret.fields.iter().zip(&form.inputs).enumerate() {
