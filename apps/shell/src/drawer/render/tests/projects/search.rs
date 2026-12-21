@@ -44,7 +44,8 @@ fn setup(
     bind(cx);
     let (tx, commands) = CommandSender::capture_commands();
     model.update(cx, |m, _| m.agent_tx = Some(tx));
-    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, false, cx));
+    let popped = model.read_with(cx, |m, _| m.drawer_place.popped);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, popped, cx));
     win.simulate_resize(size(px(width), px(760.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.run_until_parked();
@@ -165,97 +166,117 @@ fn old_visible(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
 
 #[test]
 fn older_reply_opens_from_two_search_scopes_and_back_restores_the_same_result_query_and_draft_selection() {
-    for (width, pointer) in [(360., false), (760., true), (1024., false)] {
-        let (mut cx, model) = super::super::large_text_drawer(model);
-        let (view, win, commands) = setup(&mut cx, model, width);
-        win.simulate_keystrokes("end shift-left shift-left ctrl-k");
-        win.simulate_input("blue heron");
-        win.run_until_parked();
-        let global = query(&commands);
-        assert_eq!(global.text, "blue heron");
-        assert!(global.project.is_none());
-        deliver(&view, win, results(global.request, &[other(), old()]));
-        assert!(selected(win).contains("Another blue heron."));
-        win.simulate_keystrokes("tab");
-        win.run_until_parked();
-        let scoped = query(&commands);
-        assert_eq!(scoped.project.as_deref(), Some("one"));
-        deliver(&view, win, results(scoped.request, &[other(), old()]));
-        let title = selected(win);
-        for text in [EXCERPT, "Manuscript", "Books", "/studio/Books"] {
-            assert!(title.contains(text), "{title}");
+    use crate::theme::Theme;
+    for theme in [Theme::Dark, Theme::Light] {
+        for (width, popped, pointer) in [
+            (360., false, false),
+            (759., true, true),
+            (760., false, true),
+            (1023., false, false),
+            (1024., true, false),
+        ] {
+            check_older_reply(width, popped, pointer, theme);
         }
-        assert!(control_bounds(&view, win, "search-message:route:turn-1-reply").is_none());
-        let bounds = control_bounds(&view, win, OLD_ROW).unwrap();
-        assert!(
-            bounds.left() >= px(0.) && bounds.right() <= px(width) && bounds.bottom() <= px(760.),
-            "{bounds:?}"
-        );
-        click_drawer_control(&view, win, "search-scope");
-        let global = query(&commands);
-        assert_eq!(global.project, None);
-        deliver(&view, win, results(global.request, &[other(), old()]));
-        win.simulate_keystrokes("down");
-        win.run_until_parked();
-        assert_eq!(selected(win), title);
-        assert_eq!(focused(win), "Find work or a command");
-        if pointer {
-            click_drawer_control(&view, win, OLD_ROW);
-        } else {
-            win.simulate_keystrokes("enter");
-        }
-        let (request, link) = open(&commands);
-        assert_eq!(
-            link.point,
-            Some(ForkPoint {
-                turn: 2,
-                message: ForkMessage::Reply
-            })
-        );
-        deliver(&view, win, source(request));
-        for (first, before) in [(33, 97), (1, 33)] {
-            let sent: Vec<_> = commands.try_iter().collect();
-            assert!(
-                sent.iter().any(|cmd| *cmd
-                    == AgentCommand::EarlierTurns {
-                        thread: "old".into(),
-                        before
-                    }),
-                "{sent:?}"
-            );
-            no_harness(&sent);
-            deliver(
-                &view,
-                win,
-                json!({"reply":"turns","thread":"old","turns":turns(first,before-1),"more":first>1}),
-            );
-        }
-        old_visible(&view, win);
-        assert!(has(win, Role::Button, "Back to results"));
-        if pointer {
-            click_drawer_control(&view, win, "search-back");
-        } else {
-            win.simulate_keystrokes("alt-left");
-            win.run_until_parked();
-        }
-        assert_eq!(selected(win), title);
-        assert_eq!(focused(win), "Find work or a command");
-        win.simulate_keystrokes("enter");
-        assert_eq!(open(&commands).1, link);
-        win.simulate_keystrokes("escape");
-        win.run_until_parked();
-        win.update(|w, cx| {
-            let v = view.read(cx);
-            assert!(!v.navigation().search_open());
-            assert!(v.input.focus_handle(cx).is_focused(w));
-            assert_eq!(v.input.read(cx).text(), DRAFT);
-            assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 2));
-            let agent = &v.model.read(cx).agent;
-            assert_eq!(agent.current_draft(), DRAFT);
-            assert_eq!(agent.selected_project(), Some("one"));
-            assert!(agent.state().thread().is_none());
-        });
     }
+}
+
+fn check_older_reply(width: f32, popped: bool, pointer: bool, theme: crate::theme::Theme) {
+    let (mut cx, model) = super::super::large_text_drawer(model);
+    model.update(&mut cx, |m, _| {
+        m.preferences.theme = theme;
+        let mut active = crate::theme::embedded(&m.preferences);
+        active.text_size = super::super::text_size(20);
+        m.themes.as_mut().unwrap().active = active;
+        m.drawer_place.popped = popped;
+    });
+    let (view, win, commands) = setup(&mut cx, model, width);
+    win.simulate_keystrokes("end shift-left shift-left ctrl-k");
+    win.simulate_input("blue heron");
+    win.run_until_parked();
+    let global = query(&commands);
+    assert_eq!(global.text, "blue heron");
+    assert!(global.project.is_none());
+    deliver(&view, win, results(global.request, &[other(), old()]));
+    assert!(selected(win).contains("Another blue heron."));
+    win.simulate_keystrokes("tab");
+    win.run_until_parked();
+    let scoped = query(&commands);
+    assert_eq!(scoped.project.as_deref(), Some("one"));
+    deliver(&view, win, results(scoped.request, &[other(), old()]));
+    let title = selected(win);
+    for text in [EXCERPT, "Manuscript", "Books", "/studio/Books"] {
+        assert!(title.contains(text), "{title}");
+    }
+    assert!(control_bounds(&view, win, "search-message:route:turn-1-reply").is_none());
+    let bounds = control_bounds(&view, win, OLD_ROW).unwrap();
+    assert!(
+        bounds.left() >= px(0.) && bounds.right() <= px(width) && bounds.bottom() <= px(760.),
+        "{bounds:?}"
+    );
+    click_drawer_control(&view, win, "search-scope");
+    let global = query(&commands);
+    assert_eq!(global.project, None);
+    deliver(&view, win, results(global.request, &[other(), old()]));
+    win.simulate_keystrokes("down");
+    win.run_until_parked();
+    assert_eq!(selected(win), title);
+    assert_eq!(focused(win), "Find work or a command");
+    if pointer {
+        click_drawer_control(&view, win, OLD_ROW);
+    } else {
+        win.simulate_keystrokes("enter");
+    }
+    let (request, link) = open(&commands);
+    assert_eq!(
+        link.point,
+        Some(ForkPoint {
+            turn: 2,
+            message: ForkMessage::Reply
+        })
+    );
+    deliver(&view, win, source(request));
+    for (first, before) in [(33, 97), (1, 33)] {
+        let sent: Vec<_> = commands.try_iter().collect();
+        assert!(
+            sent.iter().any(|cmd| *cmd
+                == AgentCommand::EarlierTurns {
+                    thread: "old".into(),
+                    before
+                }),
+            "{sent:?}"
+        );
+        no_harness(&sent);
+        deliver(
+            &view,
+            win,
+            json!({"reply":"turns","thread":"old","turns":turns(first,before-1),"more":first>1}),
+        );
+    }
+    old_visible(&view, win);
+    assert!(has(win, Role::Button, "Back to results"));
+    if pointer {
+        click_drawer_control(&view, win, "search-back");
+    } else {
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+    }
+    assert_eq!(selected(win), title);
+    assert_eq!(focused(win), "Find work or a command");
+    win.simulate_keystrokes("enter");
+    assert_eq!(open(&commands).1, link);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.navigation().search_open());
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert_eq!(v.input.read(cx).text(), DRAFT);
+        assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 2));
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.current_draft(), DRAFT);
+        assert_eq!(agent.selected_project(), Some("one"));
+        assert!(agent.state().thread().is_none());
+    });
 }
 
 #[gpui::test]
@@ -607,4 +628,37 @@ fn an_arriving_page_keeps_the_selected_thread_and_current_controls_in_place(cx: 
     assert_eq!(selected(win), title);
     win.simulate_keystrokes("enter");
     assert_eq!(open(&commands).1.thread, "route");
+}
+
+#[gpui::test]
+fn duplicate_names_keep_the_folder_and_thread_number_when_background_activity_reorders_the_list(
+    cx: &mut TestAppContext,
+) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    deliver(&view, win, projects());
+    let mut list = json!({"event":"threads","threads":[
+        {"thread":"older","title":"Manuscript","project":"one","cwd":"/work/Books","started":1,"turns":1},
+        {"thread":"newer","title":"Manuscript","project":"one","cwd":"/work/Books","started":2,"turns":1},
+        {"thread":"third","title":"Manuscript","project":"two","cwd":"/other/Books","started":3,"turns":1}
+    ]});
+    deliver(&view, win, list.clone());
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("Manuscript");
+    deliver(&view, win, results(query(&commands).request, &[]));
+    let first = selected(win);
+    assert!(first.contains("#1") && first.contains("work/Books"), "{first}");
+    win.simulate_keystrokes("down");
+    win.run_until_parked();
+    let second = selected(win);
+    assert!(second.contains("#2") && second.contains("work/Books"), "{second}");
+    list["threads"].as_array_mut().unwrap().swap(0, 1);
+    deliver(&view, win, list);
+    assert_eq!(selected(win), second);
+    win.simulate_keystrokes("down down");
+    win.run_until_parked();
+    let third = selected(win);
+    assert!(third.contains("other/Books") && !third.contains('#'), "{third}");
+    win.simulate_keystrokes("enter");
+    assert_eq!(open(&commands).1.thread, "third");
 }

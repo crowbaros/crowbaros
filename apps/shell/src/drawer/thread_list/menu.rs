@@ -350,6 +350,9 @@ impl AgentSurface {
         let Some(menu) = self.navigation().thread_menu.clone() else {
             return;
         };
+        if menu.query.is_some() && !self.navigation().command_available(item, &self.model.read(cx).agent) {
+            return;
+        }
         let thread = menu.id.clone();
         let copy = |what| ThreadAction::Copy {
             thread: thread.clone(),

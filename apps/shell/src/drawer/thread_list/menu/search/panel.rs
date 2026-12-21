@@ -22,6 +22,7 @@ impl Label {
         project: Option<&ProjectSummary>,
         name: String,
         folder: String,
+        hint: Option<&rows::TitleHint>,
     ) -> Self {
         let place = if folder.is_empty() || name == folder {
             name
@@ -29,8 +30,16 @@ impl Label {
             format!("{name} · {folder}")
         };
         let mut title = rows::row_title_or_untitled(&row.title);
+        if let Some(hint) = hint {
+            title = format!("#{} · {title}", hint.number);
+        }
         if let Some(point) = link.point {
-            title = format!("Turn {} · {title}", point.turn);
+            let kind = match point.message {
+                ForkMessage::Message => "Message",
+                ForkMessage::Reply => "Reply",
+                ForkMessage::Steer(_) => "Steer",
+            };
+            title = format!("{kind} {} · {title}", point.turn);
         }
         let id = match link.point {
             Some(p) => format!(
@@ -105,7 +114,13 @@ impl Label {
 }
 
 impl Search {
-    fn label(&self, target: &Target, agent: &agent::AgentController, cx: &App) -> Option<Label> {
+    fn label(
+        &self,
+        target: &Target,
+        agent: &agent::AgentController,
+        hints: &HashMap<&str, rows::TitleHint>,
+        cx: &App,
+    ) -> Option<Label> {
         let projects = agent.project();
         let name = |p: &ProjectSummary| rows::project_name(p, &projects.saved);
         let path = |folder: &str| display_folder_path(folder, projects.browse_home.as_deref());
@@ -123,8 +138,20 @@ impl Search {
             Target::Work(link) => {
                 let thread = agent.state().threads().iter().find(|t| link.matches(t))?;
                 let project = link.project.as_deref().and_then(|id| projects.get(id));
-                let title = project.map_or_else(|| "No project".into(), name);
-                let mut label = Label::thread(thread, link, project, title, path(&thread.cwd));
+                let title = match project {
+                    Some(project) => name(project),
+                    None if link.project.is_some() => "Project unavailable".into(),
+                    None if !thread.project_choices.is_empty() => "Choose project".into(),
+                    None => "No project".into(),
+                };
+                let mut label = Label::thread(
+                    thread,
+                    link,
+                    project,
+                    title,
+                    path(&thread.cwd),
+                    hints.get(thread.thread.as_str()),
+                );
                 if link.point.is_some() {
                     let hit = self.page.matches.iter().find(|hit| hit.link == *link)?;
                     label.lines.insert(0, hit.excerpt.clone());
@@ -241,7 +268,17 @@ impl AgentSurface {
         let viewport = window.viewport_size();
         let width = (viewport.width - px(24.)).min(p.grow(512.));
         let top = (viewport.height * 0.10).min(px(80.));
-        let targets = self.navigation().search_targets(&self.model.read(cx).agent);
+        let agent = &self.model.read(cx).agent;
+        let targets = self.navigation().search_targets(agent);
+        let hints = if targets.iter().any(|target| matches!(target, Target::Work(_))) {
+            rows::thread_hints(agent)
+        } else {
+            HashMap::new()
+        };
+        let labels: Vec<_> = targets
+            .iter()
+            .map(|target| search.label(target, agent, &hints, cx))
+            .collect();
         let mut list = div()
             .id("search-list")
             .role(Role::Menu)
@@ -252,7 +289,7 @@ impl AgentSurface {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        for target in &targets {
+        for (target, label) in targets.iter().zip(labels) {
             let selected = search.selected.as_ref() == Some(target);
             if let Target::Command(entry) = target {
                 list = list.child(
@@ -260,7 +297,7 @@ impl AgentSurface {
                         .aria_selected(selected)
                         .flex_none(),
                 );
-            } else if let Some(label) = search.label(target, &self.model.read(cx).agent, cx) {
+            } else if let Some(label) = label {
                 list = list.child(label.render(target.clone(), selected, p, self, cx));
             }
         }

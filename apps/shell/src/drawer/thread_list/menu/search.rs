@@ -404,6 +404,12 @@ impl Navigation {
         self.thread_menu.as_ref().is_some_and(|menu| menu.query.is_some())
     }
 
+    pub(super) fn command_available(&self, item: MenuItem, agent: &agent::AgentController) -> bool {
+        self.search_targets(agent)
+            .iter()
+            .any(|target| matches!(target, Target::Command(entry) if entry.item == item && entry.enabled))
+    }
+
     pub(in crate::drawer) fn set_search_palette(&self, palette: crowbar_ui::UiPalette, cx: &mut App) {
         if let Some(search) = &self.search {
             search.field.update(cx, |field, _| field.set_palette(palette));
