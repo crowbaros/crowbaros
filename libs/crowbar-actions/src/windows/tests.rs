@@ -10,6 +10,7 @@ use crate::error::ErrorKind;
 struct FakeWindows {
     list: Result<Answer<WindowList>, ActionError>,
     op: Result<Answer<()>, ActionError>,
+    activate: Result<Answer<()>, ActionError>,
     close: Result<Answer<CloseOutcome>, ActionError>,
     seen: RefCell<Vec<WindowOp>>,
     closed: RefCell<Vec<String>>,
@@ -21,6 +22,7 @@ impl FakeWindows {
         Self {
             list: Ok(Answer::Done(sample_list())),
             op: Ok(op),
+            activate: Ok(Answer::Done(())),
             close: Ok(Answer::Done(CloseOutcome::Closed)),
             seen: RefCell::new(Vec::new()),
             closed: RefCell::new(Vec::new()),
@@ -37,7 +39,10 @@ impl WindowsPort for FakeWindows {
 
     fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError> {
         self.seen.borrow_mut().push(op.clone());
-        self.op.clone()
+        match op {
+            WindowOp::ActivateWindow { .. } => self.activate.clone(),
+            _ => self.op.clone(),
+        }
     }
 
     fn close(&self, window: &str) -> Result<Answer<CloseOutcome>, ActionError> {
@@ -157,7 +162,7 @@ fn each_action_sends_one_request_and_echoes_what_it_did() {
 }
 
 #[test]
-fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
+fn a_running_app_shows_its_window_on_a_person_workspace_before_an_agents() {
     let mut port = FakeWindows::answering(Answer::Done(()));
     port.list = Ok(Answer::Done(WindowList {
         workspace: 1,
@@ -185,7 +190,7 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
         ],
     }));
 
-    let focused = focus_app_window(&port, "com.crowbaros.StudioSettings").unwrap();
+    let focused = show_running_app(&port, "com.crowbaros.StudioSettings", None).unwrap();
     assert_eq!(
         focused,
         Some(WindowFocused {
@@ -193,77 +198,42 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
             focused: true,
         })
     );
-    assert_eq!(focus_app_window(&port, "com.crowbaros.LeverSettings").unwrap(), None);
+    assert_eq!(
+        show_running_app(&port, "com.crowbaros.LeverSettings", None).unwrap(),
+        None
+    );
 }
 
 #[test]
-fn a_launch_from_the_shell_brings_a_running_app_out_of_an_agents_workspace() {
-    let window = |id: &str, workspace: u32, display: Option<&str>, minimized: bool| WindowInfo {
-        id: id.into(),
-        app_id: "com.crowbaros.LeverSettings".into(),
-        title: "Lever Settings".into(),
-        workspace,
-        display: display.map(str::to_string),
-        focused: false,
-        minimized,
-        geometry: None,
+fn a_running_app_answers_a_launch_with_its_token_and_is_focused_where_fulcrum_does_not_take_one() {
+    let activate = |token: &str| WindowOp::ActivateWindow {
+        window: "0x2a".into(),
+        token: token.into(),
     };
-    let token = ("XDG_ACTIVATION_TOKEN", "0123456789abcdef");
-    let thread = ("CROWBAR_THREAD_ID", "t-1");
-    let unseen = window("0x10", AGENT_WORKSPACE, None, false);
-    let hidden = window("0x10", AGENT_WORKSPACE, None, true);
-    let visited = window("0x10", AGENT_WORKSPACE, Some("DP-1"), false);
-    let elsewhere = window("0x20", 5, Some("DP-1"), true);
-    for (windows, env, moved, focused) in [
-        (vec![unseen.clone()], vec![token], true, "0x10"),
-        (vec![hidden], vec![token], true, "0x10"),
-        (vec![visited], vec![token], false, "0x10"),
-        (vec![unseen.clone(), elsewhere], vec![token], false, "0x20"),
-        (vec![unseen.clone()], vec![], false, "0x10"),
-        (vec![unseen.clone()], vec![("XDG_ACTIVATION_TOKEN", "")], false, "0x10"),
-        (vec![unseen], vec![token, thread], false, "0x10"),
+    let focus = WindowOp::FocusWindow { window: "0x2a".into() };
+    let long = "a".repeat(129);
+    let refused = Ok(Answer::Refused(Refusal {
+        reason: crowbar_windows_op_v1::reason::INVALID_REQUEST,
+        message: "no".into(),
+    }));
+    let too_old = Err(ActionError::unavailable("too old"));
+    let taken = Ok(Answer::Done(()));
+    for (token, answer, seen) in [
+        (Some("0123abcd"), &taken, vec![activate("0123abcd")]),
+        (Some("0123abcd"), &refused, vec![activate("0123abcd"), focus.clone()]),
+        (Some("0123abcd"), &too_old, vec![activate("0123abcd"), focus.clone()]),
+        (Some("not a token"), &taken, vec![focus.clone()]),
+        (Some(long.as_str()), &taken, vec![focus.clone()]),
+        (Some(""), &taken, vec![focus.clone()]),
+        (None, &taken, vec![focus.clone()]),
     ] {
         let mut port = FakeWindows::answering(Answer::Done(()));
-        let case = format!("{windows:?} {env:?}");
-        port.list = Ok(Answer::Done(WindowList { workspace: 3, windows }));
-        let var = |name: &str| {
-            env.iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| OsString::from(value))
-        };
-        let shown = show_running_app(&port, "com.crowbaros.LeverSettings", var).unwrap();
-        assert_eq!(shown.unwrap().window, focused, "{case}");
-        let mut expected = vec![WindowOp::FocusWindow { window: focused.into() }];
-        if moved {
-            expected.insert(
-                0,
-                WindowOp::MoveWindow {
-                    window: focused.into(),
-                    workspace: 3,
-                },
-            );
-        }
-        assert_eq!(*port.seen.borrow(), expected, "{case}");
-        assert_eq!(
-            show_running_app(&port, "com.crowbaros.StudioSettings", var).unwrap(),
-            None
-        );
+        port.activate.clone_from(answer);
+        let shown = show_running_app(&port, "foot", token.map(OsString::from)).unwrap();
+        assert_eq!(shown.unwrap().window, "0x2a");
+        assert_eq!(*port.seen.borrow(), seen, "{token:?} {answer:?}");
+        assert_eq!(*port.listed.borrow(), 1);
     }
-}
-
-#[test]
-fn a_running_app_that_cannot_be_moved_is_still_focused() {
-    let mut port = FakeWindows::answering(Answer::Done(()));
-    port.op = Err(ActionError::unavailable("no"));
-    let mut listed = sample_list();
-    listed.windows.truncate(1);
-    listed.windows[0].workspace = AGENT_WORKSPACE;
-    listed.windows[0].display = None;
-    port.list = Ok(Answer::Done(listed));
-    let var = |name: &str| (name == "XDG_ACTIVATION_TOKEN").then(|| OsString::from("0123456789abcdef"));
-    assert!(show_running_app(&port, "foot", var).is_err());
-    let focus = WindowOp::FocusWindow { window: "0x2a".into() };
-    assert_eq!(port.seen.borrow().last(), Some(&focus));
 }
 
 #[test]

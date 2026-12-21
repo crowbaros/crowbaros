@@ -1273,7 +1273,7 @@ fn main() -> std::process::ExitCode {
                     let _ = show_running_app(
                         &SocketWindows::from_env(),
                         SettingsApp::StudioSettings.app_id(),
-                        |name| std::env::var_os(name),
+                        std::env::var_os("XDG_ACTIVATION_TOKEN"),
                     );
                     std::process::ExitCode::SUCCESS
                 }

@@ -248,6 +248,12 @@ pub enum WindowOp {
     FocusWindow {
         window: String,
     },
+    /// Brings a window to the person as the answer to their launch, and
+    /// spends the launch's token.
+    ActivateWindow {
+        window: String,
+        token: String,
+    },
     MinimizeWindow {
         window: String,
     },
@@ -363,8 +369,6 @@ pub fn focus_window(port: &dyn WindowsPort, args: &WindowsFocusArgs) -> Result<W
     })
 }
 
-/// The first open window matching `app_id`, preferring a person workspace over
-/// an Agent workspace.
 fn app_window<'a>(listed: &'a WindowList, app_id: &str) -> Option<&'a WindowInfo> {
     let mut windows = listed.windows.iter().filter(|w| w.app_id.eq_ignore_ascii_case(app_id));
     windows
@@ -373,54 +377,31 @@ fn app_window<'a>(listed: &'a WindowList, app_id: &str) -> Option<&'a WindowInfo
         .or_else(|| windows.next())
 }
 
-/// Focuses the first open window matching `app_id` (preferring a person
-/// workspace over an Agent workspace), returning `Ok(None)` when none matches.
-pub fn focus_app_window(port: &dyn WindowsPort, app_id: &str) -> Result<Option<WindowFocused>, ActionError> {
+/// Shows the person the app that already runs, after a second start handed it
+/// over. `token` is the start's `XDG_ACTIVATION_TOKEN`, which a launch from
+/// the shell carries: Fulcrum spends it to bring the window to the person.
+/// With no token, or one Fulcrum does not take, the window is focused where
+/// it is.
+pub fn show_running_app(
+    port: &dyn WindowsPort,
+    app_id: &str,
+    token: Option<OsString>,
+) -> Result<Option<WindowFocused>, ActionError> {
     let listed = list(port)?;
     let Some(target) = app_window(&listed, app_id) else {
         return Ok(None);
     };
-    focus_window(
-        port,
-        &WindowsFocusArgs {
-            window: target.id.clone(),
-        },
-    )
-    .map(Some)
-}
-
-/// Shows the person the app that already runs, after a second start handed it
-/// over. A start the shell launched carries an activation token in
-/// `XDG_ACTIVATION_TOKEN`, read through `var`: a window out of sight in an
-/// Agent's workspace then moves to the workspace that shows before
-/// [`focus_app_window`]. The token itself is not spent, so one that has
-/// expired still brings the window. A start with no token, or a thread's,
-/// only focuses the window, as does one whose move is refused.
-pub fn show_running_app(
-    port: &dyn WindowsPort,
-    app_id: &str,
-    var: impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<WindowFocused>, ActionError> {
-    let thread = var(crate::root_helper::ENV_THREAD_ID).is_some_and(|id| !id.is_empty());
-    let launched = var("XDG_ACTIVATION_TOKEN")
-        .and_then(|token| token.into_string().ok())
-        .is_some_and(|token| ActivationToken::try_from(token).is_ok());
-    if launched && !thread {
-        let listed = list(port)?;
-        if let Some(window) = app_window(&listed, app_id)
-            && window.workspace == AGENT_WORKSPACE
-            && window.display.is_none()
-        {
-            let _ = move_window(
-                port,
-                &WindowsMoveArgs {
-                    window: window.id.clone(),
-                    workspace: listed.workspace,
-                },
-            );
-        }
+    let window = target.id.clone();
+    if let Some(token) = token.and_then(|token| token.into_string().ok())
+        && ActivationToken::try_from(token.clone()).is_ok()
+        && let Ok(Answer::Done(())) = port.perform(&WindowOp::ActivateWindow {
+            window: window.clone(),
+            token,
+        })
+    {
+        return Ok(Some(WindowFocused { window, focused: true }));
     }
-    focus_app_window(port, app_id)
+    focus_window(port, &WindowsFocusArgs { window }).map(Some)
 }
 
 /// `windows close`: asks a window to close, as its own close would, and

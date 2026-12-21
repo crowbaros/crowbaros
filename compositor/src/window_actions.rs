@@ -632,6 +632,30 @@ impl State {
         Ok(())
     }
 
+    /// The person's launch is answered by a window of an app whose running
+    /// copy cannot present the launch's token itself (`activation.rs`).
+    fn activate_window(
+        &mut self,
+        client_id: ClientId,
+        version: u32,
+        id: NewId,
+        window: &str,
+        token: &str,
+    ) -> Result<(), ProtocolError> {
+        let object = self.make_windows_op(client_id, version, id, None)?;
+        let result = if self.locked() {
+            Err(LOCKED)
+        } else {
+            self.window_argument(window).and_then(|window| {
+                self.answer_launch(token, window)
+                    .then_some(())
+                    .ok_or((Refusal::Invalid, "no launch is waiting with that token"))
+            })
+        };
+        self.answer_windows_op(client_id, object, result);
+        Ok(())
+    }
+
     /// Handles a request on `crowbar_windows_v1`.
     pub(crate) fn windows_request(
         &mut self,
@@ -642,6 +666,9 @@ impl State {
         use crowbar_windows_v1::Request;
         let (id, action) = match request {
             Request::Destroy => return Ok(()),
+            Request::ActivateWindow { id, window, token } => {
+                return self.activate_window(client_id, version, id, &window, &token);
+            }
             Request::List { id } => return self.list_windows(client_id, version, id),
             Request::StartingApp { id } => return self.starting_app(client_id, version, id),
             Request::InhibitIdle { id } => {

@@ -145,7 +145,11 @@ fn main() -> std::process::ExitCode {
             Ok(AcquireOutcome::Forwarded(reply)) => {
                 return match reply {
                     ControlReply::Ok { .. } => {
-                        let _ = show_running_app(&SocketWindows::from_env(), APP_ID, |name| std::env::var_os(name));
+                        let _ = show_running_app(
+                            &SocketWindows::from_env(),
+                            APP_ID,
+                            std::env::var_os("XDG_ACTIVATION_TOKEN"),
+                        );
                         std::process::ExitCode::SUCCESS
                     }
                     ControlReply::Error { message } => {

@@ -45,16 +45,24 @@ impl State {
             ),
             xdg_activation_v1::Request::Activate { token, surface } => {
                 let surface = self.checked_surface(client_id, surface);
-                if let Some(announced) = self.launches_mut().answer(&token, Instant::now()) {
-                    if self.workspace_of(surface).is_some() {
-                        self.bring_launched_window(surface);
-                    } else {
-                        self.launches_mut().open_with(surface, announced);
-                    }
-                }
+                self.answer_launch(&token, surface);
                 Ok(())
             }
         }
+    }
+
+    /// Spends the token of the person's launch on the window that answers it.
+    /// Whether the token stood for a launch.
+    pub(crate) fn answer_launch(&mut self, token: &str, surface: SurfaceId) -> bool {
+        let Some(announced) = self.launches_mut().answer(token, Instant::now()) else {
+            return false;
+        };
+        if self.workspace_of(surface).is_some() {
+            self.bring_launched_window(surface);
+        } else {
+            self.launches_mut().open_with(surface, announced);
+        }
+        true
     }
 
     pub(crate) fn activation_token_request(
