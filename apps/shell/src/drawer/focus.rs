@@ -58,6 +58,7 @@ pub(super) fn activate_once(
 pub(super) struct DecisionFocus {
     pub(super) shown: Arc<PendingAskSnapshot>,
     pub(super) panel: FocusHandle,
+    pub(super) secret: Option<super::secret::SecretForm>,
     pub(super) heading: FocusHandle,
     pub(super) review: FocusHandle,
     displayed: Option<Rc<Cell<bool>>>,
@@ -68,6 +69,7 @@ impl DecisionFocus {
         Self {
             shown,
             panel: cx.focus_handle(),
+            secret: None,
             heading: cx.focus_handle().tab_stop(true),
             review: cx.focus_handle().tab_stop(true),
             displayed: None,

@@ -136,6 +136,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 name: "Always reject".into(),
             });
             t.requests.push(Request {
+                secret: None,
                 id: "changes".into(),
                 act: None,
                 subagent: None,
@@ -1132,6 +1133,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     (120, 0),
                 );
                 t.requests = vec![Request {
+            secret: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1203,6 +1205,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     (120, 0),
                 );
                 t.requests = vec![Request {
+                    secret: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1287,6 +1290,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 );
                 t.mode = Some("plan".into());
                 t.requests = vec![Request {
+            secret: None,
                     id: "r-plan".into(),
                     act: None,
                     subagent: None,
@@ -2045,6 +2049,7 @@ fn reviews(name: &str) -> Scene {
 
 fn coverage_question() -> Request {
     Request {
+        secret: None,
         id: "coverage".into(),
         act: None,
         subagent: None,

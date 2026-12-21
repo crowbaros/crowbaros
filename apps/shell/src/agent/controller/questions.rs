@@ -19,6 +19,28 @@ impl AgentController {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
+    pub(super) fn answer_secret(
+        &mut self,
+        request: String,
+        values: Option<BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if self.state.configured()
+            && self
+                .pending_ask()
+                .is_some_and(|ask| !ask.collapsed && ask.link.request == request)
+            && let Some(thread) = self.state.begin_secret_answer(&request, values.as_ref())
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::AnswerSecret {
+                thread,
+                request,
+                values,
+            }));
+            effects.push(AgentEffect::SyncAgentView);
+            effects.push(AgentEffect::NotifyDrawer);
+        }
+    }
+
     pub(super) fn answer_question(
         &mut self,
         request: String,

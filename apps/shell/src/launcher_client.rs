@@ -247,6 +247,13 @@ impl LauncherClient {
         self.done(&Request::OpenScreenshot { name: name.to_owned() })
     }
 
+    pub(crate) fn open_url(&self, url: String) -> Result<()> {
+        if crowbar_protocol::launcher::web_url_host(&url).is_none() {
+            bail!("Use an HTTP or HTTPS link with a valid host");
+        }
+        self.done(&Request::OpenUrl { url })
+    }
+
     pub(crate) fn open_file(&self, path: &Path) -> Result<()> {
         if !path.is_absolute() {
             bail!("Only an absolute file path can be opened");

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod secret;
+
 use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
@@ -300,6 +302,9 @@ impl AgentSurface {
         p: Palette,
     ) -> Div {
         let view = agent::request_view(turn_state, req);
+        if req.private() {
+            return secret::receipt(req, &view, p);
+        }
         let (status, status_color) = match &view {
             agent::RequestView::Waiting if !self.reachable => ("Paused".to_string(), p.muted),
             agent::RequestView::Waiting => ("Waiting for you".to_string(), p.warning()),
@@ -1159,6 +1164,33 @@ impl AgentSurface {
                 subagent_title,
                 sending,
             } => {
+                if request.private() {
+                    let label = request_card_heading(request, subagent_title.as_deref(), &request.title, false);
+                    let header = self
+                        .docked_ask_header(
+                            DockedAskHeader {
+                                toggle_id: format!("pending-ask-toggle:{}", request.id),
+                                lead: icon("clock", p.muted, 15.).into_any_element(),
+                                label,
+                                topic: None,
+                                collapsed: ask.collapsed,
+                                collapsed_summary: None,
+                                badges: if sending.is_some() {
+                                    vec!["Sending…".into()]
+                                } else if !self.reachable {
+                                    vec!["Paused".into()]
+                                } else {
+                                    Vec::new()
+                                },
+                                dismiss: None,
+                            },
+                            p,
+                            cx,
+                        )
+                        .when(tight, |d| d.py(px(3.)));
+                    let panel = decision(false).child(header);
+                    return self.private_panel(panel, ask, scroll, p, window, cx);
+                }
                 let waiting = sending.is_none();
                 let interactive = self.reachable && waiting;
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };

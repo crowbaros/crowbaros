@@ -93,6 +93,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
             answer: "once".into(),
             name: "Allow once".into(),
         }],
+        secret: None,
         questions: Vec::new(),
         state,
         answer: (state == RequestState::Answered).then(|| "once".into()),

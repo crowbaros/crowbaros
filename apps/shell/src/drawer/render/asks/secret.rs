@@ -1,0 +1,227 @@
+use super::*;
+use crate::drawer::focus::{reveal_on_focus, reveal_picker_row};
+use crowbar_protocol::launcher::web_url_host;
+
+pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palette) -> Div {
+    let status = match view {
+        agent::RequestView::Answered(status) => status.clone(),
+        agent::RequestView::Withdrawn if req.answer.as_deref() == Some("timed_out") => "Timed out".into(),
+        agent::RequestView::Withdrawn => "Withdrawn".into(),
+        agent::RequestView::Waiting => "Waiting for you".into(),
+        agent::RequestView::Sending(_) => "Sending…".into(),
+    };
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(4.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.line(18.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(rgb(p.text))
+                .child(req.title.clone()),
+        )
+        .child(div().flex_none().text_color(rgb(p.muted)).child(status))
+}
+
+fn button(id: String, label: &str, primary: bool, enabled: bool, p: Palette) -> Stateful<Div> {
+    let colors = controls::button_colors(p, primary && enabled);
+    div()
+        .id(SharedString::from(id))
+        .role(Role::Button)
+        .aria_label(label.to_owned())
+        .aria_disabled(!enabled)
+        .relative()
+        .min_h(p.grow(style::CONTROL))
+        .px(px(10.))
+        .py(px(3.))
+        .rounded(px(style::RADIUS_S))
+        .border_1()
+        .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
+        .when_some(colors.bg, |d, bg| d.bg(rgb(bg)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .text_size(p.interface.px(style::UI))
+        .text_color(rgb(if enabled { colors.text } else { p.muted }))
+        .font_weight(FontWeight::MEDIUM)
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .tab_index(0)
+                .focus(move |s| s.border_dashed().border_color(rgb(colors.focus_border)))
+                .hover(move |s| {
+                    if let Some(bg) = colors.hover_bg {
+                        s.bg(rgb(bg))
+                    } else {
+                        s.opacity(0.9)
+                    }
+                })
+        })
+        .when(!enabled, |d| d.bg(rgb(style::hover_fill(p))))
+}
+
+impl AgentSurface {
+    pub(super) fn private_panel(
+        &self,
+        panel: Stateful<Div>,
+        ask: &Arc<agent::PendingAskSnapshot>,
+        scroll: ScrollHandle,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(secret) = ask.private_request() else {
+            return panel;
+        };
+        let Some(form) = self.decision_focus().and_then(|focus| focus.secret.as_ref()) else {
+            return panel;
+        };
+        let short = chrome::short_display(window, p);
+        let pad = if short { 6. } else { 12. };
+        let mut body = div()
+            .id("private-input-scroll")
+            .w_full()
+            .min_h_0()
+            .max_h((window.viewport_size().height - px(265.)).clamp(px(72.), p.grow(390.)))
+            .overflow_y_scroll()
+            .px(px(pad))
+            .pb(px(4.))
+            .flex()
+            .flex_col()
+            .gap(px(if short { 4. } else { 8. }))
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .text_size(p.interface.px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .line_height(p.interface.line(18.))
+                    .child("Temporary file · up to 24h · not saved in chat"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .text_size(p.interface.px(style::BODY))
+                    .text_color(rgb(p.text))
+                    .line_height(p.interface.line(20.))
+                    .child(secret.reason.clone()),
+            );
+        if let Some(host) = secret.url.as_deref().and_then(web_url_host) {
+            let label = format!("Open {host}");
+            let request = ask.link.request.clone();
+            let id = format!("secret-open:{request}");
+            let open = button(id.clone(), &label, false, true, p)
+                .max_w_full()
+                .child(self.control(id, false))
+                .child(icon("link", p.text, 14.).flex_none())
+                .child(div().min_w_0().child(label));
+            let open = reveal_on_focus(open, &[&scroll], window, cx);
+            body = body.child(div().flex().flex_none().child(activate_once(
+                open,
+                move |this, w, cx| {
+                    this.dispatch_intent(AgentIntent::OpenSecretUrl(request.clone()), w, cx);
+                },
+                cx,
+            )));
+        }
+        for (index, (field, input)) in secret.fields.iter().zip(&form.inputs).enumerate() {
+            let label = if field.optional {
+                format!("{} (optional)", field.label)
+            } else {
+                field.label.clone()
+            };
+            let focused = input.focus_handle(cx).is_focused(window);
+            let mut row = div().flex().items_center().gap(px(4.)).w_full().child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .child(input.clone())
+                    .child(self.control(format!("secret-field:{}:{index}", ask.link.request), false)),
+            );
+            if field.secret {
+                let masked = input.read(cx).is_masked();
+                let id = format!("secret-reveal:{}:{index}", ask.link.request);
+                let tip = format!("{} {}", if masked { "Show" } else { "Hide" }, field.label);
+                let toggle = button(id.clone(), &format!("Show {}", field.label), false, true, p)
+                    .flex_none()
+                    .size(p.grow(34.))
+                    .px_0()
+                    .aria_toggled(if masked { Toggled::False } else { Toggled::True })
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+                    .child(self.control(id, false))
+                    .child(icon(if masked { "eye" } else { "eye-off" }, p.text, 17.));
+                let toggle = reveal_on_focus(toggle, &[&scroll], window, cx);
+                let shown = ask.clone();
+                row = row.child(activate_once(
+                    toggle,
+                    move |this, _, cx| {
+                        if let Some(focus) = this.decision_focus()
+                            && focus.shown.same_request(&shown)
+                            && let Some(input) = focus.secret.as_ref().and_then(|form| form.inputs.get(index))
+                        {
+                            input.update(cx, |input, cx| input.set_masked(!input.is_masked(), cx));
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ));
+            }
+            body = body.child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .when(focused, |d| d.child(reveal_picker_row(&[&scroll])))
+                    .child(
+                        div()
+                            .text_size(p.interface.px(style::SMALL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .line_height(p.interface.line(18.))
+                            .child(label),
+                    )
+                    .child(row),
+            );
+        }
+        let complete = form.complete(secret, cx);
+        let mut actions = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap(px(6.))
+            .px(px(pad))
+            .py(px(if short { 4. } else { 8. }));
+        for (label, submit, enabled) in [("Decline", false, true), ("Submit", true, complete)] {
+            let id = format!("secret-{}:{}", label.to_lowercase(), ask.link.request);
+            let shown = ask.clone();
+            let choice = button(id.clone(), label, submit, enabled, p)
+                .child(self.control(id, false))
+                .child(label);
+            actions = actions.child(choice.when(enabled, |button| {
+                activate_once(
+                    button,
+                    move |this, w, cx| {
+                        this.answer_private(&shown, submit, w, cx);
+                    },
+                    cx,
+                )
+            }));
+        }
+        panel
+            .min_h_0()
+            .child(Self::request_details(body, scroll, false, p))
+            .child(actions)
+    }
+}

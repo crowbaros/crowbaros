@@ -584,6 +584,11 @@ pub(crate) enum AgentCommand {
         request: String,
         responses: BTreeMap<String, String>,
     },
+    AnswerSecret {
+        thread: String,
+        request: String,
+        values: Option<BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
+    },
     AnswerShare {
         thread: String,
         request: String,

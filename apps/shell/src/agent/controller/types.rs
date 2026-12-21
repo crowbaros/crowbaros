@@ -6,7 +6,7 @@ pub(crate) use drafts::{DraftArchive, RecheckDraft, Submission};
 pub(crate) use navigation::{DrawerHistory, Selection};
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use super::super::types::{
     AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name, is_terminal_app,
@@ -936,6 +936,15 @@ pub(crate) struct PendingAskSnapshot {
 }
 
 impl PendingAskSnapshot {
+    pub(crate) fn private_request(&self) -> Option<&crowbar_protocol::lever::SecretRequest> {
+        match &self.kind {
+            PendingAskKind::Request {
+                request, sending: None, ..
+            } if request.private() && !self.collapsed => request.secret.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn same_request(&self, other: &Self) -> bool {
         self.link == other.link && self.kind == other.kind
     }
@@ -1014,6 +1023,11 @@ pub(crate) enum AgentIntent {
     /// Fulcrum reported the global stop key binding (`Super+Escape`), which already
     /// halted Fulcrum's Agent input; Lever still needs `stop-all`.
     StopAllFromCompositor,
+    AnswerSecret {
+        request: String,
+        values: Option<BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
+    },
+    OpenSecretUrl(String),
     AnswerRequest {
         request: String,
         answer: String,
@@ -1226,6 +1240,7 @@ pub(crate) enum AgentEffect {
     },
     /// Opens a local file path in the default desktop app via the launcher service.
     OpenFile(String),
+    OpenUrl(String),
     /// Puts text on the person's clipboard.
     Copy(String),
     AgentKeyboard(bool),

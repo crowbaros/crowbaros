@@ -432,6 +432,7 @@ impl Render for AgentSurface {
             });
         }
         if changed {
+            self.clear_private_inputs(cx);
             self.scroll.decision = ask.map(|ask| DecisionFocus::new(ask.clone(), cx));
         } else if let (Some(focus), Some(ask)) = (&mut self.scroll.decision, ask) {
             focus.shown = ask.clone();
@@ -442,7 +443,15 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            focus.show_choices(visible, !previous.decision_choices.is_empty(), window);
+            let was_visible = focus.secret.is_some() || !previous.decision_choices.is_empty();
+            if let Some(secret) = ask.private_request().filter(|_| visible && self.reachable) {
+                if focus.secret.is_none() {
+                    focus.secret = super::secret::SecretForm::new(secret, p.to_ui_palette(), cx);
+                }
+            } else if let Some(form) = focus.secret.take() {
+                form.clear(cx);
+            }
+            focus.show_choices(visible, was_visible, window);
         }
         let compact_thread = in_thread && chrome::short_display(window, p);
         let bottom_padding = if compact_thread {
@@ -1192,7 +1201,7 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     return;
                 }
-                if this.request_key(key, w, cx) {
+                if this.request_key(key, w, cx) || this.private_key(event, w, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -1546,7 +1555,7 @@ impl Render for AgentSurface {
                     && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
                     && this.accepts_request_keys(w, cx)
-                    && let Some(shown) = shown_ask.as_ref()
+                    && let Some(shown) = shown_ask.as_ref().filter(|ask| ask.private_request().is_none())
                     && let Some(ask) = this.answering_ask(&shown.link.thread, cx)
                     && shown.same_request(&ask)
                     && shown.collapsed == ask.collapsed

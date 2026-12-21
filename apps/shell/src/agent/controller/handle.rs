@@ -901,6 +901,8 @@ impl AgentController {
                 AgentIntent::Enter
                     | AgentIntent::AskToggleCollapsed
                     | AgentIntent::AnswerWaiting(_)
+                    | AgentIntent::AnswerSecret { .. }
+                    | AgentIntent::OpenSecretUrl(_)
                     | AgentIntent::AnswerRequest { .. }
                     | AgentIntent::AnswerShare { .. }
                     | AgentIntent::QuestionAdvance { .. }
@@ -1227,6 +1229,22 @@ impl AgentController {
                 self.in_hand.stop_all();
                 self.sync_stopping(&mut effects);
                 self.stop_all_hands(&mut effects);
+            }
+            AgentIntent::AnswerSecret { request, values } => {
+                self.answer_secret(request, values, &mut effects);
+            }
+            AgentIntent::OpenSecretUrl(request) => {
+                if let Some(ask) = self.pending_ask()
+                    && !ask.collapsed
+                    && ask.link.request == request
+                    && let super::types::PendingAskKind::Request {
+                        request, sending: None, ..
+                    } = ask.kind
+                    && let Some(url) = request.secret.and_then(|secret| secret.url)
+                    && crowbar_protocol::launcher::web_url_host(&url).is_some()
+                {
+                    effects.push(AgentEffect::OpenUrl(url));
+                }
             }
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);

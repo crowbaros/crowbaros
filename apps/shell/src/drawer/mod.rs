@@ -13,6 +13,7 @@ mod project_folder;
 mod reading;
 mod render;
 pub(crate) mod rows;
+mod secret;
 pub(crate) mod selection;
 mod style;
 mod thread_list;
@@ -530,6 +531,7 @@ impl AgentSurface {
             composer.set_suggestion(model.read(cx).agent.suggestion().map(str::to_owned), cx);
             composer
         });
+        cx.on_release(|this, cx| this.clear_private_inputs(cx)).detach();
         let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
             let field = crowbar_ui::TextInput::new("Project name", 128, cx)
@@ -698,6 +700,9 @@ impl AgentSurface {
         self.input.update(cx, |input, _| input.palette = p);
         self.quotes.card.set_palette(p, cx);
         self.project_folder_input.set_palette(ui_p, cx);
+        if let Some(form) = self.decision_focus().and_then(|focus| focus.secret.as_ref()) {
+            form.set_palette(ui_p, cx);
+        }
         for field in [
             &self.project_name_input,
             &self.filter_input,
@@ -843,6 +848,7 @@ impl AgentSurface {
     fn focus_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ask = self.model.read(cx).agent.pending_ask();
         if let Some(ask) = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_))) {
+            self.clear_private_inputs(cx);
             let decision = focus::DecisionFocus::new(std::sync::Arc::new(ask), cx);
             window.focus(&decision.heading, cx);
             self.scroll.decision = Some(decision);
