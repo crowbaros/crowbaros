@@ -154,6 +154,9 @@ impl Overlay {
                             && let Screen::Pick(picker, _) = &mut s.screen
                         {
                             picker.press_guide(coords(&picker.target, event.position, w));
+                            if picker.dragging() {
+                                s.empty_recall = None;
+                            }
                             cx.notify();
                         }
                     }))
@@ -180,6 +183,7 @@ impl Overlay {
             Mode::Smart if small && !edit => "Drag or click · Save + copy".into(),
             Mode::Smart if picker.annotate => "Drag or click to edit".into(),
             Mode::Smart => "Drag or click to save and copy".into(),
+            Mode::Region if pixels.is_none() && !small => "Drag or press Enter to set a corner".into(),
             Mode::Region if pixels.is_none() => "Drag a region".into(),
             Mode::Window if picker.target.windows.is_empty() => "No windows here".into(),
             Mode::Window if pixels.is_none() => "Point at a window".into(),
@@ -222,9 +226,9 @@ impl Overlay {
                         if !event.is_keyboard()
                             && s.sheet.is_none()
                             && !s.busy
-                            && let Screen::Pick(picker, _) = &mut s.screen
+                            && let Screen::Pick(picker, frozen) = &mut s.screen
                         {
-                            picker.aspect.cycle(false);
+                            picker.cycle_aspect(false, frozen);
                             cx.notify();
                         }
                     }));

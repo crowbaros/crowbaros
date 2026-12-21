@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod toolbar;
 
 use super::{
     Overlay, Palette, Pt, button, card,
@@ -7,11 +8,11 @@ use super::{
 };
 use crate::screenshot::{
     Output,
-    editor::{Editor, EditorLayout, Tool, canvas},
+    editor::{COLORS, Editor, EditorLayout, Tool, ToolStyle, canvas, stroke_width},
     input::Action,
     menu::EditMenu,
 };
-use crowbar_markup::{Arrow, Spotlight};
+use crowbar_markup::{Arrow, Redaction, Spotlight};
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
@@ -50,7 +51,8 @@ fn tool_name(editor: &Editor, short: bool) -> &'static str {
         Tool::Text if editor.pill => "Text pill",
         Tool::Cut if editor.insert => name("Insert strip", "Insert"),
         Tool::Cut => "Cut strip",
-        Tool::Redact if editor.mosaic => name("Redact · Mosaic", "Mosaic"),
+        Tool::Redact if editor.redaction == Redaction::Mosaic => name("Redact · Mosaic", "Mosaic"),
+        Tool::Redact if editor.redaction == Redaction::Blur => name("Redact · Blur", "Blur"),
         Tool::Spotlight => match editor.spotlight {
             Spotlight::Ellipse => name("Spotlight · Oval", "Spot oval"),
             Spotlight::Rectangle => name("Spotlight · Box", "Spot box"),
@@ -61,11 +63,11 @@ fn tool_name(editor: &Editor, short: bool) -> &'static str {
 }
 
 pub(super) fn size_label(editor: &Editor) -> String {
-    if editor.selected.is_some() {
+    if editor.selected.is_some() && !ToolStyle::current(editor).is_some_and(ToolStyle::has_width) {
         return "Size".into();
     }
-    let width = editor.label.as_ref().map_or(editor.width, |label| label.width);
-    format!("{width:.1} px")
+    let width = (stroke_width(editor) * 10.).round() / 10.;
+    format!("{width} px")
 }
 
 impl Output {
@@ -84,7 +86,7 @@ impl EditorLayout {
     fn bar(self, p: Palette) -> Div {
         panel(p)
             .p(px(self.padding))
-            .gap(px(if self.single { 2. } else { 4. }))
+            .gap(px(self.gap))
             .text_size(p.interface.px(if self.single { 12. } else { 13. }))
             .rounded(px(if self.single { 9. } else { 11. }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
@@ -97,6 +99,34 @@ impl EditorLayout {
             .whitespace_nowrap()
             .px(px(if self.single { 3. } else { 7. }))
     }
+}
+
+pub(super) fn swatch(color: u32, editor: &Editor, p: Palette) -> Stateful<Div> {
+    let current = editor.current_color() == color;
+    let (index, name) = COLORS
+        .iter()
+        .position(|&value| color == value)
+        .map_or((COLORS.len(), "Sampled color".to_owned()), |index| {
+            (index, format!("Color {}", index + 1))
+        });
+    let ink = if crowbar_theme::contrast_ratio(color, 0) > 4.5 {
+        0
+    } else {
+        0xffffff
+    };
+    button(("ink", index), name, p, false)
+        .aria_toggled(current.into())
+        .aria_description(format!("#{color:06X}"))
+        .when(index < COLORS.len(), |el| el.aria_keyshortcuts((index + 1).to_string()))
+        .child(
+            crowbar_ui::compact::color_sample(p.ui, color)
+                .size(px(18.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(current, |el| el.child(p.icon(Icon::Check, ink, 13.))),
+        )
 }
 
 fn style_button(
@@ -131,7 +161,13 @@ fn style_button(
     hint(btn, "Color and size · P".into(), p)
 }
 
-fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
+fn tool_button(
+    editor: &Editor,
+    layout: EditorLayout,
+    size: Pt,
+    p: Palette,
+    cx: &mut Context<Overlay>,
+) -> Stateful<Div> {
     let narrow = size.x < 320.;
     let short = size.x < 465.;
     let name = tool_name(editor, short);
@@ -164,10 +200,17 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                 s.edit_menu(EditMenu::Tools, w, cx);
             }
         }));
+    hint(tools, format!("{} · Tools (M)", tool_name(editor, false)), p)
+}
+
+fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
+    let narrow = size.x < 320.;
     let crop = editor.picture().crop;
     let fit = layout
         .control("fit", "Fit to screen", p, false)
         .aria_keyshortcuts("0")
+        .aria_description(format!("{} × {} px", crop.width, crop.height))
+        .when(layout.inline, |b| b.px(px(4.)))
         .child(if size.x >= 550. {
             format!("Fit  {} × {}", crop.width, crop.height)
         } else {
@@ -178,13 +221,14 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                 s.action(Action::Fit, w, cx);
             }
         }));
-    layout
-        .bar(p)
-        .id("edit-tools")
-        .role(Role::Group)
-        .aria_label("Screenshot tools")
-        .child(hint(tools, format!("{} · Tools (M)", tool_name(editor, false)), p))
-        .child(style_button(editor, layout, p, narrow, cx))
+    let row = div().flex().items_center().gap(px(layout.gap));
+    let row = if layout.inline {
+        layout.tools(row, editor, p, cx)
+    } else {
+        row.child(tool_button(editor, layout, size, p, cx))
+            .child(style_button(editor, layout, p, narrow, cx))
+    };
+    let row = row
         .children(
             [
                 (Icon::Undo, "Undo", "Ctrl+Z", editor.document.can_undo(), Action::Undo),
@@ -219,7 +263,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .when(!layout.single, |bar| {
             bar.child(hint(fit, "Fit to screen · 0".into(), p)).child(hint(
                 help_button(p, cx).size(px(layout.row)).px_0(),
-                "Shortcuts".into(),
+                "Shortcuts · ?".into(),
                 p,
             ))
         })
@@ -238,7 +282,15 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                         }
                     })),
             )
-        })
+        });
+    layout
+        .bar(p)
+        .id("edit-tools")
+        .role(Role::Group)
+        .aria_label("Screenshot tools")
+        .flex_col()
+        .child(row)
+        .when(layout.inline, |bar| bar.children(layout.styles(editor, p, cx)))
 }
 
 fn outputs(layout: EditorLayout, compact: bool, p: Palette, cx: &mut Context<Overlay>) -> Div {
@@ -310,11 +362,14 @@ impl Overlay {
         if let Some(label) = &editor.label {
             let at = editor.viewport(canvas(size)).screen(label.point);
             let width = 360f32.min(size.x - 16.).max(1.);
-            let top = at.y.clamp(8., (size.y - layout.strip_height() - 48.).max(8.));
+            let min_top = if layout.inline { layout.strip_height() + 8. } else { 8. };
+            let top = at.y.clamp(min_top, (size.y - layout.strip_height() - 48.).max(min_top));
             let left = at.x.clamp(8., (size.x - width - 8.).max(8.));
             let bar = layout
                 .bar(p)
-                .child(style_button(editor, layout, p, size.x < 300., cx))
+                .when(!layout.inline, |bar| {
+                    bar.child(style_button(editor, layout, p, size.x < 300., cx))
+                })
                 .child(
                     layout
                         .control("cancel-label", "Cancel label", p, false)
@@ -336,6 +391,13 @@ impl Overlay {
                         })),
                 );
             return el
+                .when(layout.inline, |el| {
+                    el.child(
+                        strip(true)
+                            .top(px(layout.inset))
+                            .child(layout.bar(p).children(layout.styles(editor, p, cx))),
+                    )
+                })
                 .child(
                     div()
                         .id("label-field")

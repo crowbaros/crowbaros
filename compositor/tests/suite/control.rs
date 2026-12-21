@@ -675,19 +675,29 @@ fn screenshot_shortcuts_only_request_a_persons_unlocked_display() {
     app.open_toplevel("Capture target", "test.capture", (300, 200), 0xffffffff)
         .unwrap();
     let mut control = Control::connect(&compositor);
-    let shortcuts: [&[u32]; 3] = [&[99], &[125, 42, 31], &[125, 29, 56, 46]];
-    for chord in shortcuts {
+    let shortcuts = [
+        (&[99][..], "screenshot"),
+        (&[125, 42, 31], "screenshot"),
+        (&[125, 29, 56, 46], "screenshot"),
+        (&[42, 99], "edit_last_screenshot"),
+        (&[125, 42, 18], "edit_last_screenshot"),
+        (&[126, 54, 18], "edit_last_screenshot"),
+    ];
+    for (chord, event) in shortcuts {
         compositor.chord(chord);
-        assert_eq!(control.message(), r#"{"event":"screenshot"}"#);
+        assert_eq!(control.message(), format!(r#"{{"event":"{event}"}}"#));
         assert!(!common::keys_heard(&mut app).contains(chord.last().unwrap()));
     }
     compositor.chord(&[125, 29, 56, 42, 46]);
+    compositor.chord(&[125, 18]);
+    compositor.chord(&[125, 29, 42, 18]);
+    compositor.chord(&[125, 56, 42, 18]);
     let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
     assert!(reply.contains(r#""output":"TEST-1""#), "{reply}");
     assert!(reply.contains(r#""windows":[[48,48,300,200]]"#), "{reply}");
     assert_eq!(control.ask(r#"{"op":"lock"}"#), r#"{"event":"locked"}"#);
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
-    for chord in shortcuts {
+    for (chord, _) in shortcuts {
         compositor.chord(chord);
     }
     assert!(control.ask(r#"{"op":"prepare_screenshot"}"#).contains("desktop locked"));

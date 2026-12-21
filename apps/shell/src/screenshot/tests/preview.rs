@@ -44,7 +44,7 @@ fn fits(view: &mut VisualTestContext, width: i32, height: i32, first: &'static s
     view.simulate_resize(frame);
     view.run_until_parked();
     let mut seen = vec![];
-    for name in [first, "Copy", "Edit", "Close"] {
+    for name in [first, "Copy", "Edit", "Ask", "Close"] {
         let b = view.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
         assert!(
             b.left() >= px(2.)
@@ -85,7 +85,7 @@ fn a_draft_fits_the_same_window_to_display_changes_without_losing_the_picture(cx
     let full = view.update(|w, _| w.bounds().size);
     for (width, height) in [(320, 200), (213, 133), (320, 200), (640, 400), (1280, 800)] {
         display(cx, width, height);
-        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.executor().advance_clock(Duration::from_millis(500));
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.screenshot_notice), Some(handle));
         fits(&mut view, width, height, "Save");
@@ -162,13 +162,16 @@ fn a_save_error_leaves_the_draft_and_its_actions_available(cx: &mut TestAppConte
     let model = test_model(LauncherClient::default(), cx);
     let mut view = draft(&model, cx);
     click(&mut view, "Save");
+    let position = view.debug_bounds("Save").unwrap().center();
+    view.simulate_mouse_move(position, None, Default::default());
+    view.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(20));
     cx.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
     assert!(cx.read_from_clipboard().is_none());
     let tree = crowbar_ui::assert_window_tree(&mut view);
     assert!(tree.find(Role::Status, "Save failed").is_some());
-    for name in ["Save", "Copy", "Edit", "Close"] {
+    for name in ["Save", "Copy", "Edit", "Ask", "Close"] {
         assert!(!tree.find(Role::Button, name).unwrap().disabled);
     }
     click(&mut view, "Copy");
@@ -226,7 +229,7 @@ fn the_smallest_preview_keeps_the_thumbnail_and_each_result_legible() {
 }
 
 #[gpui::test]
-fn a_preview_expires_seven_seconds_after_the_pointer_leaves_its_window(cx: &mut TestAppContext) {
+fn a_preview_expires_five_seconds_after_the_pointer_leaves_its_window(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut view = draft(&model, cx);
     click(&mut view, "Copy");
@@ -242,7 +245,7 @@ fn a_preview_expires_seven_seconds_after_the_pointer_leaves_its_window(cx: &mut 
         modifiers: Default::default(),
     });
     view.run_until_parked();
-    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.executor().advance_clock(Duration::from_secs(4));
     cx.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -282,7 +285,7 @@ fn a_failed_capture_only_offers_close_and_never_reuses_the_previous_draft(cx: &m
     view.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut view);
     assert!(tree.find(Role::Status, "Capture failed").is_some());
-    for label in ["Save", "Open", "Edit", "Copy"] {
+    for label in ["Save", "Open", "Edit", "Copy", "Ask"] {
         assert!(tree.find(Role::Button, label).is_none());
     }
     click(&mut view, "Close");

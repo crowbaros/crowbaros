@@ -550,6 +550,9 @@ fn shell_tools_dismiss_search_before_the_existing_surface_opens(cx: &mut TestApp
     for (text, command) in [
         (">capture", Command::Screenshot),
         ("print screen", Command::Screenshot),
+        ("shot", Command::Screenshot),
+        ("edit last screenshot", Command::EditLastScreenshot),
+        (">recent screenshot", Command::EditLastScreenshot),
         ("paste", Command::Clipboard),
         ("unicode", Command::Characters),
         ("emoji", Command::Characters),
@@ -573,6 +576,7 @@ fn shell_tools_dismiss_search_before_the_existing_surface_opens(cx: &mut TestApp
         assert!(matches!(
             (command, rx.try_recv().unwrap()),
             (Command::Screenshot, Event::Screenshot)
+                | (Command::EditLastScreenshot, Event::EditLastScreenshot)
                 | (Command::Clipboard, Event::Picker(Kind::History))
                 | (Command::Characters, Event::Picker(Kind::Characters))
                 | (Command::QuickThemes, Event::ThemeSwitcher)

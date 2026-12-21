@@ -1,34 +1,28 @@
 // SPDX-License-Identifier: MIT
-use std::{sync::Arc, time::Duration};
+use std::time::{Duration, Instant};
 
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{Document, Frame, open};
+use super::{Frame, Saved, open, quote};
 use crate::{
     model::{Model, close_active_popover},
-    ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, DOCK_HEIGHT, layer, with_margin},
+    ui::{BAR_HEIGHT, CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, layer, with_margin},
 };
 
-#[derive(Clone)]
-pub(super) struct Saved {
-    pub document: Document,
-    pub origin: (u32, u32),
-    pub thumbnail: Arc<RenderImage>,
-    pub name: Option<String>,
-    pub image: Arc<Image>,
-    pub copied: Option<bool>,
-}
+pub(super) const IDLE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum Action {
     Open,
+    Ask,
     Edit,
     Save,
 }
 
 enum Outcome {
     Opened,
+    Ask(Box<crate::quote_intake::PreparedQuote>),
     Edit(Box<Frame>),
     Saved(String),
 }
@@ -36,7 +30,8 @@ enum Outcome {
 struct Notice {
     model: Entity<Model>,
     saved: Option<Saved>,
-    expiry: Option<Task<()>>,
+    expiry: Option<(Instant, Task<()>)>,
+    remaining: Duration,
     hovering: bool,
     busy: bool,
     message: Option<&'static str>,
@@ -53,19 +48,37 @@ impl Notice {
         w.remove_window();
     }
 
+    fn hover(&mut self, hovering: bool, w: &Window, cx: &mut Context<Self>) {
+        if hovering != self.hovering {
+            self.hovering = hovering;
+            self.expire(w, cx);
+        }
+    }
+
     fn expire(&mut self, w: &Window, cx: &mut Context<Self>) {
-        let draft = self
-            .saved
-            .as_ref()
-            .is_some_and(|saved| saved.name.is_none() && saved.copied != Some(true));
-        if self.busy || self.hovering || draft {
-            self.expiry = None;
+        let now = cx.background_executor().now();
+        if let Some((started, _)) = self.expiry.take() {
+            self.remaining = self.remaining.saturating_sub(now.saturating_duration_since(started));
+        }
+        if self.busy || self.hovering {
             return;
         }
-        self.expiry = Some(cx.spawn_in(w, async move |view, cx| {
-            cx.background_executor().timer(Duration::from_secs(7)).await;
+        let remaining = self.remaining;
+        let task = cx.spawn_in(w, async move |view, cx| {
+            cx.background_executor().timer(remaining).await;
             let _ = view.update_in(cx, Notice::dismiss);
-        }));
+        });
+        self.expiry = Some((now, task));
+    }
+
+    fn performed(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.expiry = None;
+        self.remaining = IDLE;
+        if let Some(saved) = &self.saved {
+            self.model.update(cx, |m, _| m.screenshots.update(saved));
+        }
+        self.expire(w, cx);
+        cx.notify();
     }
 
     fn perform(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
@@ -73,6 +86,15 @@ impl Notice {
         let model = self.model.read(cx);
         let launcher = model.launcher_client.clone();
         let work = match action {
+            Action::Ask => {
+                let document = saved.document.clone();
+                let origin = saved.origin;
+                cx.background_executor().spawn(async move {
+                    quote::prepare(document, origin)
+                        .map(|quote| Outcome::Ask(Box::new(quote)))
+                        .ok_or_else(|| anyhow::anyhow!("Cannot prepare Quote"))
+                })
+            }
             Action::Edit => {
                 let compositor = model.compositor.clone();
                 let previous = Box::new(saved.clone());
@@ -97,7 +119,7 @@ impl Notice {
             }
         };
         self.message = Some(match action {
-            Action::Open | Action::Edit => "Opening…",
+            Action::Open | Action::Edit | Action::Ask => "Opening…",
             Action::Save => "Saving…",
         });
         self.busy = true;
@@ -114,6 +136,12 @@ impl Notice {
                 s.message = None;
                 match result {
                     Ok(Outcome::Opened) => return s.dismiss(w, cx),
+                    Ok(Outcome::Ask(quote)) => {
+                        if crate::global_quote::show_prepared(&s.model, &quote, None, cx).is_ok() {
+                            return s.dismiss(w, cx);
+                        }
+                        s.message = Some("Quote unavailable");
+                    }
                     Ok(Outcome::Edit(frame)) => {
                         if model.active_popover.is_none() && open(&s.model, *frame, cx).is_ok() {
                             return s.dismiss(w, cx);
@@ -129,13 +157,13 @@ impl Notice {
                         log::warn!("Screenshot preview: {err}");
                         s.message = Some(match action {
                             Action::Open => "Open failed",
+                            Action::Ask => "Quote unavailable",
                             Action::Edit => "Editor unavailable",
                             Action::Save => "Save failed",
                         });
                     }
                 }
-                s.expire(w, cx);
-                cx.notify();
+                s.performed(w, cx);
             });
         })
         .detach();
@@ -144,9 +172,8 @@ impl Notice {
     fn copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(saved) = &mut self.saved {
             saved.copy(cx);
-            self.expire(w, cx);
             self.message = None;
-            cx.notify();
+            self.performed(w, cx);
         }
     }
 
@@ -234,7 +261,7 @@ impl Render for Notice {
             .flex()
             .items_center()
             .px(px(if small { 5. } else { 8. }))
-            .gap(px(if small { 6. } else { 10. }))
+            .gap(px(if small { 3. } else { 10. }))
             .rounded(px(if small { 8. } else { 11. }))
             .border_1()
             .border_color(rgb(p.line))
@@ -243,9 +270,11 @@ impl Render for Notice {
             .text_color(rgb(p.text))
             .text_size(p.interface.px(if small { 12. } else { 13. }))
             .line_height(row)
-            .on_hover(cx.listener(|s, hover, w, cx| {
-                s.hovering = *hover;
-                s.expire(w, cx);
+            .on_mouse_move(cx.listener(|s, _, w, cx| s.hover(true, w, cx)))
+            .on_hover(cx.listener(|s, hover: &bool, w, cx| {
+                if !*hover || w.is_window_hovered() {
+                    s.hover(*hover, w, cx);
+                }
             }))
             .map(|d| {
                 let Some(saved) = &self.saved else {
@@ -259,7 +288,7 @@ impl Render for Notice {
                 d.child(
                     div()
                         .debug_selector(|| "Screenshot thumbnail".into())
-                        .w(px(if small { 40. } else { 80. }))
+                        .w(px(if small { 32. } else { 80. }))
                         .h(px(if small { 42. } else { 54. }))
                         .flex_none()
                         .rounded(px(5.))
@@ -282,7 +311,8 @@ impl Render for Notice {
                                 .gap(px(2.))
                                 .child(primary)
                                 .child(command("Copy", Self::copy))
-                                .child(command("Edit", |s, w, cx| s.perform(Action::Edit, w, cx))),
+                                .child(command("Edit", |s, w, cx| s.perform(Action::Edit, w, cx)))
+                                .child(command("Ask", |s, w, cx| s.perform(Action::Ask, w, cx))),
                         ),
                 )
             })
@@ -310,6 +340,14 @@ pub(crate) fn close_notice(model: &Entity<Model>, cx: &mut App) {
 }
 
 pub(super) fn notice(model: &Entity<Model>, saved: Option<Saved>, cx: &mut App) {
+    show(model, saved, None, cx);
+}
+
+pub(super) fn status(model: &Entity<Model>, message: &'static str, cx: &mut App) {
+    show(model, None, Some(message), cx);
+}
+
+fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static str>, cx: &mut App) {
     close_notice(model, cx);
     if model.read(cx).snapshot.locked {
         return;
@@ -323,7 +361,11 @@ pub(super) fn notice(model: &Entity<Model>, saved: Option<Saved>, cx: &mut App) 
     if let Ok(view) = cx.open_window(
         with_margin(
             layer(
-                CAPTURE_NOTICE_LAYER,
+                if message.is_some() {
+                    CAPTURE_STATUS_LAYER
+                } else {
+                    CAPTURE_NOTICE_LAYER
+                },
                 Layer::Overlay,
                 Anchor::BOTTOM | Anchor::RIGHT,
                 initial.width.into(),
@@ -348,9 +390,10 @@ pub(super) fn notice(model: &Entity<Model>, saved: Option<Saved>, cx: &mut App) 
                     model: owner,
                     saved,
                     expiry: None,
+                    remaining: IDLE,
                     hovering: false,
                     busy: false,
-                    message: None,
+                    message,
                 };
                 notice.expire(w, cx);
                 notice

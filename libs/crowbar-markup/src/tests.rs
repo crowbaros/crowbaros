@@ -32,6 +32,23 @@ fn all_tool_shortcuts_select_their_original_tool() {
 }
 
 #[test]
+fn choosing_ink_with_a_redaction_selected_keeps_undo_for_the_visible_edit() {
+    for style in [Redaction::Solid, Redaction::Mosaic, Redaction::Blur] {
+        let mut e = editor(RgbaImage::new(64, 64));
+        e.redaction = style;
+        draw(&mut e, Tool::Redact, Point::from_xy(8., 8.), Point::from_xy(40., 40.));
+        e.choose(Tool::Select);
+        e.selected = Some(0);
+        let ink = e.picture().layers[0].color ^ 0xffffff;
+        e.color(ink);
+        assert_eq!(e.current_color(), ink);
+        e.history(false);
+        assert!(e.picture().layers.is_empty());
+        assert_eq!(e.current_color(), ink);
+    }
+}
+
+#[test]
 fn lasso_clips_both_axes_and_rounds_partial_pixels_outward() {
     let region = Region {
         start: (5.25, -1.),
@@ -104,6 +121,30 @@ fn crop_and_redaction_keep_source_coordinates_through_undo_and_redo() {
 }
 
 proptest! {
+    #[test]
+    fn a_constrained_nudge_follows_its_axis_until_the_other_edge_hits_the_display(
+        start in (0u16..=4096, 0u16..=3072),
+        target in (0u16..=4096, 0u16..=3072),
+        horizontal in any::<bool>(),
+    ) {
+        let start = (f64::from(start.0), f64::from(start.1));
+        let target = (f64::from(target.0), f64::from(target.1));
+        let display = (4096., 3072.);
+        for (aspect, ratio) in [(Aspect::Square, 1.), (Aspect::Portrait, 0.75), (Aspect::Wide, 16. / 9.)] {
+            let (x, y) = aspect.nudged_end(start, target, display, horizontal);
+            let dx = x - start.0;
+            let dy = y - start.1;
+            prop_assert!(x >= -1e-9 && x <= display.0 + 1e-9 && y >= -1e-9 && y <= display.1 + 1e-9);
+            prop_assert!(dx * (target.0 - start.0) >= 0. && dy * (target.1 - start.1) >= 0.);
+            prop_assert!((dx.abs() - dy.abs() * ratio).abs() < 1e-9);
+            if horizontal {
+                prop_assert!((x - target.0).abs() < 1e-9 || y.min(display.1 - y) < 1e-9);
+            } else {
+                prop_assert!((y - target.1).abs() < 1e-9 || x.min(display.0 - x) < 1e-9);
+            }
+        }
+    }
+
     #[test]
     fn source_bounds_enclose_exactly_the_extremes_of_the_surviving_pixels(
         edits in prop::collection::vec((any::<bool>(), any::<bool>(), 0u32..36, 1u32..14), 0..14),
@@ -244,19 +285,20 @@ proptest! {
     }
 
     #[test]
-    fn both_redactions_replace_every_touched_pixel_independently_of_its_contents(
+    fn all_redactions_replace_every_touched_pixel_independently_of_its_contents(
         x in 0u8..16, y in 0u8..16, w in 1u8..=16, h in 1u8..=16,
-        rgb in any::<[u8; 3]>(), mosaic in any::<bool>(),
+        rgb in any::<[u8; 3]>(), alpha in any::<u8>(),
+        style in prop::sample::select(vec![Redaction::Solid, Redaction::Blur, Redaction::Mosaic]),
     ) {
         let render = |base| {
             let mut e = editor(RgbaImage::from_pixel(32, 32, base));
-            e.mosaic = mosaic;
+            e.redaction = style;
             let a = Point::from_xy(f32::from(x) + 0.125, f32::from(y) + 0.25);
             let b = Point::from_xy(f32::from(x + w) - 0.25, f32::from(y + h) - 0.125);
             draw(&mut e, Tool::Redact, a, b);
             e.picture().render().unwrap()
         };
-        let base = Rgba([rgb[0], rgb[1], rgb[2], 255]);
+        let base = Rgba([rgb[0], rgb[1], rgb[2], alpha]);
         let image = render(base);
         let other = render(Rgba([!rgb[0], !rgb[1], !rgb[2], 255]));
         for (i, j, pixel) in image.enumerate_pixels() {
@@ -268,6 +310,29 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn blur_smooths_the_opaque_pattern_and_keeps_it_editable() {
+    let mut e = editor(RgbaImage::from_pixel(120, 80, Rgba([216, 42, 24, 255])));
+    e.redaction = Redaction::Blur;
+    draw(&mut e, Tool::Redact, Point::from_xy(120., 80.), Point::zero());
+    let covered = e.picture().render().unwrap();
+    let mut colors = std::collections::BTreeSet::new();
+    for row in covered.rows() {
+        let mut previous = None;
+        for &Rgba([r, g, b, a]) in row {
+            assert_eq!((r, r, 255), (g, b, a));
+            assert!(previous.is_none_or(|before: u8| before.abs_diff(r) < 12));
+            previous = Some(r);
+            colors.insert(r);
+        }
+    }
+    assert!(colors.len() > 12);
+    e.history(false);
+    assert_eq!(e.picture().render().unwrap(), e.picture().source);
+    e.history(true);
+    assert_eq!(e.picture().render().unwrap(), covered);
 }
 
 #[test]

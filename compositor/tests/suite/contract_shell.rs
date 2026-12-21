@@ -132,6 +132,7 @@ fn windows_and_workspaces(contract: &mut Contract) {
 
     contract.assert_event("snapshot", &control.frame().unwrap());
     answered(contract, &mut control, "snapshot");
+    desk.compositor.pointer(97, 83);
     let path = desk.compositor.dir.join("idle");
     let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     desk.compositor
@@ -227,6 +228,7 @@ fn keys_and_displays(contract: &mut Contract) {
         (&[KEY_LEFTMETA, KEY_SPACE][..], "launcher"),
         (&[KEY_LEFTMETA, 38][..], "summon"),
         (&[KEY_PRINT][..], "screenshot"),
+        (&[42, KEY_PRINT][..], "edit_last_screenshot"),
         (&[KEY_LEFTMETA, KEY_V][..], "clipboard"),
         (&[KEY_LEFTMETA, KEY_DOT][..], "characters"),
         (&[KEY_LEFTMETA, KEY_ENTER][..], "terminal"),

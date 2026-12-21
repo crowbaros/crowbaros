@@ -28,7 +28,8 @@ with `motion`. Render `picture()` for a live preview. `finish` commits a
 change to history and `cancel` drops the gesture.
 
 `Picture::render` returns the cropped RGBA pixels with the layers applied.
-Both redaction styles replace covered pixels. The document and undo history
+Solid, Blur and Mosaic replace every covered pixel. Blur smooths a generated
+pattern so the hidden picture cannot affect the result. The document and undo history
 retain the original pixels, so export only the rendered image when sharing
 a redaction.
 

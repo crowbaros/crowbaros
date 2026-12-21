@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 mod cards;
 mod editing;
+mod precision;
 mod preview;
+mod recent;
 mod selection;
 mod spelling;
 
@@ -147,6 +149,7 @@ fn show(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
         width: 800,
         height: 600,
         scale_120: 180,
+        pointer: None,
         windows: vec![[100, 80, 320, 240]],
     };
     let frame = Frame::from_pixels(target, pixels(1200, 900)).unwrap();
@@ -504,7 +507,7 @@ fn hovering_pauses_preview_expiry_and_copy_reuses_the_full_png(cx: &mut TestAppC
     );
     notice.simulate_mouse_move(point(px(350.), px(100.)), None, Default::default());
     notice.run_until_parked();
-    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.executor().advance_clock(Duration::from_secs(4));
     cx.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -824,7 +827,7 @@ fn escape_deselects_then_keeps_a_draft_and_failed_edit_does_not_drop_it(cx: &mut
     let mut notice = VisualTestContext::from_window(handle, cx);
     notice.run_until_parked();
     notice.simulate_mouse_move(point(px(1800.), px(1200.)), None, Default::default());
-    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
     cx.run_until_parked();
     assert_eq!(model.read_with(cx, |m, _| m.screenshot_notice), Some(handle));
     let (compositor, peer) = scripted(vec![(
@@ -919,10 +922,8 @@ fn a_label_keeps_focus_for_styling_and_a_click_away_only_finishes_the_label(cx: 
     win.simulate_click(point(px(280.), px(240.)), Default::default());
     win.run_until_parked();
     win.simulate_input("Note");
-    click(&mut win, "Color and size");
     click(&mut win, "Color 5");
     click(&mut win, "Increase size");
-    click(&mut win, "Close style");
     win.update(|w, cx| {
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("not editing")
@@ -1025,11 +1026,9 @@ fn a_sampled_color_can_style_an_existing_layer_and_be_used_again(cx: &mut TestAp
         });
     };
     check_color(0x64aad2);
-    click(&mut win, "Color and size");
     click(&mut win, "Color 4");
     check_color(super::editor::COLORS[3]);
     click(&mut win, "Sampled color");
-    click(&mut win, "Close style");
     check_color(0x64aad2);
     win.simulate_keystrokes("ctrl-z");
     view.read_with(cx, |v, _| {

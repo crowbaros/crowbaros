@@ -547,10 +547,18 @@ work, limits, held waits, shared folders and transaction rollback.
 ### Review a Screenshot change
 
 Run `lab/void/desktop_check.py --only screenshot`. In both Dark and Light,
-compare the selected rectangle over Calculator with the saved region.
-Undo and redo a redaction, then check the editor and the saved PNG for the
-same opaque patch. Look at the window and display captures for the right
-edges and for any controls that slipped into the output.
+compare these frames over Calculator with their saved regions.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Print, hold Alt, release it, press Z and scroll up near the corner | `initial-guides`, `loupe`, `loupe-edge` | The two guides meet at the pointer before it moves. The loupe flips inside the screen with a readable color, coordinates and zoom. |
+| M, Right, Enter, Enter, Shift+Right, Right, Shift+Down, Up, Enter | `anchored`, `keyboard-saved` | The 11 × 9 native pixels match the live dimensions. C in a fresh picker copies the color of the first pixel. |
+| Hold Space while dragging, then release | `region-overlay`, `region-saved` | The box moves without resizing. Controls and thumbnails stay out of the drag. |
+| Edit first, A, D, drag, undo and redo | `arrow-options`, `editor`, `edited-saved` | Tool groups and contextual styles fit above the picture. The redaction stays opaque in the PNG. |
+| Shift+Print, undo, redo, Escape, hover for over five seconds, Ask | `recalled*`, `hovered-notice`, `notice-quote` | Undo reveals the image. Redo covers it. The preview stays open under the pointer and Quote shows the edited picture. |
+| Super+Shift+E, then Edit Last Screenshot in the launcher | `super-recall`, `launcher-recall` | Both open the same edit. |
+| W or D, then capture | `window-overlay`, `display-overlay`, saved PNGs | No guides in either mode. Check bounds and for controls in the output. |
+| Print, click the third thumbnail, then lock, unlock and Shift+Print | `recents`, `thumbnail-recall`, `empty-recall` | The strip has five entries. The edit is intact until lock. Empty recall shows **No recent screenshot**. |
 
 The check compares each saved PNG with the clipboard, checks its dimensions
 and waits for focus to return to Calculator. Cancel and Edit first must leave

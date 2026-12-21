@@ -645,8 +645,9 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
     });
     let mut control = common::control::Control::connect(&compositor);
     let mut shell = compositor.shell();
-    compositor.pointer(1300, 30);
+    compositor.with(|state| state.pointer_moved(1300.25, 30.5));
     let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
+    assert!(reply.contains(r#""pointer":[20.25,30.5]"#), "{reply}");
     assert!(
         reply.contains(r#""output":"TEST-2","width":720,"height":480,"scale_120":150"#),
         "{reply}"
@@ -666,6 +667,10 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         )
         .unwrap();
     assert_eq!(overlay.size, (720, 480));
+    compositor.pointer(1300, 30);
+    compositor.chord(&[42, 99]);
+    assert_eq!(control.message(), r#"{"event":"edit_last_screenshot"}"#);
+    compositor.pointer(0, 0);
     shell
         .request(overlay.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
         .unwrap();
@@ -688,6 +693,56 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         secondary.pixel(secondary.width - 5, secondary.height - 5),
         Some(0xff66aaee)
     );
+}
+
+#[test]
+fn screenshot_status_follows_the_pointer_after_cancelling_on_another_display() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
+    let mut control = common::control::Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    compositor.pointer(120, 80);
+    assert!(
+        control
+            .ask(r#"{"op":"prepare_screenshot"}"#)
+            .contains(r#""reply":"screenshot""#)
+    );
+    let capture = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture",
+                layer: OVERLAY,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: EXCLUSIVE,
+            },
+            0xff123456,
+        )
+        .unwrap();
+    shell
+        .request(capture.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    compositor.pointer(OUTPUT_SIZE.0 + 120, 80);
+    shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture-status",
+                layer: OVERLAY,
+                anchor: BOTTOM | RIGHT,
+                size: (368, 82),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            0xff66aaee,
+        )
+        .unwrap();
+    let corner = |index| {
+        let screen = compositor.screen(index);
+        screen.pixel(screen.width - 5, screen.height - 5)
+    };
+    assert_eq!(corner(1), Some(0xff66aaee));
+    assert_ne!(corner(0), Some(0xff66aaee));
 }
 
 #[test]

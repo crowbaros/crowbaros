@@ -11,6 +11,7 @@ pub(in crate::launcher) enum Command {
     Screensaver,
     Power(PowerAct),
     Screenshot,
+    EditLastScreenshot,
     Clipboard,
     Characters,
     QuickThemes,
@@ -56,6 +57,12 @@ impl Command {
                 "Screenshot",
                 "print screen capture annotate redact snip",
                 Icon::Display,
+            ),
+            Self::EditLastScreenshot => (
+                "edit-last-screenshot",
+                "Edit Last Screenshot",
+                "recent reopen recall markup",
+                Icon::Pencil,
             ),
             Self::Clipboard => (
                 "clipboard",
@@ -183,6 +190,7 @@ impl Command {
             ),
             Self::Wifi(_) => matches!(phrase, "wifi" | "wireless" | "wi-fi" | "wi‑fi"),
             Self::Bluetooth(_) => phrase == "bt",
+            Self::Screenshot => phrase == "shot",
             Self::Lock => matches!(phrase, "lock" | "lock screen"),
             Self::Screensaver => matches!(
                 phrase,
@@ -293,6 +301,7 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         Command::Power(PowerAct::Restart).item("Restart this machine after confirmation"),
         Command::Power(PowerAct::Off).item("Power off this machine after confirmation"),
         Command::Screenshot.item("Capture and edit a region, window, or display"),
+        Command::EditLastScreenshot.item("Reopen the latest capture from this session"),
         Command::Clipboard.item("Choose a recent copy to paste"),
         Command::Characters.item("Insert emoji, symbols and other characters"),
         Command::QuickThemes.item("Open the theme switcher"),

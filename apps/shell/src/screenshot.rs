@@ -17,7 +17,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use image::RgbaImage;
 
 use crate::{
-    capture::{self, FrozenOutput, LastRegion, Selection},
+    capture::{self, FrozenOutput, LastRegion, Saved, Selection},
     compositor::Target,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     ui::{CAPTURE_LAYER, layer},
@@ -26,8 +26,10 @@ use crate::{
 use crowbar_markup::Document;
 use editor::Editor;
 pub(crate) use notice::close_notice;
-use notice::{Saved, notice};
+use notice::notice;
 use picker::Picker;
+
+const NO_RECENT: &str = "No recent screenshot";
 
 fn preview(image: RgbaImage) -> Result<Arc<RenderImage>> {
     crowbar_ui::render_image_from_rgba(image.width(), image.height(), image.into_raw()).context("Empty screenshot")
@@ -96,6 +98,14 @@ pub(crate) fn close_editor(model: &Entity<Model>, cx: &mut App) {
 }
 
 pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
+    request(model, false, cx);
+}
+
+pub(crate) fn edit_last(model: &Entity<Model>, cx: &mut App) {
+    request(model, true, cx);
+}
+
+fn request(model: &Entity<Model>, recall: bool, cx: &mut App) {
     let m = model.read(cx);
     if m.snapshot.locked || m.pending_screenshot.is_some() {
         return;
@@ -104,19 +114,37 @@ pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
         && let Ok(view) = overlay.read(cx)
     {
         if !view.busy && matches!(view.screen, Screen::Pick(..)) {
-            close_active_popover(model, cx);
+            if recall {
+                let _ = overlay.update(cx, |view, w, cx| view.recall(0, w, cx));
+            } else {
+                close_active_popover(model, cx);
+            }
         }
         return;
     }
+    let previous = if recall {
+        let Some(saved) = m.screenshots.recent().first() else {
+            close_active_popover(model, cx);
+            notice::status(model, NO_RECENT, cx);
+            return;
+        };
+        Some(Box::new(saved.clone()))
+    } else {
+        None
+    };
     let compositor = m.compositor.clone();
     if m.screenshot_editor.is_some() {
         model.update(cx, |m, _| m.screenshot_editor = None);
     }
     close_active_popover(model, cx);
     close_notice(model, cx);
-    let work = cx
-        .background_executor()
-        .spawn(async move { Frame::capture(compositor.adapter()?.prepare_screenshot()?) });
+    let work = cx.background_executor().spawn(async move {
+        let target = compositor.adapter()?.prepare_screenshot()?;
+        match previous {
+            Some(saved) => Frame::edit(saved),
+            None => Frame::capture(target),
+        }
+    });
     let owner = model.clone();
     let task = cx.spawn(async move |cx| {
         let result = work.await;
@@ -127,7 +155,11 @@ pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
             }
             if let Err(err) = result.and_then(|frame| open(&owner, frame, cx)) {
                 log::warn!("Opening screenshot: {err}");
-                notice(&owner, None, cx);
+                if recall {
+                    notice::status(&owner, "Editor unavailable", cx);
+                } else {
+                    notice(&owner, None, cx);
+                }
             }
         });
     });
@@ -135,7 +167,7 @@ pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
 }
 
 enum Screen {
-    Pick(Picker, Arc<FrozenOutput>),
+    Pick(Box<Picker>, Arc<FrozenOutput>),
     Edit(Box<Editor>),
 }
 
@@ -144,6 +176,7 @@ const SHORTCUT_HEIGHT: f32 = 26.;
 enum Sheet {
     Shortcuts(ScrollHandle),
     Modes(picker::Mode),
+    Recents(usize),
     Edit {
         menu: menu::EditMenu,
         cursor: Option<menu::Choice>,
@@ -163,8 +196,20 @@ pub(crate) struct Overlay {
     require_fresh_press: bool,
     busy: bool,
     error: Option<&'static str>,
+    empty_recall: Option<Task<()>>,
     rendering: bool,
     dirty: bool,
+}
+
+fn editor(document: Document, model: &Model) -> Box<Editor> {
+    let mut editor = Box::new(Editor::new(document));
+    if let Some(color) = model.screenshots.ink {
+        editor.sample(color);
+    }
+    if let Some(width) = model.screenshots.width {
+        editor.width = width;
+    }
+    editor
 }
 
 fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
@@ -185,10 +230,13 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
             w.focus(&focus, cx);
             let (screen, previous) = match frame.source {
                 Source::Display(target, frozen) => {
-                    let pointer = coords(&target, w.mouse_position(), w);
-                    (Screen::Pick(Picker::new(target, pointer), frozen), None)
+                    let pointer = target.pointer.unwrap_or_else(|| coords(&target, w.mouse_position(), w));
+                    (Screen::Pick(Box::new(Picker::new(target, pointer)), frozen), None)
                 }
-                Source::Preview(saved) => (Screen::Edit(Box::new(Editor::new(saved.document.clone()))), Some(saved)),
+                Source::Preview(saved) => (
+                    Screen::Edit(editor(saved.document.clone(), owner.read(cx))),
+                    Some(saved),
+                ),
             };
             cx.new(|_| Overlay {
                 model: owner,
@@ -202,6 +250,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
                 require_fresh_press: false,
                 busy: false,
                 error: None,
+                empty_recall: None,
                 rendering: false,
                 dirty: false,
             })
@@ -215,6 +264,9 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
         }
     });
     log::info!("SHELL screenshot open=true");
+    if editing {
+        log::info!("SHELL screenshot edit=true");
+    }
     Ok(())
 }
 
@@ -244,11 +296,15 @@ enum Output {
 impl Saved {
     fn encode(document: Document, origin: (u32, u32)) -> Result<Self> {
         let pixels = document.picture.render()?;
-        let image = Arc::new(Image::from_bytes(ImageFormat::Png, capture::png(&pixels)?));
+        Self::from_pixels(document, origin, &pixels)
+    }
+
+    fn from_pixels(document: Document, origin: (u32, u32), pixels: &RgbaImage) -> Result<Self> {
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, capture::png(pixels)?));
         let (width, height) = pixels.dimensions();
         let scale = (160. / f64::from(width)).min(112. / f64::from(height)).min(1.);
         let fit = |n| (f64::from(n) * scale).round().max(1.) as u32;
-        let thumbnail = preview(image::imageops::thumbnail(&*pixels, fit(width), fit(height)))?;
+        let thumbnail = preview(image::imageops::thumbnail(pixels, fit(width), fit(height)))?;
         Ok(Self {
             document,
             origin,
@@ -259,6 +315,17 @@ impl Saved {
         })
     }
 
+    fn preserve_status(&mut self, previous: Option<&Self>) {
+        if let Some(previous) = previous
+            && self.document.picture == previous.document.picture
+        {
+            if self.name.is_none() {
+                self.name.clone_from(&previous.name);
+            }
+            self.copied = self.copied.or(previous.copied);
+        }
+    }
+
     fn copy(&mut self, cx: &mut App) {
         let revision = cx.clipboard_revision();
         cx.write_to_clipboard(ClipboardItem::new_image(&self.image));
@@ -267,6 +334,11 @@ impl Saved {
 }
 
 impl Overlay {
+    fn set_sheet(&mut self, sheet: Option<Sheet>) {
+        self.repeat_key = None;
+        self.sheet = sheet;
+    }
+
     fn active(&self, w: &Window, cx: &App) -> bool {
         let model = self.model.read(cx);
         !model.snapshot.locked && overlay(model).is_some_and(|window| *window == w.window_handle())
@@ -277,9 +349,56 @@ impl Overlay {
         self.model
             .update(cx, |m, _| m.screenshot_editor = Some(w.window_handle()));
         self.repeat_key = None;
-        self.screen = Screen::Edit(Box::new(Editor::new(document)));
+        self.screen = Screen::Edit(editor(document, self.model.read(cx)));
         self.replace_preview(image, w, cx);
         log::info!("SHELL screenshot edit=true");
+    }
+
+    fn recall(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.active(w, cx) || !matches!(&self.screen, Screen::Pick(picker, _) if !picker.dragging()) {
+            return;
+        }
+        self.set_sheet(None);
+        let Some(saved) = self.model.read(cx).screenshots.recent().get(index).cloned() else {
+            self.empty_recall = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(notice::IDLE).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.empty_recall = None;
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+            return;
+        };
+        self.empty_recall = None;
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { Frame::edit(Box::new(saved)) });
+        cx.spawn_in(w, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, w, cx| {
+                if !view.active(w, cx) {
+                    return;
+                }
+                view.busy = false;
+                if let Ok(Frame {
+                    source: Source::Preview(saved),
+                    preview,
+                }) = result
+                {
+                    view.origin = saved.origin;
+                    view.edit(saved.document.clone(), preview, w, cx);
+                    view.previous = Some(saved);
+                } else {
+                    view.error = Some("Editor unavailable");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn capture(&mut self, selection: Selection, w: &mut Window, cx: &mut Context<Self>) {
@@ -302,6 +421,7 @@ impl Overlay {
             });
         }
         let frozen = frozen.clone();
+        self.empty_recall = None;
         self.origin = (rect.x, rect.y);
         let annotate = picker.annotate;
         let output = if picker.ask { Output::Ask } else { Output::Both };
@@ -344,9 +464,12 @@ impl Overlay {
         let origin = self.origin;
         let model = self.model.clone();
         let handle = w.window_handle();
-        let work = cx
-            .background_executor()
-            .spawn(async move { quote::prepare(document, origin) });
+        let work = cx.background_executor().spawn(async move {
+            let pixels = document.picture.render().ok()?;
+            let quote = quote::prepare_pixels(&document, origin, &pixels)?;
+            let saved = Saved::from_pixels(document, origin, &pixels).ok()?;
+            Some((quote, saved))
+        });
         cx.spawn(async move |_, cx| {
             let quote = work.await;
             cx.update(|cx| {
@@ -357,15 +480,21 @@ impl Overlay {
                 if state.snapshot.locked {
                     return;
                 }
-                if quote.is_some_and(|q| crate::global_quote::show_prepared(&model, &q, None, cx).is_ok()) {
-                    close_editor(&model, cx);
-                } else {
-                    let _ = view.update(cx, |view, _, cx| {
-                        view.busy = false;
-                        view.error = Some("Could not open Quote. Try a smaller selection or ask again.");
-                        cx.notify();
-                    });
+                if let Some((quote, mut saved)) = quote {
+                    if let Ok(overlay) = view.read(cx) {
+                        saved.preserve_status(overlay.previous.as_deref());
+                    }
+                    if crate::global_quote::show_prepared(&model, &quote, None, cx).is_ok() {
+                        model.update(cx, |m, _| m.screenshots.remember(&saved));
+                        close_editor(&model, cx);
+                        return;
+                    }
                 }
+                let _ = view.update(cx, |view, _, cx| {
+                    view.busy = false;
+                    view.error = Some("Could not open Quote. Try a smaller selection or ask again.");
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -429,6 +558,8 @@ impl Overlay {
                         if matches!(output, Output::Copy | Output::Both) {
                             saved.copy(cx);
                         }
+                        saved.preserve_status(view.previous.as_deref());
+                        view.model.update(cx, |m, _| m.screenshots.remember(&saved));
                         view.close(w, cx);
                         notice(&view.model, Some(saved), cx);
                     }

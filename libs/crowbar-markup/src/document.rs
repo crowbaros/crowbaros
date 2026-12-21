@@ -29,6 +29,14 @@ pub enum Spotlight {
     Rounded,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Redaction {
+    #[default]
+    Solid,
+    Blur,
+    Mosaic,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Arrow(Arrow),
@@ -37,7 +45,7 @@ pub enum Shape {
     Highlighter(Arc<Vec<Point>>),
     Rectangle { filled: bool },
     Ellipse { filled: bool },
-    Redact { mosaic: bool },
+    Redact(Redaction),
     Spotlight(Spotlight),
     Number(u32),
     Text { text: Arc<str>, pill: bool, wrap: f32 },

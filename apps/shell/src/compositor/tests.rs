@@ -958,6 +958,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         | (Some(Event::AppearanceSettings), Some(Event::AppearanceSettings))
         | (Some(Event::ResetAppearance), Some(Event::ResetAppearance))
         | (Some(Event::Screenshot), Some(Event::Screenshot))
+        | (Some(Event::EditLastScreenshot), Some(Event::EditLastScreenshot))
         | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
         | (Some(Event::StopAgent), Some(Event::StopAgent))
         | (Some(Event::PutAgentAway), Some(Event::PutAgentAway)) => true,
@@ -1107,6 +1108,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
                 allowances: vec!["t-0123456789ab".into()],
             }),
         ),
+        ("edit_last_screenshot.event.json", Event::EditLastScreenshot),
         ("screenshot.event.json", Event::Screenshot),
         (
             "share_take.event.json",
@@ -1203,7 +1205,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     assert!(!closed);
     assert_eq!(
         shot.unwrap(),
-        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, windows: [[48, 48, 400, 300]] }"#
+        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]] }"#
     );
     covered.insert("prepare_screenshot.reply.json".to_string());
 
