@@ -970,6 +970,32 @@ fn a_held_group_stays_stopped_after_a_new_parent_message_and_restart() {
 }
 
 #[test]
+fn a_child_stop_invalidates_the_batch_while_the_task_write_is_still_pending() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let db = store(&lever);
+    crate::common::refuse_writes(&db, "UPDATE OF stop_scope ON tasks");
+    let stop = call(&mut peer, json!({"op":"stop","thread":held[0]["child"]["thread"]}));
+    assert_eq!(stop["code"], "storage-error", "{stop}");
+    let current = tasks(&mut peer, &parent);
+    check_withdrawn_choice(&mut drawer, &held[0], &current[0]);
+    let stale = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    wait_until("the task Stop saved on retry", || {
+        db.query_row(
+            "SELECT stop_scope IS 'thread' FROM tasks WHERE id=?1",
+            [held[0]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap()
+    });
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
 fn stopping_an_interrupted_child_withdraws_its_prompt_from_the_remaining_group() {
     let dir = TempDir::new();
     let (lever, mut peer, parent, held) = before_dispatch(&dir.0);

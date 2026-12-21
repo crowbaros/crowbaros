@@ -846,8 +846,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            OR NEW.archived IS NOT OLD.archived OR NEW.waits_stopped IS NOT OLD.waits_stopped
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1
-             WHERE delivery='held' AND (parent_thread=NEW.id OR id IN (
-                 SELECT group_id FROM tasks WHERE child_thread=NEW.id AND state='interrupted' AND stop_scope IS NULL));
+             WHERE delivery='held' AND parent_thread=NEW.id;
+         END;
+         CREATE TEMP TRIGGER recovery_child_waits AFTER UPDATE OF waits_stopped ON main.threads
+         WHEN NEW.waits_stopped IS NOT OLD.waits_stopped
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1 WHERE delivery='held'
+             AND id IN (SELECT group_id FROM tasks WHERE child_thread=NEW.id AND state='interrupted' AND stop_scope IS NULL);
          END;
          CREATE TEMP TRIGGER recovery_promotion AFTER INSERT ON main.promotions
          BEGIN
