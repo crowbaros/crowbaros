@@ -2182,6 +2182,8 @@ fn a_warning_can_be_read_to_the_end_by_keyboard_before_rejecting(cx: &mut TestAp
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for (width, height, separator) in [
+        (213., 133., "\n"),
+        (213., 133., " "),
         (360., 720., "\n"),
         (360., 720., " "),
         (340., 320., "\n"),
@@ -2856,7 +2858,7 @@ fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut Test
     }
 }
 
-fn compact_permission(share: bool) -> Value {
+pub(super) fn compact_permission(share: bool) -> Value {
     let mut thread = monitoring_thread(json!([]));
     thread["turns"][0]["acts"] = json!([]);
     if share {

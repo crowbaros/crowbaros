@@ -403,7 +403,8 @@ impl Render for AgentSurface {
         let inline_question = state.task_parent().is_some()
             && ask.is_some_and(|ask| matches!(ask.kind, agent::PendingAskKind::Question(_)) && !ask.collapsed);
         let decision = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_)));
-        let compact_composer = composing && chrome::fold_toolbar(&controller, window, p);
+        let composer_layout = chrome::ComposerLayout::fit(&controller, ask.map(AsRef::as_ref), window, p);
+        let compact_composer = composing && composer_layout == chrome::ComposerLayout::ToolsButton;
         if !compact_composer || self.picker_open || controller.menu.is_some() || controller.share_menu.is_some() {
             self.scroll.composer_tools = false;
         }
@@ -1060,8 +1061,12 @@ impl Render for AgentSurface {
                 main.children(below)
                     .child(self.thread_list_footer("list-settings", p, cx))
             });
-        let available = attachments::decision_height(&controller, window, p);
-        let main = if decision.is_some_and(|ask| asks::needs_room(ask, available, p)) {
+        let main = if composer_layout.decision()
+            || (compact_composer
+                && attachments::has_material(&controller)
+                && (ask.is_some() || self.scroll.composer_tools)
+                && style::shorter_than(window, 180., p))
+        {
             main_column()
         } else {
             main
@@ -1070,6 +1075,7 @@ impl Render for AgentSurface {
             main.child(self.composer_area(
                 &controller,
                 chrome::ComposerView {
+                    layout: composer_layout,
                     column,
                     focused: composer_focused,
                     waiting: Some(chrome::WaitingView {
@@ -1148,6 +1154,10 @@ impl Render for AgentSurface {
                 } else if this.has_selection() {
                     this.clear_text_selection(cx);
                     this.focus_composer(w, cx);
+                } else if this.scroll.composer_tools {
+                    this.scroll.composer_tools = false;
+                    this.focus_composer(w, cx);
+                    cx.notify();
                 } else {
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
@@ -1479,7 +1489,14 @@ impl Render for AgentSurface {
                         && !this.activate_share_menu_row(false, w, cx)
                         && !this.reveal_hidden_choice(cx)
                     {
-                        this.dispatch_intent(AgentIntent::Enter, w, cx);
+                        if let Some(shown) = shown_ask
+                            .as_ref()
+                            .filter(|_| composer_layout == chrome::ComposerLayout::DecisionWithDraftButton)
+                        {
+                            this.review_draft(shown, w, cx);
+                        } else {
+                            this.dispatch_intent(AgentIntent::Enter, w, cx);
+                        }
                     }
                 } else if !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.alt

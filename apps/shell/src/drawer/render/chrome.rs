@@ -24,10 +24,37 @@ pub(super) fn short_display(window: &Window, p: Palette) -> bool {
     style::shorter_than(window, 448., p)
 }
 
-pub(super) fn fold_toolbar(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> bool {
-    style::shorter_than(window, 240., p)
-        && controller.pending_question.is_none()
-        && controller.pending_ask.as_ref().is_none_or(|ask| ask.collapsed)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ComposerLayout {
+    Full,
+    ToolsButton,
+    Decision,
+    DecisionWithDraftButton,
+}
+
+impl ComposerLayout {
+    pub(super) fn fit(
+        controller: &AgentRenderSnapshot,
+        ask: Option<&agent::PendingAskSnapshot>,
+        window: &Window,
+        p: Palette,
+    ) -> Self {
+        let available = attachments::decision_height(controller, window, p);
+        if ask.is_some_and(|ask| asks::needs_room(ask, available, p)) {
+            if available < p.grow(133.) && attachments::has_material(controller) {
+                return Self::DecisionWithDraftButton;
+            }
+            return Self::Decision;
+        }
+        if style::shorter_than(window, 240., p) && controller.pending_question.is_none() {
+            return Self::ToolsButton;
+        }
+        Self::Full
+    }
+
+    pub(super) fn decision(self) -> bool {
+        matches!(self, Self::Decision | Self::DecisionWithDraftButton)
+    }
 }
 
 fn header_height(window: &Window, p: Palette) -> Pixels {
@@ -47,6 +74,7 @@ pub(super) struct WaitingView {
 
 #[derive(Clone, Copy)]
 pub(super) struct ComposerView {
+    pub(super) layout: ComposerLayout,
     pub(super) column: f32,
     pub(super) focused: bool,
     pub(super) waiting: Option<WaitingView>,
@@ -2305,6 +2333,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let ComposerView {
+            layout,
             column,
             focused,
             waiting,
@@ -2329,9 +2358,10 @@ impl AgentSurface {
         let can_send = blocked.is_none();
         let available = attachments::decision_height(controller, window, p);
         let ask = self.docked_ask(controller);
-        let minimal = ask.is_some_and(|ask| asks::needs_room(ask, available, p));
-        let folded = fold_toolbar(controller, window, p);
-        let single_line = folded || minimal;
+        let minimal = layout.decision();
+        let folded = layout == ComposerLayout::ToolsButton;
+        let single_line = layout != ComposerLayout::Full;
+        let review_draft = layout == ComposerLayout::DecisionWithDraftButton;
         let tools = folded && self.scroll.composer_tools;
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
         let stop_control = (state.can_stop() && !review).then(|| {
@@ -2453,6 +2483,15 @@ impl AgentSurface {
                     ))
                 })
                 .child(tracked(&self.frame, "send".into(), false));
+            let send_btn = if let Some(shown) = ask.filter(|_| review_draft) {
+                let shown = shown.clone();
+                let button = style::icon_button("review-draft", "paperclip", "Review draft before sending", true, p)
+                    .aria_keyshortcuts("Enter")
+                    .child(tracked(&self.frame, "review-draft".into(), false));
+                activate_once(button, move |this, w, cx| this.review_draft(&shown, w, cx), cx)
+            } else {
+                send_btn
+            };
             if let Some(stop_btn) = stop_control {
                 div()
                     .flex_none()
@@ -2716,11 +2755,11 @@ impl AgentSurface {
                                 .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
                                     box_div.child(strip.when(tight, |d| d.py(px(2.))))
                                 })
-                                .when(question.is_none(), |b| {
+                                .when(question.is_none() && !review_draft, |b| {
                                     b.when_some(
                                         self.staged_material(
                                             controller,
-                                            column - 2. * style::GUTTER - 2.,
+                                            column - if single_line { 10. } else { 2. * style::GUTTER + 2. },
                                             list_open || ask.is_some_and(|a| !a.collapsed),
                                             p,
                                             window,
@@ -2881,6 +2920,16 @@ impl AgentSurface {
             },
             cx,
         )
+    }
+
+    pub(super) fn review_draft(&mut self, shown: &agent::PendingAskSnapshot, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .answering_ask(&shown.link.thread, cx)
+            .is_some_and(|ask| !ask.collapsed && shown.same_request(&ask))
+        {
+            self.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
+            self.focus_composer(w, cx);
+        }
     }
 
     fn fixed_harness_actions(&self, problem: agent::InstanceUnusable, p: Palette, cx: &mut Context<Self>) -> Div {
