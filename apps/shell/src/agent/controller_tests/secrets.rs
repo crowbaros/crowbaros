@@ -132,3 +132,40 @@ fn only_the_active_expanded_private_request_can_open_its_url_or_submit() {
     assert!(!opens(&mut ctrl, "first"));
     assert!(private_commands(&ctrl.handle_intent(submit("private-fixture"))).is_empty());
 }
+
+#[test]
+fn a_losing_private_answer_never_replaces_the_winning_receipt_or_leaves_an_error() {
+    for (state, answer, outcome) in [
+        ("answered", "provided", RequestState::Answered),
+        ("answered", "declined", RequestState::Answered),
+        ("withdrawn", "timed_out", RequestState::Withdrawn),
+    ] {
+        for error_first in [false, true] {
+            let mut ctrl = waiting();
+            assert_eq!(
+                private_commands(&ctrl.handle_intent(submit("private-fixture"))).len(),
+                1
+            );
+            let settled = parse_agent_event(&json!({
+                "event":"request","thread":"t-1","turn":1,"request":"first","kind":"request_secret",
+                "title":"Example sign-in","state":state,"answer":answer
+            }))
+            .unwrap();
+            let lost = AgentEvent::Error {
+                code: "no-request".into(),
+                message: "That request no longer waits.".into(),
+                request: Some("first".into()),
+            };
+            let events = if error_first { [lost, settled] } else { [settled, lost] };
+            for event in events {
+                ctrl.handle_event(event);
+                assert!(ctrl.pending_ask().is_none());
+            }
+            let request = &ctrl.state().turns()[0].requests[0];
+            assert_eq!(request.state, outcome);
+            assert_eq!(request.answer.as_deref(), Some(answer));
+            assert!(request.sending.is_none() && request.secret.is_none());
+            assert_eq!(ctrl.state().error(), None);
+        }
+    }
+}

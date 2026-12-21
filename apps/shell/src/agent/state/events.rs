@@ -1665,8 +1665,11 @@ impl AgentState {
                         if let Some(req) = turn.requests.iter_mut().find(|r| r.id == req_id && r.private()) {
                             req.sending = None;
                             if code == ErrorCode::NoRequest {
-                                req.state = super::super::types::RequestState::Withdrawn;
-                                req.secret = None;
+                                if req.state == RequestState::Waiting {
+                                    req.state = RequestState::Withdrawn;
+                                    req.secret = None;
+                                }
+                                matched_card = true;
                             }
                         }
                         for share_req in &mut turn.share_requests {
