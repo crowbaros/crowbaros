@@ -44,7 +44,7 @@ impl EditorLayout {
             .border_color(transparent_black())
             .when(active, |b| b.bg(rgb(p.surface)).border_color(rgb(p.accent)))
             .on_click(cx.listener(move |s, event, w, cx| {
-                if fresh(event) {
+                if fresh(event) && !(active && matches!(action, Action::Variant(_))) {
                     s.action(action, w, cx);
                 }
             }))

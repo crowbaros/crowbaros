@@ -187,7 +187,9 @@ fn a_selected_arrow_can_change_style_without_moving_or_losing_its_history(cx: &m
     let original = layer(&view, cx);
     assert_eq!(original.shape, Shape::Arrow(Arrow::Pointed));
     click(&mut win, "Double");
+    let preview = view.read_with(cx, |v, _| v.preview.clone());
     click(&mut win, "Double");
+    view.read_with(cx, |v, _| assert!(std::sync::Arc::ptr_eq(&preview, &v.preview)));
     click(&mut win, "Color 6");
     click(&mut win, "Increase size");
     let mut changed = original.clone();
