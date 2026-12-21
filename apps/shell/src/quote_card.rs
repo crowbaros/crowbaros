@@ -271,6 +271,10 @@ impl QuoteCard {
             composer.trap_tab = true;
             composer
         });
+        Self::with_comment(comment, cx)
+    }
+
+    pub(crate) fn with_comment<T: 'static>(comment: Entity<Composer>, cx: &mut Context<T>) -> Self {
         let comment_changed = cx.observe(&comment, |_, _, cx| cx.notify());
         Self {
             comment,

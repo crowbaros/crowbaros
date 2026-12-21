@@ -833,12 +833,14 @@ historical behavior evidence, not a current Fedora workflow.
   quote from a thread. Enter on the link saves the comment and opens
   the message. The link and Save wait for any paste to finish.
   Leaving the card saves the edit, including
-  when you go to **Threads** or select another passage. If a paste is
-  still in progress, finish it or cancel before switching threads.
+  when you hide the drawer, go to **Threads** or select another passage.
+  If a paste is still in progress, finish it or cancel before switching threads.
   You can keep writing your message while you wait. A successful paste
   saves the comment without moving the keyboard. If the paste fails,
   Send waits for you to review the quote. Tab or Enter from the
-  message returns to the comment so you can try again.
+  message returns to the comment so you can try again, save the words
+  you have or cancel. If you put the drawer away during a paste or
+  after a failure, the comment reopens with the same thread.
   Adding a quote from a reply returns the keyboard to the message.
   If a question is waiting, you can keep drafting. Choose **Answer**
   to return to the question before sending the message.
@@ -1046,8 +1048,10 @@ historical behavior evidence, not a current Fedora workflow.
   between the comment, **Cancel**, **Add** and **Close quote** in the
   title row. Enter adds the quote. Escape or **Close quote** cancels it.
   A long comment scrolls inside its field.
-  Clicking outside closes an empty comment. Once you type, the comment
-  stays open even if you click outside or the linked thread changes name.
+  Clicking outside closes an empty comment unless a paste is in progress
+  or needs another try. Once you type, the comment stays open even if
+  you click outside or the linked thread changes name. Hide the drawer
+  and return to the same thread to continue the comment before adding it.
   Escape cancels the comment. Escape on a selection clears it and puts
   the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies

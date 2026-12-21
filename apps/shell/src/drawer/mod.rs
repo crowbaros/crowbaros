@@ -43,8 +43,8 @@ use crate::{
     },
     composer::{Composer, PastePoint},
     compositor, drawer_place,
-    model::{Model, agent_surface_moved},
-    quote_card::{CardEvent, Report},
+    model::{Model, QuotePopoverState, agent_surface_moved},
+    quote_card::{CardEvent, QuoteCard, Report},
 };
 
 pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
@@ -1218,6 +1218,7 @@ impl AgentSurface {
                 }
                 if let Some(window) = window {
                     match target {
+                        FocusTarget::Surface | FocusTarget::Composer if self.resume_quote(window, cx) => {}
                         FocusTarget::Surface | FocusTarget::Composer
                             if self.navigation_mut().restore_project_row(window, cx) => {}
                         FocusTarget::Surface
@@ -1672,7 +1673,7 @@ impl AgentSurface {
         })
     }
 
-    pub(crate) fn quote_popover_snapshot(&self) -> Option<selection::QuotePopoverState> {
+    pub(crate) fn quote_popover_snapshot(&self) -> Option<QuotePopoverState> {
         self.quotes.popover.clone()
     }
 
@@ -2037,7 +2038,7 @@ impl AgentSurface {
         };
         self.close_picker(false, window, cx);
         let selection::SelectedQuote { extracted, place } = quote;
-        self.quotes.popover = Some(selection::QuotePopoverState {
+        self.quotes.popover = Some(QuotePopoverState {
             target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: None,
             place,
@@ -2065,7 +2066,7 @@ impl AgentSurface {
             return;
         }
         self.close_picker(false, window, cx);
-        self.quotes.popover = Some(selection::QuotePopoverState {
+        self.quotes.popover = Some(QuotePopoverState {
             target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: Some(quote.id),
             place: quote.source.as_ref().and_then(|source| source.thread.clone()),
@@ -2076,6 +2077,10 @@ impl AgentSurface {
             anchor: None,
         });
         self.quotes.card.begin(quote.comment.clone(), cx);
+        self.focus_quote_edit(window, cx);
+    }
+
+    fn focus_quote_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, _| input.trap_tab = true);
         if self.quotes.comment_blur.is_none() {
             let card = self.quotes.card.card_focus().clone();
@@ -2173,7 +2178,66 @@ impl AgentSurface {
         self.apply_effects(effects, None, cx);
     }
 
-    fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<(selection::QuotePopoverState, String)> {
+    fn put_away_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_quote_popover() {
+            return;
+        }
+        if self.quote_send_blocker(cx).is_none() {
+            if self.quote_editing_id().is_some() {
+                self.finish_quote_popover(true, window, cx);
+                return;
+            }
+            if self.quotes.card.comment_text(cx).is_empty() {
+                self.take_comment(cx);
+                return;
+            }
+        }
+        if let Some(mut popover) = self.quotes.popover.take() {
+            self.quotes.save_after_paste = None;
+            popover.anchor = None;
+            let comment = self.quote_comment_entity();
+            comment.update(cx, Composer::close_context_menu);
+            self.model
+                .update(cx, |m, _| m.drawer_quote = Some((popover, comment.into())));
+        }
+    }
+
+    fn resume_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.model.read(cx).drawer_quote.is_none() {
+            return false;
+        }
+        let Some((popover, comment)) = self.model.update(cx, |m, _| m.drawer_quote.take()) else {
+            return false;
+        };
+        let model = self.model.read(cx);
+        let agent = &model.agent;
+        if !agent.composer_visible()
+            || agent.project_form_open()
+            || !agent.matches_draft_target(&popover.target)
+            || popover
+                .editing_id
+                .is_some_and(|id| !agent.render_snapshot().staged_quotes.iter().any(|quote| quote.id == id))
+        {
+            return false;
+        }
+        let Ok(comment) = comment.downcast::<Composer>() else {
+            return false;
+        };
+        self.code_thread = agent.state().thread().map(str::to_owned);
+        let palette = model.palette();
+        self.quotes.card = QuoteCard::with_comment(comment, cx);
+        self.quotes.card.set_palette(palette, cx);
+        self.quotes.popover = Some(popover);
+        if self.quote_editing_id().is_some() {
+            self.focus_quote_edit(window, cx);
+        } else {
+            self.quotes.card.focus_comment(window, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    fn take_comment(&mut self, cx: &mut Context<Self>) -> Option<(QuotePopoverState, String)> {
         let popover = self.quotes.popover.take()?;
         self.quotes.save_after_paste = None;
         self.input.update(cx, |input, _| input.trap_tab = false);
@@ -2185,7 +2249,7 @@ impl AgentSurface {
         if self.quote_editing_id().is_none() {
             return true;
         }
-        if self.pasting_comment(cx) {
+        if self.quote_send_blocker(cx).is_some() {
             self.quotes.card.focus_comment(window, cx);
             return false;
         }
@@ -2222,6 +2286,9 @@ impl AgentSurface {
             } else {
                 self.save_after_comment_paste(window, cx);
             }
+            return;
+        }
+        if !refocus && self.quote_send_blocker(cx).is_some() {
             return;
         }
         let Some((popover, comment)) = self.take_comment(cx) else {
@@ -3076,6 +3143,7 @@ impl AgentSurface {
     /// Tears down the surface's tracked state and cached images before its
     /// GPUI window closes.
     pub(crate) fn prepare_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away_quote(window, cx);
         self.remember_place(Some(window), cx);
         self.remember_list(Some(window), cx);
         log::info!("SHELL agent-surface up=false");

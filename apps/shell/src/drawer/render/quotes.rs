@@ -526,7 +526,7 @@ impl AgentSurface {
             w.prevent_default();
             cx.stop_propagation();
             let field = this.quote_comment_entity();
-            if field.read(cx).text().is_empty() && !field.read(cx).pasting_comment() {
+            if field.read(cx).text().is_empty() && field.read(cx).comment_paste_status().is_none() {
                 this.cancel_quote_popover(w, cx);
             } else {
                 w.focus(&field.focus_handle(cx), cx);

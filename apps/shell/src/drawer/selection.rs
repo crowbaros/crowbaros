@@ -22,6 +22,7 @@ use crate::{
         types::ThreadSummary,
     },
     markdown,
+    model::QuotePopoverState,
     quote_card::QuoteCard,
     theme::Palette,
     ui::SendMessage,
@@ -53,19 +54,6 @@ pub(crate) struct SelectionPillSnapshot {
     pub(crate) anchor: Bounds<Pixels>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     pub(super) copied: Option<Copied>,
-}
-
-/// Open state of the floating Quote comment popover.
-#[derive(Clone, Debug)]
-pub(crate) struct QuotePopoverState {
-    pub(crate) target: Arc<str>,
-    pub(crate) editing_id: Option<u64>,
-    pub(crate) place: Option<QuotePlace>,
-    pub(crate) preview: String,
-    pub(crate) markdown: String,
-    pub(crate) is_code: bool,
-    pub(crate) code_language: Option<String>,
-    pub(crate) anchor: Option<Bounds<Pixels>>,
 }
 
 /// Source for one image inside the full-size lightbox carousel.
