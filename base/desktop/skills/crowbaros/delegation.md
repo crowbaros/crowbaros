@@ -27,10 +27,11 @@ Omit the message for an empty thread. Respect explicit choices. Otherwise
 leave them to the destination's preferences and Lever Settings. History,
 Shares and allowances stay with the source. A link grants no access.
 
-Wait for any approval. If the reply is lost, repeat the identical request
-with the same `request_id`. Give the person the returned `link` verbatim.
-Check the thread for completion. If Lever refuses, explain
-what blocked it. Never use a terminal command to bypass that decision.
+Use a fresh `request_id` for each launch. Wait for any approval. If the
+reply is lost, repeat the identical request with the same key. Give the
+person the returned `link` verbatim. It confirms acceptance. Follow the
+thread if the person needs the result. If Lever refuses, explain what
+blocked it. Never use a terminal command to bypass that decision.
 
 ## Giving work
 

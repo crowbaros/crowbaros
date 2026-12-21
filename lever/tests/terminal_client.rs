@@ -1898,12 +1898,24 @@ fn terminal_launches_use_the_chosen_project_once_and_leave_ambiguous_names_for_t
         assert_ne!(reply["reply"], "error", "{reply}");
     }
     let args = ["launch", "My book", "--title", "Check [draft]", "Read this"];
-    let launched = lab.run(&args, "");
-    assert_eq!(launched.status, 0, "{launched:?}");
+    let relay = Lab::empty();
+    let socket = relay.directory.join("runtime/crowbar-lever");
+    fs::create_dir(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let client = relay.agent(&args).spawn().unwrap();
+    let (mut connection, _) = listener.accept().unwrap();
+    assert_eq!(read_framed(&mut connection), json!({"version":1}));
+    write_framed(&mut connection, &json!({"version":1}));
+    let request = read_framed(&mut connection);
+    assert_eq!(request["project"], "My book");
+    let receipt = query(request.clone());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    drop(connection);
+    let lost = Ran::of(client.wait_with_output().unwrap());
+    assert_ne!(lost.status, 0, "{lost:?}");
+    assert!(lost.out.is_empty(), "{lost:?}");
     let id = only_thread(&lab);
-    assert_eq!(launched.out, format!("[Check \\[draft\\]](crowbar-thread://{id})\n"));
-    assert!(launched.err.contains(&format!("--resume {id}")), "{launched:?}");
-    let key = launched
+    let key = lost
         .err
         .split_once("--key ")
         .unwrap()
@@ -1911,6 +1923,7 @@ fn terminal_launches_use_the_chosen_project_once_and_leave_ambiguous_names_for_t
         .split_whitespace()
         .next()
         .unwrap();
+    assert_eq!(request["request_id"], key);
     let repeat = |message| {
         lab.run(
             &["launch", "My book", "--key", key, "--title", "Check [draft]", message],
@@ -1918,11 +1931,10 @@ fn terminal_launches_use_the_chosen_project_once_and_leave_ambiguous_names_for_t
         )
     };
     let retried = repeat("Read this");
-    assert_eq!(
-        (retried.status, retried.out.as_str()),
-        (0, launched.out.as_str()),
-        "{retried:?}"
-    );
+    assert_eq!(retried.status, 0, "{retried:?}");
+    assert_eq!(retried.out, format!("[Check \\[draft\\]](crowbar-thread://{id})\n"));
+    assert_eq!(retried.out.trim(), receipt["link"]);
+    assert!(retried.err.contains(&format!("--resume {id}")), "{retried:?}");
     assert_eq!(repeat("Another prompt").status, 1);
     assert_eq!(only_thread(&lab), id);
     wait_for("the named launch to finish", || {
