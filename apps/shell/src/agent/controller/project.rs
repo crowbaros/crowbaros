@@ -42,7 +42,7 @@ pub(crate) enum ProjectPanel {
         from_draft: bool,
     },
     Add,
-    Missing,
+    Hidden,
     Clone(CloneStep),
     Inspect(String),
     Choose {
@@ -55,7 +55,7 @@ pub(crate) enum ProjectPanel {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectFormState {
     pub(crate) saved: Arc<[ProjectSummary]>,
-    pub(crate) missing: Arc<[ProjectSummary]>,
+    pub(crate) hidden: Arc<[ProjectSummary]>,
     pub(crate) received_projects: bool,
     pub(crate) panel: ProjectPanel,
     pub(crate) from_projects: bool,
@@ -100,7 +100,7 @@ impl ProjectFormState {
     }
 
     pub(crate) fn recoverable(&self, id: &str) -> Option<&ProjectSummary> {
-        self.saved.iter().chain(self.missing.iter()).find(|p| p.id == id)
+        self.saved.iter().chain(self.hidden.iter()).find(|p| p.id == id)
     }
 
     pub(super) fn destination(&self, saved: &ProjectSummary) -> Option<&ProjectSummary> {
@@ -163,7 +163,7 @@ impl ProjectFormState {
         let was_open = self.is_open();
         *self = Self {
             saved: std::mem::take(&mut self.saved),
-            missing: std::mem::take(&mut self.missing),
+            hidden: std::mem::take(&mut self.hidden),
             received_projects: self.received_projects,
             browse_home: self.browse_home.take(),
             saving: self.saving,

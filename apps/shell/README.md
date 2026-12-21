@@ -1453,11 +1453,16 @@ historical behavior evidence, not a current Fedora workflow.
 - Choose **Remove project…** and check the folder before choosing
   **Remove from Lever**. Escape cancels. The project leaves the drawer,
   launcher and Lever Settings. Files stay in place and work continues.
-  Find its conversations and drafts under **Other threads**. Use **Open
-  folder** on the same folder to bring the project back.
-- When all of a project's folders are missing, it leaves those lists
-  automatically. Restore a folder or press `Ctrl+P` and choose **Recover
-  missing projects** to locate it.
+  Find its conversations and drafts under **Other threads**. Reopen the
+  original primary folder to bring the project back.
+- A project also leaves the lists when all its folders disappear. It
+  returns automatically when an original folder is back in place, unless
+  you removed the project yourself.
+- Press `Ctrl+P` and choose **Recover projects** for removed projects and
+  missing folders. Select a project and **Recover folder**. Choose
+  **Restore project** to check the original folder, **Locate folder** if
+  it moved, or **Change folder** to review a replacement. Check the names
+  of all projects sharing the folder before confirming a change.
 - Choose **Rename project** or press `F2` on its heading. Enter saves a
   one-line name of up to 128 bytes. Escape cancels. Renaming leaves the
   folder in place. For matching names the drawer shows enough of each path

@@ -168,7 +168,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
         ThreadAction::AddProject => "add-project".into(),
-        ThreadAction::MissingProjects => "missing-projects".into(),
+        ThreadAction::HiddenProjects => "hidden-projects".into(),
         ThreadAction::CloneProject => "project-source:clone".into(),
         ThreadAction::ReviewClone => "project-clone-review".into(),
         ThreadAction::ConfirmClone => "project-clone-confirm".into(),
@@ -752,7 +752,7 @@ impl AgentSurface {
                 ThreadAction::FocusProject(_)
                     | ThreadAction::CheckDelivery(_)
                     | ThreadAction::AddProject
-                    | ThreadAction::MissingProjects
+                    | ThreadAction::HiddenProjects
                     | ThreadAction::ChangeView
                     | ThreadAction::CloneProject
                     | ThreadAction::ReviewClone

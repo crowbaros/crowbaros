@@ -8,7 +8,11 @@ impl ProjectFormState {
     fn location(&self, project: Option<&str>, cwd: Option<&str>) -> Option<ThreadLocation> {
         let (primary, folder_identity) = match project {
             Some(id) => {
-                let p = self.get(id)?;
+                let p = if cwd.is_some() {
+                    self.recoverable(id)?
+                } else {
+                    self.get(id)?
+                };
                 (p.primary.as_str(), Some(p.folder_identity(cwd.unwrap_or(&p.primary))?))
             }
             None => (self.browse_home.as_deref()?, None),
@@ -103,6 +107,10 @@ impl ProjectFormState {
             };
             Box::new(request.clone())
         };
+        if request.to.project.as_deref().is_some_and(|id| self.get(id).is_none()) {
+            self.error = Some("Restore the project before moving this conversation back.".into());
+            return;
+        }
         if request.from == request.to {
             self.error = Some("This conversation is already here. Choose a different destination.".into());
             return;
@@ -137,7 +145,7 @@ impl ProjectFormState {
         let shared = self
             .saved
             .iter()
-            .chain(self.missing.iter())
+            .chain(self.hidden.iter())
             .filter(|p| p.id != id && p.folder_identities.get(path) == Some(identity))
             .map(|p| p.id.clone())
             .collect();
@@ -156,7 +164,7 @@ impl ProjectFormState {
         }
         let project = state.draft_project()?;
         if self
-            .missing
+            .hidden
             .iter()
             .any(|p| super::same_destination(Some(p), Some(project)))
         {

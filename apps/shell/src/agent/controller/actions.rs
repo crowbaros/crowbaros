@@ -555,7 +555,7 @@ impl AgentController {
                 }
             }
             ThreadAction::AddProject
-            | ThreadAction::MissingProjects
+            | ThreadAction::HiddenProjects
             | ThreadAction::CloneProject
             | ThreadAction::InspectProject(_)
             | ThreadAction::AskMove(_)
@@ -566,7 +566,7 @@ impl AgentController {
                 }
                 let panel = match action {
                     ThreadAction::AddProject => ProjectPanel::Add,
-                    ThreadAction::MissingProjects if !self.project.missing.is_empty() => ProjectPanel::Missing,
+                    ThreadAction::HiddenProjects if !self.project.hidden.is_empty() => ProjectPanel::Hidden,
                     ThreadAction::CloneProject if self.project.panel == ProjectPanel::Add => {
                         ProjectPanel::Clone(CloneStep::Edit(String::new()))
                     }

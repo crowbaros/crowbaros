@@ -36,14 +36,14 @@ use std::time::{Duration, Instant};
 
 pub(super) struct ProjectCatalog {
     pub(super) projects: Vec<ProjectSummary>,
-    pub(super) missing: Vec<ProjectSummary>,
+    pub(super) hidden: Vec<ProjectSummary>,
 }
 
 impl ProjectCatalog {
     fn new(store: &Store, projects: Vec<ProjectSummary>) -> Result<Self, ProjectError> {
         Ok(Self {
             projects,
-            missing: store.missing_projects()?,
+            hidden: store.hidden_projects()?,
         })
     }
 }

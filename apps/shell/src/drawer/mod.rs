@@ -1498,11 +1498,11 @@ impl AgentSurface {
             }
             ProjectStep::Sources
                 if project.from_projects
-                    && matches!(project.panel, ProjectPanel::Inspect(_) | ProjectPanel::Missing) =>
+                    && matches!(project.panel, ProjectPanel::Inspect(_) | ProjectPanel::Hidden) =>
             {
-                let action = if matches!(&project.panel, ProjectPanel::Inspect(id) if project.missing.iter().any(|p| &p.id == id))
+                let action = if matches!(&project.panel, ProjectPanel::Inspect(id) if project.hidden.iter().any(|p| &p.id == id))
                 {
-                    ThreadAction::MissingProjects
+                    ThreadAction::HiddenProjects
                 } else {
                     ThreadAction::AddProject
                 };

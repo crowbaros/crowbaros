@@ -142,6 +142,11 @@ impl Store {
             || u64::try_from(turns) != Ok(request.turns)
             || !current(&projects, &request.from)
             || !current(&projects, &request.to)
+            || !tx.query_row(
+                "SELECT ?1 IS NULL OR EXISTS(SELECT 1 FROM projects WHERE id=?1 AND visibility='visible')",
+                [&request.to.project],
+                |row| row.get::<_, bool>(0),
+            )?
         {
             return Err(ProjectError::Invalid(
                 "The thread or project changed. Review the destination again.".into(),
@@ -336,9 +341,9 @@ impl Store {
             [],
         )?;
         tx.execute(
-            "UPDATE projects SET visibility='visible' WHERE visibility='missing'
+            "UPDATE projects SET visibility='visible' WHERE (visibility='missing' OR id=?3)
              AND id IN (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)",
-            params![folder.path, folder.identity],
+            params![folder.path, folder.identity, request.project],
         )?;
         tx.commit()?;
         Ok(held)

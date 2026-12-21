@@ -483,18 +483,20 @@ impl MatchBatch {
         self.deferred.as_deref()
     }
 
-    fn run(self, home: &Path) -> BTreeMap<String, Option<Vec<Folder>>> {
+    fn run<T>(self, mut check: impl FnMut(&str) -> Option<T>) -> BTreeMap<String, T> {
         let mut matches = BTreeMap::new();
         for (index, path) in self.paths.into_iter().enumerate() {
-            let folders = Folder::for_match(&path, home);
+            let result = check(&path);
             if self
                 .progress
                 .compare_exchange(index, index + 1, Ordering::Relaxed, Ordering::Relaxed)
                 .is_err()
             {
-                return BTreeMap::from([(path, folders)]);
+                return result.into_iter().map(|value| (path.clone(), value)).collect();
             }
-            matches.insert(path, folders);
+            if let Some(value) = result {
+                matches.insert(path, value);
+            }
         }
         matches
     }
@@ -567,7 +569,7 @@ impl ForkChoice {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
-    Availability(BTreeMap<String, ProjectPaths>),
+    Availability(MatchBatch, BTreeMap<String, ProjectPaths>),
     Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
     Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     InspectCopies(CopyPage),
@@ -618,6 +620,11 @@ pub(crate) enum CheckedFolders {
 }
 
 impl FolderJob {
+    pub(crate) fn availability(projects: BTreeMap<String, ProjectPaths>) -> Self {
+        let ids = projects.keys().cloned().collect::<Vec<_>>();
+        Self::Availability(ids.into(), projects)
+    }
+
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
             Self::Recover(request, reserved, paths) => {
@@ -712,11 +719,11 @@ impl FolderJob {
                 cwd,
                 project,
             },
-            Self::Availability(mut projects) => {
-                projects.retain(|_, project| project.refresh());
-                CheckedFolders::Availability(projects)
-            }
-            Self::Match(batch) => CheckedFolders::Matches(batch.run(home)),
+            Self::Availability(batch, mut projects) => CheckedFolders::Availability(batch.run(|id| {
+                let mut project = projects.remove(id)?;
+                project.refresh().then_some(project)
+            })),
+            Self::Match(batch) => CheckedFolders::Matches(batch.run(|path| Some(Folder::for_match(path, home)))),
         })
     }
 }

@@ -15,7 +15,7 @@ fn location(proj: &ProjectFormState, place: &ThreadLocation) -> String {
     let name = place
         .project
         .as_deref()
-        .and_then(|id| proj.get(id))
+        .and_then(|id| proj.recoverable(id))
         .map_or_else(|| "No project".into(), |p| rows::project_name(p, &proj.saved));
     format!(
         "{name} · {}",
@@ -72,7 +72,11 @@ pub(super) fn items(proj: &ProjectFormState) -> Vec<ProjectItem> {
             FolderRecovery::TryAgain => vec![
                 action(
                     "search",
-                    "Try again",
+                    if proj.get(&request.project).is_none() {
+                        "Restore project"
+                    } else {
+                        "Try again"
+                    },
                     "Check the original folder without creating anything.",
                     ThreadAction::ConfirmRecovery,
                 ),

@@ -211,19 +211,19 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     .iter()
                     .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone()))),
             );
-            if !proj.missing.is_empty() {
+            if !proj.hidden.is_empty() {
                 items.push(ProjectItem {
                     glyph: "refresh",
-                    name: "Recover missing projects".into(),
-                    detail: "Find a folder that moved or disconnected".into(),
+                    name: "Recover projects".into(),
+                    detail: "Restore a removed project or locate a folder".into(),
                     folder_key: None,
-                    pick: Pick::Action(ThreadAction::MissingProjects),
+                    pick: Pick::Action(ThreadAction::HiddenProjects),
                 });
             }
             items
         }
-        ProjectPanel::Missing => proj
-            .missing
+        ProjectPanel::Hidden => proj
+            .hidden
             .iter()
             .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone())))
             .collect(),
@@ -233,8 +233,8 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
             let Some(project) = proj.recoverable(id) else {
                 return Vec::new();
             };
-            let missing = proj.get(id).is_none();
-            let mut items = if missing {
+            let hidden = proj.get(id).is_none();
+            let mut items = if hidden {
                 Vec::new()
             } else {
                 vec![
@@ -259,7 +259,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     (FolderApp::Files, "folder", "Open in Files"),
                     (FolderApp::Terminal, "terminal", OPEN_TERMINAL),
                 ];
-                for (app, glyph, name) in apps.into_iter().filter(|_| !missing) {
+                for (app, glyph, name) in apps.into_iter().filter(|_| !hidden) {
                     items.push(ProjectItem {
                         glyph,
                         name: name.into(),
@@ -660,7 +660,7 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: true }) => "New thread in…".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: false }) => "Change destination".into(),
-            (ProjectStep::Sources, ProjectPanel::Missing) => "Recover missing projects".into(),
+            (ProjectStep::Sources, ProjectPanel::Hidden) => "Recover projects".into(),
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
                 .recoverable(id)
                 .map_or_else(|| "Project".into(), |p| p.name.clone()),
@@ -681,7 +681,7 @@ impl AgentSurface {
         };
         let back = step != ProjectStep::Sources
             || (inspecting && proj.from_projects)
-            || proj.panel == ProjectPanel::Missing
+            || proj.panel == ProjectPanel::Hidden
             || matches!(
                 proj.panel,
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }

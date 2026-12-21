@@ -137,14 +137,14 @@ impl Service {
 
     pub(super) fn handle_projects(&mut self, peer: u64, watch: bool) -> RequestOutcome {
         match self.recorded().projects() {
-            Ok(ProjectCatalog { projects, missing }) => RequestOutcome {
+            Ok(ProjectCatalog { projects, hidden }) => RequestOutcome {
                 subscribe: watch.then(|| {
                     self.watch_projects(peer);
                     PROJECTS_SUBSCRIPTION.to_string()
                 }),
                 ..answer(Reply::Projects {
                     home: Some(super::wire::default_cwd()),
-                    missing,
+                    hidden,
                     projects,
                 })
             },
@@ -226,12 +226,14 @@ impl Service {
     }
 
     pub(super) fn match_known_projects(&mut self, log: &mut Log) {
-        if self.project_scan_due() {
+        if let Some(deferred) = self.take_project_scan() {
             match self.recorded().project_paths() {
-                Ok(paths) if !paths.is_empty() => {
-                    self.start_project_check(None, ProjectCheck::Folders(FolderJob::Availability(paths)));
+                Ok(mut paths) => {
+                    paths.retain(|id, _| !deferred.contains(id));
+                    if !paths.is_empty() {
+                        self.start_project_check(None, ProjectCheck::Folders(FolderJob::availability(paths)));
+                    }
                 }
-                Ok(_) => {}
                 Err(error) => store_failed(log, error.message()),
             }
         }
@@ -318,6 +320,7 @@ impl Service {
                 if changes.is_empty() || !self.record().update_missing_projects(changes)? {
                     return Ok(answer(Reply::Ok));
                 }
+                self.schedule_project_matches();
                 None
             }
             CheckedFolders::Matches(paths) => {
@@ -338,11 +341,11 @@ impl Service {
     }
 }
 
-pub(super) fn saved(project: Option<String>, ProjectCatalog { projects, missing }: ProjectCatalog) -> RequestOutcome {
+pub(super) fn saved(project: Option<String>, ProjectCatalog { projects, hidden }: ProjectCatalog) -> RequestOutcome {
     RequestOutcome {
         broadcasts: vec![Broadcast {
             thread_id: PROJECTS_SUBSCRIPTION.to_string(),
-            message: Event::Projects { projects, missing }.into(),
+            message: Event::Projects { projects, hidden }.into(),
         }],
         ..answer(Reply::ProjectSaved { project })
     }

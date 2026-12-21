@@ -104,15 +104,19 @@ impl DrawerHistory {
         projects.sort_by_key(|p| (!p.pinned, order.get(&p.id).copied().unwrap_or(usize::MAX)));
     }
 
-    pub(crate) fn refresh(&mut self, projects: &mut [ProjectSummary]) {
-        let ids: HashSet<_> = projects.iter().map(|p| &p.id).collect();
+    pub(crate) fn refresh(&mut self, projects: &mut [ProjectSummary], hidden: &[ProjectSummary]) {
+        let ids: HashSet<_> = projects.iter().chain(hidden).map(|p| &p.id).collect();
         self.recent.retain(|id| ids.contains(id));
         self.visits.retain(|id| ids.contains(id));
         if let Some(manual) = &mut self.manual {
             manual.retain(|id| ids.contains(id));
         }
         self.last.retain(|id, _| ids.contains(id));
-        if self.focused.as_ref().is_some_and(|id| !ids.contains(id)) {
+        if self
+            .focused
+            .as_ref()
+            .is_some_and(|id| !projects.iter().any(|p| p.id == *id))
+        {
             self.focused = None;
         }
         self.order(projects);

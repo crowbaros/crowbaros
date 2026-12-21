@@ -3774,3 +3774,23 @@ fn probe_completing_before_timeout_processing_reports_settled_readiness_and_pres
     assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
     pair.assert_no_delivery();
 }
+
+#[test]
+fn removing_a_project_keeps_existing_thread_authority() {
+    let mut pair = Pair::new("full-access");
+    let id: String = pair
+        .db
+        .query_row("SELECT project_id FROM threads WHERE id=?1", [&pair.caller], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let remove = json!({"op":"remove-project","project":id});
+    let reply = pair
+        .service
+        .handle_request(1, true, false, &remove, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "ok");
+    assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
+    assert_eq!(result(&pair.response(&pair.stop()))["stopped"], true);
+}

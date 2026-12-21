@@ -239,7 +239,7 @@ pub(crate) enum ThreadAction {
     },
     Archive,
     AddProject,
-    MissingProjects,
+    HiddenProjects,
     CloneProject,
     ReviewClone,
     ConfirmClone,

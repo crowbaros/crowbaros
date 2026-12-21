@@ -2038,3 +2038,23 @@ fn removing_a_project_waits_for_lever_and_keeps_its_unsent_work() {
     assert_eq!(ctrl.current_draft(), "Keep this");
     assert!(ctrl.render_snapshot().send_blocker().is_some());
 }
+
+#[test]
+fn manual_order_survives_a_folder_disappearing_and_returning() {
+    let mut ctrl = restored();
+    let destinations = || vec![saved("one", "/work/Books"), saved("two", "/other/Books")];
+    act(
+        &mut ctrl,
+        ThreadAction::MoveProject {
+            project: "two".into(),
+            up: true,
+        },
+    );
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
+    let mut visible = destinations();
+    let hidden = visible.remove(1);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden], visible, None));
+    assert_eq!(ordered(&ctrl), ["one"]);
+    ctrl.handle_event(AgentEvent::Projects(vec![], destinations(), None));
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
+}

@@ -93,7 +93,7 @@ impl Store {
                 next.icon.as_str()
             ],
         )?;
-        let saved = projects(&tx, Some("visible"))?;
+        let saved = projects(&tx, Some(true))?;
         tx.commit()?;
         Ok(saved)
     }

@@ -855,7 +855,7 @@ fn missing_folders_leave_both_lists_until_they_return() {
         let event = read_until(peer, |frame| frame["event"] == "projects");
         assert_eq!(event["projects"].as_array().unwrap().len(), 1);
         assert_eq!(event["projects"][0]["id"], kept);
-        assert_eq!(event["missing"][0]["id"], id);
+        assert_eq!(event["hidden"][0]["id"], id);
     }
     assert!(!book.exists());
     fs::rename(&away, &book).unwrap();

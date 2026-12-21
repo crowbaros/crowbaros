@@ -689,7 +689,7 @@ fn only_the_last_missing_folder_hides_a_project_and_late_checks_cannot_restore_a
     fs::create_dir(&art).unwrap();
     let id = store.open_project(&folder(&book), None).unwrap();
     let check = || {
-        let job = FolderJob::Availability(store.project_paths().unwrap());
+        let job = FolderJob::availability(store.project_paths().unwrap());
         let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
             panic!()
         };
@@ -705,7 +705,7 @@ fn only_the_last_missing_folder_hides_a_project_and_late_checks_cannot_restore_a
     fs::remove_dir(&art).unwrap();
     assert!(store.update_missing_projects(check()).unwrap());
     assert!(store.projects().unwrap().is_empty());
-    assert_eq!(store.missing_projects().unwrap(), original);
+    assert_eq!(store.hidden_projects().unwrap(), original);
     fs::create_dir(&book).unwrap();
     assert!(check().is_empty());
     fs::remove_dir(&book).unwrap();
@@ -715,9 +715,67 @@ fn only_the_last_missing_folder_hides_a_project_and_late_checks_cannot_restore_a
     store.remove_project(&id).unwrap();
     assert!(!store.update_missing_projects(stale).unwrap());
     assert!(store.projects().unwrap().is_empty());
-    assert!(store.missing_projects().unwrap().is_empty());
+    assert_eq!(store.hidden_projects().unwrap(), original);
     assert_eq!(store.open_project(&folder(&book), None).unwrap(), id);
     assert_eq!(store.projects().unwrap(), original);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_returning_folder_retries_inferred_membership_after_an_offline_rematch() {
+    let store = store_in_temp("returning-project");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let other = home.join("Other");
+    let away = home.join("Away");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&other).unwrap();
+    let id = store.open_project(&folder(&book), None).unwrap();
+    let cwd = book.to_str().unwrap();
+    store
+        .create_discovered_thread("work", "Work", cwd, None, None, "work", STARTING_MODE, 1, 1)
+        .unwrap();
+    index(&store, &home);
+    assert_eq!(store.stored_project("work", cwd).unwrap().unwrap().0, id);
+    let refresh = || {
+        let job = FolderJob::availability(store.project_paths().unwrap());
+        let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
+            panic!()
+        };
+        assert!(store.update_missing_projects(changes).unwrap());
+    };
+    fs::rename(&book, &away).unwrap();
+    refresh();
+    store.open_project(&folder(&other), None).unwrap();
+    index(&store, &home);
+    assert!(store.stored_project("work", cwd).unwrap().is_none());
+    fs::rename(&away, &book).unwrap();
+    refresh();
+    index(&store, &home);
+    assert_eq!(store.stored_project("work", cwd).unwrap().unwrap().0, id);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn reopening_a_removed_primary_folder_shared_with_another_project_restores_only_its_owner() {
+    let store = store_in_temp("restore-shared");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let other = home.join("Other");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&other).unwrap();
+    let a = store.open_project(&folder(&book), None).unwrap();
+    let b = store.open_project(&folder(&other), None).unwrap();
+    store.open_project(&folder(&book), Some(&b)).unwrap();
+    store.remove_project(&a).unwrap();
+    store.remove_project(&b).unwrap();
+    assert!(store.launch_project(Some(&a), None).is_err());
+    assert_eq!(store.open_project(&folder(&book), None).unwrap(), a);
+    let visible = store.projects().unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, a);
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }

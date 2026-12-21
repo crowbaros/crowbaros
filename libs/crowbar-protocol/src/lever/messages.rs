@@ -695,7 +695,7 @@ pub enum Reply {
         home: Option<String>,
         projects: Vec<ProjectSummary>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        missing: Vec<ProjectSummary>,
+        hidden: Vec<ProjectSummary>,
     },
     ProjectList(super::ProjectPage),
     ProjectScript(Box<super::ProjectScriptRun>),
@@ -915,7 +915,7 @@ pub enum Event {
     Projects {
         projects: Vec<ProjectSummary>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        missing: Vec<ProjectSummary>,
+        hidden: Vec<ProjectSummary>,
     },
     ThreadChanges {
         #[serde(default, deserialize_with = "deserialize_lenient_vec")]

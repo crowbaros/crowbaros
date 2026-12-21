@@ -35,15 +35,15 @@ fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), 
     .ok_or_else(|| ProjectError::Invalid("Choose an existing project.".into()))
 }
 
-fn projects(conn: &Connection, visibility: Option<&str>) -> Result<Vec<ProjectSummary>, ProjectError> {
+fn projects(conn: &Connection, visible: Option<bool>) -> Result<Vec<ProjectSummary>, ProjectError> {
     let mut query = conn.prepare(
         "SELECT p.id,p.name,f.path,f.main,f.identity,p.pinned,p.icon,
                 p.default_instance,p.default_model,p.default_effort,p.default_mode
          FROM projects p JOIN project_folders f ON f.project=p.id
-         WHERE ?1 IS NULL OR p.visibility=?1
+         WHERE ?1 IS NULL OR (p.visibility='visible')=?1
          ORDER BY p.rowid,f.main DESC,f.rowid",
     )?;
-    let mut rows = query.query([visibility])?;
+    let mut rows = query.query([visible])?;
     let mut list: Vec<ProjectSummary> = Vec::new();
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
@@ -263,7 +263,7 @@ impl Store {
             "UPDATE projects SET default_instance=?2,default_model=?3,default_effort=?4,default_mode=?5 WHERE id=?1",
             params![change.project, start.instance, start.model, start.effort, start.mode],
         )?;
-        let saved = projects(&tx, Some("visible"))?;
+        let saved = projects(&tx, Some(true))?;
         tx.commit()?;
         Ok(saved)
     }
@@ -359,11 +359,11 @@ impl Store {
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
-        projects(&self.conn, Some("visible"))
+        projects(&self.conn, Some(true))
     }
 
-    pub(crate) fn missing_projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
-        projects(&self.conn, Some("missing"))
+    pub(crate) fn hidden_projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
+        projects(&self.conn, Some(false))
     }
 
     pub(crate) fn remove_project(&self, id: &str) -> Result<(), ProjectError> {
@@ -402,15 +402,26 @@ impl Store {
         let current = self.project_paths()?;
         let tx = self.conn.unchecked_transaction()?;
         let mut changed = false;
+        let mut restored = false;
         for (id, project) in checked {
             if current.get(&id).is_none_or(|saved| saved.folders != project.folders) {
                 continue;
             }
             let visibility = if project.missing { "missing" } else { "visible" };
-            changed |= tx.execute(
+            if tx.execute(
                 "UPDATE projects SET visibility=?2 WHERE id=?1 AND visibility!='removed' AND visibility!=?2",
                 params![id, visibility],
-            )? != 0;
+            )? != 0
+            {
+                changed = true;
+                restored |= !project.missing;
+            }
+        }
+        if restored {
+            tx.execute(
+                "UPDATE threads SET project_state='pending' WHERE project_state='unavailable'",
+                [],
+            )?;
         }
         tx.commit()?;
         Ok(changed)
@@ -495,7 +506,18 @@ impl Store {
 
     pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
-        let id = register(&tx, folder, project)?;
+        let restore = if project.is_none() {
+            tx.query_row(
+                "SELECT project FROM project_folders JOIN projects ON id=project
+                 WHERE main AND path=?1 AND identity=?2 AND visibility!='visible'",
+                params![folder.path, folder.identity],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let id = register(&tx, folder, project.or(restore.as_deref()))?;
         tx.execute("UPDATE projects SET visibility='visible' WHERE id=?1", [&id])?;
         tx.execute(
             "UPDATE threads SET project_state='pending'
@@ -557,7 +579,7 @@ impl Store {
             "UPDATE threads SET project_state=?2,project_id=?3,project_choices=?4,copy_id=NULL WHERE id=?1",
             params![thread, next_state, project, choices],
         )?;
-        let saved = projects(&tx, Some("visible"))?;
+        let saved = projects(&tx, Some(true))?;
         tx.commit()?;
         Ok((saved, reset))
     }

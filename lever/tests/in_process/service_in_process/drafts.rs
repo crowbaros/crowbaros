@@ -215,8 +215,8 @@ fn a_missing_folder_is_only_offered_for_recovery_and_returns_when_restored() {
     let book = dir.0.join("Books");
     let away = dir.0.join("Away");
     for (from, to, visible, absent) in [
-        (&book, &away, "missing", "projects"),
-        (&away, &book, "projects", "missing"),
+        (&book, &away, "hidden", "projects"),
+        (&away, &book, "projects", "hidden"),
     ] {
         std::fs::rename(from, to).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);

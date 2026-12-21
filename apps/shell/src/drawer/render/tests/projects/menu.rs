@@ -512,7 +512,7 @@ fn a_missing_project_is_only_offered_for_recovery(cx: &mut TestAppContext) {
     let mut list = projects();
     let mut missing = list["projects"].as_array_mut().unwrap().remove(1);
     missing["folder_identities"] = json!({"/other/Books":"1:3"});
-    list["missing"] = json!([missing]);
+    list["hidden"] = json!([missing]);
     deliver(&view, win, list);
     win.simulate_keystrokes("ctrl-l");
     assert!(control_bounds(&view, win, "project-options:two").is_none());

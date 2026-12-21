@@ -362,12 +362,12 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
                 return effects;
             }
-            AgentEvent::Projects(missing, mut projects, home) => {
-                self.project.missing = missing.into();
+            AgentEvent::Projects(hidden, mut projects, home) => {
+                self.project.hidden = hidden.into();
                 if home.is_some() {
                     self.project.browse_home = home;
                 }
-                self.in_hand.history.refresh(&mut projects);
+                self.in_hand.history.refresh(&mut projects, &self.project.hidden);
                 self.state.refresh_project_label(&projects);
                 for draft in &mut self.composer.unsent_threads {
                     if let Some(saved) = &mut draft.project {
@@ -375,7 +375,7 @@ impl AgentController {
                     }
                 }
                 self.project.saved = projects.into();
-                if self.project.panel == super::ProjectPanel::Missing && self.project.missing.is_empty() {
+                if self.project.panel == super::ProjectPanel::Hidden && self.project.hidden.is_empty() {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;

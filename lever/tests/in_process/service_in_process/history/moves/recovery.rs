@@ -524,3 +524,69 @@ fn recovery_holds_finished_task_results_instead_of_returning_them_to_the_new_fol
     h.assert_at(&json!({"project":saved["project"],"cwd":recovered}));
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+#[test]
+fn recovering_a_shared_folder_reviews_removed_owners_and_restores_only_the_selected_project() {
+    let mut h = History::with_caller_in("Book");
+    let request = h.move_request();
+    h.settle();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &h.caller, 1);
+    let primary = &request["from"]["project"];
+    let other = &request["to"]["project"];
+    let old = h.dir.0.join("Manual");
+    h.project(json!({"op":"add-project-folder","project":other,"path":old}));
+    let mut repair = h.repair(other, "Manual");
+    assert_eq!(
+        h.person(json!({"op":"remove-project","project":primary}))["reply"],
+        "ok"
+    );
+    let new = h.dir.0.join("Renamed");
+    fs::rename(&old, &new).unwrap();
+    repair["action"] = json!({"kind":"locate","path":new});
+    assert_eq!(h.person(repair.clone())["code"], "project-error");
+    let list = h.person(json!({"op":"projects"}));
+    assert_eq!(&list["hidden"][0]["id"], primary);
+    repair["shared"] = json!([primary]);
+    assert_eq!(&h.project(repair), other);
+    let list = h.person(json!({"op":"projects"}));
+    assert_eq!(&list["hidden"][0]["id"], primary);
+    assert_eq!(list["hidden"][0]["primary"], json!(new));
+    let identity = &list["hidden"][0]["folder_identities"][new.to_str().unwrap()];
+    let restore = json!({"op":"recover-project-folder","project":primary,"path":new,"identity":identity,
+        "shared":[other],"action":{"kind":"try-again"}});
+    assert_eq!(&h.project(restore), primary);
+    assert_eq!(
+        h.person(json!({"op":"projects"}))["projects"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn a_removed_registration_can_be_located_or_explicitly_replaced() {
+    for replace in [false, true] {
+        let mut h = History::with_caller_in("Book");
+        let request = h.move_request();
+        h.settle();
+        let id = &request["from"]["project"];
+        let old = h.dir.0.join("Manual");
+        let new = h.dir.0.join("Renamed");
+        assert_eq!(h.person(json!({"op":"remove-project","project":id}))["reply"], "ok");
+        fs::rename(&old, &new).unwrap();
+        let list = h.person(json!({"op":"projects"}));
+        let saved = &list["hidden"][0];
+        assert_eq!(&saved["id"], id);
+        let identity = &saved["folder_identities"][old.to_str().unwrap()];
+        let mut repair = json!({"op":"recover-project-folder","project":id,"path":old,"identity":identity,
+            "action":{"kind":"try-again"}});
+        if replace {
+            fs::create_dir_all(old.join("Pictures")).unwrap();
+            assert_eq!(h.person(repair.clone())["code"], "project-error");
+            repair["action"] = h.change_to("Manual");
+        } else {
+            repair["action"] = json!({"kind":"locate","path":new});
+        }
+        assert_eq!(&h.project(repair), id);
+        let restored = h.place(id, if replace { "Manual/Pictures" } else { "Renamed/Pictures" });
+        h.assert_at(&restored);
+    }
+}

@@ -510,3 +510,41 @@ fn a_working_thread_stays_put_and_stop_remains_available_during_review() {
         |cmd| matches!(cmd,AgentCommand::Stop{thread,..} if thread=="t-1")
     ));
 }
+
+#[test]
+fn a_hidden_project_can_be_the_source_of_a_move_but_not_a_new_destination() {
+    let mut ctrl = conversation();
+    let mut visible = destinations();
+    let hidden = visible.remove(0);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden.clone()], visible, None));
+    compare(&mut ctrl, Some("two"), None);
+    let sent = act(&mut ctrl, ThreadAction::MoveConversation);
+    let request = move_command(&sent);
+    assert_eq!(request.from.project.as_deref(), Some("one"));
+    assert_eq!(request.from.folder_identity, hidden.folder_identity(&request.from.cwd));
+    assert_eq!(request.to.project.as_deref(), Some("two"));
+    let mut ctrl = conversation();
+    compare(&mut ctrl, Some("two"), None);
+    let mut visible = destinations();
+    let hidden = visible.remove(1);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden], visible, None));
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
+}
+
+#[test]
+fn recovery_includes_hidden_owners_of_a_shared_folder() {
+    let mut ctrl = conversation();
+    let mut visible = destinations();
+    let hidden = visible.remove(0);
+    visible[0].folders.push(hidden.primary.clone());
+    visible[0].folder_identities.extend(hidden.folder_identities.clone());
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden.clone()], visible, None));
+    act(&mut ctrl, ThreadAction::InspectProject("two".into()));
+    act(&mut ctrl, ThreadAction::RecoverFolder(hidden.primary.clone()));
+    let review = act(&mut ctrl, ThreadAction::ConfirmRecovery);
+    assert!(has_command(
+        &review,
+        |cmd| matches!(cmd,AgentCommand::RecoverProjectFolder(r)
+        if r.project=="two" && r.shared==["one"] && r.path==hidden.primary)
+    ));
+}

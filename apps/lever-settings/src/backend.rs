@@ -1214,7 +1214,7 @@ mod tests {
                 .unwrap();
             stream
                 .write_all(&encode_frame(&ServerMessage::Reply(Reply::Projects {
-                    missing: vec![],
+                    hidden: vec![],
                     home: None,
                     projects: vec![],
                 })))
@@ -1231,13 +1231,13 @@ mod tests {
             };
             stream
                 .write_all(&encode_frame(&ServerMessage::Event(Event::Projects {
-                    missing: vec![],
+                    hidden: vec![],
                     projects: vec![book.clone()],
                 })))
                 .unwrap();
             stream
                 .write_all(&encode_frame(&ServerMessage::Event(Event::Projects {
-                    missing: vec![book],
+                    hidden: vec![book],
                     projects: vec![],
                 })))
                 .unwrap();
