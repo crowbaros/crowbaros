@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use crowbar_actions::fulcrum::{SOCKET_ENV, configure_input_request, configure_power_request};
 use crowbar_actions::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crowbar_actions::power::{POWER_SCHEMA_VERSION, PowerSettings};
-use crowbar_actions::windows::placement::WindowsSettings;
+use crowbar_actions::windows::placement::{WindowUpdate, WindowsSettings};
 use crowbar_ipc::line::read_bounded_line;
 use crowbar_protocol::settings_bridge::{FieldKind, Refusal, Reply, ReplyKind, Request};
 use serde::{Serialize, de::DeserializeOwned};
@@ -173,9 +173,15 @@ fn restore_preference(kind: &str, saved: serde_json::Value, adapter: &dyn Adapte
             serde_json::from_value(saved).context("Invalid saved windows preferences")?
         };
         settings.validate().map_err(|error| anyhow::anyhow!(error.message))?;
-        for change in settings.replay() {
+        let apply = |change: &WindowUpdate| -> Result<bool> {
             let reply = handle_display_request(&serde_json::to_string(&change.request())?, adapter);
-            if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
+            Ok(ReplyKind::of(&reply) == Some(ReplyKind::Ok))
+        };
+        for change in settings.replay() {
+            if !apply(&change)? {
+                if change != WindowUpdate::ClearAll && !apply(&WindowUpdate::ClearAll)? {
+                    bail!("Saved window placement was rejected and the partial placement could not be cleared");
+                }
                 bail!("Saved window placement was rejected");
             }
         }
@@ -509,6 +515,28 @@ mod tests {
         assert!(restore_preference("windows", serde_json::json!({"schema_version":2}), &adapter).is_err());
         restore_preference("windows", saved, &adapter).unwrap();
         restore_preference("windows", serde_json::Value::Null, &adapter).unwrap();
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn a_refusal_during_replay_clears_the_partial_placement() {
+        let clear = r#"{"op":"clear_window_placement","all":true}"#;
+        let (adapter, peer) = scripted(vec![
+            (clear, &[r#"{"reply":"ok"}"#]),
+            (contract!("configure_window_default.request"), &[contract!("configure_window_default.reply")]),
+            (
+                r#"{"op":"configure_window_app","app_id":"foot","mode":"app_default"}"#,
+                &[r#"{"reply":"error","message":"rejected"}"#],
+            ),
+            (clear, &[r#"{"reply":"ok"}"#]),
+        ]);
+        let saved = serde_json::json!({
+            "schema_version":1,
+            "global":{"x_bp":2000,"y_bp":1000,"width_bp":6000,"height_bp":7500,"apply_size":true},
+            "apps":{"foot":{"mode":"app_default"}}
+        });
+        assert!(restore_preference("windows", saved, &adapter).is_err());
+        drop(adapter);
         peer.join().unwrap();
     }
 
