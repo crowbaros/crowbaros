@@ -325,6 +325,54 @@ fn a_launched_window_comes_to_the_display_the_pointer_is_on() {
     }
 }
 
+/// A small display and one beside it, with the pointer on the small one and
+/// Page out past its right edge in the Agent's workspace.
+fn small_desk() -> Desk {
+    let mut desk = desk();
+    drag_page(&mut desk, 1100);
+    desk.compositor.with(|state| {
+        let first = state.outputs()[0].number;
+        state.add_output("SMALL", (800, 600), 60_000);
+        state.remove_output(first);
+        state.add_output("BESIDE", (1280, 800), 60_000);
+    });
+    desk.compositor.pointer(400, 300);
+    reply(&mut desk.control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#);
+    desk
+}
+
+#[test]
+fn a_launched_window_out_of_view_in_a_visited_workspace_is_brought_into_view() {
+    let mut desk = small_desk();
+    let token = launch(&mut desk.control);
+    answer(&mut desk.agents, &token, &desk.page);
+
+    let now = windows(&mut desk.control);
+    is_at(&now, "Page", 1);
+    is_at(&now, "Other", 0);
+    assert_eq!(now.field("visiting"), &Json::Null);
+    assert_eq!(window(&now, "Page").field("output").text(), "SMALL");
+    assert_eq!(&active(&now), window(&now, "Page").field("id"));
+    assert!(has_colour(&desk.compositor.screen(0), LAUNCHED));
+}
+
+#[test]
+fn a_launched_window_that_reaches_another_display_still_ends_the_visit_over_it() {
+    let mut desk = small_desk();
+    let token = launch(&mut desk.control);
+    desk.agents
+        .open_toplevel_then("New", APP, (1100, 500), LAUNCHED, |client, window| {
+            activate(client, &token, window)
+        })
+        .unwrap();
+
+    let now = windows(&mut desk.control);
+    is_at(&now, "New", 1);
+    assert_eq!(now.field("visiting"), &Json::Null);
+    assert_eq!(&active(&now), window(&now, "New").field("id"));
+    assert!(has_colour(&desk.compositor.screen(0), LAUNCHED));
+}
+
 #[test]
 fn with_no_display_a_launched_window_stays_in_its_agents_workspace() {
     let mut desk = desk();

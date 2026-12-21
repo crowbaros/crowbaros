@@ -49,9 +49,9 @@ impl Launches {
         self.opening.get(&surface).is_some_and(|at| fresh(*at, now))
     }
 
-    /// The window mapped or went away. Whether it answered a launch.
-    pub(crate) fn opened(&mut self, surface: SurfaceId, now: Instant) -> bool {
-        self.opening.remove(&surface).is_some_and(|at| fresh(at, now))
+    /// The window mapped or went away.
+    pub(crate) fn forget(&mut self, surface: SurfaceId) {
+        self.opening.remove(&surface);
     }
 }
 
@@ -77,7 +77,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_opens_for_the_person_once_and_only_while_its_launch_is_fresh() {
+    fn a_window_opens_for_the_person_only_while_its_launch_is_fresh() {
         let start = Instant::now();
         for age in 0..=2 * LAUNCH_AGE.as_secs() {
             let now = start + Duration::from_secs(age);
@@ -85,8 +85,8 @@ mod tests {
             launches.open_with(7, start);
             assert!(!launches.is_opening(8, now));
             assert_eq!(launches.is_opening(7, now), age <= LAUNCH_AGE.as_secs());
-            assert_eq!(launches.opened(7, now), age <= LAUNCH_AGE.as_secs());
-            assert!(!launches.opened(7, now));
+            launches.forget(7);
+            assert!(!launches.is_opening(7, now));
         }
     }
 

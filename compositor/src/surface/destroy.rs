@@ -36,7 +36,7 @@ impl State {
         }
         self.forget_pointer_focus_on(id);
         self.forget_xdg(id);
-        self.launches_mut().opened(id, std::time::Instant::now());
+        self.launches_mut().forget(id);
         self.forget_layer(id);
         self.drop_focus_from(id);
         self.unparent(id);

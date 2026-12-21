@@ -89,20 +89,29 @@ impl State {
 
     /// Brings the window that answered the person's launch to them, and
     /// gives it the keyboard, or while the desktop is locked, their
-    /// attention. With no display, the window stays where it is.
+    /// attention. One they can already see stays where it is. A visit to an
+    /// Agent's workspace on the window's display ends. With no display, the
+    /// window stays where it is.
     pub(crate) fn bring_launched_window(&mut self, surface: SurfaceId) {
         let Some(output) = self.output_for_new_window() else {
             return;
         };
         log::info!("windows: {} answers the person's launch", window_id(surface));
+        self.unminimize_window(surface);
         if let Some(from) = self.workspace_of(surface)
             && is_agent_workspace(from)
-            && !self.workspace_is_showing(from)
+            && !self.window_is_shown(surface)
         {
             self.bring_from_agent_workspace(surface, from, output);
         }
+        if let Some(workspace) = self.workspace_of(surface)
+            && let Some(output) = self.output_of_window(surface)
+            && !is_agent_workspace(workspace)
+            && is_agent_workspace(self.workspace_on_output(output))
+        {
+            self.end_agent_workspace_visit();
+        }
         if self.locked() {
-            self.unminimize_window(surface);
             self.raise(surface);
         } else {
             self.focus_window(surface);

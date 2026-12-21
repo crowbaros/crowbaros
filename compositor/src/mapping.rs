@@ -17,8 +17,6 @@
 //! locked, wants attention, which the snapshot tells the shell, until it
 //! gets it.
 
-use std::time::Instant;
-
 use crate::{
     State,
     geometry::Rect,
@@ -45,15 +43,16 @@ impl State {
             self.queue_redraw_all();
             return;
         }
+        let launched = matches!(role, XdgRole::Toplevel { .. }) && self.opens_for_a_launch(surface);
         if let XdgRole::Toplevel { .. } = role
-            && !self.place_new_toplevel(surface)
+            && !self.place_new_toplevel(surface, launched)
         {
             self.reconcile_toplevel_activated(surface);
             return;
         }
         self.update_outputs_of(surface);
         self.queue_redraw_for(surface);
-        let launched = matches!(role, XdgRole::Toplevel { .. }) && self.launches_mut().opened(surface, Instant::now());
+        self.launches_mut().forget(surface);
         if launched {
             self.bring_launched_window(surface);
         } else {
@@ -84,7 +83,7 @@ impl State {
         }
     }
 
-    fn place_new_toplevel(&mut self, surface: SurfaceId) -> bool {
+    fn place_new_toplevel(&mut self, surface: SurfaceId, launched: bool) -> bool {
         if let Some(parent) = self.xdg[&surface].toplevel.parent {
             self.auto_restore_for_prompt(parent);
             self.closing_window_opened(parent, surface);
@@ -92,7 +91,7 @@ impl State {
         let thread = self.thread_of_surface_client(surface);
         let over = self.place_over_parent(surface);
         let made = thread.as_deref().map(|thread| self.ensure_agent_workspace(thread));
-        let agent = made.filter(|_| over.is_none() && !self.opens_for_a_launch(surface));
+        let agent = made.filter(|_| over.is_none() && !launched);
         let output = over
             .map(|(output, _, _)| output)
             .or_else(|| self.output_for_new_window());
