@@ -1327,7 +1327,7 @@ fn stopping_a_question_does_not_put_send_under_the_pointer(cx: &mut TestAppConte
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    for (width, height) in [(360., 480.), (428., 960.), (720., 820.)] {
+    for (width, height) in [(213., 133.), (360., 480.), (428., 960.), (720., 820.)] {
         let model = review_drawer(cx);
         model.update(cx, |m, _| {
             m.agent
@@ -2735,7 +2735,7 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
         assert_eq!(m.agent.pending_question().unwrap().question_index, 1);
     });
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    for (width, height) in [(340., 320.), (340., 384.), (360., 480.)] {
+    for (width, height) in [(340., 320.), (340., 384.), (360., 480.), (213., 133.)] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -2756,7 +2756,7 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
             for id in ["previous-question", "submit-answer", "stop"] {
                 let target = frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
                 assert!(
-                    target.top() >= choice.bottom()
+                    f64::from(f32::from(target.top())) * scale >= viewport.y1
                         && target.bottom() <= px(height)
                         && target.left() >= px(0.)
                         && target.right() <= px(width),
@@ -2767,6 +2767,22 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
         assert!(labels.contains(&"Collapse Question · Safeguards"), "{labels:?}");
         assert!(!labels.contains(&"Waiting for you"), "{labels:?}");
+        if height == 133. {
+            assert!(viewport.height() >= 30. * scale, "{viewport:?}");
+            let field = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == gpui::Role::MultilineTextInput)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            assert!(
+                field.width() >= 106. * scale && field.y0 >= viewport.y1 && field.y1 <= f64::from(height) * scale,
+                "{field:?}"
+            );
+            continue;
+        }
         assert!(
             f64::from(f32::from(choice.top())) * scale >= viewport.y0
                 && f64::from(f32::from(choice.bottom())) * scale <= viewport.y1,
@@ -2796,7 +2812,7 @@ fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut Test
         );
     });
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    for (width, height) in [(360., 480.), (340., 320.)] {
+    for (width, height) in [(360., 480.), (340., 320.), (213., 133.)] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));

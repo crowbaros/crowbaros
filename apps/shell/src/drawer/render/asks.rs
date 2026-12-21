@@ -1419,12 +1419,14 @@ impl AgentSurface {
         input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
         focused: bool,
-        short: bool,
+        window: &Window,
         actions: Option<Div>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tight = actions.is_some();
+        let tiny = chrome::tiny_display(window, p);
+        let tight = tiny || actions.is_some();
+        let short = style::shorter_than(window, 560., p);
         let entered = !q.custom_answer.trim().is_empty();
         let label = if entered {
             "Custom answer"
@@ -1436,6 +1438,40 @@ impl AgentSurface {
             this.focus_composer(w, cx);
         };
         let tone = if entered { style::accent_ink(p) } else { p.muted };
+        let mut other = (!q.active_question.options.is_empty()).then(|| {
+            div()
+                .id("custom-answer")
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .tab_index(0)
+                .rounded(px(style::RADIUS_S))
+                .focus(move |s| {
+                    s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18)))
+                        .text_color(rgb(p.text))
+                })
+                .aria_toggled(if entered { Toggled::True } else { Toggled::False })
+                .pl(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(p.interface.px(style::UI))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(tone))
+                .child(question_indicator(entered, false, p))
+                .when_else(
+                    tiny,
+                    |b| {
+                        b.flex_none()
+                            .size(px(26.))
+                            .pl_0()
+                            .justify_center()
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label, p)).into())
+                    },
+                    |b| b.child(if tight { "Other answer" } else { label }),
+                )
+                .cursor_text()
+                .map(|button| activate_button(button, focus_answer, cx))
+        });
         div()
             .w_full()
             .p(px(12.))
@@ -1445,39 +1481,14 @@ impl AgentSurface {
             .flex_col()
             .gap(px(if short { 4. } else { 8. }))
             .when(tight, |row| row.py_0().px(px(6.)).gap(px(2.)))
-            .when(tight || !q.active_question.options.is_empty(), |col| {
+            .when(!tiny && (tight || other.is_some()), |col| {
                 col.child(
                     div()
                         .w_full()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .when(!q.active_question.options.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .id("custom-answer")
-                                    .role(Role::RadioButton)
-                                    .aria_label(label)
-                                    .tab_index(0)
-                                    .rounded(px(style::RADIUS_S))
-                                    .focus(move |s| {
-                                        s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18)))
-                                            .text_color(rgb(p.text))
-                                    })
-                                    .aria_toggled(if entered { Toggled::True } else { Toggled::False })
-                                    .pl(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .text_size(p.interface.px(style::UI))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(tone))
-                                    .child(question_indicator(entered, false, p))
-                                    .child(if tight { "Other answer" } else { label })
-                                    .cursor_text()
-                                    .map(|button| activate_button(button, focus_answer, cx)),
-                            )
-                        })
+                        .children(other.take())
                         .children(actions),
                 )
             })
@@ -1513,7 +1524,16 @@ impl AgentSurface {
                             .min_h(px(0.))
                             .h(composer::box_height(1, p) + px(2.))
                     })
-                    .child(input),
+                    .child(input)
+                    .when(tiny, |input| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(other)
+                            .child(input.flex_1().min_w_0().px(px(5.)))
+                    }),
             )
     }
 
@@ -1527,6 +1547,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let tight = chrome::short_display(window, p);
+        let tiny = chrome::tiny_display(window, p);
         let interactive = self.reachable && !pq.sending;
         let q = &pq.active_question;
         let topic = q
@@ -1576,7 +1597,8 @@ impl AgentSurface {
                     p,
                     cx,
                 )
-                .when(tight, |d| d.py(px(2.))),
+                .when(tight, |d| d.py(px(2.)))
+                .when(tiny, |d| d.py_0().px(px(4.))),
             );
 
         if pq.collapsed {
@@ -1749,7 +1771,7 @@ impl AgentSurface {
             body = body.child(opts_col);
         }
 
-        panel = panel.child(Self::request_details(body, scroll, false, p));
+        panel = panel.child(Self::request_details(body, scroll, tiny, p));
         panel
     }
 

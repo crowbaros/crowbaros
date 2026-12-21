@@ -24,10 +24,15 @@ pub(super) fn short_display(window: &Window, p: Palette) -> bool {
     style::shorter_than(window, 448., p)
 }
 
+pub(super) fn tiny_display(window: &Window, p: Palette) -> bool {
+    style::shorter_than(window, 240., p)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ComposerLayout {
     Full,
     ToolsButton,
+    Question,
     Decision,
     DecisionWithDraftButton,
 }
@@ -46,8 +51,13 @@ impl ComposerLayout {
             }
             return Self::Decision;
         }
-        if style::shorter_than(window, 240., p) && controller.pending_question.is_none() {
-            return Self::ToolsButton;
+        if tiny_display(window, p) {
+            if controller.pending_question.is_none() {
+                return Self::ToolsButton;
+            }
+            if ask.is_some() {
+                return Self::Question;
+            }
         }
         Self::Full
     }
@@ -2358,9 +2368,10 @@ impl AgentSurface {
         let can_send = blocked.is_none();
         let available = attachments::decision_height(controller, window, p);
         let ask = self.docked_ask(controller);
-        let minimal = layout.decision();
+        let answering = layout == ComposerLayout::Question;
+        let minimal = layout.decision() || answering;
         let folded = layout == ComposerLayout::ToolsButton;
-        let single_line = layout != ComposerLayout::Full;
+        let single_line = folded || layout.decision();
         let review_draft = layout == ComposerLayout::DecisionWithDraftButton;
         let tools = folded && self.scroll.composer_tools;
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
@@ -2373,7 +2384,13 @@ impl AgentSurface {
             let label = with_children
                 .then_some("Stop all")
                 .or_else(|| (column < 580.).then_some("Stop"));
-            self.stop_button(label.filter(|_| !single_line), tip, AgentIntent::StopTurn, p, cx)
+            self.stop_button(
+                label.filter(|_| layout == ComposerLayout::Full),
+                tip,
+                AgentIntent::StopTurn,
+                p,
+                cx,
+            )
         });
         let ordinary_message = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
         let check_folder = can_send
@@ -2396,7 +2413,7 @@ impl AgentSurface {
                 "Submitting…"
             } else if !pq.is_last_question {
                 if compact { "Next" } else { "Next question" }
-            } else if compact && (!review || pq.question_count > 1) {
+            } else if answering || (compact && (!review || pq.question_count > 1)) {
                 "Submit"
             } else if pq.question_count > 1 {
                 "Submit answers"
@@ -2520,7 +2537,7 @@ impl AgentSurface {
             picker::ComposerModelTip(self.model.clone(), self.height()),
             cx,
         );
-        let mut buttons = if single_line && !tools {
+        let mut buttons = if (single_line && !tools) || answering {
             None
         } else {
             self.composer_action_buttons(controller, p, cx)
@@ -2551,6 +2568,8 @@ impl AgentSurface {
         toolbar = if single_line {
             beside_input = Some(div().flex_none().child(send));
             toolbar.flex_col().gap(px(2.)).child(settings).children(buttons)
+        } else if answering {
+            toolbar.px(px(3.)).pb(px(1.)).items_center().child(send)
         } else if review && let Some(q) = &controller.pending_question {
             toolbar
                 .pr(px(12.))
@@ -2642,12 +2661,12 @@ impl AgentSurface {
             .w_full()
             .pt(px(if compact { 2. } else { 4. }))
             .pb(px(if compact { 4. } else { 12. }))
-            .when(single_line, |area| area.py(px(1.)));
+            .when(single_line || answering, |area| area.py(px(1.)));
         area.child(
             div()
                 .min_h_0()
                 .w(px(column - 2. * style::GUTTER))
-                .when(single_line, |d| d.w(px(column - 8.)))
+                .when(single_line || answering, |d| d.w(px(column - 8.)))
                 .when(minimal, Styled::flex_1)
                 .mx_auto()
                 .flex()
@@ -2686,10 +2705,10 @@ impl AgentSurface {
                         .when(minimal, Styled::flex_1)
                         .flex()
                         .flex_col()
-                        .gap(px(if minimal {
-                            3.
-                        } else if question.is_some() {
+                        .gap(px(if question.is_some() {
                             0.
+                        } else if minimal {
+                            3.
                         } else if tight {
                             4.
                         } else {
@@ -2830,7 +2849,7 @@ impl AgentSurface {
                                         self.input.clone(),
                                         q,
                                         focused && self.reachable,
-                                        short,
+                                        window,
                                         beside_input,
                                         p,
                                         cx,

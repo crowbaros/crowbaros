@@ -874,9 +874,15 @@ impl Render for AgentSurface {
         } else {
             (None, None)
         };
-        let main_column = || div().relative().flex_1().min_w_0().h_full().flex().flex_col();
-        let main = main_column()
-            .child(self.header(
+        let composer_only = composer_layout == chrome::ComposerLayout::Question
+            || composer_layout.decision()
+            || (compact_composer
+                && attachments::has_material(&controller)
+                && (ask.is_some() || self.scroll.composer_tools)
+                && style::shorter_than(window, 180., p));
+        let main_column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
+        let main = main_column.when(!composer_only, |main| {
+            main.child(self.header(
                 &controller,
                 HeaderContext {
                     beside: parent.is_some(),
@@ -1060,17 +1066,8 @@ impl Render for AgentSurface {
             .when(!split && view == View::List, |main| {
                 main.children(below)
                     .child(self.thread_list_footer("list-settings", p, cx))
-            });
-        let main = if composer_layout.decision()
-            || (compact_composer
-                && attachments::has_material(&controller)
-                && (ask.is_some() || self.scroll.composer_tools)
-                && style::shorter_than(window, 180., p))
-        {
-            main_column()
-        } else {
-            main
-        };
+            })
+        });
         let main = main.when(composing, |main| {
             main.child(self.composer_area(
                 &controller,
