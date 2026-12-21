@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::items::{Domain, LauncherItem};
+use super::items::{Domain, ItemKind, LauncherItem, Status};
 use crowbar_protocol::launcher::{LauncherUsage, usage_token};
 use std::{collections::HashMap, ops::Range};
 
@@ -72,6 +72,8 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         });
     let normalized = (terms.len() > 1).then(|| terms.join(" "));
     let phrase = normalized.as_deref().unwrap_or(&text);
+    let mut waiting = Vec::new();
+    let mut working = Vec::new();
     let mut matches = Vec::new();
     let mut ask = None;
     let mut spans = Vec::new();
@@ -79,17 +81,33 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         if query.domain.is_some_and(|domain| domain != item.kind.domain()) {
             continue;
         }
-        if matches!(item.kind, super::ItemKind::Ask { .. }) {
+        if matches!(item.kind, ItemKind::Ask { .. }) {
             if !text.is_empty() && !numbered {
                 ask = Some(index);
             }
             continue;
         }
+        if agent_search && text.is_empty() {
+            if item.kind.waiting() {
+                waiting.push(index);
+                continue;
+            }
+            if matches!(
+                item.kind,
+                ItemKind::Thread {
+                    status: Status::Working,
+                    ..
+                }
+            ) {
+                working.push(index);
+                continue;
+            }
+        }
         spans.clear();
         if let Some(score) = score(item, phrase, &terms, agent_search, &mut spans) {
             let score = match &item.kind {
-                super::ItemKind::Command(command) if command.matches_intent(phrase) => EXACT,
-                super::ItemKind::Setting(page) if super::settings::matches_intent(page, phrase) => EXACT,
+                ItemKind::Command(command) if command.matches_intent(phrase) => EXACT,
+                ItemKind::Setting(page) if super::settings::matches_intent(page, phrase) => EXACT,
                 _ => score,
             };
             let boost = boosts.get(item.id.as_str()).copied().unwrap_or_default();
@@ -99,7 +117,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
                 (score + boost).min(EXACT - 1)
             };
             title_ranges(item, &mut spans);
-            let thread_order = matches!(item.kind, super::ItemKind::Thread { .. }).then_some(index);
+            let thread_order = matches!(item.kind, ItemKind::Thread { .. }).then_some(index);
             matches.push((
                 score,
                 &item.folded,
@@ -113,8 +131,10 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     }
     matches.sort_unstable_by_key(|(score, name, tie, _)| (std::cmp::Reverse(*score), *name, *tie));
     let fallback = ask.filter(|_| matches.first().is_none_or(|(score, ..)| *score < ALIAS_PREFIX));
-    fallback
+    waiting
         .into_iter()
+        .chain(working)
+        .chain(fallback)
         .map(|index| Hit {
             index,
             spans: Vec::new(),
@@ -133,7 +153,7 @@ fn score(
     if text.is_empty() {
         return Some(0);
     }
-    if matches!(item.kind, super::ItemKind::Themes) && matches!(text, "theme" | "themes" | "palette" | "color scheme") {
+    if matches!(item.kind, ItemKind::Themes) && matches!(text, "theme" | "themes" | "palette" | "color scheme") {
         if item.folded.starts_with(text) {
             spans.push(0..text.len());
         }
@@ -253,7 +273,6 @@ fn title_ranges(item: &LauncherItem, spans: &mut Vec<Range<usize>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::items::ItemKind;
 
     fn command(id: &str, title: &str, description: &str, aliases: &str) -> LauncherItem {
         LauncherItem::new(

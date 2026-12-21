@@ -308,8 +308,9 @@ historical behavior evidence, not a current Fedora workflow.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
 - Start with `>` for commands or `@` for Agent threads, projects and
-  their named actions. Search by thread title, project, harness or
-  activity. Threads with the same title in one project have the same
+  their named actions. Typing `@` alone keeps the waiting requests
+  first, followed by work in progress. Search by thread title, project,
+  harness or activity. Threads with the same title in one project have the same
   numbers as in the Agent's surface. Their start times help tell them
   apart. For tied results with the same title, live requests come first, then
   running threads, then the other matches in Lever’s order.

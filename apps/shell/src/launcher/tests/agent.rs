@@ -288,6 +288,65 @@ fn enter_leaves_a_missing_thread_number_in_search(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn entering_agent_search_keeps_requests_ahead_of_recent_projects(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        for event in [
+            serde_json::json!({"event":"projects","projects":[{"id":"maps","name":"Atlas","primary":"/work/Atlas"}]}),
+            serde_json::json!({"event":"threads","threads":[
+                {"thread":"done","title":"Book","state":"done"},
+                {"thread":"active","title":"Canal","state":"working"},
+                {"thread":"first","title":"Waterfront","state":"working"},
+                {"thread":"next","title":"Harbor","state":"working"}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+        m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["active".into(), "first".into(), "next".into()],
+            waiting: vec!["first".into(), "next".into()],
+        });
+        m.launcher_history
+            .usage
+            .record("crowbaros:project/maps", None, super::super::usage::now())
+            .unwrap();
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for (text, expected) in [
+        ("", &["thread/first", "thread/next"][..]),
+        (
+            "@",
+            &[
+                "thread/first",
+                "thread/next",
+                "thread/active",
+                "project/maps",
+                "thread/done",
+            ],
+        ),
+        ("atlas", &["project/maps"]),
+    ] {
+        if !text.is_empty() {
+            win.simulate_input(text);
+        }
+        win.run_until_parked();
+        handle
+            .read_with(cx, |v, _| {
+                let ids: Vec<_> = v
+                    .matches
+                    .iter()
+                    .take(expected.len())
+                    .map(|hit| v.items[hit.index].id.trim_start_matches("crowbaros:"))
+                    .collect();
+                assert_eq!(ids, expected, "{}", v.query);
+                assert_eq!(v.selected, 0);
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
 fn tied_thread_results_follow_activity_then_lever_order_and_keep_the_highlight(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {
