@@ -552,6 +552,7 @@ mod tests {
         clipboard::{QUOTE_LANDING_NAMESPACE, QUOTE_NAMESPACE},
         json::{Value, parse_object},
         lock::LOCK_NAMESPACE,
+        model::layer::LAUNCHER_NAMESPACE,
     };
 
     #[test]
@@ -563,6 +564,7 @@ mod tests {
         .unwrap();
         let known = [
             ("agent", AGENT_NAMESPACE),
+            ("launcher", LAUNCHER_NAMESPACE),
             ("mark", MARK_NAMESPACE),
             ("lock", LOCK_NAMESPACE),
             ("capture", CAPTURE_NAMESPACE),

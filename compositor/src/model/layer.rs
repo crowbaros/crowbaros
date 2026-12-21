@@ -9,6 +9,7 @@ use crate::{
 
 pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
 pub(crate) const CAPTURE_PINS_NAMESPACE: &str = "crowbaros-capture-pins";
+pub(crate) const LAUNCHER_NAMESPACE: &str = "crowbaros-launcher";
 
 #[derive(Clone, Copy)]
 pub(crate) enum ScreenshotOutput {

@@ -30,7 +30,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::{
     catalog::{self, AppEntry},
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    ui::layer,
+    ui::{LAUNCHER_LAYER, layer},
 };
 
 const PAGE_SIZE: usize = 8;
@@ -603,7 +603,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
     let model_for_view = model.clone();
     let window = cx.open_window(
         layer(
-            "launcher",
+            LAUNCHER_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             0.,

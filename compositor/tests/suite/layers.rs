@@ -893,6 +893,74 @@ fn a_pointer_asked_for_with_a_surface_that_covers_it_enters_only_that_surface() 
 }
 
 #[test]
+fn the_launcher_keeps_the_desktop_until_the_incoming_drawer_can_replace_it() {
+    use fulcrum_wire::{ObjectId, codec::Arg};
+    const SEARCH: u32 = 0xff22_44aa;
+    const DRAWER: u32 = 0xffaa_4422;
+    for (incoming, keep_launcher) in [(true, false), (true, true), (false, false)] {
+        let compositor = Compositor::start();
+        let mut shell = compositor.shell();
+        shell.listen_to_pointer().unwrap();
+        let show = |shell: &mut Client, namespace, width, keyboard, color| {
+            shell
+                .open_layer(
+                    LayerRequest {
+                        namespace,
+                        layer: OVERLAY,
+                        anchor: TOP | LEFT,
+                        size: (width, 200),
+                        exclusive_zone: -1,
+                        keyboard,
+                    },
+                    color,
+                )
+                .unwrap()
+        };
+        let drawer = |shell: &mut Client| show(shell, "crowbaros-agent", 300, ON_DEMAND, DRAWER);
+        let first = (!incoming).then(|| drawer(&mut shell));
+        let launcher = show(&mut shell, "crowbaros-launcher", 200, EXCLUSIVE, SEARCH);
+        compositor.wait_until_still();
+        let beside = compositor.screen(0).pixel(250, 50);
+        let agent = first.unwrap_or_else(|| drawer(&mut shell));
+        compositor.wait_until_still();
+        let over_both = |shell: &mut Client, x, surface| {
+            compositor.pointer(x, 50);
+            let target = shell
+                .take_pointer_events()
+                .unwrap()
+                .into_iter()
+                .rev()
+                .find_map(|event| match (event.name, event.args.get(1)) {
+                    ("enter", Some(Arg::Object(Some(ObjectId(id))))) => Some(*id),
+                    _ => None,
+                });
+            assert_eq!(target, Some(surface));
+        };
+        assert_eq!(compositor.screen(0).pixel(50, 50), Some(SEARCH));
+        assert_eq!(compositor.screen(0).pixel(250, 50), beside);
+        assert_eq!(beside == Some(DRAWER), !incoming);
+        over_both(&mut shell, 50, launcher.surface);
+        if keep_launcher {
+            shell
+                .request(
+                    launcher.layer_surface,
+                    zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                        keyboard_interactivity: ON_DEMAND,
+                    },
+                )
+                .unwrap();
+            shell.request(launcher.surface, wl_surface::Request::Commit).unwrap();
+        } else {
+            shell.show(launcher.surface, None).unwrap();
+        }
+        shell.roundtrip().unwrap();
+        compositor.wait_until_still();
+        assert_eq!(compositor.screen(0).pixel(50, 50), Some(DRAWER));
+        over_both(&mut shell, 60, agent.surface);
+    }
+}
+
+#[test]
 fn a_remapped_kept_overlay_draws_above_and_wins_pointer_over_a_newer_overlay() {
     use fulcrum_wire::{
         ObjectId,

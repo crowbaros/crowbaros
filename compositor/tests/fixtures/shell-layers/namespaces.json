@@ -1,5 +1,6 @@
 {
   "agent": "crowbaros-agent",
+  "launcher": "crowbaros-launcher",
   "mark": "crowbaros-mark",
   "lock": "crowbaros-lock",
   "capture": "crowbaros-capture",

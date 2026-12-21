@@ -2001,6 +2001,42 @@ fn a_threads_ask_that_comes_while_the_agent_is_stopped_is_refused() {
 }
 
 #[test]
+fn a_threads_ask_waits_for_the_launcher_to_reveal_the_new_drawer() {
+    use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        anchor::{BOTTOM, LEFT, RIGHT, TOP},
+        keyboard_interactivity::EXCLUSIVE,
+    };
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let mut launcher = compositor.shell();
+    let layer = launcher
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY_LAYER,
+                namespace: "crowbaros-launcher",
+                size: (0, 0),
+                anchor: TOP | RIGHT | BOTTOM | LEFT,
+                exclusive_zone: -1,
+                keyboard: EXCLUSIVE,
+            },
+            0xff30_3030,
+        )
+        .unwrap();
+    launcher.roundtrip().unwrap();
+    let _drawer = open_drawer_beside_work(&compositor);
+    let mut rh = RootHelperClient::connect(&socket);
+    send_thread_ask(&mut rh, "opening", THREAD, THREAD_ACT);
+    assert_eq!(
+        next_asks_event(&mut control),
+        format!(r#"{{"event":"asks","threads":["{THREAD}"]}}"#)
+    );
+    assert!(compositor.with(|s| s.ask_test_state()).is_none());
+    launcher.show(layer.surface, None).unwrap();
+    launcher.roundtrip().unwrap();
+    assert_eq!(wait_for_ask(&compositor).id, "opening");
+}
+
+#[test]
 fn a_threads_ask_waits_while_a_shell_layer_above_the_drawer_covers_it() {
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
         anchor::{RIGHT, TOP},
