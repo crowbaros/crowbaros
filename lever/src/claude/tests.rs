@@ -689,6 +689,21 @@ fn redacts_internal_ids_and_builds_valid_uuid_v4_and_user_blocks() {
 }
 
 #[test]
+fn history_redaction_matches_whole_ids_across_many_calls_and_respects_unicode_word_boundaries() {
+    use super::format::HistoryRedactor;
+
+    let calls: Vec<_> = (0..2048).map(|i| format!("toolu_{i}")).collect();
+    let redactor = HistoryRedactor::new(calls.iter().rev().map(String::as_str)).unwrap();
+    for call in &calls {
+        let input = format!("é{call} {call}… {call}é ({call}) mcp__crowbar__bash");
+        let expected = format!("é{call} [redacted]… {call}é ([redacted]) crowbar_bash");
+        assert_eq!(redactor.clean(&input), expected);
+    }
+    let huge = "x".repeat(HistoryRedactor::MAX_ID_BYTES + 1);
+    assert!(HistoryRedactor::new(std::iter::once(huge.as_str())).is_err());
+}
+
+#[test]
 fn writes_and_cleans_private_0600_mcp_config_and_scrubs_env() {
     let spec = McpServerSpec::crowbar(
         PathBuf::from("/usr/bin/crowbar-lever"),

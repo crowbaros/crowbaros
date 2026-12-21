@@ -701,10 +701,9 @@ fn broken_and_unrelated_helpers_cannot_replace_a_siblings_history() {
     let path = session(&dir.0.join("account"), &cwd, FIRST);
     let helpers = path.parent().unwrap().join(FIRST).join("subagents");
     fs::create_dir_all(&helpers).unwrap();
-    let mut records = vec![
-        json!({"type":"user","sessionId":FIRST,"cwd":cwd,"message":{"role":"user","content":"Ask three helpers"}}),
-    ];
-    for id in ["right", "broken", "other"] {
+    let mut records =
+        vec![json!({"type":"user","sessionId":FIRST,"cwd":cwd,"message":{"role":"user","content":"Ask four helpers"}})];
+    for id in ["oversized", "right", "broken", "other"] {
         records.push(json!({"type":"assistant","sessionId":FIRST,"message":{"role":"assistant","content":[
             {"type":"tool_use","id":format!("toolu_{id}"),"name":"Task","input":{"description":id,"prompt":format!("Ask {id}")}}
         ]}}));
@@ -731,6 +730,12 @@ fn broken_and_unrelated_helpers_cannot_replace_a_siblings_history() {
         if id == "other" {
             child["sessionId"] = json!(SECOND);
         }
+        if id == "oversized" {
+            child["message"]["content"] = json!([
+                {"type":"text","text":"Oversized child"},
+                {"type":"tool_use","id":"x".repeat(1024 * 1024),"name":"Read","input":{"file_path":"book"}}
+            ]);
+        }
         let tail = if id == "broken" { "\n{" } else { "" };
         fs::write(
             helpers.join(format!("agent-agent_{id}.jsonl")),
@@ -755,10 +760,15 @@ fn broken_and_unrelated_helpers_cannot_replace_a_siblings_history() {
     let parent = &saved["turns"][0];
     assert_eq!(parent["answer"], "");
     let children = parent["subagents"].as_array().unwrap();
-    assert_eq!(children.len(), 3, "{saved}");
-    for (i, expected) in ["Nested answer for right", "Fallback for broken", "Fallback for other"]
-        .iter()
-        .enumerate()
+    assert_eq!(children.len(), 4, "{saved}");
+    for (i, expected) in [
+        "Fallback for oversized",
+        "Nested answer for right",
+        "Fallback for broken",
+        "Fallback for other",
+    ]
+    .iter()
+    .enumerate()
     {
         assert_eq!(&children[i]["messages"][1]["text"], expected);
     }
@@ -806,6 +816,7 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
         ("a100", "toolu_left", "alice"),
         ("a200", "toolu_right", "bob"),
         ("a300", "toolu_right", "carol"),
+        ("a400", "toolu_east", "dana"),
     ] {
         fs::write(
             helpers.join(format!("agent-{agent}.meta.json")),
@@ -828,7 +839,9 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
             {"type":"tool_use","id":"toolu_left","name":"Agent","input":{"description":"Left","prompt":"Go left"}},
             {"type":"tool_use","id":"toolu_right","name":"Agent","input":{"description":"Right","prompt":"Go right"}},
             {"type":"tool_use","id":"toolu_up","name":"Agent","input":{"description":"Up","prompt":"Go up"}},
-            {"type":"tool_use","id":"toolu_down","name":"Agent","input":{"description":"Down","prompt":"Go down"}}
+            {"type":"tool_use","id":"toolu_down","name":"Agent","input":{"description":"Down","prompt":"Go down"}},
+            {"type":"tool_use","id":"toolu_east","name":"Agent","input":{"description":"East","prompt":"Go east"}},
+            {"type":"tool_use","id":"toolu_west","name":"Agent","input":{"description":"West","prompt":"Go west"}}
         ]}}),
         json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"a100","toolUseId":"toolu_left","content":"Left only"},
             "message":{"role":"user","content":[
@@ -839,6 +852,11 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
             "message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"toolu_up","content":"Result for up"},
                 {"type":"tool_result","tool_use_id":"toolu_down","content":"Result for down"}
+            ]}}),
+        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"a400","toolUseId":"toolu_west","content":"West only"},
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_east","content":"Result for east a400"},
+                {"type":"tool_result","tool_use_id":"toolu_west","content":"Result for west"}
             ]}})
     ])).unwrap();
     let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
@@ -849,6 +867,9 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
     assert_eq!(helpers[1]["messages"][1]["text"], "Result for right");
     assert_eq!(helpers[2]["messages"][1]["text"], "Result for up");
     assert_eq!(helpers[3]["messages"][1]["text"], "Result for down");
+    assert_eq!(helpers[4]["messages"][1]["text"], "Result for east [redacted]");
+    assert_eq!(helpers[5]["messages"][1]["text"], "West only");
+    assert_no_claude_internals(&record, &["Answer from dana"]);
 }
 
 #[test]
@@ -965,15 +986,30 @@ fn replay_redacts_helper_and_launcher_ids_in_nested_text_and_acts() {
     };
     fs::write(&path, lines(&[
         msg("user", json!("Review")),
-        msg("assistant", json!([{"type":"tool_use","name":"Agent","id":"toolu_launch","input":{"description":"Review","prompt":"Inspect"}}])),
-        msg("user", json!([{"type":"tool_result","tool_use_id":"toolu_launch","content":"agent42 toolu_launch"}]))
+        msg("assistant", json!([
+            {"type":"text","text":"Révision toolu_launch"},
+            {"type":"tool_use","name":"Agent","id":"toolu_launch","input":{"description":"Review","prompt":"Inspect"}}
+        ])),
+        msg("user", json!([{"type":"tool_result","tool_use_id":"toolu_launch","content":"agent42 toolu_launch"}])),
+        msg("assistant", json!([
+            {"type":"text","text":"From agent42, agent43 and toolu_launch."},
+            {"type":"tool_use","id":"toolu_parent","name":"Read","input":{"file_path":"notes"}},
+            {"type":"text","text":"Done with agent42, toolu_parent."}
+        ])),
+        msg("user", json!("Repeat")),
+        msg("assistant", json!([
+            {"type":"tool_use","name":"Agent","id":"toolu_later","input":{"description":"Check","prompt":"Inspect"}},
+            {"type":"text","text":"See agent42 and toolu_launch again."}
+        ])),
+        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"agent43"},
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_later","content":"Checked."}]}})
     ])).unwrap();
     fs::write(
         helpers.join("agent-agent42.meta.json"),
         r#"{"toolUseId":"toolu_launch"}"#,
     )
     .unwrap();
-    let raw = "Inspect agent42 and toolu_launch";
+    let raw = "Inspect agent42, toolu_launch and toolu_child";
     fs::write(
         helpers.join("agent-agent42.jsonl"),
         lines(&[
@@ -995,12 +1031,21 @@ fn replay_redacts_helper_and_launcher_ids_in_nested_text_and_acts() {
     let rows = list(&mut peer, 1);
     let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
     let helper = &saved["turns"][0]["subagents"][0];
-    let visible = "Inspect [redacted] and [redacted]";
+    let visible = "Inspect [redacted], [redacted] and [redacted]";
     assert_eq!(helper["messages"][1]["text"], visible);
     assert_eq!(helper["acts"][0]["title"], visible);
     assert_eq!(helper["acts"][0]["detail"], visible);
     assert_eq!(helper["acts"][0]["at"], visible.len());
-    assert_no_claude_internals(&saved, &["agent42", "toolu_"]);
+    let before_helper = "Révision [redacted]";
+    let before_read = format!("{before_helper}\nFrom [redacted], [redacted] and [redacted].");
+    assert_eq!(helper["at"], before_helper.len());
+    assert_eq!(saved["turns"][0]["acts"][0]["at"], before_read.len());
+    assert_eq!(
+        saved["turns"][0]["answer"],
+        format!("{before_read}\nDone with [redacted], [redacted].")
+    );
+    assert_eq!(saved["turns"][1]["answer"], "See [redacted] and [redacted] again.");
+    assert_no_claude_internals(&saved, &["agent42", "agent43", "toolu_"]);
 }
 
 #[test]

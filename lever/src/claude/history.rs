@@ -1,5 +1,5 @@
 use super::events::usable_task_title;
-use super::format::{format_tool_call, format_tool_result_detail, redact_claude_text};
+use super::format::{HistoryRedactor, format_tool_call, format_tool_result_detail};
 use super::protocol::is_valid_uuid;
 use super::transcript::{MAX_TRANSCRIPT, Transcript, entries, projects};
 use super::{configured_dir, store_key};
@@ -98,28 +98,32 @@ fn read_history(root: &Path, home: &Path, id: &str, cwd: &str) -> Result<Session
         if session.cwd != cwd || found.is_some() {
             return Err(());
         }
-        replay.history.title = session.title;
-        found = Some((dir, replay));
+        found = Some((dir, replay, session.title));
     }
-    let (dir, mut replay) = found.ok_or(())?;
-    replay.finish_text();
-    replay.load_helpers(root, &dir.join(id).join("subagents"));
-    Ok(replay.history)
+    let (dir, mut replay, title) = found.ok_or(())?;
+    let helpers = replay.load_helpers(root, &dir.join(id).join("subagents"));
+    replay.finish(title, helpers)
 }
 
 enum Call {
     Act(usize, usize),
     Helper(usize, usize),
+    Hidden,
+}
+
+#[derive(Default)]
+struct PendingTurn {
+    turn: ImportedTurn,
+    blocks: Vec<String>,
 }
 
 struct Replay<'a> {
     home: &'a Path,
     session: &'a str,
-    history: SessionHistory,
+    model: Option<String>,
+    turns: Vec<PendingTurn>,
     calls: HashMap<String, Call>,
-    agents: HashMap<String, Option<String>>,
-    ids: Vec<&'a str>,
-    blocks: Vec<String>,
+    agents: HelperLinks,
 }
 
 impl<'a> Replay<'a> {
@@ -127,24 +131,26 @@ impl<'a> Replay<'a> {
         Self {
             home,
             session,
-            history: SessionHistory::default(),
+            model: None,
+            turns: Vec::new(),
             calls: HashMap::new(),
-            agents: HashMap::new(),
-            ids: vec![session],
-            blocks: Vec::new(),
+            agents: HelperLinks::default(),
         }
     }
 
     fn message(&mut self, row: &Value, prompt: Option<&str>) {
         if let Some(text) = prompt {
-            self.finish_text();
-            self.history.turns.push(ImportedTurn {
-                message: redact_claude_text(text, self.ids.clone()),
+            let turn = ImportedTurn {
+                message: text.into(),
                 reference: row["promptId"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
                     .map(|s| format!("{:x}", Sha256::digest(s.as_bytes()))),
                 ..ImportedTurn::default()
+            };
+            self.turns.push(PendingTurn {
+                turn,
+                blocks: Vec::new(),
             });
             return;
         }
@@ -165,14 +171,14 @@ impl<'a> Replay<'a> {
             }
             return;
         }
-        if row["type"] != "assistant" || self.history.turns.is_empty() {
+        if row["type"] != "assistant" || self.turns.is_empty() {
             return;
         }
         if let Some(model) = message["model"]
             .as_str()
             .filter(|s| !s.is_empty() && *s != "<synthetic>")
         {
-            self.history.model = Some(model.into());
+            self.model = Some(model.into());
         }
         if let Some(text) = content.as_str() {
             self.text(text);
@@ -187,52 +193,60 @@ impl<'a> Replay<'a> {
     }
 
     fn text(&mut self, text: &str) {
-        if !text.is_empty() {
-            self.blocks.push(text.to_owned());
+        if !text.is_empty()
+            && let Some(pending) = self.turns.last_mut()
+        {
+            pending.blocks.push(text.to_owned());
         }
     }
 
-    fn finish_text(&mut self) {
-        let Some(turn) = self.history.turns.last_mut() else {
-            return;
+    fn ids(&self) -> impl Iterator<Item = &str> + Clone {
+        self.calls.keys().chain(self.agents.by_agent.keys()).map(String::as_str)
+    }
+
+    fn finish(self, title: Option<String>, mut helpers: HashMap<String, Self>) -> Result<SessionHistory, ()> {
+        let ids = std::iter::once(self.session)
+            .chain(self.ids())
+            .chain(helpers.values().flat_map(Self::ids));
+        let redactor = HistoryRedactor::new(ids)?;
+        let mut history = SessionHistory {
+            title,
+            model: self.model,
+            ..SessionHistory::default()
         };
-        let mut offsets = vec![0];
-        for text in visible_share_blocks(self.blocks.drain(..)) {
-            if !text.is_empty() {
-                if !turn.answer.is_empty() && !turn.answer.ends_with('\n') && !text.starts_with('\n') {
-                    turn.answer.push('\n');
+        for pending in self.turns {
+            let mut turn = pending.finish(&redactor);
+            for helper in &mut turn.subagents {
+                if let Some(mut child) = helpers.remove(&helper.harness_session_id)
+                    && let Some(pending) = child.turns.pop()
+                {
+                    let nested = pending.finish(&redactor);
+                    if !nested.answer.is_empty() {
+                        helper.answer = nested.answer;
+                    }
+                    helper.acts = nested.acts;
                 }
-                turn.answer.push_str(&redact_claude_text(&text, self.ids.clone()));
             }
-            offsets.push(turn.answer.len() as u64);
+            history.turns.push(turn);
         }
-        for at in turn
-            .acts
-            .iter_mut()
-            .filter_map(|act| act.at.as_mut())
-            .chain(turn.subagents.iter_mut().filter_map(|sub| sub.at.as_mut()))
-        {
-            *at = offsets[*at as usize];
-        }
+        Ok(history)
     }
 
     fn tool(&mut self, block: &Value) {
         let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) else {
             return;
         };
-        if id.is_empty()
-            || self.calls.contains_key(id)
-            || matches!(name, "" | "AskUserQuestion" | "EnterPlanMode" | "ExitPlanMode")
-        {
+        if id.is_empty() || self.calls.contains_key(id) {
             return;
         }
-        let index = self.history.turns.len() - 1;
-        let turn = &mut self.history.turns[index];
+        if matches!(name, "" | "AskUserQuestion" | "EnterPlanMode" | "ExitPlanMode") {
+            self.calls.insert(id.into(), Call::Hidden);
+            return;
+        }
+        let index = self.turns.len() - 1;
+        let at = Some(self.turns[index].blocks.len() as u64);
+        let turn = &mut self.turns[index].turn;
         let input = &block["input"];
-        let at = Some(self.blocks.len() as u64);
-        let mut ids = self.ids.clone();
-        ids.push(id);
-        let clean = |text: &str| redact_claude_text(&strip_share_fences(text), ids.clone());
         if matches!(name, "Agent" | "Task") {
             self.calls.insert(id.into(), Call::Helper(index, turn.subagents.len()));
             let title = usable_task_title(input["description"].as_str())
@@ -240,9 +254,9 @@ impl<'a> Replay<'a> {
                 .unwrap_or_else(|| "Subagent".into());
             turn.subagents.push(ImportedSubagent {
                 harness_session_id: id.into(),
-                title: clean(&title),
+                title: strip_share_fences(&title),
                 state: "stopped".into(),
-                prompt: input["prompt"].as_str().map(clean),
+                prompt: input["prompt"].as_str().map(strip_share_fences),
                 at,
                 after_acts: Some(turn.acts.len()),
                 ..ImportedSubagent::default()
@@ -253,9 +267,9 @@ impl<'a> Replay<'a> {
             turn.acts.push(ImportedAct {
                 harness_call_id: id.into(),
                 kind: formatted.kind.into(),
-                title: clean(&formatted.title),
+                title: strip_share_fences(&formatted.title),
                 state: "failed".into(),
-                detail: formatted.detail.as_deref().map(clean),
+                detail: formatted.detail.as_deref().map(strip_share_fences),
                 at,
             });
         }
@@ -267,23 +281,20 @@ impl<'a> Replay<'a> {
         };
         let failed = block["is_error"] == true;
         let state = if failed { "failed" } else { "done" };
-        let mut ids = self.ids.clone();
-        ids.push(id);
         match self.calls.get(id) {
             Some(&Call::Act(t, i)) => {
-                let act = &mut self.history.turns[t].acts[i];
+                let act = &mut self.turns[t].turn.acts[i];
                 act.state = state.into();
                 if let Some(output) = format_tool_result_detail(&act.title, block.get("content"), failed) {
-                    act.detail = Some(redact_claude_text(&output, ids));
+                    act.detail = Some(output);
                 }
             }
             Some(&Call::Helper(t, i)) => {
-                let helper = &mut self.history.turns[t].subagents[i];
+                let helper = &mut self.turns[t].turn.subagents[i];
                 helper.state = state.into();
                 let agent = result["agentId"].as_str().filter(|s| valid_agent(s));
                 if let Some(agent) = agent {
-                    link_agent(&mut self.agents, id, agent);
-                    ids.push(agent);
+                    self.agents.link(id, agent);
                 }
                 let detail = format_tool_result_detail("", result.get("content"), failed)
                     .or_else(|| format_tool_result_detail("", block.get("content"), failed))
@@ -293,7 +304,7 @@ impl<'a> Replay<'a> {
                             .take_while(|line| !line.trim_start().starts_with("agentId:"))
                             .collect::<Vec<_>>()
                             .join("\n");
-                        redact_claude_text(visible.trim(), ids)
+                        visible.trim().to_owned()
                     })
                     .filter(|text| !text.is_empty());
                 if failed {
@@ -302,28 +313,29 @@ impl<'a> Replay<'a> {
                     helper.answer = detail.unwrap_or_default();
                 }
             }
-            None => {}
+            Some(Call::Hidden) | None => {}
         }
     }
 
-    fn load_helpers(&mut self, root: &Path, dir: &Path) {
-        if !self.history.turns.iter().any(|t| !t.subagents.is_empty()) {
-            return;
+    fn load_helpers(&mut self, root: &Path, dir: &Path) -> HashMap<String, Self> {
+        let mut children = HashMap::new();
+        if !self.turns.iter().any(|t| !t.turn.subagents.is_empty()) {
+            return children;
         }
         let mut remaining = MAX_TRANSCRIPT;
         if read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents).is_err() {
-            return;
+            return children;
         }
-        let helpers = self.history.turns.iter_mut().flat_map(|t| &mut t.subagents);
+        let used = self.session.len() + self.ids().map(str::len).sum::<usize>();
+        let mut id_budget = HistoryRedactor::MAX_ID_BYTES.saturating_sub(used);
+        let helpers = self.turns.iter().flat_map(|t| &t.turn.subagents);
         for helper in helpers.take(MAX_HELPER_FILES) {
             let call = &helper.harness_session_id;
-            let Some(Some(agent)) = self.agents.get(call) else {
+            let Some(agent) = self.agents.agent(call) else {
                 continue;
             };
-            helper.answer = redact_claude_text(&helper.answer, vec![agent]);
-            helper.error = helper.error.take().map(|text| redact_claude_text(&text, vec![agent]));
             if remaining == 0 {
-                continue;
+                break;
             }
             let path = dir.join(format!("agent-{agent}.jsonl"));
             let Ok(file) = Transcript::open(root, &path, remaining) else {
@@ -331,13 +343,12 @@ impl<'a> Replay<'a> {
             };
             remaining -= file.metadata.len();
             let mut child = Replay::new(self.home, self.session);
-            child.ids.extend([agent.as_str(), call.as_str()]);
-            child.history.turns.push(ImportedTurn::default());
+            child.turns.push(PendingTurn::default());
             let valid = file.rows(|row| {
                 if matches!(row["type"].as_str(), Some("user" | "assistant")) {
                     if row["sessionId"] != self.session
-                        || (!row["agentId"].is_null() && row["agentId"] != *agent)
-                        || (row["agentId"] != *agent && row["isSidechain"] != true)
+                        || (!row["agentId"].is_null() && row["agentId"] != agent)
+                        || (row["agentId"] != agent && row["isSidechain"] != true)
                     {
                         return Err(());
                     }
@@ -347,16 +358,44 @@ impl<'a> Replay<'a> {
                 }
                 Ok(())
             });
-            child.finish_text();
             if valid.is_ok()
-                && let Some(turn) = child.history.turns.pop()
+                && let Some(left) = id_budget.checked_sub(child.ids().map(str::len).sum::<usize>())
             {
-                if !turn.answer.is_empty() {
-                    helper.answer = turn.answer;
-                }
-                helper.acts = turn.acts;
+                id_budget = left;
+                children.insert(call.clone(), child);
             }
         }
+        children
+    }
+}
+
+impl PendingTurn {
+    fn finish(self, redactor: &HistoryRedactor) -> ImportedTurn {
+        let mut turn = self.turn;
+        turn.message = redactor.clean(&turn.message);
+        let mut offsets = vec![0];
+        for text in visible_share_blocks(self.blocks) {
+            if !text.is_empty() {
+                if !turn.answer.is_empty() && !turn.answer.ends_with('\n') && !text.starts_with('\n') {
+                    turn.answer.push('\n');
+                }
+                turn.answer.push_str(&redactor.clean(&text));
+            }
+            offsets.push(turn.answer.len() as u64);
+        }
+        for act in &mut turn.acts {
+            act.at = act.at.map(|at| offsets[at as usize]);
+            act.title = redactor.clean(&act.title);
+            act.detail = act.detail.as_deref().map(|text| redactor.clean(text));
+        }
+        for helper in &mut turn.subagents {
+            helper.at = helper.at.map(|at| offsets[at as usize]);
+            helper.title = redactor.clean(&helper.title);
+            helper.prompt = helper.prompt.as_deref().map(|text| redactor.clean(text));
+            helper.answer = redactor.clean(&helper.answer);
+            helper.error = helper.error.as_deref().map(|text| redactor.clean(text));
+        }
+        turn
     }
 }
 
@@ -368,10 +407,27 @@ fn valid_agent(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn link_agent(links: &mut HashMap<String, Option<String>>, call: &str, agent: &str) {
-    let link = links.entry(call.into()).or_insert_with(|| Some(agent.into()));
-    if link.as_deref() != Some(agent) {
-        *link = None;
+#[derive(Default)]
+struct HelperLinks {
+    by_call: HashMap<String, Option<String>>,
+    by_agent: HashMap<String, Option<String>>,
+}
+
+impl HelperLinks {
+    fn link(&mut self, call: &str, agent: &str) {
+        fn claim(links: &mut HashMap<String, Option<String>>, key: &str, value: &str) {
+            let link = links.entry(key.into()).or_insert_with(|| Some(value.into()));
+            if link.as_deref() != Some(value) {
+                *link = None;
+            }
+        }
+        claim(&mut self.by_call, call, agent);
+        claim(&mut self.by_agent, agent, call);
+    }
+
+    fn agent(&self, call: &str) -> Option<&str> {
+        let agent = self.by_call.get(call)?.as_deref()?;
+        (self.by_agent.get(agent)?.as_deref() == Some(call)).then_some(agent)
     }
 }
 
@@ -380,7 +436,7 @@ fn read_sidecars(
     dir: &Path,
     remaining: &mut u64,
     calls: &HashMap<String, Call>,
-    links: &mut HashMap<String, Option<String>>,
+    links: &mut HelperLinks,
 ) -> Result<(), ()> {
     let entries = entries(root, dir).map_err(|_| ())?;
     let mut names = Vec::new();
@@ -418,7 +474,7 @@ fn read_sidecars(
             && let Some(call) = metadata["toolUseId"].as_str()
             && matches!(calls.get(call), Some(Call::Helper(..)))
         {
-            link_agent(links, call, &agent);
+            links.link(call, &agent);
         }
     }
     Ok(())

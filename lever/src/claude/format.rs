@@ -4,6 +4,7 @@
 use crate::actions::ActionPermission;
 use crate::harness::{EffortOption, HarnessCommand, ModelCatalog, ModelOption};
 use crate::mcp;
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use crowbar_protocol::lever::{
     MCP_TOOL_PREFIX, RequestQuestion, RequestQuestionOption, TOOL_PREFIX, prefixed_tool_name,
 };
@@ -765,9 +766,45 @@ pub(crate) fn format_exit_plan_mode(
 /// Scrubs Claude Code internal IDs and [`MCP_TOOL_PREFIX`] prefixes from text
 /// shown to the person or persisted in Lever's store.
 pub(crate) fn redact_claude_text(input: &str, known_ids: Vec<&str>) -> String {
-    let mut out = crate::format::redact_ids(input, known_ids);
+    normalize_tools(crate::format::redact_ids(input, known_ids))
+}
+
+fn normalize_tools(mut out: String) -> String {
     if out.contains(MCP_TOOL_PREFIX) {
         out = out.replace(MCP_TOOL_PREFIX, TOOL_PREFIX);
     }
     out
+}
+
+pub(super) struct HistoryRedactor(AhoCorasick);
+
+impl HistoryRedactor {
+    pub(super) const MAX_ID_BYTES: usize = 1024 * 1024;
+
+    pub(super) fn new<'a>(ids: impl Iterator<Item = &'a str> + Clone) -> Result<Self, ()> {
+        if ids.clone().map(str::len).sum::<usize>() > Self::MAX_ID_BYTES {
+            return Err(());
+        }
+        AhoCorasick::builder()
+            .kind(Some(AhoCorasickKind::ContiguousNFA))
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(ids)
+            .map(Self)
+            .map_err(|_| ())
+    }
+
+    pub(super) fn clean(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        self.0.replace_all_with(text, &mut out, |found, id, out| {
+            let before = text[..found.start()].chars().next_back();
+            let after = text[found.end()..].chars().next();
+            if before.is_some_and(char::is_alphanumeric) || after.is_some_and(char::is_alphanumeric) {
+                out.push_str(id);
+            } else {
+                out.push_str("[redacted]");
+            }
+            true
+        });
+        normalize_tools(out)
+    }
 }
