@@ -359,6 +359,8 @@ collaboration is available.
 
 The [group Stop walkthrough](lever-group-stop-2026-12-21.md) compares
 the drawer and terminal before and after a restart with scripted harnesses.
+The [independent review check](lever-group-stop-independent-2026-12-21.md)
+shows how to stop a pending report while the reviewer keeps working.
 
 Let the person or an authorized parent stop one attached group by its
 identity. Preserve completed work and make the scope clear beside child,
