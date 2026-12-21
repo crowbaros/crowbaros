@@ -162,7 +162,18 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   socket maps is that thread's, and the snapshot and the desktop context name
   the thread. One with no parent opens in its thread's Agent's workspace, not
   on the person's, never takes the person's keyboard, and wants no attention,
-  unless it answers the person's launch (xdg-activation, above).
+  unless it answers the person's launch (xdg-activation, above) or the person
+  opens it from a window they are using, as with Ctrl+N. That is so when a
+  window of the same client on their workspace has their keyboard, both as the
+  new one is made and as it maps, and as it is made they are holding a key or
+  a button in that app or let go of one in the last two seconds
+  (`HUMAN_HOLD_DURATION`, while the Agent's input there waits). The new window
+  then opens on their workspace and takes the keyboard. One that may be an
+  Agent's opens in its Agent's workspace instead: an Agent pressed a key or a
+  button in that app in the last two seconds, or any thread sent
+  `starting_app` in the last twenty, whose app may hand its start to this one.
+  Fulcrum cannot tell a window the app opens for another reason, such as a
+  page's script, while the person is using it.
   An Agent's workspace is not one of the nine: it is 1280 by 800 logical
   units of its own (`AGENT_WORKSPACE_SIZE`), and needs no display, so a
   thread's window maps, is captured, and is used with none connected. While
@@ -1206,7 +1217,7 @@ or `invalid_request`. From version 3, a close that is not refused answers
 | `minimize_window(window)` (version 4) | Minimizes a window (and its parent/child family) in place on its workspace. Refused `typing` for a thread when the target window or its family holds the person's keyboard or is the focus-return target behind the Agent's surface, launcher, or an ask |
 | `unminimize_window(window)` (version 4) | Clears minimized on the window's workspace without switching workspaces or moving the person's keyboard (never refused for `typing`) |
 | `close_window(window)` | Sends the window `xdg_toplevel.close`, as Super+W does. The app may ask the person first, or refuse. Before version 3, answered `done` once asked. From version 3, Fulcrum watches the window for up to one and a half seconds (`CLOSE_WAIT`) and answers `closed` when it goes, `still_open` with a dialog's ID when the app maps a window whose parent is this one, or `still_open` with no dialog when the time runs out: the app may then be asking something inside the window, such as whether to save |
-| `starting_app` (version 2) | Says a thread is about to start an app. For twenty seconds after (`STARTING_APP_HOLD`), a window of the person's apps with no parent that maps while the person types does not take their keyboard: it opens beneath the window their keys go to, which stays raised, and wants attention. A window that maps once they have stopped typing takes the keyboard, as any new window does. Answered `done`, locked or not, since it changes no window |
+| `starting_app` (version 2) | Says a thread is about to start an app. For twenty seconds after (`STARTING_APP_HOLD`), a window of the person's apps with no parent that maps while the person types does not take their keyboard: it opens beneath the window their keys go to, which stays raised, and wants attention. A window that maps once they have stopped typing takes the keyboard, as any new window does. Nor does a window of a thread's app follow the person from one they are using in that time. Answered `done`, locked or not, since it changes no window |
 
 **What no request reaches.** The shell's windows, the Agent's surface among
 them, are never listed, and a request that names one, or any ID that is no
@@ -1240,7 +1251,8 @@ and is never refused for typing.
 **An app a thread starts.** `crowbar apps start` called by a thread runs the
 app on the thread's own socket, so its windows open in the thread's Agent's
 workspace and never take the person's keyboard, unless one answers the
-person's launch (`src/activation.rs`). With `for: "person"`, it
+person's launch or the person opens one from a window they are using
+(`src/activation.rs`). With `for: "person"`, it
 goes through Base's launcher onto the person's socket instead. Either way,
 `crowbar` sends `starting_app` first, so a window of the person's that comes
 of it, the one the person asked for or one an app hands to a copy of itself

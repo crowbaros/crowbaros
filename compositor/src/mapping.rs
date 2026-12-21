@@ -43,7 +43,7 @@ impl State {
             self.queue_redraw_all();
             return;
         }
-        let launched = matches!(role, XdgRole::Toplevel { .. }) && self.opens_for_a_launch(surface);
+        let launched = matches!(role, XdgRole::Toplevel { .. }) && self.opens_for_the_person(surface);
         if let XdgRole::Toplevel { .. } = role
             && !self.place_new_toplevel(surface, launched)
         {

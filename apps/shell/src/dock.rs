@@ -9,7 +9,7 @@ use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request
 
 use crate::{
     catalog::AppEntry,
-    compositor::{Client, Snapshot, update_minimized_order},
+    compositor::{AGENT_WORKSPACE, Client, Snapshot, update_minimized_order},
     launcher_client::LauncherClient,
 };
 
@@ -169,9 +169,9 @@ impl Dock {
 
 /// The app a window belongs to: a pinned one first, in pin order, and then
 /// the first in the launcher's list whose entry names its class. A thread's
-/// window is the thread's, and none of the person's apps.
+/// window in its Agent's workspace is none of the person's apps.
 pub(crate) fn app_for<'a>(pins: &[String], apps: &'a [AppEntry], client: &Client) -> Option<&'a AppEntry> {
-    if client.thread.is_some() {
+    if client.thread.is_some() && client.workspace.id == AGENT_WORKSPACE {
         return None;
     }
     pins.iter()
@@ -470,6 +470,44 @@ mod tests {
         thread_window.thread = Some("t-1".into());
         dock.reconcile(&apps, &[window("0x1", "helper", 1), thread_window]);
         assert!(dock.slots.is_empty());
+    }
+
+    #[test]
+    fn a_threads_window_counts_as_its_apps_only_on_the_persons_workspaces() {
+        let apps = apps();
+        let owned = |address: &str, workspace: i32| Client {
+            thread: Some("t-1".into()),
+            ..window(address, "editor", workspace)
+        };
+        let mut snapshot = Snapshot {
+            workspace: 1,
+            clients: vec![owned("0x1", AGENT_WORKSPACE)],
+            ..Default::default()
+        };
+        for visiting in [None, Some("t-1".to_string())] {
+            snapshot.visiting = visiting;
+            assert!(windows_of(&[], &apps, "editor.desktop", &snapshot).is_empty());
+            assert_eq!(window_to_focus(&[], &apps, "editor.desktop", &snapshot), None);
+        }
+        snapshot.visiting = None;
+        for workspace in 1..=9 {
+            snapshot.clients = vec![
+                owned("0x1", AGENT_WORKSPACE),
+                owned("0x2", workspace),
+                window("0x3", "editor", workspace),
+            ];
+            let addresses: Vec<&str> = windows_of(&[], &apps, "editor.desktop", &snapshot)
+                .iter()
+                .map(|client| client.address.as_str())
+                .collect();
+            assert_eq!(addresses, ["0x2", "0x3"]);
+            assert_eq!(running_apps(&[], &apps, &snapshot.clients), ids(&["editor.desktop"]));
+            snapshot.active = owned("0x2", workspace);
+            assert_eq!(
+                window_to_focus(&[], &apps, "editor.desktop", &snapshot).as_deref(),
+                Some("0x3")
+            );
+        }
     }
 
     #[test]

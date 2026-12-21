@@ -572,6 +572,19 @@ impl State {
             .is_opening(surface, std::time::Instant::now())
     }
 
+    /// Whether a toplevel that is not mapped yet was marked as one the person
+    /// opens from another window.
+    pub(crate) fn is_marked_following(&self, surface: SurfaceId) -> bool {
+        self.window_actions
+            .launches()
+            .is_following(surface, std::time::Instant::now())
+    }
+
+    /// Whether a thread said a little while ago that it was starting an app.
+    pub(crate) fn an_app_is_starting(&self) -> bool {
+        self.window_actions.an_app_is_starting()
+    }
+
     /// Whether the person is typing now.
     pub fn person_is_typing(&self) -> bool {
         self.window_actions.person_is_typing()

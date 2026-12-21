@@ -95,6 +95,24 @@ impl State {
         Ok(())
     }
 
+    /// Marks a thread's new window as one the person opens from a window they
+    /// are using, as with Ctrl+N: they hold the app with a key or a button of
+    /// their own. Not where it may be an Agent's: one pressed something in
+    /// the app a moment before, or a thread is starting an app, which may
+    /// hand its start to this one. It opens for them if they are still there
+    /// when it maps ([`State::follows_the_person`]).
+    pub(crate) fn note_window_the_person_opens(&mut self, surface: SurfaceId) {
+        let client = self.live_surface(surface).client;
+        if self.thread_of_surface_client(surface).is_some()
+            && self.is_toplevel(surface)
+            && self.is_beside_the_persons_window(surface)
+            && !self.an_app_is_starting()
+            && self.is_held_by_human_alone(client)
+        {
+            self.launches_mut().follow(surface, Instant::now());
+        }
+    }
+
     /// Brings the window that answered the person's launch to them, and
     /// gives it the keyboard, or while the desktop is locked, their
     /// attention. One they can already see stays where it is. A visit to an
@@ -104,7 +122,7 @@ impl State {
         let Some(output) = self.output_for_new_window() else {
             return;
         };
-        log::info!("windows: {} answers the person's launch", window_id(surface));
+        log::info!("windows: {} comes to the person", window_id(surface));
         self.unminimize_window(surface);
         if let Some(from) = self.workspace_of(surface)
             && is_agent_workspace(from)

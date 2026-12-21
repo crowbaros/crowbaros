@@ -383,7 +383,7 @@ impl State {
             return false;
         }
         self.new_window_focus(surface) == NewWindowFocus::TakeKeyboard
-            || (!self.locked() && self.opens_for_a_launch(surface))
+            || (!self.locked() && self.opens_for_the_person(surface))
     }
 
     /// Sends a configure for the surface's role, then its serial.

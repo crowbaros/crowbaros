@@ -18,6 +18,9 @@ pub(crate) struct Launches {
     tokens: Vec<(String, Instant)>,
     /// Windows that answered a launch before they had anything to show.
     opening: HashMap<SurfaceId, Instant>,
+    /// Windows not mapped yet that the person opened from one of the same
+    /// app's, and when.
+    following: HashMap<SurfaceId, Instant>,
 }
 
 impl Launches {
@@ -44,6 +47,17 @@ impl Launches {
         self.opening.insert(surface, announced);
     }
 
+    /// The person opened a window that is not mapped yet from another.
+    pub(crate) fn follow(&mut self, surface: SurfaceId, now: Instant) {
+        self.following.retain(|_, at| fresh(*at, now));
+        self.following.insert(surface, now);
+    }
+
+    /// Whether the person opened a window that is not mapped yet from another.
+    pub(crate) fn is_following(&self, surface: SurfaceId, now: Instant) -> bool {
+        self.following.get(&surface).is_some_and(|at| fresh(*at, now))
+    }
+
     /// Whether a window that is not mapped yet answered a launch.
     pub(crate) fn is_opening(&self, surface: SurfaceId, now: Instant) -> bool {
         self.opening.get(&surface).is_some_and(|at| fresh(*at, now))
@@ -52,6 +66,7 @@ impl Launches {
     /// The window mapped or went away.
     pub(crate) fn forget(&mut self, surface: SurfaceId) {
         self.opening.remove(&surface);
+        self.following.remove(&surface);
     }
 }
 
@@ -85,6 +100,11 @@ mod tests {
             launches.open_with(7, start);
             assert!(!launches.is_opening(8, now));
             assert_eq!(launches.is_opening(7, now), age <= LAUNCH_AGE.as_secs());
+            launches.follow(9, start);
+            assert!(!launches.is_following(7, now));
+            assert_eq!(launches.is_following(9, now), age <= LAUNCH_AGE.as_secs());
+            launches.forget(9);
+            assert!(!launches.is_following(9, now));
             launches.forget(7);
             assert!(!launches.is_opening(7, now));
         }

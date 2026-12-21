@@ -187,8 +187,9 @@ historical behavior evidence, not a current Fedora workflow.
   use the icon from their launcher entry. After a start from the dock, the
   icon pulses until the window opens, the start fails or 12 seconds pass. The pulse steps eight times a second, and the
   dock draws nothing for it while no app is starting. Only a window
-  whose app has a launcher entry is shown in the main slots, and never a
-  thread's window. An app whose windows are all minimized shows a 4 px hollow
+  whose app has a launcher entry is shown in the main slots. A thread's window
+  counts while it is on one of the person's workspaces, and not in its Agent's
+  workspace. An app whose windows are all minimized shows a 4 px hollow
   ring instead of a filled running dot (tinted in the accent color if any
   window wants attention). A click cycles visible windows first (the
   current workspace before others) or restores a minimized window when none is
@@ -364,8 +365,8 @@ historical behavior evidence, not a current Fedora workflow.
   thread title or project to switch there directly.
 - Up and Down or Ctrl+P and Ctrl+N move through results. The wheel scrolls
   and Page Up and Page Down move by the number of visible rows. Enter on
-  an app switches to its most recently active personal window or starts
-  the app. **Shift+Enter** on an app or a window with a known app
+  an app switches to its most recently active window on the person's
+  workspaces, a thread's window there included, or starts the app. **Shift+Enter** on an app or a window with a known app
   requests a new window even when one is open.
   The launcher uses the app's `new-window` action when available. Otherwise
   it starts the app again, and the app decides whether to reuse a window.

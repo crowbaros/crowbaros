@@ -263,6 +263,7 @@ impl State {
             // Offer only this thread's clipboard/selection before press so pointer-only paste never sees the person's.
             self.ensure_agent_selection_offer(thread, client_id);
         }
+        self.note_agent_press(client_id);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
@@ -352,6 +353,7 @@ impl State {
     /// Sends one evdev key press or release directly to `client_id` using
     /// `thread`'s own xkb state. Never runs Fulcrum bindings.
     pub(super) fn send_agent_evdev_key(&mut self, thread: &str, client_id: ClientId, evdev: u32, pressed: bool) {
+        self.note_agent_press(client_id);
         let layout = self.input_config().layout.clone();
         let (changed, modifiers) = self
             .agent_input
@@ -411,6 +413,7 @@ impl State {
     /// Sends one key event as it came from a virtual keyboard, whose own
     /// keymap the client was sent, with no state of Fulcrum's in between.
     pub(super) fn send_raw_agent_key(&mut self, thread: &str, client_id: ClientId, evdev: u32, pressed: bool) {
+        self.note_agent_press(client_id);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
