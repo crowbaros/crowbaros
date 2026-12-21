@@ -76,6 +76,30 @@ class PlaybackChecks(unittest.TestCase):
 
 
 class ScreenshotChecks(unittest.TestCase):
+    def test_interrupted_slide_releases_space_and_the_mouse(self):
+        session = Mock()
+        session.qmp.pointer.side_effect = [None, None, RuntimeError('interrupted slide')]
+        with self.assertRaisesRegex(RuntimeError, 'interrupted slide'):
+            desktop_check.screenshot.drag(session, (100, 100), (400, 400), slide=(410, 390))
+        self.assertEqual([call.args for call in session.qmp.key.call_args_list], [('spc', True), ('spc', False)])
+        self.assertEqual([call.args for call in session.button.call_args_list], [(True,), (False,)])
+
+    def test_recall_after_unlock_waits_for_a_fresh_notice_and_rejects_an_editor(self):
+        session = Mock()
+        notice = 'first frame shown: layer crowbaros-capture-notice pid=7\n'
+        editor = 'first frame shown: layer crowbaros-capture pid=7\n'
+        old = editor + notice
+        session.compositor_log.side_effect = [old, old, old + notice, old + notice + editor]
+        session.snapshot.return_value = {'locked': False}
+        def wait(name, probe):
+            if 'notice' in name:
+                self.assertFalse(probe())
+            self.assertTrue(probe())
+        session.wait.side_effect = wait
+        desktop_check.screenshot.empty_recall(session, 'dark')
+        session.key.assert_called_once_with('shift', 'sysrq')
+        session.check.assert_called_once_with('empty recall opens no editor', False)
+
     def test_screenshot_shortcuts_wait_for_a_new_frame_before_sending_input(self):
         session = Mock()
         frame = 'first frame shown: layer crowbaros-capture pid=7'
