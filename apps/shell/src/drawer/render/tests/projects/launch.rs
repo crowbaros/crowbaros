@@ -131,6 +131,36 @@ fn a_missing_or_replaced_launch_destination_never_hands_enter_to_a_neighbor(cx: 
 }
 
 #[gpui::test]
+fn offline_dismiss_restores_the_command_and_enter_explains_why_it_cannot_launch(cx: &mut TestAppContext) {
+    let (view, win, rx) = drawer(cx);
+    let command = "/launch Check the ending";
+    choose(&view, win, command, "Field Notes");
+    win.simulate_keystrokes("enter");
+    let first = launches(&rx);
+    let key = first[0].request_id.clone().unwrap();
+    deliver_event(&view, win, AgentEvent::Disconnected);
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::LaunchFinished {
+            key,
+            outcome: LaunchOutcome::Unconfirmed,
+        },
+    );
+    click_drawer_control(&view, win, "dismiss-launch");
+    assert!(!has(win, Role::Alert, "Launch unconfirmed."));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(launches(&rx).is_empty());
+    assert!(has(win, Role::Alert, "The Agent is not reachable right now."));
+    assert_eq!(
+        view.read_with(win, |v, cx| v.model.read(cx).agent.current_draft().to_owned()),
+        command
+    );
+}
+
+#[gpui::test]
 fn a_retry_returns_a_keyboard_link_and_keeps_the_composer_focused_until_followed(cx: &mut TestAppContext) {
     let (view, win, rx) = drawer(cx);
     choose(&view, win, "/launch Check the ending", "Field Notes");
@@ -150,6 +180,18 @@ fn a_retry_returns_a_keyboard_link_and_keeps_the_composer_focused_until_followed
     click_drawer_control(&view, win, "retry-launch");
     assert_eq!(launches(&rx), first);
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::LaunchFinished {
+            key: key.clone(),
+            outcome: LaunchOutcome::Refused("Try again shortly.".into()),
+        },
+    );
+    assert!(has(win, Role::Alert, "Launch unconfirmed. Try again shortly."));
+    click_drawer_control(&view, win, "retry-launch");
+    assert_eq!(launches(&rx), first);
+    assert!(!has(win, Role::Alert, "Launch unconfirmed. Try again shortly."));
     deliver_event(
         &view,
         win,

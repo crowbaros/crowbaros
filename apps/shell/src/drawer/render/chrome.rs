@@ -2304,33 +2304,41 @@ impl AgentSurface {
             .items_center()
             .gap(px(4.))
             .text_size(p.interface.px(style::SMALL));
-        let status = |label: &'static str, role| {
+        let status = |label: String, role| {
             div()
                 .id("launch-status")
                 .role(role)
-                .aria_label(label)
+                .aria_label(label.clone())
                 .flex_1()
                 .min_w_0()
+                .max_h(p.grow(90.))
+                .overflow_y_scroll()
                 .text_color(rgb(p.muted))
                 .child(label)
         };
         let (row, key) = match notice {
-            LaunchNotice::Starting => return Some(row.child(status("Starting a thread…", Role::Status))),
-            LaunchNotice::Unconfirmed(key) => (
-                row.child(status("Launch unconfirmed.", Role::Alert)).child(
-                    self.button(
-                        "retry-launch",
-                        "Retry launch",
-                        ThreadAction::RetryLaunch(key.clone()),
-                        enabled,
-                        p,
-                        cx,
-                    )
-                    .flex_none()
-                    .aria_description("Start the thread if needed or recover the same link."),
-                ),
-                key,
-            ),
+            LaunchNotice::Starting => return Some(row.child(status("Starting a thread…".into(), Role::Status))),
+            LaunchNotice::Unconfirmed { key, reason } => {
+                let label = match reason {
+                    Some(reason) => format!("Launch unconfirmed. {reason}"),
+                    None => "Launch unconfirmed.".into(),
+                };
+                (
+                    row.child(status(label, Role::Alert)).child(
+                        self.button(
+                            "retry-launch",
+                            "Retry launch",
+                            ThreadAction::RetryLaunch(key.clone()),
+                            enabled,
+                            p,
+                            cx,
+                        )
+                        .flex_none()
+                        .aria_description("Start the thread if needed or recover the same link."),
+                    ),
+                    key,
+                )
+            }
             LaunchNotice::Started { thread, title } => {
                 let id = format!("launched-thread:{thread}");
                 let target = thread.clone();

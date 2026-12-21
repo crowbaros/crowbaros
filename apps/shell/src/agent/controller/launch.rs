@@ -10,7 +10,7 @@ pub(super) enum Launch {
         request: Box<LaunchThread>,
         destination: Option<Box<ProjectSummary>>,
         owner: String,
-        unconfirmed: bool,
+        attempt: Attempt,
     },
     Started {
         thread: String,
@@ -18,14 +18,21 @@ pub(super) enum Launch {
     },
 }
 
+#[derive(Debug)]
+pub(super) enum Attempt {
+    First,
+    Retry,
+    Unconfirmed(Option<String>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchNotice {
     Starting,
-    Unconfirmed(String),
+    Unconfirmed { key: String, reason: Option<String> },
     Started { thread: String, title: String },
 }
 
-pub(super) struct Refusal {
+pub(super) struct Recovery {
     pub(super) reason: String,
     pub(super) owner: String,
     pub(super) draft: Option<UnsentThreadDraft>,
@@ -37,9 +44,12 @@ impl Launch {
             Self::Idle => return None,
             Self::Pending {
                 request,
-                unconfirmed: true,
+                attempt: Attempt::Unconfirmed(reason),
                 ..
-            } => LaunchNotice::Unconfirmed(request.request_id.clone()?),
+            } => LaunchNotice::Unconfirmed {
+                key: request.request_id.clone()?,
+                reason: reason.clone(),
+            },
             Self::Pending { .. } => LaunchNotice::Starting,
             Self::Started { thread, title } => LaunchNotice::Started {
                 thread: thread.clone(),
@@ -50,7 +60,10 @@ impl Launch {
 
     pub(super) fn blocker(&self) -> Option<&'static str> {
         match self {
-            Self::Pending { unconfirmed: true, .. } => Some("Retry or dismiss the unconfirmed launch first."),
+            Self::Pending {
+                attempt: Attempt::Unconfirmed(_),
+                ..
+            } => Some("Retry or dismiss the unconfirmed launch first."),
             Self::Pending { .. } => Some("Wait for the other thread to start."),
             _ => None,
         }
@@ -68,75 +81,83 @@ impl Launch {
             request,
             destination,
             owner,
-            unconfirmed: false,
+            attempt: Attempt::First,
         };
     }
 
-    pub(super) fn finish(&mut self, key: &str, outcome: LaunchOutcome) -> Option<Refusal> {
-        let Self::Pending {
-            request,
-            destination,
-            owner,
-            unconfirmed,
-        } = self
-        else {
+    pub(super) fn finish(&mut self, key: &str, outcome: LaunchOutcome) -> Option<Recovery> {
+        let Self::Pending { request, attempt, .. } = self else {
             return None;
         };
-        if *unconfirmed || request.request_id.as_deref() != Some(key) {
+        if matches!(attempt, Attempt::Unconfirmed(_)) || request.request_id.as_deref() != Some(key) {
             return None;
         }
         match outcome {
-            LaunchOutcome::Unconfirmed => *unconfirmed = true,
+            LaunchOutcome::Unconfirmed => *attempt = Attempt::Unconfirmed(None),
             LaunchOutcome::Started { thread, title } => *self = Self::Started { thread, title },
-            LaunchOutcome::Refused(reason) => {
-                let failure = Refusal {
-                    owner: std::mem::take(owner),
-                    draft: request.message.take().map(|message| UnsentThreadDraft {
-                        text: format!("/launch {message}"),
-                        project: destination.take().map(|project| *project),
-                        inherited_instance: request.instance.is_none(),
-                        instance: request.instance.take(),
-                        model: request.model.take(),
-                        effort: request.effort.take(),
-                        mode: request.mode.take(),
-                        ..Default::default()
-                    }),
-                    reason,
-                };
-                *self = Self::Idle;
-                return Some(failure);
+            LaunchOutcome::Refused(reason) if matches!(attempt, Attempt::Retry) => {
+                *attempt = Attempt::Unconfirmed(Some(reason));
             }
+            LaunchOutcome::Refused(reason) => return self.recover(reason),
         }
         None
     }
 
+    fn recover(&mut self, reason: String) -> Option<Recovery> {
+        let Self::Pending {
+            request,
+            destination,
+            owner,
+            ..
+        } = std::mem::take(self)
+        else {
+            return None;
+        };
+        let request = *request;
+        Some(Recovery {
+            owner,
+            draft: request.message.map(|message| UnsentThreadDraft {
+                text: format!("/launch {message}"),
+                project: destination.map(|project| *project),
+                inherited_instance: request.instance.is_none(),
+                instance: request.instance,
+                model: request.model,
+                effort: request.effort,
+                mode: request.mode,
+                ..Default::default()
+            }),
+            reason,
+        })
+    }
+
     pub(super) fn retry(&mut self, key: &str, effects: &mut Vec<AgentEffect>) {
-        if let Self::Pending {
-            request, unconfirmed, ..
-        } = self
-            && *unconfirmed
+        if let Self::Pending { request, attempt, .. } = self
+            && matches!(attempt, Attempt::Unconfirmed(_))
             && request.request_id.as_deref() == Some(key)
         {
-            *unconfirmed = false;
+            *attempt = Attempt::Retry;
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Launch(request.clone())));
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         }
     }
 
-    pub(super) fn dismiss(&mut self, id: &str, effects: &mut Vec<AgentEffect>) {
-        let current = match self {
+    pub(super) fn dismiss(&mut self, id: &str, effects: &mut Vec<AgentEffect>) -> Option<Recovery> {
+        let recovery = match self {
             Self::Pending {
                 request,
-                unconfirmed: true,
+                attempt: Attempt::Unconfirmed(_),
                 ..
-            } => request.request_id.as_deref(),
-            Self::Started { thread, .. } => Some(thread.as_str()),
-            _ => None,
+            } if request.request_id.as_deref() == Some(id) => {
+                self.recover("The thread may have started. Check Threads before launching again.".into())
+            }
+            Self::Started { thread, .. } if thread == id => {
+                *self = Self::Idle;
+                None
+            }
+            _ => return None,
         };
-        if current == Some(id) {
-            *self = Self::Idle;
-            effects.push(AgentEffect::Focus(FocusTarget::Composer));
-        }
+        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+        recovery
     }
 
     pub(super) fn on_event(&mut self, event: &AgentEvent) {

@@ -82,6 +82,15 @@ fn started() -> LaunchOutcome {
     }
 }
 
+fn pick_choices(ctrl: &mut AgentController) {
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "opencode".into(),
+        model: "acme/large".into(),
+    }));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("ask-first".into())));
+}
+
 #[test]
 fn a_launch_uses_only_explicit_draft_picks_and_leaves_destination_preferences_to_lever() {
     for explicit in [false, true] {
@@ -94,12 +103,7 @@ fn a_launch_uses_only_explicit_draft_picks_and_leaves_destination_preferences_to
         ));
         act(&mut ctrl, ThreadAction::NewInProject("one".into()));
         if explicit {
-            ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
-                instance: "opencode".into(),
-                model: "acme/large".into(),
-            }));
-            ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
-            ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("ask-first".into())));
+            pick_choices(&mut ctrl);
         }
         let picks = if explicit {
             with_start().start
@@ -156,7 +160,10 @@ fn a_lost_reply_only_retries_the_original_launch_and_never_selects_the_result() 
     assert!(!has_command(&connected, |cmd| matches!(cmd, AgentCommand::Launch(_))));
     assert_eq!(
         ctrl.render_snapshot().launch,
-        Some(LaunchNotice::Unconfirmed(key.into()))
+        Some(LaunchNotice::Unconfirmed {
+            key: key.into(),
+            reason: None
+        })
     );
     act(&mut ctrl, ThreadAction::NewInProject("two".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("/launch More".into()));
@@ -198,6 +205,99 @@ fn a_lost_reply_only_retries_the_original_launch_and_never_selects_the_result() 
     let dismiss = act(&mut ctrl, ThreadAction::DismissLaunch("t-fresh".into()));
     assert!(dismiss.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(ctrl.render_snapshot().launch.is_none());
+}
+
+#[test]
+fn a_refused_retry_keeps_the_entire_unconfirmed_launch_until_its_link_arrives() {
+    let mut ctrl = drawer();
+    ctrl.handle_event(settings_event());
+    pick_choices(&mut ctrl);
+    let original = select(&mut ctrl, "/launch Check\nthe dates", Some("two"));
+    let key = original.request_id.as_deref().unwrap();
+    ctrl.handle_event(finish(key, LaunchOutcome::Unconfirmed));
+    let retry = ThreadAction::RetryLaunch(key.into());
+    for reason in [
+        Some("Other launches are still being checked. Try again shortly."),
+        None,
+        Some("Launch stopped."),
+    ] {
+        assert_eq!(request(act(&mut ctrl, retry.clone())), original);
+        let outcome = reason.map_or(LaunchOutcome::Unconfirmed, |why| LaunchOutcome::Refused(why.into()));
+        let effects = ctrl.handle_event(finish(key, outcome));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AgentEffect::Focus(_) | AgentEffect::SetComposerText(_)))
+        );
+        assert!(ctrl.current_draft().is_empty());
+        assert!(ctrl.unsent_drafts().iter().all(|draft| draft.text.is_empty()));
+        assert_eq!(
+            ctrl.render_snapshot().launch,
+            Some(LaunchNotice::Unconfirmed {
+                key: key.into(),
+                reason: reason.map(str::to_owned),
+            })
+        );
+    }
+    assert_eq!(request(act(&mut ctrl, retry)), original);
+    let receipt = ctrl.handle_event(finish(key, started()));
+    assert!(
+        !receipt
+            .iter()
+            .any(|e| matches!(e, AgentEffect::Focus(_) | AgentEffect::SetComposerText(_)))
+    );
+    assert!(!has_command(&receipt, |_| true));
+    assert!(matches!(ctrl.render_snapshot().launch, Some(LaunchNotice::Started {thread, ..}) if thread == "t-fresh"));
+    assert!(!has_command(
+        &act(&mut ctrl, ThreadAction::RetryLaunch(key.into())),
+        |_| true
+    ));
+}
+
+#[test]
+fn dismissing_an_unconfirmed_launch_keeps_the_message_without_replacing_new_typing() {
+    for edited in [false, true] {
+        let mut ctrl = drawer();
+        ctrl.handle_event(settings_event());
+        pick_choices(&mut ctrl);
+        let command = "/launch Write the index";
+        let launch = select(&mut ctrl, command, Some("two"));
+        let key = launch.request_id.as_deref().unwrap();
+        ctrl.handle_event(finish(key, LaunchOutcome::Unconfirmed));
+        if edited {
+            ctrl.handle_intent(AgentIntent::DraftChanged("New typing".into()));
+        }
+        ctrl.handle_event(AgentEvent::Disconnected);
+        let dismiss = ThreadAction::DismissLaunch(key.into());
+        let effects = act(&mut ctrl, dismiss.clone());
+        assert!(!has_command(&effects, |_| true));
+        assert!(ctrl.render_snapshot().launch.is_none());
+        assert_eq!(ctrl.current_draft(), if edited { "New typing" } else { command });
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::SaveDrafts(archive)
+            if archive.valid() && archive.drafts.iter().any(|draft| draft.text == command)))
+        );
+        assert!(
+            ctrl.state()
+                .error()
+                .unwrap()
+                .contains("Check Threads before launching again.")
+        );
+        act(&mut ctrl, dismiss);
+        let mut drafts = ctrl.unsent_drafts().iter().filter(|draft| draft.text == command);
+        let saved = drafts.next().unwrap();
+        assert!(drafts.next().is_none());
+        if edited {
+            assert_ne!(saved.id, ctrl.current_draft_key());
+            assert_eq!(saved.project.as_ref().unwrap().id, "two");
+            assert_eq!(saved.instance, launch.instance);
+            assert_eq!(saved.model, launch.model);
+            assert_eq!(saved.effort, launch.effort);
+            assert_eq!(saved.mode, launch.mode);
+        }
+    }
 }
 
 #[test]

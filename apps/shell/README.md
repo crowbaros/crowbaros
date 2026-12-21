@@ -1613,11 +1613,16 @@ historical behavior evidence, not a current Fedora workflow.
 - [Lever](../../lever/README.md#launch-thread) returns a link above the
   message box. Follow it to visit the thread and use **Back** to return.
   If the reply is lost, **Retry launch** repeats the same request and
-  recovers the link if the thread already started. Dismissing the notice
-  leaves the work alone. If Lever refuses a launch, the message returns
-  to the box. If you have moved on or started typing, find it as a
-  draft in **Threads**. Stop on the source leaves independent work running.
-  Super+Escape stops all Agent work.
+  recovers the link if the thread already started. If Lever refuses a
+  retry, the drawer keeps the original request for the next attempt.
+- If Lever refuses the first attempt or you dismiss an unconfirmed
+  launch, the message returns to the box with `/launch`. If you have moved on or started
+  typing, find it as a draft in **Threads**. Dismissing the notice leaves
+  the work alone and forgets the retry key. Sending the command again
+  starts a separate request. Check **Threads** first.
+  Restarting the shell loses a pending launch's message and retry key.
+  Stop on the source leaves independent work running. Super+Escape stops
+  all Agent work.
 - A new thread reuses an empty draft at that destination. Once you type
   a message, stage a quote or attach a file, **Threads** keeps a separate
   **Draft** row for it. You can have several in the same project. Open a

@@ -345,7 +345,11 @@ impl AgentController {
                     self.in_hand.launch.retry(&key, effects);
                 }
             }
-            ThreadAction::DismissLaunch(key) => self.in_hand.launch.dismiss(&key, effects),
+            ThreadAction::DismissLaunch(key) => {
+                if let Some(recovery) = self.in_hand.launch.dismiss(&key, effects) {
+                    self.recover_launch(recovery, effects);
+                }
+            }
             ThreadAction::SetMoveExcerpt(text) => self.project.move_excerpt(text),
             ThreadAction::MoveConversation => self.project.confirm_move(&self.state, false, effects),
             ThreadAction::UndoMove => self.project.confirm_move(&self.state, true, effects),
