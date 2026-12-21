@@ -2204,7 +2204,7 @@ or saving a dictionary word fails.
 On very small displays, the controls share one row below the picture.
 This happens below 360 pixels wide, below 192 pixels high or when the
 display is both narrower than 640 pixels and shorter than 250 pixels.
-**Finish** (`O`) offers **Ask Agent**, **Copy**, **Save**,
+**Finish** (`O`) offers **Ask Agent**, **Pin**, **Copy**, **Save**,
 **Copy and save** and **Discard**. Choose an action by clicking it, or move with the arrow
 keys or Tab and press Enter. The menu opens without a choice. Escape
 or the same menu key closes a menu and leaves the picture open.
@@ -2240,6 +2240,7 @@ marker to reposition it or click elsewhere to place the next one. Press
 | `1`–`8`, `I` | Pick a color or sample one from the image to recolor a selected mark or draw the next one. |
 | Arrow keys, `Alt+D`, Delete | Nudge, duplicate, or remove a selected mark. Hold Shift to nudge by ten pixels. |
 | `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y` | Undo or redo. |
+| `Ctrl+P` | Pin the picture on the desktop, or update the pin you opened. |
 | `Ctrl+C`, `Ctrl+S`, Enter | Copy, save, or do both. Enter on selected text opens the label for editing. |
 
 Hold Shift while drawing to constrain a shape or snap a line to 45°.
@@ -2289,6 +2290,24 @@ If there is no capture in memory, the shell shows **No recent screenshot**
 and leaves files on disk alone.
 
 ![Five recent screenshots with keyboard focus on the newest](docs/assets/screenshot-recents.webp)
+
+### Pinned screenshots
+
+Choose **Pin** in the preview or editor, or press **Ctrl+P** in the editor.
+A card stays above your windows across workspaces. Pinning leaves your
+clipboard and files alone. Other apps keep the keyboard until you click a
+card. Locking hides the cards. Unlocking puts them back in place.
+
+Drag a picture to move it. Scroll over it to zoom from 25% to 200%.
+Double-click to reset to 100%. **Visible cards appear in screenshots.**
+Move them aside or close them before taking a picture without them.
+
+Point at a card to show its controls. **Edit** brings back the layers and
+undo history. **Update pin**, Enter or Escape applies edits to that same
+card. **Cancel** leaves the card as it was. **Copy** and **Save** use the
+full-resolution PNG at any zoom. A check takes the place of Save once the
+picture is saved. **Ask** opens Quote for review. Click **×**, middle-click
+the picture or press Escape with the card focused to close it.
 
 ## Clipboard history and characters
 

@@ -55,7 +55,7 @@ impl EditMenu {
             ],
             Self::Finish => vec![
                 vec![Choice::Export(Output::Copy), Choice::Export(Output::Save)],
-                vec![Choice::Export(Output::Ask)],
+                vec![Choice::Export(Output::Ask), Choice::Export(Output::Pin)],
                 vec![Choice::Discard, Choice::Export(Output::Both)],
             ],
         }

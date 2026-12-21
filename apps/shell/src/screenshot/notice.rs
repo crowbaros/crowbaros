@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
@@ -16,6 +19,7 @@ pub(super) const IDLE: Duration = Duration::from_secs(5);
 enum Action {
     Open,
     Ask,
+    Pin,
     Edit,
     Save,
 }
@@ -23,6 +27,7 @@ enum Action {
 enum Outcome {
     Opened,
     Ask(Box<crate::quote_intake::PreparedQuote>),
+    Pin(Arc<RenderImage>),
     Edit(Box<Frame>),
     Saved(String),
 }
@@ -95,6 +100,11 @@ impl Notice {
                         .ok_or_else(|| anyhow::anyhow!("Cannot prepare Quote"))
                 })
             }
+            Action::Pin => {
+                let picture = saved.document.picture.clone();
+                cx.background_executor()
+                    .spawn(async move { super::preview(Arc::unwrap_or_clone(picture.render()?)).map(Outcome::Pin) })
+            }
             Action::Edit => {
                 let compositor = model.compositor.clone();
                 let previous = Box::new(saved.clone());
@@ -121,6 +131,7 @@ impl Notice {
         self.message = Some(match action {
             Action::Open | Action::Edit | Action::Ask => "Opening…",
             Action::Save => "Saving…",
+            Action::Pin => "Pinning…",
         });
         self.busy = true;
         self.expiry = None;
@@ -142,6 +153,14 @@ impl Notice {
                         }
                         s.message = Some("Quote unavailable");
                     }
+                    Ok(Outcome::Pin(image)) => {
+                        if let Some(saved) = &s.saved
+                            && super::pins::show(&s.model, saved, image, w, cx).is_ok()
+                        {
+                            return s.dismiss(w, cx);
+                        }
+                        s.message = Some("Pin unavailable");
+                    }
                     Ok(Outcome::Edit(frame)) => {
                         if model.active_popover.is_none() && open(&s.model, *frame, cx).is_ok() {
                             return s.dismiss(w, cx);
@@ -158,6 +177,7 @@ impl Notice {
                         s.message = Some(match action {
                             Action::Open => "Open failed",
                             Action::Ask => "Quote unavailable",
+                            Action::Pin => "Pin unavailable",
                             Action::Edit => "Editor unavailable",
                             Action::Save => "Save failed",
                         });
@@ -199,8 +219,9 @@ impl Render for Notice {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
         let frame = w.viewport_size();
-        let small = frame.width < px(282.) || frame.height < px(HEIGHT);
+        let small = frame.width < px(300.) || frame.height < px(HEIGHT);
         let row = px(if small { 22. } else { 26. });
+        let narrow = frame.width < px(244.);
         let action = |label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             div()
                 .id(label)
@@ -249,6 +270,14 @@ impl Render for Notice {
                     .font_weight(p.interface.emphasis())
                     .child(status),
             )
+            .when(narrow && self.saved.is_some(), |d| {
+                d.child(
+                    action("Pin", |s, w, cx| s.perform(Action::Pin, w, cx))
+                        .w(row)
+                        .flex_none()
+                        .child(p.icon(Icon::Pin, p.text, 14.)),
+                )
+            })
             .child(
                 action("Close", Self::dismiss)
                     .w(row)
@@ -260,7 +289,7 @@ impl Render for Notice {
             .size_full()
             .flex()
             .items_center()
-            .px(px(if small { 5. } else { 8. }))
+            .px(px(if small { 3. } else { 8. }))
             .gap(px(if small { 3. } else { 10. }))
             .rounded(px(if small { 8. } else { 11. }))
             .border_1()
@@ -312,6 +341,9 @@ impl Render for Notice {
                                 .child(primary)
                                 .child(command("Copy", Self::copy))
                                 .child(command("Edit", |s, w, cx| s.perform(Action::Edit, w, cx)))
+                                .when(!narrow, |d| {
+                                    d.child(command("Pin", |s, w, cx| s.perform(Action::Pin, w, cx)))
+                                })
                                 .child(command("Ask", |s, w, cx| s.perform(Action::Ask, w, cx))),
                         ),
                 )
@@ -319,14 +351,14 @@ impl Render for Notice {
     }
 }
 
-const WIDTH: f32 = 328.;
+const WIDTH: f32 = 384.;
 const HEIGHT: f32 = 72.;
 const EDGE: f32 = 8.;
 const GAP: f32 = 4.;
 
 fn fit(display: Size<Pixels>) -> Size<Pixels> {
     size(
-        (display.width - px(2. * EDGE)).clamp(px(1.), px(WIDTH)),
+        (display.width - px(EDGE)).clamp(px(1.), px(WIDTH)),
         (display.height - px(BAR_HEIGHT + DOCK_HEIGHT + 2. * GAP)).clamp(px(1.), px(HEIGHT)),
     )
 }

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT
+use super::{
+    super::pins::Pins, CompositorClient, LauncherClient, Model, TempSocketDir, click, clipboard, drag, edit_region,
+    pixels, saves_one_png, scripted, test_model, window,
+};
+use gpui::{
+    AnyWindowHandle, Bounds, Entity, MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent, Pixels, Role,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+};
+use std::{os::unix::net::UnixListener, sync::Arc};
+
+fn layer(cx: &TestAppContext) -> Option<AnyWindowHandle> {
+    cx.windows().into_iter().find(|w| w.downcast::<Pins>().is_some())
+}
+
+fn pins(cx: &TestAppContext) -> VisualTestContext {
+    let win = VisualTestContext::from_window(layer(cx).unwrap(), cx);
+    win.simulate_resize(size(px(800.), px(600.)));
+    win.run_until_parked();
+    win
+}
+
+fn hover(win: &mut VisualTestContext, card: &'static str) -> Bounds<Pixels> {
+    let rect = win.debug_bounds(card).unwrap();
+    win.simulate_mouse_move(rect.center(), None, Default::default());
+    win.run_until_parked();
+    rect
+}
+
+fn zoom(win: &mut VisualTestContext, dy: f32) -> Bounds<Pixels> {
+    let card = "Pinned screenshot 1";
+    let position = hover(win, card).center();
+    win.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    win.debug_bounds(card).unwrap()
+}
+
+#[gpui::test]
+fn pin_leaves_the_clipboard_and_disk_alone_and_shows_controls_only_on_hover(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut editor = edit_region(&model, cx);
+    editor.simulate_keystrokes("p");
+    assert!(editor.debug_bounds("Close style").is_some());
+    editor.simulate_keystrokes("escape ctrl-p");
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_none()
+        && m.screenshot_notice.is_none()));
+    assert!(cx.read_from_clipboard().is_none());
+    let mut win = pins(cx);
+    let card = "Pinned screenshot 1";
+    assert!(win.debug_bounds("Copy").is_none());
+    let first = hover(&mut win, card);
+    assert_eq!(first.size, size(px(160.), px(120.)));
+    assert_eq!(first.origin, point(px(16.), px(40.)));
+    win.simulate_keystrokes("escape");
+    assert_eq!(hover(&mut win, card), first);
+    for control in ["Edit", "Copy", "Save", "Ask", "Close"] {
+        let rect = win.debug_bounds(control).unwrap();
+        assert!(!rect.intersects(&first));
+        assert!(rect.size.width >= px(22.) && rect.size.height >= px(22.));
+    }
+    win.simulate_event(MouseExitEvent {
+        position: first.center(),
+        pressed_button: None,
+        modifiers: Default::default(),
+    });
+    win.run_until_parked();
+    assert!(win.debug_bounds("Copy").is_none());
+    drag(&mut win, (18., 42.), (300., 240.));
+    let moved = win.debug_bounds(card).unwrap();
+    assert_eq!(moved.origin, point(px(298.), px(238.)));
+    let bigger = zoom(&mut win, 24.);
+    assert!(bigger.size.width > moved.size.width && bigger.size.width < moved.size.width * 2.);
+    assert_eq!(zoom(&mut win, 4000.).size, moved.size.map(|n| n * 2.));
+    let small = zoom(&mut win, -4000.);
+    assert_eq!(small.size, moved.size.map(|n| n * 0.25));
+    let position = small.center();
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        modifiers: Default::default(),
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        modifiers: Default::default(),
+    });
+    win.run_until_parked();
+    assert_eq!(win.debug_bounds(card).unwrap().size, moved.size);
+    win.simulate_keystrokes("escape");
+    assert!(layer(cx).is_none());
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn separate_cards_can_be_closed_individually_and_keep_their_places_across_a_lock(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut editor = edit_region(&model, cx);
+    click(&mut editor, "Pin");
+    let mut win = pins(cx);
+    let first = win.debug_bounds("Pinned screenshot 1").unwrap();
+    let mut editor = edit_region(&model, cx);
+    editor.simulate_resize(size(px(213.), px(133.)));
+    editor.run_until_parked();
+    click(&mut editor, "Finish");
+    click(&mut editor, "Pin");
+    let second = win.debug_bounds("Pinned screenshot 2").unwrap();
+    assert!(!second.intersects(&first));
+    assert_eq!(cx.windows().len(), 1);
+    hover(&mut win, "Pinned screenshot 1");
+    for locked in [true, false] {
+        model.update(cx, |m, _| m.snapshot.locked = locked);
+        cx.update(|cx| crate::lock::set_lock_screen(&model, locked, cx));
+        cx.run_until_parked();
+        assert_eq!(win.update(|w, _| w.is_layer_mapped()), !locked);
+        assert!(win.debug_bounds("Copy").is_none());
+    }
+    assert_eq!(win.debug_bounds("Pinned screenshot 1"), Some(first));
+    assert_eq!(win.debug_bounds("Pinned screenshot 2"), Some(second));
+    edit(&model, &mut win, cx).simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent().is_empty()));
+    win.simulate_mouse_down(second.center(), MouseButton::Middle, Default::default());
+    win.simulate_mouse_up(second.center(), MouseButton::Middle, Default::default());
+    win.run_until_parked();
+    assert!(win.debug_bounds("Pinned screenshot 2").is_none());
+    hover(&mut win, "Pinned screenshot 1");
+    click(&mut win, "Close");
+    assert!(layer(cx).is_none());
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+fn draft(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
+    let mut editor = edit_region(model, cx);
+    editor.simulate_keystrokes("d");
+    drag(&mut editor, (380., 280.), (420., 320.));
+    editor.simulate_keystrokes("escape");
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut view = VisualTestContext::from_window(notice, cx);
+    view.run_until_parked();
+    click(&mut view, "Pin");
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+    assert!(cx.read_from_clipboard().is_none());
+    pins(cx)
+}
+
+#[gpui::test]
+fn notice_pins_expose_the_same_full_resolution_marks_to_copy_and_save_at_any_zoom(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("save-pin");
+    let server = UnixListener::bind(&path).unwrap();
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = draft(&model, cx);
+    zoom(&mut win, -4000.);
+    click(&mut win, "Copy");
+    let copied = clipboard(cx);
+    let image = image::load_from_memory(&copied).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), (240, 180));
+    assert_eq!(image.get_pixel(120, 90).0, [0, 0, 0, 255]);
+    let peer = saves_one_png(server);
+    click(&mut win, "Save");
+    assert_eq!(peer.join().unwrap(), copied);
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Button, "Save").unwrap().disabled);
+    assert!(tree.find(Role::Status, "Saved").is_some());
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+    model.read_with(cx, |m, _| {
+        let saved = &m.screenshots.recent()[0];
+        assert_eq!(saved.name.as_deref(), Some("screenshot-20261204-120000.png"));
+        assert_eq!(saved.copied, Some(true));
+    });
+}
+
+#[gpui::test]
+fn copying_an_older_pin_keeps_the_separately_edited_recent_version(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = draft(&model, cx);
+    model.update(cx, |m, _| {
+        let mut revised = m.screenshots.recent()[0].clone();
+        revised.document.undo();
+        let saved = super::super::Saved::encode(revised.document, revised.origin).unwrap();
+        m.screenshots.remember(&saved);
+    });
+    hover(&mut win, "Pinned screenshot 1");
+    click(&mut win, "Copy");
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.screenshots.recent().len(), 1);
+        let saved = &m.screenshots.recent()[0];
+        assert!(saved.document.can_redo());
+        assert!(saved.copied.is_none());
+    });
+}
+
+fn edit(model: &Entity<Model>, win: &mut VisualTestContext, cx: &mut TestAppContext) -> VisualTestContext {
+    let (compositor, reply) = scripted(vec![(
+        r#"{"op":"prepare_screenshot"}"#,
+        &[r#"{"reply":"screenshot","output":"Virtual-1","width":800,"height":600,"scale_120":180,"windows":[]}"#],
+    )]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+    });
+    hover(win, "Pinned screenshot 1");
+    click(win, "Edit");
+    reply.join().unwrap();
+    window(model, cx)
+}
+
+#[gpui::test]
+fn editing_a_pin_retains_undo_redo_and_updates_the_same_card_on_escape_or_enter(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = draft(&model, cx);
+    let card = "Pinned screenshot 1";
+    drag(&mut win, (20., 45.), (300., 280.));
+    let place = zoom(&mut win, 100.);
+    let handle = layer(cx);
+    let mut editor = edit(&model, &mut win, cx);
+    assert!(editor.debug_bounds("Update pin").is_some());
+    editor.simulate_resize(size(px(213.), px(133.)));
+    editor.run_until_parked();
+    click(&mut editor, "Finish");
+    assert!(editor.debug_bounds("Update pin").is_some());
+    editor.simulate_keystrokes("escape ctrl-z escape");
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.screenshots.recent().len(), 1);
+        assert!(m.screenshots.recent()[0].document.can_redo());
+    });
+    assert_eq!(layer(cx), handle);
+    assert_eq!(hover(&mut win, card), place);
+    assert!(cx.read_from_clipboard().is_none());
+    click(&mut win, "Copy");
+    let plain = clipboard(cx);
+    assert_eq!(image::load_from_memory(&plain).unwrap().into_rgba8(), pixels(240, 180));
+    edit(&model, &mut win, cx).simulate_keystrokes("ctrl-y enter");
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent()[0].document.can_undo()));
+    assert_eq!(clipboard(cx), plain);
+    assert_eq!(hover(&mut win, card), place);
+    click(&mut win, "Copy");
+    let marked = clipboard(cx);
+    let image = image::load_from_memory(&marked).unwrap().into_rgba8();
+    assert_eq!(image.get_pixel(120, 90).0, [0, 0, 0, 255]);
+    let mut editor = edit(&model, &mut win, cx);
+    editor.simulate_keystrokes("ctrl-z");
+    click(&mut editor, "Cancel");
+    assert_eq!(hover(&mut win, card), place);
+    click(&mut win, "Copy");
+    assert_eq!(clipboard(cx), marked);
+    assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn a_failed_save_keeps_the_card_and_ask_previews_the_capture_until_confirmed(cx: &mut TestAppContext) {
+    cx.update(crate::composer::bind);
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.agent = crate::agent::connected_controller());
+    let mut win = draft(&model, cx);
+    hover(&mut win, "Pinned screenshot 1");
+    click(&mut win, "Save");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Status, "Save failed").is_some());
+    assert!(!tree.find(Role::Button, "Save").unwrap().disabled);
+    click(&mut win, "Ask");
+    let quote = cx.windows().into_iter().find(|w| Some(*w) != layer(cx)).unwrap();
+    let mut quote = VisualTestContext::from_window(quote, cx);
+    quote.simulate_resize(size(px(800.), px(600.)));
+    quote.run_until_parked();
+    assert!(
+        crowbar_ui::assert_window_tree(&mut quote)
+            .find(Role::Image, "Screenshot · 240 × 180")
+            .is_some()
+    );
+    quote.simulate_keystrokes("escape");
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    assert!(win.debug_bounds("Pinned screenshot 1").is_some());
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn an_unchanged_saved_pin_only_needs_saving_again_after_new_edits(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("saved-pin");
+    let peer = saves_one_png(UnixListener::bind(&path).unwrap());
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    edit_region(&model, cx).simulate_keystrokes("ctrl-s");
+    let saved = peer.join().unwrap();
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut view = VisualTestContext::from_window(notice, cx);
+    view.run_until_parked();
+    click(&mut view, "Pin");
+    let mut win = pins(cx);
+    for stage in 0..=2 {
+        if stage == 1 {
+            edit(&model, &mut win, cx).simulate_keystrokes("escape");
+        } else if stage == 2 {
+            let mut editor = edit(&model, &mut win, cx);
+            editor.simulate_keystrokes("d");
+            drag(&mut editor, (380., 280.), (420., 320.));
+            click(&mut editor, "Update pin");
+        }
+        hover(&mut win, "Pinned screenshot 1");
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        assert_eq!(tree.find(Role::Button, "Save").unwrap().disabled, stage < 2);
+        click(&mut win, "Copy");
+        assert_eq!(clipboard(cx) == saved, stage < 2);
+    }
+}
+
+#[gpui::test]
+fn asking_from_a_pin_edit_keeps_the_edited_version_on_the_card(cx: &mut TestAppContext) {
+    cx.update(crate::composer::bind);
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.agent = crate::agent::connected_controller());
+    let mut win = draft(&model, cx);
+    edit(&model, &mut win, cx).simulate_keystrokes("ctrl-z ctrl-shift-a");
+    assert!(model.read_with(cx, |m, _| m.screenshots.recent()[0].document.can_redo()));
+    assert!(cx.read_from_clipboard().is_none());
+    let handle = cx.windows().into_iter().find(|w| Some(*w) != layer(cx)).unwrap();
+    let mut quote = VisualTestContext::from_window(handle, cx);
+    quote.simulate_resize(size(px(800.), px(600.)));
+    quote.run_until_parked();
+    quote.simulate_keystrokes("escape");
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    hover(&mut win, "Pinned screenshot 1");
+    click(&mut win, "Copy");
+    let image = image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8();
+    assert_eq!(image.get_pixel(120, 90).0, super::BASE.0);
+}

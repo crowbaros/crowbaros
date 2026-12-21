@@ -4,6 +4,7 @@ mod input;
 mod menu;
 mod notice;
 mod picker;
+mod pins;
 mod quote;
 mod view;
 
@@ -28,6 +29,7 @@ use editor::Editor;
 pub(crate) use notice::close_notice;
 use notice::notice;
 use picker::Picker;
+pub(crate) use pins::lock_pins;
 
 const NO_RECENT: &str = "No recent screenshot";
 
@@ -188,6 +190,7 @@ pub(crate) struct Overlay {
     model: Entity<Model>,
     screen: Screen,
     previous: Option<Box<Saved>>,
+    pin: Option<pins::Reference>,
     origin: (u32, u32),
     preview: Arc<RenderImage>,
     focus: FocusHandle,
@@ -213,6 +216,10 @@ fn editor(document: Document, model: &Model) -> Box<Editor> {
 }
 
 fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
+    open_with_pin(model, frame, None, cx)
+}
+
+fn open_with_pin(model: &Entity<Model>, frame: Frame, pin: Option<pins::Reference>, cx: &mut App) -> Result<()> {
     let owner = model.clone();
     let editing = matches!(frame.source, Source::Preview(_));
     let view = cx.open_window(
@@ -243,6 +250,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
                 screen,
                 origin: previous.as_ref().map_or((0, 0), |saved| saved.origin),
                 previous,
+                pin,
                 preview: frame.preview,
                 focus,
                 sheet: None,
@@ -287,6 +295,7 @@ impl Popover for Overlay {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
     Draft,
+    Pin,
     Ask,
     Copy,
     Save,
@@ -464,11 +473,17 @@ impl Overlay {
         let origin = self.origin;
         let model = self.model.clone();
         let handle = w.window_handle();
+        let pin = self.pin;
         let work = cx.background_executor().spawn(async move {
             let pixels = document.picture.render().ok()?;
             let quote = quote::prepare_pixels(&document, origin, &pixels)?;
             let saved = Saved::from_pixels(document, origin, &pixels).ok()?;
-            Some((quote, saved))
+            let image = pin
+                .is_some()
+                .then(|| preview(Arc::unwrap_or_clone(pixels)))
+                .transpose()
+                .ok()?;
+            Some((quote, saved, image))
         });
         cx.spawn(async move |_, cx| {
             let quote = work.await;
@@ -480,12 +495,16 @@ impl Overlay {
                 if state.snapshot.locked {
                     return;
                 }
-                if let Some((quote, mut saved)) = quote {
+                if let Some((quote, mut saved, image)) = quote {
                     if let Ok(overlay) = view.read(cx) {
                         saved.preserve_status(overlay.previous.as_deref());
                     }
                     if crate::global_quote::show_prepared(&model, &quote, None, cx).is_ok() {
-                        model.update(cx, |m, _| m.screenshots.remember(&saved));
+                        if let Some((pin, image)) = pin.zip(image) {
+                            let _ = pin.replace(&saved, image, cx);
+                        } else {
+                            model.update(cx, |m, _| m.screenshots.remember(&saved));
+                        }
                         close_editor(&model, cx);
                         return;
                     }
@@ -514,13 +533,20 @@ impl Overlay {
         let origin = self.origin;
         let selection =
             matches!(self.screen, Screen::Pick(..)).then(|| (document.picture.source.clone(), document.scale));
-        let encode = cx
-            .background_executor()
-            .spawn(async move { Saved::encode(document, origin) });
+        let pinning = output == Output::Pin || self.pin.is_some();
+        let encode = cx.background_executor().spawn(async move {
+            if pinning {
+                let pixels = document.picture.render()?;
+                let saved = Saved::from_pixels(document, origin, &pixels)?;
+                anyhow::Ok((saved, Some(preview(Arc::unwrap_or_clone(pixels))?)))
+            } else {
+                Saved::encode(document, origin).map(|saved| (saved, None))
+            }
+        });
         cx.spawn_in(w, async move |view, cx| {
             let mut result = encode.await;
             if matches!(output, Output::Save | Output::Both)
-                && let Ok(mut saved) = result
+                && let Ok((mut saved, image)) = result
             {
                 let Ok(Some(launcher)) = view.update_in(cx, |view, w, cx| {
                     view.active(w, cx).then(|| view.model.read(cx).launcher_client.clone())
@@ -531,7 +557,7 @@ impl Overlay {
                     .background_executor()
                     .spawn(async move {
                         saved.name = Some(launcher.save_screenshot(&saved.image.bytes)?);
-                        anyhow::Ok(saved)
+                        anyhow::Ok((saved, image))
                     })
                     .await;
             }
@@ -554,14 +580,30 @@ impl Overlay {
                     return;
                 }
                 match result {
-                    Ok(mut saved) => {
+                    Ok((mut saved, image)) => {
                         if matches!(output, Output::Copy | Output::Both) {
                             saved.copy(cx);
                         }
                         saved.preserve_status(view.previous.as_deref());
-                        view.model.update(cx, |m, _| m.screenshots.remember(&saved));
+                        if let Some(image) = image {
+                            let result = match view.pin {
+                                Some(pin) => pin.replace(&saved, image, cx),
+                                None => pins::show(&view.model, &saved, image, w, cx),
+                            };
+                            if result.is_err() {
+                                view.busy = false;
+                                view.error = Some("Could not pin. Try again or save the screenshot.");
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        if view.pin.is_none() {
+                            view.model.update(cx, |m, _| m.screenshots.remember(&saved));
+                        }
                         view.close(w, cx);
-                        notice(&view.model, Some(saved), cx);
+                        if output != Output::Pin {
+                            notice(&view.model, Some(saved), cx);
+                        }
                     }
                     Err(err) => {
                         log::warn!("Exporting screenshot: {err}");
@@ -570,6 +612,7 @@ impl Overlay {
                             view.edit(document, image, w, cx);
                         }
                         view.error = Some(match output {
+                            Output::Pin => "Could not pin. Try again.",
                             Output::Copy => "Could not copy. Try again.",
                             Output::Ask => "Could not open Quote. Try again.",
                             Output::Draft => "Could not keep the edit. Try again.",

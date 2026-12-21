@@ -10,9 +10,13 @@ from scenarios import visual_quote
 
 
 def opened(session, *chord):
+    open_via(session, lambda: session.key(*chord))
+
+
+def open_via(session, invoke):
     shell_from = len(session.shell_log())
     compositor_from = len(session.compositor_log())
-    session.key(*chord)
+    invoke()
     session.wait('screenshot overlay opens', lambda: 'SHELL screenshot open=true' in session.shell_log()[shell_from:])
     session.wait('first frame of the screenshot overlay',
                  lambda: 'first frame shown: layer crowbaros-capture ' in session.compositor_log()[compositor_from:])
@@ -64,6 +68,8 @@ def precision(session, theme):
 
 def empty_recall(session, theme):
     session.lock()
+    session.wait('the lock screen hides the desktop', session.lock_screen_shown)
+    session.capture(f'screenshot-{theme}-locked')
     session.unlock()
     session.wait('unlock after capturing', lambda: not session.snapshot().get('locked'))
     before = len(session.compositor_log())
@@ -73,6 +79,110 @@ def empty_recall(session, theme):
     session.capture(f'screenshot-{theme}-empty-recall')
     session.check('empty recall opens no editor',
                   'first frame shown: layer crowbaros-capture ' not in session.compositor_log()[before:])
+
+
+def pinned(session, theme, focused, files, saved):
+    name = f'screenshot-{theme}-pin'
+
+    def patch(stage, x, y):
+        return session.region(f'{name}-{stage}', x - 4, y - 4, 8, 8) == bytes(8 * 8 * 3)
+
+    def hover():
+        session.qmp.pointer(568 / 1280, 160 / 960)
+
+    def edit():
+        hover()
+        open_via(session, lambda: session.click(410, 22))
+
+    def apply_edit(key):
+        offset = len(session.shell_log())
+        session.key(key)
+        session.wait('the pinned editor closes', lambda: 'SHELL screenshot open=false' in session.shell_log()[offset:])
+
+    def workspace(number):
+        session.key('meta_l', str(number))
+        session.wait(f'switch to workspace {number}', lambda: session.snapshot()['workspace'] == number)
+
+    before = files()
+    session.click(1180, 886)
+    session.wait('the notice pins the edited picture', lambda: patch('notice', 196, 160))
+    session.check('pinning leaves Calculator focused', focused())
+    workspace(2)
+    session.wait('the reference stays on the second workspace', lambda: patch('workspace', 196, 160))
+    workspace(1)
+    session.wait('the first workspace returns to Calculator', focused)
+    opened(session, 'sysrq')
+    session.key('ctrl', 'a')
+    display = saved(before, (1280, 960), 'with-pin')
+    _, _, rows = guest.png_pixels(display)
+    area = b''.join(row[3*192:3*200] for row in rows[156:164])
+    session.check('the next display capture includes the pin', area == bytes(8 * 8 * 3))
+
+    before = files()
+    opened(session, 'sysrq')
+    session.key('e')
+    offset = len(session.shell_log())
+    drag(session, (500, 300), (860, 540))
+    session.wait('edit a second region', lambda: 'SHELL screenshot edit=true' in session.shell_log()[offset:])
+    session.key('d')
+    drag(session, (600, 440), (680, 520))
+    session.key('ctrl', 'p')
+    session.wait('Ctrl+P puts the next pin beside the first', lambda: patch('two', 568, 160))
+    session.check('the first pin stays in place', patch('stagger', 196, 160))
+    session.check('pinning in the editor preserves focus and creates no file', focused() and files() == before)
+    hover()
+    session.capture(name + '-controls')
+    session.check('hover leaves keyboard focus with Calculator', focused())
+    edit()
+    session.key('ctrl', 'z')
+    session.wait('pinned edits retain undo history', lambda: not patch('edit-undo', 640, 480))
+    apply_edit('esc')
+    session.wait('Escape updates the pin in place', lambda: not patch('undone', 568, 160))
+    edit()
+    session.key('ctrl', 'shift', 'z')
+    session.wait('the pin also retains redo', lambda: patch('edit-redo', 640, 480))
+    apply_edit('ret')
+    session.wait('Enter updates the same pin', lambda: patch('redone', 568, 160))
+    session.check('re-editing a pin creates no file', files() == before)
+
+    hover()
+    session.click(451, 22)
+    hover()
+    session.click(491, 22)
+    session.wait('Save writes the pin to Pictures', lambda: files() - before)
+    session.click(920, 510)
+    saved(before, (360, 240), 'pin', tolerance=1)
+    hover()
+    visual_quote.review_capture(session, name + '-quote', lambda: session.click(533, 22))
+    session.qmp.pointer(920 / 1280, 510 / 960)
+    drag(session, (568, 160), (820, 570))
+    session.qmp.pointer(1100 / 1280, 660 / 960)
+    session.wait('drag moves the pinned picture', lambda: patch('moved', 820, 570))
+    session.check('the original position is clear', not patch('vacated', 568, 160))
+    session.scroll(820, 570, 'up', count=24, delay=.04)
+    session.wait('scroll enlarges the redaction', lambda: patch('zoom-in', 850, 570))
+    session.scroll(820, 570, 'down', count=48, delay=.04)
+    session.wait('scroll shrinks the redaction', lambda: not patch('zoom-out', 832, 570))
+    session.qmp.click()
+    session.qmp.click()
+    session.wait('double-click restores the original size', lambda: patch('reset', 832, 570))
+    session.check('reset stops at the original width', not patch('reset-width', 850, 570))
+    session.qmp.pointer(1100 / 1280, 660 / 960)
+    before = files()
+    empty_recall(session, theme)
+    session.wait('both pins return after unlock', lambda: patch('restored', 820, 570) and patch('first', 196, 160))
+    session.check('locking and empty recall leave saved screenshots alone', files() == before)
+    session.qmp.pointer(196 / 1280, 160 / 960)
+    for down in (True, False):
+        session.qmp.command('input-send-event', events=[{'type': 'btn', 'data': {'button': 'middle', 'down': down}}])
+    session.qmp.pointer(1100 / 1280, 660 / 960)
+    session.wait('middle-click closes one pin', lambda: not patch('one', 196, 160))
+    session.wait('closing one of two cards restores Calculator focus', focused)
+    session.click(820, 570)
+    session.key('esc')
+    session.qmp.pointer(1100 / 1280, 660 / 960)
+    session.wait('Escape closes the focused pin', lambda: not patch('closed', 820, 570))
+    session.wait('closing the last pin restores Calculator focus', focused)
 
 
 def captures(session, theme):
@@ -247,8 +357,8 @@ print(hashlib.sha256(p.stdout).hexdigest())
     session.wait('the third thumbnail opens the editor', lambda: 'SHELL screenshot edit=true' in session.shell_log()[offset:])
     session.wait('the thumbnail keeps the redaction', lambda: black_center('thumbnail-recall'))
     close_edit()
-    empty_recall(session, theme)
-    session.check('locking and empty recall leave saved screenshots alone', files() == before)
+    session.check('opening a thumbnail leaves the screenshot folder alone', files() == before)
+    pinned(session, theme, focused, files, saved)
     # wl-paste maps an ordinary surface to request the clipboard.
     session.click(left + width//2, top + height//2)
     session.wait('Calculator regains focus after wl-paste', focused)

@@ -176,6 +176,7 @@ fn shortcut_rows(screen: &Screen, size: Pt, narrow: bool) -> &'static [Shortcut]
             ("Delete", "Remove mark"),
             ("Ctrl+Z · Ctrl+Y", "Undo and redo"),
             ("+ · − · 0", "Zoom and fit"),
+            ("Ctrl+P", "Pin screenshot"),
             ("Ctrl+C", "Copy"),
             ("Ctrl+S", "Save"),
             ("Ctrl+Shift+A", "Ask Agent"),

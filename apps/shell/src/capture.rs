@@ -67,6 +67,17 @@ impl Session {
         false
     }
 
+    pub(crate) fn update_output(&mut self, saved: &Saved) {
+        if let Some(slot) = self.recent.iter_mut().find(|item| item.same_capture(saved))
+            && slot.document.picture == saved.document.picture
+        {
+            if saved.name.is_some() {
+                slot.name.clone_from(&saved.name);
+            }
+            slot.copied = saved.copied.or(slot.copied);
+        }
+    }
+
     pub(crate) fn remember(&mut self, saved: &Saved) {
         if !self.update(saved) {
             self.recent.insert(0, saved.clone());

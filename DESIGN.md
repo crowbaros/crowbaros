@@ -349,7 +349,11 @@ Give the screenshot its own opaque background in the editor. Fit the picture and
 
 Keep Cancel, Ask Agent, Copy, Save and Copy and save below the picture. Below 640 px, keep the tools, style and output sheets on **M**, **P** and **O**. Where two bars cannot fit, use one bottom strip with **Finish** and leave its choices unselected on opening. Hide controls during a drag and show crop or strip measurements below the fitted picture. Return to the label after styling text.
 
-Keep the screenshot preview above the dock on the capture display without taking keyboard focus. Show the thumbnail beside the result and one row of actions. Keep **Copy**, **Edit**, **Ask** and Close in place. After saving, **Open** takes the place of **Save** and needs a fresh click. Ask opens Quote for review. Dismiss the preview after five idle seconds, including unsaved drafts. Pause while hovered.
+Keep the screenshot preview above the dock on the capture display without taking keyboard focus. Show the thumbnail beside the result and one row of actions. Keep **Copy**, **Edit**, **Pin**, **Ask** and Close in place. After saving, **Open** takes the place of **Save** and needs a fresh click. Ask opens Quote for review. Dismiss the preview after five idle seconds, including unsaved drafts. Pause while hovered.
+
+Offer **Pin** in the preview, the editor’s output bar and **Finish**. Ctrl+P pins the current picture. P still opens color and size. Place each new card in free space on the captured display. Keep pins above windows across workspaces, with no controls over the picture at rest. A pin takes keyboard focus only on a click. Drag anywhere on the picture to move it. Scroll to scale it from 25% to 200% about the pointer. Double-click to return to 100%.
+
+On hover, show **Edit**, **Copy**, **Save**, **Ask** and Close beside the picture. Keep its layers and undo history. **Update pin** and Escape return edits to the same card. Copy and Save use the full resolution at any zoom. Ask opens Quote for review. Close, middle-click or Escape on a focused card removes it. Hide pins while locked and restore them in place on unlock. Include visible cards in subsequent screenshots.
 
 ### Theme choices
 

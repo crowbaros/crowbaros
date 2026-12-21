@@ -44,7 +44,7 @@ fn fits(view: &mut VisualTestContext, width: i32, height: i32, first: &'static s
     view.simulate_resize(frame);
     view.run_until_parked();
     let mut seen = vec![];
-    for name in [first, "Copy", "Edit", "Ask", "Close"] {
+    for name in [first, "Copy", "Edit", "Pin", "Ask", "Close"] {
         let b = view.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
         assert!(
             b.left() >= px(2.)
@@ -54,7 +54,7 @@ fn fits(view: &mut VisualTestContext, width: i32, height: i32, first: &'static s
             "{name} at {b:?} in {frame:?}"
         );
         assert!(
-            b.size.width >= px(if name == "Close" { 22. } else { 36. }) && b.size.height >= px(22.),
+            b.size.width >= px(if matches!(name, "Close" | "Pin") { 22. } else { 36. }) && b.size.height >= px(22.),
             "{name} at {b:?}"
         );
         assert!(

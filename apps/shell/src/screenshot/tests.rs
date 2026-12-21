@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod cards;
 mod editing;
+mod pins;
 mod precision;
 mod preview;
 mod recent;
