@@ -4,8 +4,11 @@
 //! Uses `crowbar-ipc` for 4-byte big-endian JSON framing and version-1
 //! handshakes, and `crowbar-protocol` for Lever's typed wire protocol.
 
+mod private;
+pub(crate) use private::PrivateInput;
+
 use crate::sys;
-use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version, version_frame};
+use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, states_version, version_frame};
 use crowbar_protocol::lever::{
     ClientRequest, ClosedWhy, Event, Reply, RequestState, ServerMessage, default_person_socket_path, read_reply,
 };
@@ -178,8 +181,9 @@ impl Connection {
     }
 
     fn write_request(&mut self, request: &ClientRequest) -> Result<()> {
-        let frame = encode_frame(request);
-        self.stream.write_all(&frame).map_err(|error| self.why_closed(error))
+        request
+            .write_to(&mut self.stream)
+            .map_err(|error| self.why_closed(error))
     }
 
     /// Lever closed the connection while a request went out: the reason its
@@ -320,9 +324,23 @@ impl Connection {
         Ok(())
     }
 
+    pub(crate) fn end_piped_input(&mut self) {
+        crowbar_ipc::secret::wipe(&mut self.typed);
+        self.typed.clear();
+        self.typing_ended = true;
+    }
+
     /// Waits for the next thing to happen: a server message, Ctrl-C, or, as
     /// `typing` has it, a line from the person or the end of their typing.
     pub(crate) fn next(&mut self, typing: Typing) -> Result<Happening> {
+        self.next_with_private_input(typing, None)
+    }
+
+    pub(crate) fn next_with_private_input(
+        &mut self,
+        typing: Typing,
+        mut private: Option<&mut PrivateInput>,
+    ) -> Result<Happening> {
         // Re-check stdin when a line is wanted; Ctrl-C may have dropped earlier type-ahead.
         if typing == Typing::Wanted {
             self.typed_ahead = false;
@@ -343,7 +361,7 @@ impl Connection {
                 }
                 return Ok(Happening::Server(Box::new(message)));
             }
-            if typing == Typing::Wanted {
+            if typing == Typing::Wanted && private.is_none() {
                 if let Some(end) = self.typed.iter().position(|&byte| byte == b'\n') {
                     let line: Vec<u8> = self.typed.drain(..=end).collect();
                     return Ok(Happening::Line(
@@ -385,6 +403,12 @@ impl Connection {
                 continue;
             }
             if ready.get(2) == Some(&true) {
+                if let Some(entry) = private.as_deref_mut() {
+                    if let Some(line) = entry.read()? {
+                        return Ok(Happening::Line(line));
+                    }
+                    continue;
+                }
                 // Leave unread type-ahead in the terminal driver when only watching for EOF.
                 if typing == Typing::UntilItEnds && sys::waiting(self.input).is_some_and(|count| count > 0) {
                     self.typed_ahead = true;
@@ -468,6 +492,7 @@ pub(crate) fn current_cwd() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_ipc::frames::encode_frame;
     use serde_json::json;
 
     fn against(requests: usize, replies: &'static [&'static str]) -> (Connection, [UnixStream; 2]) {

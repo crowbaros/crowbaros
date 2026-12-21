@@ -1499,6 +1499,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-protocol",
  "libc",
+ "rustix",
  "serde_json",
 ]
 

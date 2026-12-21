@@ -16,6 +16,10 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
 
 enum Asking {
+    Private {
+        request: String,
+        input: Box<crate::connection::PrivateInput>,
+    },
     Choice {
         request: String,
         answers: Vec<String>,
@@ -32,7 +36,9 @@ enum Asking {
 impl Asking {
     fn request_id(&self) -> &str {
         match self {
-            Asking::Choice { request, .. } | Asking::Questions { request, .. } => request,
+            Asking::Choice { request, .. } | Asking::Questions { request, .. } | Asking::Private { request, .. } => {
+                request
+            }
         }
     }
 }
@@ -387,7 +393,7 @@ fn watch(
     let WatchStart {
         mut turn,
         mut answer,
-        typing,
+        mut typing,
         waiting,
     } = start;
     let prompted = std::io::stdin().is_terminal();
@@ -413,6 +419,10 @@ fn watch(
         if prompted {
             queued.push_back((req_turn, request));
         } else {
+            if request.secret.is_some() {
+                lever.end_piped_input();
+                typing = Typing::Waits;
+            }
             let sub_title = activity.title_for_request(&request);
             show_request(&mut answer, &request, thread, false, sub_title)?;
         }
@@ -435,7 +445,21 @@ fn watch(
             show_request(&mut answer, &request, thread, true, sub_title)?;
             let req_id = plain(&request.id).into_owned();
             let answers = answers_of(&request);
-            if request.kind == "question" && !request.questions.is_empty() {
+            if let Some(secret) = &request.secret {
+                if let Some(entry) = crate::connection::PrivateInput::open(&secret.fields) {
+                    asking = Some(Asking::Private {
+                        request: req_id,
+                        input: Box::new(entry),
+                    });
+                } else {
+                    eprintln!("  Could not secure terminal input. Declining.");
+                    lever.send(&ClientRequest::AnswerSecret {
+                        thread: thread.to_owned(),
+                        request: req_id,
+                        values: None,
+                    })?;
+                }
+            } else if request.kind == "question" && !request.questions.is_empty() {
                 asking = Some(Asking::Questions {
                     request: req_id,
                     questions: request.questions.clone(),
@@ -459,7 +483,11 @@ fn watch(
         } else {
             typing
         };
-        let msg = match lever.next(now).inspect_err(|_| {
+        let private = match asking.as_mut() {
+            Some(Asking::Private { input, .. }) => Some(input.as_mut()),
+            _ => None,
+        };
+        let msg = match lever.next_with_private_input(now, private).inspect_err(|_| {
             let _ = activity.leave(&mut answer);
             if asking.is_some() {
                 eprintln!();
@@ -525,6 +553,14 @@ fn watch(
             }
             Happening::Line(line) => {
                 match asking.take() {
+                    Some(Asking::Private { request, mut input }) => {
+                        if let Some(message) = input.accept(thread, &request, line) {
+                            drop(input);
+                            lever.send(&message)?;
+                        } else {
+                            asking = Some(Asking::Private { request, input });
+                        }
+                    }
                     Some(Asking::Choice { request, answers }) => {
                         let chosen = line.trim();
                         if answers.iter().any(|a| a == chosen) {
@@ -638,6 +674,10 @@ fn watch(
                 if prompted && !stopping {
                     queued.push_back((req_turn, request));
                 } else {
+                    if !prompted && request.secret.is_some() {
+                        lever.end_piped_input();
+                        typing = Typing::Waits;
+                    }
                     show_request(&mut answer, &request, thread, false, sub_title)?;
                 }
                 continue;
@@ -1245,6 +1285,9 @@ pub(crate) fn repl(
                                 thread: tid, request, ..
                             } => {
                                 let sub_title = activity.title_for_request(&request);
+                                if !prompted && request.secret.is_some() {
+                                    lever.end_piped_input();
+                                }
                                 show_request(&mut answer, &request, &tid, false, sub_title)?;
                             }
                             _ => {}

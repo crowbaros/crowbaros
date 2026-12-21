@@ -2487,6 +2487,120 @@ fn screen_until(keys: &mut fs::File, shown: &mut Vec<u8>, text: &str) {
     }
 }
 
+fn private_request() -> Value {
+    json!({
+        "request":"r-1","kind":"request_secret","title":"Example sign-in","state":"waiting",
+        "secret":{"reason":"Connect to the service","url":"https://example.org/sign-in",
+            "ttl_seconds":86400,"expires_at":4102444800_i64,
+            "fields":[
+                {"name":"login","label":"Login","secret":false},
+                {"name":"password","label":"Password"},
+                {"name":"code","label":"Code","optional":true}
+            ]}
+    })
+}
+
+fn end_private_request(stream: &mut UnixStream, answer: &str) {
+    write_framed(
+        stream,
+        &json!({"event":"request","thread":"t-1","turn":1,"request":"r-1",
+        "kind":"request_secret","title":"Example sign-in","state":"answered","answer":answer}),
+    );
+    write_framed(stream, &json!({"event":"done","thread":"t-1","turn":1}));
+}
+
+#[test]
+fn private_terminal_answers_do_not_echo_or_enter_the_next_message() {
+    for action in ["submit", "decline", "another client"] {
+        let lab = Lab::empty();
+        let socket = lab.directory.join("runtime/crowbar-lever");
+        fs::create_dir_all(&socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+        let (mut keys, screen) = terminal();
+        let mut child = lab
+            .agent(&["--resume", "t-1"])
+            .stdin(screen.try_clone().unwrap())
+            .stderr(screen)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(read_framed(&mut stream), json!({"version":1}));
+        write_framed(&mut stream, &json!({"version":1}));
+        assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
+        write_framed(
+            &mut stream,
+            &json!({"reply":"resumed","thread":"t-1","working":true,"turns":[
+                {"turn":1,"state":"working","message":"Connect","answer":"","requests":[private_request()]}
+            ]}),
+        );
+        let mut shown = Vec::new();
+        screen_until(&mut keys, &mut shown, "Login: ");
+        keys.write_all(b"visible-login\n").unwrap();
+        screen_until(&mut keys, &mut shown, "Password (hidden): ");
+        assert!(String::from_utf8_lossy(&shown).contains("visible-login"));
+        keys.write_all(b"example-hidden-input").unwrap();
+        let mut outcome = "provided";
+        if action != "another client" {
+            if action == "submit" {
+                keys.write_all(b"\n").unwrap();
+                screen_until(&mut keys, &mut shown, "Code (optional) (hidden): ");
+                keys.write_all(b"\n").unwrap();
+            } else {
+                keys.write_all(&[4]).unwrap();
+                outcome = "declined";
+            }
+            let frame = read_framed(&mut stream);
+            assert_eq!(frame["op"], "answer-secret");
+            assert_eq!(frame["request"], "r-1");
+            if action == "submit" {
+                assert!(frame["values"] == json!({"login":"visible-login","password":"example-hidden-input"}));
+            } else {
+                assert_eq!(frame.get("values"), Some(&Value::Null));
+            }
+            write_framed(&mut stream, &json!({"reply":"ok"}));
+        }
+        end_private_request(&mut stream, outcome);
+        screen_until(&mut keys, &mut shown, "> ");
+        let receipt = if outcome == "provided" { "Provided" } else { "Declined" };
+        assert!(String::from_utf8_lossy(&shown).contains(receipt));
+        assert!(!String::from_utf8_lossy(&shown).contains("example-hidden-input"));
+        keys.write_all(b"next message\n").unwrap();
+        let next = read_framed(&mut stream);
+        assert_eq!(next["op"], "send");
+        assert_eq!(next["text"], "next message");
+        write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":2}));
+        write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":2}));
+        shown.clear();
+        screen_until(&mut keys, &mut shown, "> ");
+        assert!(String::from_utf8_lossy(&shown).contains("next message"));
+        keys.write_all(&[4]).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn a_pipe_cannot_supply_a_private_answer_or_forward_it_to_chat_afterwards() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Connect","answer":"","requests":[private_request()]}]);
+    let (mut client, mut stream) = resume_for_links(&lab, turns);
+    client.wait_for_err("Answer in the drawer");
+    client
+        .child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"private-test-only\n")
+        .unwrap();
+    end_private_request(&mut stream, "provided");
+    let mut frames = Vec::new();
+    stream.read_to_end(&mut frames).unwrap();
+    assert!(frames.is_empty());
+    assert_eq!(client.ended(), 0);
+    assert!(!client.err.lock().unwrap().contains("private-test-only"));
+}
+
 #[test]
 fn requests_that_wait_after_their_turn_are_each_asked_for_and_then_the_thread_takes_a_message() {
     use std::os::unix::net::UnixListener;

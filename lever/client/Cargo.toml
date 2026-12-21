@@ -20,6 +20,7 @@ crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 # Multi-fd poll, SIGINT pipe handling, FIONREAD, and getuid, which std omits.
 libc = { workspace = true }
 serde_json = { workspace = true }
+rustix = { workspace = true, features = ["termios"] }
 
 [lints]
 workspace = true

@@ -266,6 +266,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   other that waits outside that turn, and brings the prompt back, after a
   turn being followed ends. Otherwise the prompt comes back once nothing
   waits.
+- **External credentials.** On a terminal, `crowbar-agent --resume ID`
+  shows the service, purpose and any sign-in link. The terminal hides
+  input for fields marked hidden. Enter skips an optional field. Ctrl-D
+  declines the whole request. Never type a password into chat or give
+  one to `--answer`. When a private request arrives on a pipe, the client
+  stops reading the pipe and leaves the answer to another client.
+  The first answer settles the request everywhere. The request expires
+  within the turn. Supplied files last at most 24 hours.
 - **Questions.** On a terminal, enter the number of a choice, a list of
   numbers such as `1,3` when several are allowed, or a custom answer.
   Enter `no` to skip all the questions in a request that offers Skip.

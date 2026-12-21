@@ -436,6 +436,25 @@ pub(crate) fn show_request(
         (Some(_), None) => "[request (subagent)]".to_string(),
         (None, _) => "[request]".to_string(),
     };
+    if request.kind == crowbar_protocol::lever::TOOL_REQUEST_SECRET {
+        let label = plain(&request.title);
+        if let Some(secret) = &request.secret {
+            eprintln!("{tag} {label} · Temporary file · up to 24h · not saved in chat");
+            eprintln!("  {}", plain(&secret.reason));
+            if let Some(url) = &secret.url {
+                eprintln!("  {}", plain(url));
+            }
+            if !asking {
+                eprintln!(
+                    "  Answer in the drawer or run crowbar-agent --resume {} in a terminal.",
+                    plain(thread)
+                );
+            }
+        } else {
+            eprintln!("{tag} {label} · {}", request.secret_receipt());
+        }
+        return Ok(());
+    }
     let detail = request.detail.as_deref().map_or_default(plain);
     match &request.state {
         RequestState::Waiting => {
