@@ -406,6 +406,10 @@ fn compact_threads_show_the_status_in_words_and_leave_room_for_the_number() {
                 let report = crowbar_ui::assert_window_tree(&mut view);
                 let title = "Look up the ferry schedule #2";
                 let row = report.find(Role::ListBoxOption, title).unwrap().bounds.unwrap();
+                let suffix = view
+                    .debug_bounds("Thread number #2")
+                    .unwrap_or_else(|| panic!("missing #2 at {at}"));
+                let suffix_width = text_sizes::shaped(&mut view, "#2", p.interface.font(), p.interface.px(12.));
                 let more = report
                     .find(Role::Button, &format!("Actions for {title}"))
                     .unwrap()
@@ -423,6 +427,9 @@ fn compact_threads_show_the_status_in_words_and_leave_room_for_the_number() {
                 let needed = text_sizes::shaped(&mut view, label, p.interface.font(), p.interface.px(11.5));
                 assert!(
                     device(name.size.width) >= number
+                        && device(suffix.size.width) >= suffix_width
+                        && suffix.left() >= name.left()
+                        && suffix.right() <= name.right()
                         && name.right() <= bounds.left()
                         && device(bounds.size.width) >= needed
                         && device(bounds.right()) <= more.x0
@@ -432,6 +439,7 @@ fn compact_threads_show_the_status_in_words_and_leave_room_for_the_number() {
                 );
             }
             query(&mut view, "@ferry");
+            let mut positions = None;
             for key in ["home", "down"] {
                 view.simulate_keystrokes(key);
                 fits(&mut view, 320., 480.);
@@ -445,6 +453,8 @@ fn compact_threads_show_the_status_in_words_and_leave_room_for_the_number() {
                 }
                 .unwrap();
                 assert!(done.bottom() <= other.top() || other.bottom() <= done.top());
+                let current = (done, other);
+                assert_eq!(*positions.get_or_insert(current), current, "{pixels} px, {key}");
             }
         }
     }

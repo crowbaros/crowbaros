@@ -184,6 +184,10 @@ fn item_details(
             None => p.icon(item.kind.icon(), ink, size).into_any_element(),
         }
     };
+    let (title, number) = match item.kind {
+        ItemKind::Thread { title_len, .. } => title.split_at(title_len),
+        _ => (title, ""),
+    };
     let title = StyledText::new(title.to_owned()).with_highlights(spans.iter().cloned().map(|span| {
         (
             span,
@@ -193,6 +197,36 @@ fn item_details(
             },
         )
     }));
+    let name = div()
+        .debug_selector(|| "Application name".into())
+        .text_size(p.interface.px(13.5))
+        .line_height(p.interface.line(18.))
+        .font_weight(p.interface.emphasis());
+    let name = if number.is_empty() {
+        name.text_ellipsis()
+            .when(
+                matches!(item.kind, ItemKind::Thread { .. })
+                    || compact && matches!(item.kind, ItemKind::Project { .. }),
+                gpui::Styled::text_ellipsis_middle,
+            )
+            .child(title)
+    } else {
+        let number = number.trim_start().to_owned();
+        let label = format!("Thread number {number}");
+        name.flex()
+            .items_center()
+            .gap(px(4.))
+            .child(div().min_w_0().text_ellipsis().child(title))
+            .child(
+                div()
+                    .debug_selector(move || label.clone())
+                    .flex_none()
+                    .text_size(p.interface.px(12.))
+                    .font_weight(p.interface.font().weight)
+                    .text_color(rgb(p.muted))
+                    .child(number),
+            )
+    };
     div()
         .flex_1()
         .min_w_0()
@@ -217,20 +251,7 @@ fn item_details(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .debug_selector(|| "Application name".into())
-                        .text_size(p.interface.px(13.5))
-                        .line_height(p.interface.line(18.))
-                        .font_weight(p.interface.emphasis())
-                        .text_ellipsis()
-                        .when(
-                            matches!(item.kind, ItemKind::Thread { .. })
-                                || compact && matches!(item.kind, ItemKind::Project { .. }),
-                            gpui::Styled::text_ellipsis_middle,
-                        )
-                        .child(title),
-                )
+                .child(name)
                 .when(!compact && !subtitle.is_empty(), |d| {
                     d.child(
                         div()
@@ -455,6 +476,14 @@ impl Launcher {
             ItemKind::Thread { status, .. } => Some(status),
             _ => None,
         };
+        let gap = if compact { 5. } else { 10. };
+        let more_size = 28.;
+        let show_actions = selected && enabled && !confirming;
+        let reserve = if thread.is_some() && !show_actions {
+            more_size + gap
+        } else {
+            0.
+        };
         div()
             .id(SharedString::from(format!("launcher-result-{}", item.id)))
             .role(Role::ListBoxOption)
@@ -473,10 +502,10 @@ impl Launcher {
             .h(px(self.layout.row))
             .flex_none()
             .pl(px(self.layout.row_start()))
-            .pr(px(if compact { 2. } else { 8. }))
+            .pr(px(reserve + if compact { 2. } else { 8. }))
             .flex()
             .items_center()
-            .gap(px(if compact { 5. } else { 10. }))
+            .gap(px(gap))
             .rounded(px(8.))
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
@@ -536,12 +565,12 @@ impl Launcher {
                     )
                 },
             )
-            .when(selected && enabled && !confirming, |d| {
+            .when(show_actions, |d| {
                 let more = div()
                     .id("launcher-actions")
                     .role(Role::Button)
                     .aria_label(format!("Actions for {name}"))
-                    .size(px(28.))
+                    .size(px(more_size))
                     .flex_none()
                     .flex()
                     .items_center()

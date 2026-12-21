@@ -46,6 +46,7 @@ pub(super) enum ItemKind {
     Thread {
         id: String,
         status: Status,
+        title_len: usize,
     },
     Ask {
         send: bool,

@@ -118,7 +118,11 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
                 status.label(),
                 if status == Status::Ask { "request waiting" } else { "" }
             ),
-            ItemKind::Thread { id: id.clone(), status },
+            ItemKind::Thread {
+                id: id.clone(),
+                status,
+                title_len: title.len(),
+            },
         );
         if let Some(hint) = hints.get(id.as_str()) {
             let suffix = format!(" #{}", hint.number);
