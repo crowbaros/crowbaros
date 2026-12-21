@@ -561,6 +561,17 @@ impl State {
         self.window_actions.placement_mut()
     }
 
+    pub(crate) fn launches_mut(&mut self) -> &mut crate::model::launches::Launches {
+        self.window_actions.launches_mut()
+    }
+
+    /// Whether a toplevel that is not mapped yet answers the person's launch.
+    pub(crate) fn answers_a_launch(&self, surface: SurfaceId) -> bool {
+        self.window_actions
+            .launches()
+            .is_opening(surface, std::time::Instant::now())
+    }
+
     /// Whether the person is typing now.
     pub fn person_is_typing(&self) -> bool {
         self.window_actions.person_is_typing()

@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+mod activation;
 pub mod agent;
 mod agent_answers;
 mod agent_context;

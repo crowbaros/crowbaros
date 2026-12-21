@@ -286,14 +286,15 @@ with socket.socket(socket.AF_UNIX) as ctrl:
     while True:
         reply = json.loads(read_frame(ctrl_in).decode())
         if 'reply' in reply:
-            if reply.get('reply') != 'ok':
+            if reply.get('reply') != 'launching':
                 raise RuntimeError(f'launching refused: {reply}')
+            token = reply['token']
             break
 
 with socket.socket(socket.AF_UNIX) as launch:
     launch.settimeout(15.0)
     launch.connect(launcher_path)
-    launch.sendall((json.dumps({'op': 'launch', 'desktop': desktop}) + '\n').encode())
+    launch.sendall((json.dumps({'op': 'launch', 'desktop': desktop, 'activation_token': token}) + '\n').encode())
     line = launch.makefile('rb').readline().decode()
     reply = json.loads(line)
     if not reply.get('ok'):

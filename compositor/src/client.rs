@@ -89,6 +89,11 @@ pub(crate) enum ObjectKind {
     Exported(crate::model::ids::ExportId),
     /// A `zxdg_imported_v2`, for its import.
     Imported(crate::model::ids::ImportId),
+    Activation,
+    /// An `xdg_activation_token_v1`, and whether it was committed.
+    ActivationToken {
+        committed: bool,
+    },
     Presentation,
     PresentationFeedback,
     ExplicitSync,

@@ -6,7 +6,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crowbar_ipc::line::{LineError, MAX_LAUNCH_REQUEST_BYTES, line_exchange_with_timeouts};
-use crowbar_protocol::launcher::{self, PersonRequest};
+use crowbar_protocol::launcher::{self, ActivationToken};
 use serde_json::Value;
 
 use super::catalog::{current_locale, discover_personal_and_system, personal_application_dir, system_application_dirs};
@@ -91,30 +91,43 @@ fn map_line_error(err: LineError, socket: &Path) -> ActionError {
 /// optional file or link arguments) to Base's launcher service at `socket`.
 ///
 /// Shared by `apps start` (over the person's launcher socket) and the shell's
-/// launcher (over `CROWBAR_LAUNCH_SOCKET`).
-pub fn launch_desktop_at(socket: &Path, desktop: &Path, args: &[String]) -> Result<(), ActionError> {
+/// launcher (over `CROWBAR_LAUNCH_SOCKET`). Only the shell's socket takes an
+/// `activation_token`.
+pub fn launch_desktop_at(
+    socket: &Path,
+    desktop: &Path,
+    args: &[String],
+    activation_token: Option<ActivationToken>,
+) -> Result<(), ActionError> {
     let desktop_str = desktop
         .to_str()
         .ok_or_else(|| ActionError::invalid_input("Desktop entry path is not valid UTF-8."))?;
-    let request = PersonRequest::Launch {
+    let request = launcher::Request::Launch {
         desktop: desktop_str.to_owned(),
         args: args.to_vec(),
+        activation_token,
     };
     request_launch(socket, &request)
 }
 
-pub(crate) fn validate_launch_size(request: &PersonRequest) -> Result<(), ActionError> {
+pub(crate) fn validate_launch_size(request: &impl serde::Serialize) -> Result<(), ActionError> {
     validate_size(request, MAX_LAUNCH_REQUEST_BYTES)
 }
 
 /// Ask Base on the shell socket to start a declared action by ID.
-pub fn launch_action_at(socket: &Path, desktop: &Path, action: String) -> Result<(), ActionError> {
+pub fn launch_action_at(
+    socket: &Path,
+    desktop: &Path,
+    action: String,
+    activation_token: Option<ActivationToken>,
+) -> Result<(), ActionError> {
     let desktop = desktop
         .to_str()
         .ok_or_else(|| ActionError::invalid_input("Desktop entry path is not valid UTF-8."))?;
     let request = launcher::Request::LaunchAction {
         desktop: desktop.to_owned(),
         action,
+        activation_token,
     };
     validate_size(&request, launcher::MAX_SHELL_REQUEST_BYTES)?;
     send_launch(socket, &request)
@@ -133,7 +146,7 @@ fn validate_size(request: &impl serde::Serialize, limit: usize) -> Result<(), Ac
     Ok(())
 }
 
-pub(crate) fn request_launch(socket: &Path, request: &PersonRequest) -> Result<(), ActionError> {
+pub(crate) fn request_launch(socket: &Path, request: &impl serde::Serialize) -> Result<(), ActionError> {
     validate_launch_size(request)?;
     send_launch(socket, request)
 }
@@ -239,7 +252,7 @@ pub fn start_as(
         (Caller::Thread { id, socket }, StartFor::Agent) => {
             launch_for_thread(launch, &entry.path, &launch_args, None, id, socket)?;
         }
-        _ => launch_desktop_at(launch.launcher_socket, &entry.path, &launch_args)?,
+        _ => launch_desktop_at(launch.launcher_socket, &entry.path, &launch_args, None)?,
     }
     Ok(AppStartResult {
         id: entry.id.clone(),

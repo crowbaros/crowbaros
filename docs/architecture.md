@@ -551,6 +551,16 @@ that takes no other program's word for who is asking.
 - **A window a thread opens is the thread's.** The thread lists, captures, and
   uses it with no share. Another thread needs a share to reach it, as every
   thread does to reach one of the person's windows.
+- **The person's launch brings the window that answers it.** An app a thread
+  started may answer a launch from the shell. For each launch the shell
+  announces, Fulcrum gives it a token that works once. The shell passes it to
+  the launcher service, which sets it in the app's environment
+  (`XDG_ACTIVATION_TOKEN`), and the app's process that answers presents it
+  through xdg-activation. That window comes to the person's workspace and
+  stays the thread's ([`compositor/src/activation.rs`](../compositor/src/activation.rs)).
+  Fulcrum never matches a window by its app ID. The launcher service takes a
+  token on the shell's socket alone, and one a client asks Fulcrum for
+  activates nothing.
 - **Fulcrum holds every share and allowance and enforces them**
   ([`compositor/src/shares/`](../compositor/src/shares/)).
   The shell asks for one over its control channel, and Fulcrum takes the

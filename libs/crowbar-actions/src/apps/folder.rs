@@ -8,7 +8,7 @@ use super::{
 use crate::error::ActionError;
 use crate::windows::SocketWindows;
 pub use crowbar_protocol::launcher::FolderApp;
-use crowbar_protocol::launcher::{FolderLaunch, PersonRequest};
+use crowbar_protocol::launcher::{ActivationToken, FolderLaunch, Request};
 use crowbar_protocol::lever::DirectoryIdentity;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -119,8 +119,20 @@ fn location(path: &str, app: FolderApp) -> Result<FolderLaunch, ActionError> {
     })
 }
 
-pub fn open_folder_at(socket: &Path, folder: FolderLaunch) -> Result<(), ActionError> {
-    request_launch(socket, &PersonRequest::OpenFolder { folder })
+/// Asks Base's launcher service at `socket` to open a folder. Only the shell's
+/// socket takes an `activation_token`.
+pub fn open_folder_at(
+    socket: &Path,
+    folder: FolderLaunch,
+    activation_token: Option<ActivationToken>,
+) -> Result<(), ActionError> {
+    request_launch(
+        socket,
+        &Request::OpenFolder {
+            folder,
+            activation_token,
+        },
+    )
 }
 
 pub fn open_folder(args: &OpenFolderArgs) -> Result<OpenFolderResult, ActionError> {
@@ -156,7 +168,7 @@ pub fn open_folder(args: &OpenFolderArgs) -> Result<OpenFolderResult, ActionErro
         )?;
     } else {
         notify_start(&caller, &windows)?;
-        open_folder_at(&launcher_socket, folder)?;
+        open_folder_at(&launcher_socket, folder, None)?;
     }
     Ok(result)
 }

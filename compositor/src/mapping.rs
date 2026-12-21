@@ -17,6 +17,8 @@
 //! locked, wants attention, which the snapshot tells the shell, until it
 //! gets it.
 
+use std::time::Instant;
+
 use crate::{
     State,
     geometry::Rect,
@@ -51,7 +53,12 @@ impl State {
         }
         self.update_outputs_of(surface);
         self.queue_redraw_for(surface);
-        self.focus_new_window(surface);
+        let launched = matches!(role, XdgRole::Toplevel { .. }) && self.launches_mut().opened(surface, Instant::now());
+        if launched {
+            self.bring_launched_window(surface);
+        } else {
+            self.focus_new_window(surface);
+        }
         let needs_size_configure = self.windows.iter().any(|window| {
             window.surface == surface
                 && (window.restore.is_some()
@@ -70,10 +77,10 @@ impl State {
             self.configure(surface);
         }
         self.window_shown(surface);
-        // Mark unfocused human windows as needing attention, but not thread windows (shown in their agent workspace).
+        // Mark unfocused windows as needing attention, but not thread windows no launch asked for (shown in their agent workspace).
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus)) == Some(surface);
         if let Some(window) = self.window_mut(surface) {
-            window.attention = !focused && window.thread.is_none();
+            window.attention = !focused && (launched || window.thread.is_none());
         }
     }
 
@@ -85,7 +92,7 @@ impl State {
         let thread = self.thread_of_surface_client(surface);
         let over = self.place_over_parent(surface);
         let made = thread.as_deref().map(|thread| self.ensure_agent_workspace(thread));
-        let agent = if over.is_none() { made } else { None };
+        let agent = made.filter(|_| over.is_none() && !self.opens_for_a_launch(surface));
         let output = over
             .map(|(output, _, _)| output)
             .or_else(|| self.output_for_new_window());

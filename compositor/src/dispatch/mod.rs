@@ -51,6 +51,7 @@ use fulcrum_wire::{
         wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
         wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1},
         wlr_virtual_pointer_unstable_v1::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1},
+        xdg_activation_v1::{xdg_activation_token_v1, xdg_activation_v1},
         xdg_decoration_unstable_v1::{
             zxdg_decoration_manager_v1 as manager, zxdg_toplevel_decoration_v1 as decoration,
         },
@@ -268,6 +269,12 @@ impl State {
                     .map(|request| Request::Exported(*export, request)),
                 ObjectKind::Imported(import) => zxdg_imported_v2::Request::decode(opcode, &mut args)
                     .map(|request| Request::Imported(*import, request)),
+                ObjectKind::Activation => {
+                    xdg_activation_v1::Request::decode(opcode, &mut args).map(Request::Activation)
+                }
+                ObjectKind::ActivationToken { .. } => {
+                    xdg_activation_token_v1::Request::decode(opcode, &mut args).map(Request::ActivationToken)
+                }
                 ObjectKind::DmabufFeedback => {
                     zwp_linux_dmabuf_feedback_v1::Request::decode(opcode, &mut args).map(Request::DmabufFeedback)
                 }
@@ -453,6 +460,8 @@ impl State {
             Request::Importer(request) => self.importer_request(client_id, request)?,
             Request::Exported(export, zxdg_exported_v2::Request::Destroy) => self.forget_export(export),
             Request::Imported(import, request) => self.imported_request(client_id, id, import, request)?,
+            Request::Activation(request) => self.activation_request(client_id, request)?,
+            Request::ActivationToken(request) => self.activation_token_request(client_id, id, request)?,
             Request::AgentManager(request) => self.agent_manager_request(client_id, id, request)?,
             Request::ThreadSocket(sock_id, request) => self.thread_socket_request(sock_id, request),
             Request::AgentContext(request) => self.agent_context_request(client_id, id, request),
@@ -610,6 +619,8 @@ enum Request {
     Importer(zxdg_importer_v2::Request),
     Exported(crate::model::ids::ExportId, zxdg_exported_v2::Request),
     Imported(crate::model::ids::ImportId, zxdg_imported_v2::Request),
+    Activation(xdg_activation_v1::Request),
+    ActivationToken(xdg_activation_token_v1::Request),
     Presentation(wp_presentation::Request),
     ExplicitSync(wp_linux_drm_syncobj_manager_v1::Request),
     SyncobjSurface(SurfaceId, wp_linux_drm_syncobj_surface_v1::Request),

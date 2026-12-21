@@ -22,7 +22,7 @@
 //! Outside, a window in one is on workspace 0, with its thread named.
 
 pub(crate) use crate::model::agent_workspaces::{AGENT_WORKSPACE_SIZE, is_agent_workspace};
-use crate::{State, geometry::Rect, log, model::ids::SurfaceId};
+use crate::{State, log, model::ids::SurfaceId};
 
 /// The number a window in an Agent's workspace is said to be on, outside
 /// Fulcrum.
@@ -69,14 +69,8 @@ impl State {
         }
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         self.agent_workspaces.set_origin(id, to);
-        let shift = |rect: Rect| Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height);
         for window in self.windows.iter_mut().filter(|window| window.workspace == id) {
-            window.location = (window.location.0 + dx, window.location.1 + dy);
-            window.floating = window.floating.map(shift);
-            window.fitted = window.fitted.map(shift);
-            if let Some(crate::model::windows::ResizeAnchor::Drag { rect, .. }) = &mut window.resize_anchor {
-                *rect = shift(*rect);
-            }
+            window.shift(dx, dy);
         }
     }
 
