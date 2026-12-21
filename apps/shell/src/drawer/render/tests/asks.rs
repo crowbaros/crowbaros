@@ -2389,14 +2389,14 @@ fn a_harness_warning_leaves_the_requested_command_and_all_answers_reachable() {
     }
 }
 
-#[gpui::test]
-fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_lasts(cx: &mut TestAppContext) {
+#[test]
+fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_lasts() {
     use crate::compositor::{Client, Snapshot, Workspace};
-    cx.update(crate::ui::bind_keys);
-    cx.update(crate::composer::bind);
     for (kind, personal) in [("window", true), ("use_window", true), ("use_window", false)] {
-        let model = review_drawer(cx);
-        model.update(cx, |m, _| {
+        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        model.update(&mut cx, |m, _| {
             let terminal = |address: &str| Client {
                 class: "foot".into(),
                 title: "foot".into(),
@@ -2424,6 +2424,7 @@ fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_last
                 parse_agent_event(&json!({
                     "reply":"resumed","thread":"parent","working":true,"turns":[{
                         "turn":1,"state":"working","message":"Read the map terminal",
+                        "acts":[{"act":"text","kind":"other","title":"crowbar_read_terminal","state":"working","at":0}],
                         "share_requests":[{"request":"read","kind":kind,"target":"0X00AB",
                             "label":"Another window","state":"waiting"}]
                     }]
@@ -2449,19 +2450,40 @@ fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_last
                     .any(|s| s.contains("Terminal") && s.contains("Workspace 2")),
                 "{names:?}"
             );
+            let scale = win.update(|w, _| f64::from(w.scale_factor()));
+            let viewport = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Request details"))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
             if kind == "use_window" {
+                let scope = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some("The Agent can read this terminal and run commands."))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap();
                 assert!(
-                    names.contains(&"The Agent can read this terminal and run commands."),
-                    "{names:?}"
+                    scope.y1 <= viewport.y1,
+                    "{scope:?} outside {viewport:?} at {width}×{height}"
                 );
             }
-            view.read_with(win, |v, _| {
+            let show = view.read_with(win, |v, _| {
                 let frame = v.frame.borrow();
                 let bounds = |key: &str| frame.controls.iter().find(|(id, _, _)| id == key).unwrap().1;
                 let show = bounds("show-window:read");
                 assert!(
                     show.left() >= px(0.) && show.right() <= px(width) && show.size.height >= px(24.),
                     "{show:?}"
+                );
+                assert!(
+                    f64::from(f32::from(show.bottom())) * scale <= viewport.y1,
+                    "{show:?} outside {viewport:?}"
                 );
                 for action in ["once", "allowance", "no"] {
                     let button = bounds(&format!("share-answer:read:{action}"));
@@ -2470,7 +2492,27 @@ fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_last
                         "{show:?}, {button:?}"
                     );
                 }
+                show
             });
+            win.simulate_mouse_move(show.center(), None, Default::default());
+            win.executor().advance_clock(std::time::Duration::from_millis(800));
+            win.run_until_parked();
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            assert!(
+                win.debug_bounds("Tip: Show this window without sharing it. Press Super+L to return.")
+                    .is_none()
+            );
+            if height > 800. {
+                assert!(names.contains(&"Terminal text requested"), "{names:?}");
+                assert!(!names.iter().any(|s| s.contains("crowbar_read_terminal")), "{names:?}");
+            }
+            let hint = win.debug_bounds("window-return-shortcut").unwrap();
+            let detail = win.debug_bounds("window-share-detail").unwrap();
+            assert!(
+                hint.left() >= detail.right() && hint.bottom() <= show.bottom(),
+                "{hint:?} {detail:?} {show:?}"
+            );
         }
         if personal {
             let pending = model.read_with(win, |m, _| m.agent.pending_ask().unwrap());

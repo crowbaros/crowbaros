@@ -895,7 +895,9 @@ impl AgentSurface {
             .tab_index(0)
             .flex_none()
             .flex()
-            .items_center()
+            .flex_col()
+            .items_end()
+            .justify_center()
             .min_h(px(style::CONTROL))
             .px(px(7.))
             .border_1()
@@ -905,11 +907,20 @@ impl AgentSurface {
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.px(20.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(style::accent_ink(p)))
             .child("Show window")
-            .child(tracked(&self.frame, id, false))
-            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into());
+            .child(
+                div()
+                    .debug_selector(|| "window-return-shortcut".into())
+                    .text_size(p.interface.px(style::META))
+                    .line_height(p.interface.px(18.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(p.muted))
+                    .child("Super+L to return"),
+            )
+            .child(tracked(&self.frame, id, false));
         let shown = Arc::clone(ask);
         let address = target.id.clone();
         let app_id = target.app_id.clone();
@@ -1268,7 +1279,7 @@ impl AgentSurface {
                 if request.is_use() {
                     let scope = if request.kind == SHARE_KIND_USE_DISPLAY {
                         "The Agent can see, click and type in every window on this display."
-                    } else if target.is_some_and(|w| w.is_terminal()) {
+                    } else if target.is_some_and(agent::controller::ShareableWindow::is_terminal) {
                         "The Agent can read this terminal and run commands."
                     } else {
                         "The Agent can see, click and type in this window."
