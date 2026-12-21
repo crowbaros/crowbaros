@@ -2916,13 +2916,17 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         card.prompt_copy(),
         "The Agent wants to use Terminal — ~/Code/crowbaros."
     );
-    assert_eq!(card.answer_label_for("once"), "Use for this turn");
-    assert_eq!(card.answer_label_for("allowance"), "Allowed to use");
+    assert_eq!(card.answer_label_for("once"), "Allowed for one turn");
+    assert_eq!(card.answer_label_for("allowance"), "Allowed for this thread");
 
     let ans_effects = ctrl.handle_intent(AgentIntent::AnswerShare {
         request: "sh-use-card".into(),
         answer: "once".into(),
     });
+    assert!(matches!(
+        ctrl.pending_ask().unwrap().kind,
+        super::controller::PendingAskKind::Share { sending: Some(ref status), .. } if status == "Allowing this turn…"
+    ));
     assert!(ans_effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {
@@ -7470,15 +7474,15 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 
 #[test]
 fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
-    use super::FileIntake;
+    use super::DraftIntake;
     for reference_first in [true, false] {
         let mut ctrl = controller_with_two_threads();
         ctrl.handle_intent(AgentIntent::DraftChanged("Keep this note".into()));
-        let elsewhere = ctrl.track_files("t-2", FileIntake::Paste);
-        assert_eq!(ctrl.render_snapshot().file_progress, None);
-        let first = ctrl.track_files("t-1", FileIntake::Paste);
+        let elsewhere = ctrl.track_intake("t-2", DraftIntake::PasteFiles);
+        assert_eq!(ctrl.render_snapshot().intake_progress, None);
+        let first = ctrl.track_intake("t-1", DraftIntake::PasteFiles);
         assert!(!ctrl.file_picker_open());
-        let second = ctrl.track_files("t-1", FileIntake::Reference);
+        let second = ctrl.track_intake("t-1", DraftIntake::Reference);
         assert!(ctrl.file_picker_open());
         let (completed, pending, remaining) = if reference_first {
             (second, first, "Preparing files…")
@@ -7500,7 +7504,7 @@ fn files_in_progress_only_block_their_draft_until_its_last_transfer_finishes() {
         assert!(!snap.state.sending());
         drop(pending);
         assert!(!ctrl.file_picker_open());
-        assert!(ctrl.render_snapshot().file_progress.is_none());
+        assert!(ctrl.render_snapshot().intake_progress.is_none());
         assert!(ctrl.render_snapshot().send_blocker().is_none());
         assert!(
             ctrl.handle_intent(AgentIntent::Enter)
@@ -7638,7 +7642,7 @@ fn blank_new_thread_rapid_pastes_and_typing_during_intake_share_one_unsent_draft
     };
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("please inspect these".into()));
-    assert!(ctrl.matches_paste_target(&key_before));
+    assert!(ctrl.matches_draft_target(&key_before));
 
     let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
         target_key: key_before.clone(),
@@ -7714,7 +7718,7 @@ fn pending_intake_from_sent_draft_lands_on_resulting_thread() {
         turn: 1,
     });
     assert_eq!(ctrl.state().thread(), Some("t-3"));
-    assert!(ctrl.matches_paste_target(&draft_key));
+    assert!(ctrl.matches_draft_target(&draft_key));
 
     let img = StagedImage {
         id: 0,

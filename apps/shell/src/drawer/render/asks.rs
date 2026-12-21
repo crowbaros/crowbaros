@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::shares::trusted_share_request_label;
+use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 use std::sync::Arc;
@@ -166,21 +166,18 @@ fn share_request_heading(req: &agent::ShareRequest) -> String {
 }
 
 fn share_request_choices(req: &agent::ShareRequest) -> [(&'static str, &'static str); 3] {
-    if req.is_use() {
-        [("once", "Use this turn"), ("allowance", "Allow use"), ("no", "Not now")]
-    } else {
-        [
-            ("once", "Share once"),
-            ("allowance", "Allow in thread"),
-            ("no", "Not now"),
-        ]
-    }
+    let once = if req.is_use() { "Use this turn" } else { "Share once" };
+    [("once", once), ("allowance", "Allow in thread"), ("no", "Not now")]
 }
 
-fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::ShareRequest, p: Palette) -> Stateful<Div> {
-    let trusted_label = trusted_share_request_label(controller, req);
-    let display_label = trusted_label.as_deref().or(req.label.as_deref());
-    let prompt = req.prompt_copy_with_label(trusted_label.as_deref());
+fn render_share_prompt_body(
+    req: &agent::ShareRequest,
+    trusted_label: Option<&str>,
+    compact: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    let display_label = trusted_label.or(req.label.as_deref());
+    let prompt = req.prompt_copy_with_label(trusted_label);
     let body = if matches!(
         req.kind.as_str(),
         SHARE_KIND_WINDOW | SHARE_KIND_DISPLAY | SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY
@@ -208,9 +205,10 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
                     .text_size(p.interface.px(style::UI))
                     .line_height(p.interface.px(20.))
                     .text_color(rgb(p.muted))
-                    .child(verb)
+                    .when(!compact, |d| d.child(verb))
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(name.to_string()),
@@ -679,9 +677,12 @@ impl AgentSurface {
 
         left = left.child(disclosure_icon(!collapsed, p.muted).flex_none().ml_auto());
         let mut right = div().flex_none().flex().items_center().gap(px(6.));
-        for badge in badges {
+        for (index, badge) in badges.into_iter().enumerate() {
             right = right.child(
                 div()
+                    .id(("ask-badge", index))
+                    .role(Role::Status)
+                    .aria_label(badge.clone())
                     .font(literal_font(p.mono))
                     .text_size(p.mono.px(style::META))
                     .text_color(rgb(p.muted))
@@ -855,10 +856,11 @@ impl AgentSurface {
                     }),
             );
 
-        if answerable && index < 9 {
+        if index < 9 {
             row_btn = row_btn.child(
                 div()
                     .flex_none()
+                    .when(!answerable, |d| d.opacity(0.))
                     .when(compact, Styled::mt_auto)
                     .line_height(p.interface.px(16.))
                     .px(px(5.))
@@ -877,6 +879,72 @@ impl AgentSurface {
 
     fn request_details(body: Stateful<Div>, scroll: ScrollHandle, p: Palette) -> Div {
         controls::scroll_panel(body.role(Role::Group).aria_label("Request details"), scroll, px(20.), p)
+    }
+
+    fn show_window_button(
+        &self,
+        ask: &Arc<agent::PendingAskSnapshot>,
+        target: &agent::controller::ShareableWindow,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = format!("show-window:{}", ask.link.request);
+        let hint = "Show this window without sharing it. Press Super+L to return.";
+        let button = div()
+            .id(SharedString::from(id.clone()))
+            .relative()
+            .role(Role::Button)
+            .aria_label("Show window")
+            .aria_description(hint)
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_end()
+            .justify_center()
+            .min_h(px(style::CONTROL))
+            .px(px(7.))
+            .border_1()
+            .border_color(transparent_black())
+            .rounded(px(style::RADIUS_S))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.px(20.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(style::accent_ink(p)))
+            .child("Show window")
+            .child(
+                div()
+                    .debug_selector(|| "window-return-shortcut".into())
+                    .text_size(p.interface.px(style::META))
+                    .line_height(p.interface.px(18.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(p.muted))
+                    .child("Super+L to return"),
+            );
+        if !self.reachable || !matches!(ask.kind, agent::PendingAskKind::Share { sending: None, .. }) {
+            return button.aria_disabled(true).opacity(0.45);
+        }
+        let button = button
+            .tab_index(0)
+            .focus(style::button_focus(p))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            .child(tracked(&self.frame, id, false));
+        let shown = Arc::clone(ask);
+        let address = target.id.clone();
+        let app_id = target.app_id.clone();
+        activate_once(
+            button,
+            move |this, w, cx| {
+                if this.reachable
+                    && this
+                        .answering_ask(&shown.link.thread, cx)
+                        .is_some_and(|current| !current.collapsed && shown.same_request(&current))
+                {
+                    this.show_personal_window(&address, &app_id, w, cx);
+                }
+            },
+            cx,
+        )
     }
 
     pub(super) fn pending_ask_panel(
@@ -1165,7 +1233,7 @@ impl AgentSurface {
                 if !self.reachable {
                     badges.push("Paused".to_string());
                 } else if let Some(status) = sending {
-                    badges.push(format!("Sharing: {status}…"));
+                    badges.push(status.clone());
                 } else if ask.pending_count > 1 {
                     badges.push(format!("Ask 1/{}", ask.pending_count));
                 }
@@ -1192,6 +1260,9 @@ impl AgentSurface {
                     return panel;
                 }
 
+                let target = requested_window(controller, request);
+                let show = target.filter(|w| w.personal);
+                let prompt = render_share_prompt_body(request, trusted_label.as_deref(), show.is_some(), p);
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
@@ -1201,8 +1272,39 @@ impl AgentSurface {
                     .pb(px(if tight { 0. } else { 8. }))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .child(render_share_prompt_body(controller, request, p));
+                    .gap(px(detail_gap))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_none()
+                            .flex()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(prompt.flex_1().min_w_0())
+                            .when_some(show, |row, w| row.child(self.show_window_button(ask, w, p, cx))),
+                    );
+
+                if request.is_use() {
+                    let scope = if request.kind == SHARE_KIND_USE_DISPLAY {
+                        "The Agent can see, click and type in every window on this display."
+                    } else if target.is_some_and(agent::controller::ShareableWindow::is_terminal) {
+                        "The Agent can read this terminal and run commands."
+                    } else {
+                        "The Agent can see, click and type in this window."
+                    };
+                    body = body.child(
+                        div()
+                            .id("share-use-scope")
+                            .w_full()
+                            .flex_none()
+                            .role(Role::Label)
+                            .aria_label(scope)
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.px(18.))
+                            .text_color(rgb(p.muted))
+                            .child(scope),
+                    );
+                }
 
                 if let Some(err) = request.error.as_deref() {
                     body = body.child(
@@ -1234,9 +1336,7 @@ impl AgentSurface {
                             p,
                             cx,
                         )
-                        .when(tight && !request.is_use() && *answer_key == "allowance", |b| {
-                            b.flex_basis(px(30.))
-                        }),
+                        .when(tight && *answer_key == "allowance", |b| b.flex_basis(px(30.))),
                     );
                 }
                 panel = panel.child(tray(choices_col));
@@ -1309,6 +1409,21 @@ impl AgentSurface {
                             )
                         })
                         .children(actions),
+                )
+            })
+            .when_some(q.input_notice.clone(), |field, notice| {
+                field.child(
+                    div()
+                        .id("answer-input-notice")
+                        .role(Role::Status)
+                        .aria_label(notice.clone())
+                        .text_size(px(style::SMALL))
+                        .line_height(px(16.))
+                        .text_color(rgb(p.text))
+                        .w_full()
+                        .truncate()
+                        .child(notice.clone())
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(notice.clone(), p)).into()),
                 )
             })
             .child(
@@ -1568,15 +1683,29 @@ impl AgentSurface {
         panel
     }
 
-    pub(super) fn share_request_card(
-        &self,
-        controller: &AgentRenderSnapshot,
-        turn_state: &agent::TurnState,
-        req: &agent::ShareRequest,
-        p: Palette,
-    ) -> Div {
-        let view = agent::share_request_view(turn_state, req);
+    pub(super) fn share_request_card(turn: &agent::Turn, req: &agent::ShareRequest, p: Palette) -> Stateful<Div> {
+        let view = agent::share_request_view(&turn.state, req);
+        let heading = match req.kind.as_str() {
+            SHARE_KIND_USE_WINDOW => "Window access",
+            SHARE_KIND_USE_DISPLAY => "Display access",
+            SHARE_KIND_WINDOW => "Window capture",
+            SHARE_KIND_DISPLAY => "Display capture",
+            _ => req.kind_label(),
+        };
+        let status = match view {
+            agent::RequestView::Sending(name) | agent::RequestView::Answered(name) => name,
+            agent::RequestView::Withdrawn => "Withdrawn".to_string(),
+            agent::RequestView::Waiting => "Waiting".to_string(),
+        };
+        let target = req.recorded_target();
+        let label = match &target {
+            Some(name) => format!("{heading} · {name} · {status}"),
+            None => format!("{heading} · {status}"),
+        };
         let mut card = div()
+            .id(SharedString::from(format!("share-result:{}:{}", turn.turn, req.id)))
+            .role(Role::Group)
+            .aria_label(label)
             .w_full()
             .max_w(px(480.))
             .p(px(12.))
@@ -1587,13 +1716,6 @@ impl AgentSurface {
             .gap(px(8.));
 
         let card_icon = share_request_icon(&req.kind);
-        let heading = share_request_heading(req);
-        let status = match &view {
-            agent::RequestView::Sending(name) => format!("Sharing: {name}…"),
-            agent::RequestView::Answered(name) => name.clone(),
-            agent::RequestView::Withdrawn => "Withdrawn".to_string(),
-            agent::RequestView::Waiting => String::new(),
-        };
         let header = div()
             .w_full()
             .flex()
@@ -1608,28 +1730,33 @@ impl AgentSurface {
                     .child(icon(card_icon, p.muted, 14.))
                     .child(
                         div()
-                            .text_size(px(style::UI))
+                            .text_size(p.interface.px(style::UI))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.muted))
                             .child(heading),
                     ),
             )
-            .when(!status.is_empty(), |row| {
-                row.child(
-                    div()
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.muted))
-                        .child(status),
-                )
-            });
-        let body = render_share_prompt_body(controller, req, p);
-        card = card.child(header).child(body);
+            .child(
+                div()
+                    .text_size(p.interface.px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(status),
+            );
+        card = card.child(header).when_some(target, |card, name| {
+            card.child(
+                div()
+                    .w_full()
+                    .text_size(p.interface.px(style::UI))
+                    .text_color(rgb(p.text))
+                    .child(name),
+            )
+        });
         if let Some(err) = req.error.as_deref() {
             card = card.child(
                 div()
                     .w_full()
-                    .text_size(px(style::SMALL))
+                    .text_size(p.interface.px(style::SMALL))
                     .line_height(px(18.))
                     .text_color(rgb(p.danger()))
                     .child(err.to_string()),

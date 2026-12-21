@@ -823,6 +823,13 @@ impl AgentController {
             && !self.fork_folders_open()
     }
 
+    pub(crate) fn accepts_input(&self, pending: &super::PendingIntake) -> bool {
+        self.composer_visible()
+            && self.matches_draft_target(&pending.target)
+            && self.composer.still_pending(&pending.target)
+            && self.input_question() == pending.question
+    }
+
     pub(crate) fn has_live_shimmer(&self) -> bool {
         if !self.drawer_up
             || !self.state.configured()
@@ -1053,6 +1060,10 @@ impl AgentController {
             }
             AgentIntent::DraftChanged(text) => {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+                let text_changed = text != self.composer.current_draft;
+                if text_changed && !self.inserting_text() {
+                    self.clear_input_notice();
+                }
                 if let Some(pq) = &mut self.asks.pending_question {
                     let active_qid = self
                         .state
@@ -1074,7 +1085,6 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return effects;
                 }
-                let text_changed = text != self.composer.current_draft;
                 self.composer.current_draft.clone_from(&text);
                 self.slash_menu.forget_dismissal_unless_for(&text);
                 if !self.state.list_view() {
@@ -1233,7 +1243,7 @@ impl AgentController {
             }
             AgentIntent::AskToggleCollapsed => {
                 if let Some(link) = self.asks.question_prompt(&self.state) {
-                    self.asks.chosen = Some(link.clone());
+                    self.asks.choose(Some(link.clone()));
                     self.sync_pending_question(&mut effects);
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
@@ -1423,7 +1433,7 @@ impl AgentController {
                 self.composer
                     .add_quote(&self.state, preview, markdown, is_code, code_language, comment);
                 self.state.clear_error();
-                self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
+                self.show_quoted_draft(&self.composer.active_key(&self.state), &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::RefreshWindows);
                 effects.push(AgentEffect::NotifyDrawer);
@@ -1451,7 +1461,7 @@ impl AgentController {
                     source,
                     images,
                 } = *input;
-                self.composer.add_quote_to_target(
+                let (_, key) = self.composer.add_quote_to_target(
                     &self.state,
                     super::types::NewStagedQuote {
                         target,
@@ -1465,9 +1475,7 @@ impl AgentController {
                         set_sticky: true,
                     },
                 );
-                let has_quotes = self.composer.has_current_quotes(&self.state);
-                self.asks
-                    .sync_composer_placeholder(&self.state, has_quotes, &mut effects);
+                self.show_quoted_draft(&key, &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::RefreshWindows);
                 if self.drawer_up {
@@ -1522,6 +1530,14 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::TextInputFailed(notice) => {
+                if let Some(question) = &mut self.asks.pending_question {
+                    question.input_notice = Some(notice);
+                } else {
+                    self.composer.notices.text = Some(notice);
+                }
+                effects.push(AgentEffect::NotifyDrawer);
+            }
             AgentIntent::StageAttachments {
                 target_key,
                 images,
@@ -1570,7 +1586,7 @@ impl AgentController {
                 }
             }
             AgentIntent::DismissAttachmentNotice => {
-                if self.composer.attachment_notice.take().is_some() {
+                if self.composer.notices.dismiss() {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }

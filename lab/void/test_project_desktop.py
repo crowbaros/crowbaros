@@ -53,22 +53,46 @@ class ProjectDesktop(unittest.TestCase):
             body['messages'].append({'role': 'tool', 'content': 'Result'})
             self.assertIn('Result', stub_model.decide_response(script, body)['text'])
 
+    def folder_menu(self, recover=True):
+        rows = ['project-source:add-folder', 'project-new-thread:p-a', 'project-files:p-a:0',
+                'project-terminal:p-a:0']
+        if recover:
+            rows.append('recover-folder:' + projects.ATLAS)
+        rows.extend(['project-files:p-a:1', 'project-terminal:p-a:1', 'recover-folder:' + projects.MAPS])
+        controls = [{'id': name, 'y': y} for y, name in enumerate(rows)]
+        controls.insert(0, {'id': 'close', 'y': -1})
+        menu = {'drawer_up': True, 'inspected_project': 'p-a', 'controls': controls[::-1]}
+        self.session.agent_view.side_effect = [menu, {'drawer_up': False}, {'drawer_up': False}]
+
     def test_each_terminal_must_report_its_own_folder_and_take_the_keyboard(self):
-        for index, folder in enumerate([projects.ATLAS, projects.MAPS]):
-            with self.subTest(index=index):
+        for index, folder, steps in [(0, projects.ATLAS, 3), (1, projects.MAPS, 6)]:
+            with self.subTest(folder=folder):
                 self.session.key.reset_mock()
+                self.folder_menu()
                 before = {'clients': [{'address': 'existing', 'class': 'foot'}]}
                 started = {'clients': before['clients'] + [{'address': 'new', 'class': 'foot'}]}
                 focused = {'active': {'address': 'new'}}
                 self.session.snapshot.side_effect = [before, started, focused, focused] * 2
-                self.session.agent_view.return_value = {'drawer_up': False}
                 self.session.guest.ssh.return_value.stdout = folder + '\n'
                 self.assertEqual(projects.open_folder(self.stub, 'p-a', index, 'terminal', folder, keyboard=True), 'new')
-                self.assertEqual(self.session.key.call_args_list, [call('down')] * (3 + index * 2) + [call('ret')] * 2)
+                self.assertEqual(self.session.key.call_args_list, [call('down')] * steps + [call('ret')] * 2)
                 self.session.type.assert_called_with(f'pwd > {projects.ROOT}/pwd-{index}')
+                self.session.agent_view.side_effect = None
+                self.session.agent_view.return_value = {'drawer_up': False}
                 self.session.guest.ssh.return_value.stdout = projects.BEACON + '\n'
                 with self.assertRaisesRegex(AssertionError, 'terminal runs in'):
                     projects.open_folder(self.stub, 'p-a', index, 'terminal', folder)
+
+    def test_keyboard_reaches_the_second_folder_with_or_without_a_recovery_action(self):
+        for recover in [False, True]:
+            with self.subTest(recover=recover):
+                self.session.key.reset_mock()
+                self.folder_menu(recover)
+                files = {'address': 'files', 'class': 'com.crowbaros.Files', 'title': 'Files — ' + projects.MAPS}
+                focused = {'active': files}
+                self.session.snapshot.side_effect = [{'clients': []}, {'clients': [files]}, focused, focused]
+                projects.open_folder(self.stub, 'p-a', 1, 'files', projects.MAPS, keyboard=True)
+                self.assertEqual(self.session.key.call_args_list, [call('down')] * (4 + recover) + [call('ret')])
 
     def test_a_matching_title_on_an_old_or_agent_window_cannot_prove_a_personal_launch(self):
         for address, owner, title in [('old', None, projects.MAPS), ('new', 'agent', projects.MAPS),
@@ -154,6 +178,32 @@ class ProjectDesktop(unittest.TestCase):
         self.session.key.assert_not_called()
         self.assertEqual(actions.mock_calls, [call.pause(5), call.click('send', click=self.session.click)])
 
+    def test_show_window_must_reach_the_target_and_leave_the_exact_request_waiting(self):
+        ask = dict(request='read', kind='use_window', target='map', state='waiting')
+        turn = dict(share_requests=[ask])
+        state = dict(thread='one', turns=[turn])
+        self.stub.control.side_effect = projects.StubModelSession.control
+
+        def inspect(window, **changes):
+            self.session.snapshot.return_value = dict(active=dict(address=window))
+            self.session.agent_view.side_effect = [dict(drawer_up=False),
+                                                   dict(drawer_up=True, controls=[dict(id='share-answer:read:no')],
+                                                        state={**state, **changes})]
+            with patch.object(projects, 'capture'):
+                projects.inspect_window(self.stub, 'one', ask)
+
+        inspect('map')
+        self.stub.click_control.assert_called_once_with('show-window:read', click=self.session.click)
+        self.session.key.assert_called_once_with(*projects.AGENT_SUMMON)
+        with self.assertRaisesRegex(AssertionError, 'requested terminal'):
+            inspect('other')
+        for change in [dict(thread='two'), dict(active_allowances=['a']), dict(active_uses=['a']),
+                       dict(turns=[dict(turn, shares=['delivered'])]),
+                       dict(turns=[dict(share_requests=[dict(ask, target='other')])]),
+                       dict(turns=[dict(share_requests=[dict(ask, state='answered')])])]:
+            with self.assertRaisesRegex(AssertionError, 'unanswered'):
+                inspect('map', **change)
+
     def test_refusal_needs_a_real_denial_and_no_private_data_in_any_request(self):
         share = dict(state='answered', kind='use_window', target='terminal', answer='no')
         turn = dict(share_requests=[share])
@@ -171,3 +221,26 @@ class ProjectDesktop(unittest.TestCase):
                        dict(turns=[dict(turn, shares=['delivered'])]),
                        dict(turns=[dict(share_requests=[dict(share, answer='once')])])]:
             self.assertFalse(projects.refused(dict(state={**state, **change}), 'terminal', [request]))
+
+    def test_returning_to_the_draft_reveals_its_project_only_if_folded(self):
+        for folded in [True, False]:
+            with self.subTest(folded=folded):
+                self.stub.click_control.reset_mock()
+                self.stub.control.side_effect = projects.StubModelSession.control
+                heading = 'project-heading:beacon'
+                listing = dict(drawer_up=True, state=dict(list_view=True), controls=[dict(id=heading), dict(id='new-thread-in:beacon')])
+                expanded = dict(listing, controls=listing['controls'] + [dict(id='project-details:beacon'), dict(id='draft:1')])
+                state = dict(cwd=projects.BEACON, thread=None, turns=[], threads=[{}, {}, {}])
+                draft = dict(draft=projects.HELD, controls=[], state=state)
+                self.session.agent_view.return_value = listing if folded else expanded
+
+                def open_row(control, **_):
+                    self.session.agent_view.return_value = expanded if control == heading else draft
+
+                self.stub.click_control.side_effect = open_row
+                self.stub.stub_requests.return_value = []
+                with patch.object(projects, 'capture'):
+                    projects.restore_draft(self.stub, 'beacon')
+                actions = ([heading] if folded else []) + ['draft:1']
+                self.assertEqual(self.stub.click_control.call_args_list,
+                                 [call(action, click=self.session.click) for action in actions])

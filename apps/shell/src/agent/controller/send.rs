@@ -320,7 +320,8 @@ impl AgentController {
     }
 
     pub(super) fn enter(&mut self, effects: &mut Vec<AgentEffect>) {
-        if self.state.needs_first_run_card()
+        if self.inserting_text()
+            || self.state.needs_first_run_card()
             || self.state.list_view()
             || self.in_hand.confirm_delete()
             || self.confirm_promotion()
@@ -365,7 +366,7 @@ impl AgentController {
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
-        if self.composer.file_progress(&self.state).is_some() {
+        if self.composer.intake_progress(&self.state).is_some() {
             return;
         }
         if self.state.stopping(self.stopping_threads()) || self.asks.question_prompt(&self.state).is_some() {
@@ -468,7 +469,7 @@ impl AgentController {
             };
             self.shares.close_share_menu();
             self.composer.forget_removed_quotes();
-            self.composer.attachment_notice = None;
+            self.composer.notices = Default::default();
             self.composer.submit(
                 Submission {
                     key,
@@ -615,7 +616,7 @@ impl AgentController {
             delegate: staged_delegate,
         };
         self.composer.forget_removed_quotes();
-        self.composer.attachment_notice = None;
+        self.composer.notices = Default::default();
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
         let instance = if thread.is_none() {

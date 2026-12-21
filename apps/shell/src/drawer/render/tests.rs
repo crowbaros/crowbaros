@@ -457,6 +457,81 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 }
 
 #[test]
+fn terminal_and_window_reads_name_the_request_without_showing_the_contents() {
+    use crate::agent::types::{WorkEntry, format_work_burst_summary};
+    for (tool, kind, subject, icon, pending) in [
+        (
+            "read_terminal",
+            "Terminal",
+            "terminal text",
+            "terminal",
+            "Terminal text requested",
+        ),
+        (
+            "read_tree",
+            "Window",
+            "window controls",
+            "application",
+            "Window controls requested",
+        ),
+    ] {
+        let mut act = Act {
+            generated_image: None,
+            id: "read".into(),
+            kind: "other".into(),
+            title: tool.into(),
+            state: ActState::Working,
+            detail: Some("Private contents".into()),
+            at: None,
+            seq: None,
+            cut_bytes: None,
+        };
+        for (wire_kind, title) in [
+            ("other", tool.to_string()),
+            ("other", tool.replace('_', " ")),
+            ("other", tool.replace("read_", "Reading ")),
+            ("read", format!("mcp__crowbar__{tool}")),
+            ("other", format!("crowbar_{tool}")),
+        ] {
+            act.kind = wire_kind.into();
+            act.title = title;
+            assert!(act.is_share_read());
+            assert!(!act.shows_live_tail());
+            assert!(!act.is_capture());
+            assert_eq!(act.formatted_detail(), None);
+            assert_eq!(act.display_kind_label(), kind);
+            assert_eq!(act.live_icon(), icon);
+            assert_eq!(act.display_title(), pending);
+            let entry = WorkEntry::Act(&act);
+            assert_eq!(
+                format_work_burst_summary(&[entry], true).1,
+                format!("Requesting {subject}…")
+            );
+            assert_eq!(
+                format_work_burst_summary(&[entry, entry], false).1,
+                format!("Requested {subject} 2 times")
+            );
+        }
+        act.state = ActState::Failed;
+        assert_eq!(act.display_title(), format!("Read {subject}"));
+        act.state = ActState::Done;
+        act.detail =
+            Some(r#"{"kind":"window","mime":"text/plain","bytes":8,"truncated":false,"timestamp":1700000000}"#.into());
+        assert_eq!(act.formatted_detail().as_deref(), Some("Window · text/plain · 8 B"));
+        for (wire_kind, title) in [
+            ("read", tool.to_string()),
+            ("command", tool.to_string()),
+            ("read", format!("src/{tool}")),
+        ] {
+            act.kind = wire_kind.into();
+            act.title = title;
+            assert!(!act.is_share_read());
+            assert_eq!(act.display_title(), act.title);
+        }
+    }
+}
+
+#[test]
 fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
     let clip_act = Act {
         generated_image: None,
@@ -824,6 +899,7 @@ fn send_again_is_hidden_while_confirming_or_answering() {
         },
         selected_options: Vec::new(),
         custom_answer: String::new(),
+        input_notice: None,
         collapsed: false,
         can_advance: false,
         is_last_question: true,
@@ -6627,21 +6703,33 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
     }
     win.simulate_resize(size(px(420.), px(480.)));
     win.update(|w, cx| {
-        let model = view.read(cx).model.clone();
-        model.update(cx, |m, _| {
-            m.agent.handle_intent(AgentIntent::AddQuote {
-                preview: "Excerpt".into(),
-                markdown: "Excerpt".into(),
-                is_code: false,
-                code_language: None,
-                comment: String::new(),
-            });
-            m.agent
-                .handle_intent(AgentIntent::RootAskFailed("The request did not complete. ".repeat(15)));
+        view.update(cx, |v, cx| {
+            v.dispatch_intent(
+                AgentIntent::AddQuote {
+                    preview: "Excerpt".into(),
+                    markdown: "Excerpt".into(),
+                    is_code: false,
+                    code_language: None,
+                    comment: String::new(),
+                },
+                w,
+                cx,
+            );
+            v.dispatch_intent(
+                AgentIntent::RootAskFailed("The request did not complete. ".repeat(15)),
+                w,
+                cx,
+            );
         });
         w.refresh();
     });
     win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert!(v.input.read(cx).text().is_empty());
+        assert!(v.model.read(cx).agent.pending_question().is_none());
+    });
+    click_drawer_control(&view, win, "answer-question");
+    view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text().lines().count(), 10));
     view.read_with(win, |v, _| {
         let frame = v.frame.borrow();
         let submit = frame

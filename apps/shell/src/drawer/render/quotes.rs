@@ -248,6 +248,7 @@ impl AgentSurface {
             QuoteAction::Confirm if editing => ("staged-quote-open-save", "Save", &keys.confirm),
             QuoteAction::Confirm => ("quote-popover-confirm", "Add", &keys.confirm),
         };
+        let pasting = matches!(action, QuoteAction::Confirm) && self.pasting_comment(cx);
         let button = div()
             .id(id)
             .debug_selector(move || id.into())
@@ -260,18 +261,37 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_S))
             .flex()
             .items_center()
-            .cursor_pointer()
+            .when(!pasting, Styled::cursor_pointer)
             .text_size(px(style::SMALL))
             .font_weight(FontWeight::MEDIUM)
             .border_1()
             .border_color(transparent_black())
             .focus(style::button_focus(p))
-            .child(label)
+            .when(!pasting, |button| button.child(label))
+            .when(pasting, |button| {
+                button
+                    .aria_disabled(true)
+                    .aria_description("Pasting text…")
+                    .opacity(0.65)
+                    .child(div().opacity(0.).child(label))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("clock", if editing { field_fill(p) } else { p.on_accent }, 15.)),
+                    )
+            })
             .child(self.visible_control(id.into()));
         let (button, focus) = track_picker_focus_with(button, Some(handle), window, cx);
         let button = button.when(editing && focus.reveal, |d| {
             d.child(reveal_picker_row(&[&self.quote_tray_scroll()]))
         });
+        if pasting {
+            return button;
+        }
         activate_once(
             button,
             move |this, w, cx| match action {
@@ -662,11 +682,15 @@ impl AgentSurface {
                             .text_color(rgb(p.muted))
                             .min_w_0()
                             .line_height(px(14.))
-                            .child(if width < 360. {
-                                "Shift+Enter for newline"
-                            } else {
-                                "Enter to add  ·  Shift+Enter for newline"
-                            }),
+                            .child(
+                                if let Some(status) = self.quote_comment_entity().read(cx).comment_paste_status() {
+                                    status
+                                } else if width < 360. {
+                                    "Shift+Enter for newline"
+                                } else {
+                                    "Enter to add  ·  Shift+Enter for newline"
+                                },
+                            ),
                     )
                     .child(
                         div()
@@ -695,7 +719,7 @@ impl AgentSurface {
             w.prevent_default();
             cx.stop_propagation();
             let field = this.quote_comment_entity();
-            if field.read(cx).text().is_empty() {
+            if field.read(cx).text().is_empty() && !field.read(cx).pasting_comment() {
                 this.cancel_quote_popover(w, cx);
             } else {
                 w.focus(&field.focus_handle(cx), cx);
@@ -1206,7 +1230,10 @@ impl AgentSurface {
                                 .text_ellipsis()
                                 .text_size(px(style::SMALL))
                                 .text_color(rgb(p.muted))
-                                .child(from),
+                                .child(match self.quote_comment_entity().read(cx).comment_paste_status() {
+                                    Some(status) => format!("{status} · {from}"),
+                                    None => from,
+                                }),
                         )
                         .when_some(quote.code_language.clone(), |row, language| {
                             row.child(

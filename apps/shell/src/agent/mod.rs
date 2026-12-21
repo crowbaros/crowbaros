@@ -19,7 +19,7 @@ pub(crate) use controller_tests::connected_controller;
 mod tests;
 
 pub(crate) use controller::{
-    AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, CopyWhat, FileIntake,
+    AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, CopyWhat, DraftIntake,
     FocusTarget, IntakeContext, PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource, QuoteTarget,
     ReadingPlace, ReviewTarget, RootOp, ShareGrant, ShareMenuKind, ShareScope, SkippedAtLimit, StagedDocument,
     StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft, VisualShareMode, VisualShareTarget, WINDOW_APP_ID,

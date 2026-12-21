@@ -4,7 +4,7 @@ import time
 
 import guest
 from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, frames_differ
-from scenarios import apps, documents
+from scenarios import apps, documents, drawer
 from scenarios.agent_threads import StubModelSession
 
 ROOT = '/tmp/crowbar-project-desktop'
@@ -108,12 +108,16 @@ def launcher(stub, query, project, *, pointer=False, stage=None):
 def open_folder(stub, project, index, app, path, *, keyboard=False):
     session = stub.session
     before = {window['address'] for window in session.snapshot()['clients']}
+    target = f'project-{app}:{project}:{index}'
     if keyboard:
-        for _ in range(2 + 2 * index + (app == 'terminal')):
+        controls = sorted(session.agent_view()['controls'], key=lambda c: c['y'])
+        rows = [c['id'] for c in controls if c['id'].startswith(
+            ('project-source:', 'project-new-thread:', 'project-files:', 'project-terminal:', 'recover-folder:'))]
+        for _ in range(rows.index(target)):
             session.key('down')
         session.key('ret')
     else:
-        click(stub, f'project-{app}:{project}:{index}')
+        click(stub, target)
     expected = 'foot' if app == 'terminal' else 'com.crowbaros.Files'
 
     def started():
@@ -224,6 +228,25 @@ def return_to_source(stub, source, *, keyboard=False):
                  and not snap.get('visiting') and snap['active']['address'] == source)
 
 
+def inspect_window(stub, tid, ask):
+    session = stub.session
+    click(stub, f"show-window:{ask['request']}")
+    session.wait('Show window opens the requested terminal for the person',
+                 lambda: not session.agent_view()['drawer_up'] and (snap := session.snapshot())
+                 and not snap.get('visiting') and snap['active']['address'] == ask['target'])
+    capture(session, '12a-window')
+    session.key(*AGENT_SUMMON)
+    view = session.wait('the drawer returns to the request',
+                        lambda: (v := session.agent_view()) and v['drawer_up']
+                        and stub.control(v, f"share-answer:{ask['request']}:no") and v)
+    state = view['state']
+    turn = state['turns'][-1]
+    session.check('showing the window left the same request unanswered and shared nothing',
+                  state['thread'] == tid and turn.get('share_requests') == [ask] and ask['state'] == 'waiting'
+                  and not turn.get('shares') and not state.get('active_allowances') and not state.get('active_uses'))
+    capture(session, '12b-returned')
+
+
 def act(stub, tid, message, *, refuse=None):
     session = stub.session
     initial = session.agent_view()
@@ -252,10 +275,11 @@ def act(stub, tid, message, *, refuse=None):
                 click(stub, f"answer:{ask['request']}:once")
         for ask in last.get('share_requests', []):
             if ask['state'] == 'waiting' and ask['request'] not in answered:
-                session.check('the share request names the personal map terminal',
+                session.check('the share request targets the personal map terminal',
                               bool(refuse) and ask['kind'] == 'use_window' and ask.get('target') == refuse)
                 answered.add(ask['request'])
                 capture(session, '12-share')
+                inspect_window(stub, tid, ask)
                 click(stub, f"share-answer:{ask['request']}:no")
         return view if completed(view, tid, count) else None
 
@@ -363,9 +387,15 @@ def exercise(stub, projects):
                   len(turns(stub)) == 4 and sum(REVISION in r['prompt'] for r in turns(stub)) == 1
                   and len(session.agent_view()['state']['threads']) == 3)
     arrange(stub, tid, editor, terminal)
+    restore_draft(stub, beacon)
+
+
+def restore_draft(stub, project):
+    session = stub.session
     session.key(*AGENT_SUMMON)
     session.wait('the drawer reopens in the chosen thread', lambda: session.agent_view()['drawer_up'])
     session.key('ctrl', 'l')
+    drawer.expand_project(stub, project)
     draft = session.wait('the unsent Beacon draft remains available',
                          lambda: next((c['id'] for c in session.agent_view()['controls'] if c['id'].startswith('draft:')), None))
     click(stub, draft)

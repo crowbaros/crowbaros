@@ -410,6 +410,238 @@ fn a_late_decision_cannot_grant_access_while_its_thread_is_stopping() {
     }
 }
 
+fn incoming_question(thread: &str) -> AgentEvent {
+    parse_agent_event(&json!({
+        "reply":"resumed","thread":thread,"working":true,"turns":[
+            {"turn":1,"message":"Title","state":"working","requests":[
+                {"request":"same","kind":"question","questions":[{"id":"name","prompt":"Which title?"}]}
+            ]}
+        ]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_question_waits_for_an_active_paste_or_file_choice_only_on_its_own_draft() {
+    use crate::agent::DraftIntake;
+    for source in [
+        DraftIntake::PasteText,
+        DraftIntake::PasteFiles,
+        DraftIntake::Attach,
+        DraftIntake::Reference,
+    ] {
+        for (target, active) in [("t-1", true), ("t-2", true), ("t-1", false)] {
+            let mut ctrl = controller_with_two_threads();
+            let intake = ctrl.track_intake(target, source);
+            let pending = active.then_some(intake);
+            assert_eq!(
+                ctrl.file_picker_open(),
+                active && matches!(source, DraftIntake::Attach | DraftIntake::Reference)
+            );
+            ctrl.handle_event(incoming_question("t-1"));
+            let protects = target == "t-1" && active;
+            assert_eq!(ctrl.pending_ask().unwrap().collapsed, protects, "{source:?} {target}");
+            assert_eq!(ctrl.pending_question().is_none(), protects);
+            drop(pending);
+            if protects {
+                ctrl.handle_intent(AgentIntent::DraftChanged("Notes for Friday".into()));
+                ctrl.handle_event(incoming_question("t-1"));
+                assert_eq!(ctrl.draft_for("t-1"), Some("Notes for Friday"));
+                assert!(ctrl.pending_question().is_none());
+                assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |_| true));
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_open_comment_on_this_thread_holds_back_a_question() {
+    for (elsewhere, open) in [(false, true), (false, false), (true, true)] {
+        let mut ctrl = controller_with_two_threads();
+        let comment = open.then_some(ctrl.track_quote());
+        let target = if elsewhere { "t-2" } else { "t-1" };
+        if elsewhere {
+            act(&mut ctrl, ThreadAction::Open(target.into()));
+        }
+        assert_eq!(ctrl.state().thread(), Some(target));
+        ctrl.handle_event(incoming_question(target));
+        let protects = open && !elsewhere;
+        assert_eq!(ctrl.pending_ask().unwrap().collapsed, protects);
+        assert_eq!(ctrl.pending_question().is_none(), protects);
+        drop(comment);
+    }
+}
+
+#[test]
+fn adding_a_quote_returns_to_its_own_draft_and_keeps_the_unfinished_answer_separate() {
+    use crate::agent::controller::{GlobalQuoteInput, QuoteTarget};
+    for (desktop_target, closed) in [
+        (Some("t-2"), false),
+        (Some("t-2"), true),
+        (Some("t-1"), true),
+        (Some("t-1"), false),
+        (None, false),
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_intent(AgentIntent::DraftChanged("My note".into()));
+        ctrl.handle_event(incoming_question("t-1"));
+        ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+        ctrl.handle_intent(AgentIntent::DraftChanged("First watch".into()));
+        if closed {
+            ctrl.handle_intent(AgentIntent::DrawerClosed);
+        }
+        let add = if let Some(target) = desktop_target {
+            AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+                target: QuoteTarget::Thread(target.into()),
+                preview: "Harbor".into(),
+                markdown: "Harbor".into(),
+                comment: "Title".into(),
+                is_code: false,
+                code_language: None,
+                source: None,
+                images: Vec::new(),
+            }))
+        } else {
+            AgentIntent::AddQuote {
+                preview: "Harbor".into(),
+                markdown: "Harbor".into(),
+                comment: "Title".into(),
+                is_code: false,
+                code_language: None,
+            }
+        };
+        assert!(!has_command(&ctrl.handle_intent(add), |_| true));
+        if closed {
+            ctrl.handle_intent(AgentIntent::DrawerOpened);
+        }
+        assert_eq!(ctrl.staged_quotes_for_key(desktop_target.unwrap_or("t-1")), 1);
+        if desktop_target == Some("t-2") {
+            assert_eq!(ctrl.current_draft(), "First watch");
+            assert_eq!(ctrl.pending_question().unwrap().custom_answer, "First watch");
+            continue;
+        }
+        assert_eq!(
+            ctrl.current_draft(),
+            "My note",
+            "target {desktop_target:?}, closed {closed}"
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("My note here".into()));
+        ctrl.handle_event(incoming_question("t-1"));
+        ctrl.handle_intent(AgentIntent::DrawerClosed);
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        assert!(ctrl.pending_question().is_none());
+        assert!(ctrl.pending_ask().unwrap().collapsed);
+        assert_eq!(ctrl.current_draft(), "My note here");
+        assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |_| true));
+        ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+        assert_eq!(ctrl.pending_question().unwrap().custom_answer, "First watch");
+        assert_eq!(ctrl.current_draft(), "First watch");
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(has_command(&sent, |cmd| matches!(cmd,
+            AgentCommand::AnswerQuestion { responses, .. } if responses["name"] == "First watch"
+        )));
+        assert_eq!(ctrl.draft_for("t-1"), Some("My note here"));
+    }
+}
+
+#[test]
+fn opening_a_paused_request_restores_its_answer_without_selecting_another_request() {
+    let mut ctrl = controller_with_two_threads();
+    let key = link("second");
+    ctrl.handle_event(threads(&[key.clone(), link("first")]));
+    act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
+    ctrl.handle_event(source(&key));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Part two".into()));
+    ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "Changes".into(),
+        markdown: "Changes".into(),
+        comment: "Check this".into(),
+        is_code: false,
+        code_language: None,
+    });
+    let prompt = ctrl.pending_ask().unwrap();
+    assert_eq!(prompt.pending_count, 3);
+    assert_eq!(prompt.link, key);
+    assert!(prompt.collapsed);
+    assert!(ctrl.current_draft().is_empty());
+    ctrl.handle_intent(AgentIntent::DraftChanged("Follow up".into()));
+    act(&mut ctrl, ThreadAction::List);
+    act(&mut ctrl, ThreadAction::OpenRequest(key.clone()));
+    ctrl.handle_event(source(&key));
+    assert_eq!(ctrl.pending_ask().unwrap().link, key);
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Part two");
+    assert_eq!(ctrl.draft_for("second"), Some("Follow up"));
+    assert_eq!(ctrl.staged_quotes_for_key("second"), 1);
+}
+
+#[test]
+fn a_quote_holds_the_current_question_and_both_answers_until_the_person_returns() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(
+        parse_agent_event(&json!({
+            "reply":"resumed","thread":"t-1","working":true,"turns":[
+                {"turn":1,"message":"Title","state":"working","requests":[
+                    {"request":"same","kind":"question","questions":[
+                        {"id":"date","prompt":"Which day?","options":[{"id":"today","label":"Today"}]},
+                        {"id":"name","prompt":"Which title?"}
+                    ]}
+                ]}
+            ]
+        }))
+        .unwrap(),
+    );
+    ctrl.handle_intent(AgentIntent::QuestionToggleOption {
+        request: "same".into(),
+        question_id: "date".into(),
+        option_label: "Today".into(),
+    });
+    ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "same".into() });
+    ctrl.handle_intent(AgentIntent::DraftChanged("Night watch".into()));
+    assert_eq!(ctrl.pending_question().unwrap().question_index, 1);
+    ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "Beacon".into(),
+        markdown: "Beacon".into(),
+        comment: String::new(),
+        is_code: false,
+        code_language: None,
+    });
+    assert!(matches!(ctrl.pending_ask().unwrap().kind,
+        PendingAskKind::QuestionPrompt { prompt } if prompt == "Which title?"
+    ));
+    assert_eq!(ctrl.current_draft(), "");
+    ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
+    assert_eq!(ctrl.current_draft(), "Night watch");
+    assert_eq!(ctrl.pending_question().unwrap().question_index, 1);
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::AnswerQuestion { responses, .. }
+            if responses["name"] == "Night watch" && responses["date"] == "Today"
+        )
+    ));
+    assert_eq!(ctrl.staged_quotes_for_key("t-1"), 1);
+}
+
+#[test]
+fn selecting_a_delegate_without_words_starts_a_draft_before_a_question_arrives() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickDelegate {
+        prefix: String::new(),
+        delegate: crowbar_protocol::lever::TurnDelegate {
+            instance: "codex".into(),
+            name: "Codex".into(),
+            model: "test-model".into(),
+            effort: "high".into(),
+        },
+    }));
+    assert!(ctrl.render_snapshot().staged_delegate.is_some());
+    assert!(ctrl.current_draft().is_empty());
+    ctrl.handle_event(incoming_question("t-1"));
+    assert!(ctrl.pending_ask().unwrap().collapsed);
+    assert!(ctrl.pending_question().is_none());
+    assert!(ctrl.render_snapshot().staged_delegate.is_some());
+}
+
 #[test]
 fn a_question_arriving_at_any_point_in_a_draft_keeps_the_rest_of_the_draft_out_of_the_answer() {
     let draft = "Keep the lantern lit.\nÜber den Hafen 灯台";

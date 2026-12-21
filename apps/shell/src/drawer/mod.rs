@@ -38,7 +38,7 @@ use window::show_agent_surface;
 
 use crate::{
     agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction},
-    composer::Composer,
+    composer::{Composer, PastePoint},
     compositor, drawer_place,
     model::{Model, agent_surface_moved},
 };
@@ -558,19 +558,7 @@ impl AgentSurface {
         });
         let focus = cx.focus_handle();
 
-        let input_sub = cx.observe(&input, |this, input, cx| {
-            let text = input.read(cx).text();
-            if text == this.model.read(cx).agent.current_draft() {
-                cx.notify();
-                return;
-            }
-            this.question_advance_task = None;
-            this.scroll.keyboard = false;
-            let effects = this
-                .model
-                .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
-            this.apply_effects(effects, None, cx);
-        });
+        let input_sub = cx.observe(&input, |this, _, cx| this.sync_input(cx));
         let input_events_sub = cx.subscribe(
             &input,
             |this, _, event: &crate::composer::ComposerEvent, cx| match event {
@@ -934,17 +922,28 @@ impl AgentSurface {
     }
 
     fn return_to_source(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let m = self.model.read(cx);
-        let Some(source) = m.agent.quote_window().filter(|source| source.id == address) else {
+        let Some(source) = self
+            .model
+            .read(cx)
+            .agent
+            .quote_window()
+            .filter(|source| source.id == address)
+        else {
             return;
         };
+        let app_id = source.app_id.clone();
+        self.show_personal_window(address, &app_id, window, cx);
+    }
+
+    fn show_personal_window(&mut self, address: &str, app_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
         if !m.snapshot.connected
             || m.snapshot.locked
             || !m
                 .snapshot
                 .clients
                 .iter()
-                .any(|client| client.address == address && client.class == source.app_id && client.thread.is_none())
+                .any(|client| client.address == address && client.class == app_id && client.thread.is_none())
         {
             return;
         }
@@ -1010,6 +1009,9 @@ impl AgentSurface {
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(intent, AgentIntent::Enter) && self.pasting_comment(cx) {
+            return false;
+        }
         if !matches!(intent, AgentIntent::TakeKeyboard) {
             self.navigation_mut().settings_return = None;
         }
@@ -1576,6 +1578,10 @@ impl AgentSurface {
         self.quotes.comment_input.clone()
     }
 
+    fn pasting_comment(&self, cx: &App) -> bool {
+        self.has_quote_popover() && self.quotes.comment_input.read(cx).pasting_comment()
+    }
+
     pub(crate) fn quote_popover_snapshot(&self) -> Option<selection::QuotePopoverState> {
         self.quotes.popover.clone()
     }
@@ -1889,6 +1895,7 @@ impl AgentSurface {
         };
         self.close_picker(false, window, cx);
         self.quotes.popover = Some(selection::QuotePopoverState {
+            target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: None,
             preview: extracted.plain,
             markdown: extracted.markdown,
@@ -1913,10 +1920,14 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) {
         if self.quote_editing_id().is_some() {
+            if self.pasting_comment(cx) {
+                return;
+            }
             self.confirm_quote_popover(window, cx);
         }
         self.close_picker(false, window, cx);
         self.quotes.popover = Some(selection::QuotePopoverState {
+            target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: Some(quote.id),
             preview: quote.preview.clone(),
             markdown: quote.markdown.clone(),
@@ -2038,9 +2049,19 @@ impl AgentSurface {
     /// Stages or updates the quote being written, moving the keys on from
     /// its comment unless the person has already put them elsewhere.
     fn finish_quote_popover(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pasting_comment(cx) {
+            if refocus {
+                window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+            }
+            return;
+        }
         let Some((popover, comment)) = self.take_comment(cx) else {
             return;
         };
+        if !self.model.read(cx).agent.matches_draft_target(&popover.target) {
+            cx.notify();
+            return;
+        }
         let intent = match popover.editing_id {
             Some(id) => AgentIntent::UpdateQuote { id, comment },
             None => AgentIntent::AddQuote {
@@ -2162,16 +2183,34 @@ impl AgentSurface {
         self.apply_effects(effects, window, cx);
     }
 
-    fn text_only_notice(&mut self, target_key: String, cx: &mut Context<Self>) {
-        self.apply_intake_outcome(
-            target_key,
-            crate::composer_attachments::IntakeOutcome {
-                notice: Some("Only text can be pasted into this thread.".into()),
-                ..Default::default()
-            },
-            None,
-            cx,
-        );
+    fn sync_input(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text();
+        if text == self.model.read(cx).agent.current_draft() {
+            cx.notify();
+            return;
+        }
+        self.question_advance_task = None;
+        self.scroll.keyboard = false;
+        let effects = self
+            .model
+            .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
+        self.apply_effects(effects, None, cx);
+    }
+
+    fn input_failed(&mut self, notice: String, cx: &mut Context<Self>) {
+        let effects = self
+            .model
+            .update(cx, |m, _| m.agent.handle_intent(AgentIntent::TextInputFailed(notice)));
+        self.apply_effects(effects, None, cx);
+    }
+
+    fn text_only_notice(&mut self, cx: &mut Context<Self>) {
+        let notice = if self.model.read(cx).agent.pending_question().is_some() {
+            "Answers accept text only."
+        } else {
+            "Only text can be pasted into this thread."
+        };
+        self.input_failed(notice.into(), cx);
     }
 
     fn receive_pasted_files(
@@ -2180,9 +2219,9 @@ impl AgentSurface {
         task: Task<crate::composer_attachments::IntakeOutcome>,
         cx: &mut Context<Self>,
     ) {
-        let pending = self
-            .model
-            .update(cx, |m, _| m.agent.track_files(&target_key, agent::FileIntake::Paste));
+        let pending = self.model.update(cx, |m, _| {
+            m.agent.track_intake(&target_key, agent::DraftIntake::PasteFiles)
+        });
         cx.notify();
         let task = task.with_timeout(Duration::from_secs(30), cx.background_executor());
         cx.spawn(async move |this, cx| {
@@ -2201,13 +2240,56 @@ impl AgentSurface {
         .detach();
     }
 
+    fn apply_pasted_text(&mut self, point: PastePoint, result: Result<Vec<u8>, String>, cx: &mut Context<Self>) {
+        let notice = match result {
+            Ok(bytes) if !bytes.is_empty() => {
+                let text = String::from_utf8_lossy(&bytes);
+                if self
+                    .input
+                    .update(cx, |composer, cx| composer.paste_at(point, &text, cx))
+                {
+                    self.sync_input(cx);
+                    return;
+                }
+                "Couldn’t paste here. Try again.".into()
+            }
+            Ok(_) => return,
+            Err(notice) => notice,
+        };
+        self.input_failed(notice, cx);
+    }
+
+    fn receive_pasted_text(&mut self, target_key: String, task: Task<Result<Vec<u8>, String>>, cx: &mut Context<Self>) {
+        self.cancel_question_auto_advance();
+        let point = self.input.update(cx, |input, _| input.paste_point());
+        let pending = self.model.update(cx, |m, _| {
+            m.agent.track_intake(&target_key, agent::DraftIntake::PasteText)
+        });
+        cx.notify();
+        let task = task.with_timeout(Duration::from_secs(30), cx.background_executor());
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err("The paste timed out. Try again.".into()));
+            let _ = this.update(cx, |this, cx| {
+                let accepts = this.model.read(cx).agent.accepts_input(&pending);
+                if accepts {
+                    this.apply_pasted_text(point, result, cx);
+                }
+                drop(pending);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn handle_composer_paste(&mut self, cx: &mut Context<Self>) {
         use crate::composer_attachments::{
             ClipboardOfferKind, MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_BYTES, intake_clipboard_image,
             intake_paths_with_inspector, parse_uri_list_bytes, read_bounded, select_paste_mime,
         };
 
-        let text_only = !self.model.read(cx).agent.state().thread_options_available();
+        let text_only = !self.model.read(cx).agent.accepts_files();
         let (target_key, intake_ctx) = self.model.update(cx, |m, _| m.agent.attachment_intake_context());
         let launcher = self.model.read(cx).launcher_client.clone();
 
@@ -2217,7 +2299,7 @@ impl AgentSurface {
                 return;
             };
             if text_only && !matches!(kind, ClipboardOfferKind::Text) {
-                self.text_only_notice(target_key, cx);
+                self.text_only_notice(cx);
                 return;
             }
             match kind {
@@ -2261,30 +2343,13 @@ impl AgentSurface {
                         return;
                     };
                     if owned {
-                        if let Ok(bytes) = read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
-                            && !bytes.is_empty()
-                        {
-                            let text = String::from_utf8_lossy(&bytes).into_owned();
-                            self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                        }
+                        let point = self.input.update(cx, |input, _| input.paste_point());
+                        self.apply_pasted_text(point, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
                     } else {
-                        let task = cx.background_executor().spawn(async move {
-                            read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
-                                .ok()
-                                .filter(|b| !b.is_empty())
-                                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                        });
-                        cx.spawn(async move |this, cx| {
-                            if let Some(text) = task.await {
-                                let _ = this.update(cx, |this, cx| {
-                                    let agent = &this.model.read(cx).agent;
-                                    if agent.composer_visible() && agent.matches_paste_target(&target_key) {
-                                        this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                                    }
-                                });
-                            }
-                        })
-                        .detach();
+                        let task = cx
+                            .background_executor()
+                            .spawn(async move { read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES) });
+                        self.receive_pasted_text(target_key, task, cx);
                     }
                 }
                 ClipboardOfferKind::UnsupportedImage => {
@@ -2308,7 +2373,7 @@ impl AgentSurface {
                 _ => None,
             }) {
                 if text_only {
-                    self.text_only_notice(target_key, cx);
+                    self.text_only_notice(cx);
                     return;
                 }
                 let fmt = match img_entry.format() {
@@ -2356,20 +2421,22 @@ impl AgentSurface {
 
     fn open_file_picker(&mut self, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
-        if agent.file_picker_busy() || !reference && !agent.state().thread_options_available() {
+        if agent.file_picker_busy() || !reference && !agent.accepts_files() {
             return;
         }
+        self.cancel_question_auto_advance();
         let pointer = window.mouse_position();
+        let point = reference.then(|| self.input.update(cx, |input, _| input.paste_point()));
         let source = if reference {
-            agent::FileIntake::Reference
+            agent::DraftIntake::Reference
         } else {
-            agent::FileIntake::Attach
+            agent::DraftIntake::Attach
         };
         cx.notify();
 
         let (target_key, intake_ctx, pending) = self.model.update(cx, |m, _| {
             let (key, intake) = m.agent.attachment_intake_context();
-            let pending = m.agent.track_files(&key, source);
+            let pending = m.agent.track_intake(&key, source);
             (key, intake, pending)
         });
         let launcher = self.model.read(cx).launcher_client.clone();
@@ -2405,7 +2472,7 @@ impl AgentSurface {
                 this.model.update(cx, |m, _| m.agent.file_picker_closed());
                 this.quotes.picker_pointer = Some(pointer);
                 let agent = &this.model.read(cx).agent;
-                if agent.composer_visible() && agent.matches_paste_target(&target_key) {
+                if agent.accepts_input(&pending) {
                     window.focus(&this.input.focus_handle(cx), cx);
                     this.model.read(cx).compositor.agent_keyboard(true);
                 }
@@ -2445,18 +2512,20 @@ impl AgentSurface {
                     }
                 })
                 .await;
-            drop(pending);
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(outcome) = outcome {
-                    this.apply_intake_outcome(target_key.clone(), outcome, Some(window), cx);
+                let accepts = this.model.read(cx).agent.accepts_input(&pending);
+                if let Some(point) = point {
+                    if accepts {
+                        if let Some(text) = paths {
+                            this.apply_pasted_text(point, Ok(text.into_bytes()), cx);
+                        } else if let Some(notice) = outcome.and_then(|o| o.notice) {
+                            this.input_failed(notice, cx);
+                        }
+                    }
+                } else if let Some(outcome) = outcome {
+                    this.apply_intake_outcome(target_key, outcome, Some(window), cx);
                 }
-                let agent = &this.model.read(cx).agent;
-                if let Some(text) = paths
-                    && agent.composer_visible()
-                    && agent.matches_paste_target(&target_key)
-                {
-                    this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                }
+                drop(pending);
                 cx.notify();
             });
         })

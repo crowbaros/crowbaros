@@ -121,6 +121,44 @@ fn check_quote_display(cx: &mut TestAppContext, stage_first: bool) {
 }
 
 #[gpui::test]
+fn staging_a_desktop_quote_waits_for_the_comment_paste(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (model, mut win) = opened(cx);
+    win.simulate_input("Check ");
+    win.update(|w, cx| {
+        let root = w.root::<GlobalQuotePopover>().unwrap().unwrap();
+        let input = root.read(cx).comment_input.clone();
+        input.update(cx, |field, cx| {
+            let delay = cx.background_executor().timer(Duration::from_secs(2));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Some("the dates".into())
+            });
+            field.receive_comment_paste(read, cx);
+        });
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-enter");
+    win.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(tree.find(Role::Button, "Stage").unwrap().disabled);
+    assert!(tree.find(Role::Status, "Pasting text…").is_some());
+    win.executor().advance_clock(Duration::from_secs(3));
+    win.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+    win.simulate_keystrokes("ctrl-enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        let snap = m.agent.render_snapshot();
+        assert_eq!(snap.staged_quotes[0].comment, "Check the dates");
+        assert_eq!(snap.draft, "Keep these notes");
+        assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
 fn opening_the_quote_uses_the_quotes_display_and_width(cx: &mut TestAppContext) {
     check_quote_display(cx, false);
 }

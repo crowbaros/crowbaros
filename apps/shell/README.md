@@ -600,11 +600,15 @@ historical behavior evidence, not a current Fedora workflow.
     header with a counter for multiple questions (`1/2`) and **Decline to
     answer** when the request accepts `no`. The choices use
     radio buttons or checkboxes with optional monospace previews.
-    If a question arrives while you have a draft, quote or attachment,
-    the question appears above your draft. You can keep typing. Enter
+    If a question arrives while you write a message or a quote, choose
+    files, paste attachments or have a delegate selected, it appears above
+    your draft. You can keep typing. Enter in the message
     moves focus to **Answer** without sending anything. Activate
     **Answer** to set the draft aside and open the choices. A question
-    arriving at an empty composer opens right away.
+    arriving at an empty composer opens right away. If you add a quote
+    to that thread while the question is open, you return to the message
+    with the quote attached. Choose **Answer** to resume at the same
+    question with your unfinished answer and earlier choices.
     Alt+1 through Alt+9 pick options. Bare digits also work when the input
     lacks focus. Choosing a single option advances or submits after about
     180 ms. Tab and Enter operate the choices and disclosure
@@ -656,8 +660,15 @@ historical behavior evidence, not a current Fedora workflow.
   `read_clipboard`, `read_selection`, `capture_window`, `capture_display`, or an
   input tool (`click`, `type`, `key`, etc.) without an active Share, a Share ask
   docks in the panel above the composer (**Share once** / **Allow in thread** / **Not now**,
-  or **Use this turn** / **Allow use** / **Not now** for window/display use, also
-  keyboard-accessible with Tab/Enter and `Alt+1/2/3`). The shell grants to Fulcrum
+  or **Use this turn** / **Allow in thread** / **Not now** for window/display use, also
+  keyboard-accessible with Tab/Enter and `Alt+1/2/3`). On a request for one of your
+  windows, **Show window** puts the drawer away and brings that window to you.
+  Press Super+L to return to the request. Looking at the window shares nothing.
+  The choices stay in place while the shell sends your decision. In the thread,
+  the result keeps the name recorded when the Agent asked, even if the window
+  has since changed its title or closed.
+  A use share lets the Agent see, click and type in the window. In a terminal
+  that includes running commands. The shell grants to Fulcrum
   over its trusted control channel before answering Lever (using atomic `grant_shares`
   when multiple shares are granted together on one press). An allowance given
   on a card Lever answers holds, even when the act it let through failed; a
@@ -783,10 +794,20 @@ historical behavior evidence, not a current Fedora workflow.
   returns to the draft. A path alone leaves it to the harness to request
   or read the file under the thread's access rules.
 - Send waits for that draft's file choices and pastes to finish.
-  Pressing Enter early leaves the draft unsent. If a file paste takes
-  longer than 30 seconds, the drawer asks you to try attaching it again.
+  The drawer returns as soon as Files closes. You can keep typing while
+  the files are prepared. Pressing Enter early leaves the draft unsent.
+  A stalled paste ends with a warning after at most 30 seconds.
+  The clipboard can time out sooner.
   When a selection exceeds a limit, the notice names the first file
   left out and counts any others over that limit.
+- In a message, answer or quote comment, you can keep typing or paste
+  again while the clipboard is busy. The words stay in the order you
+  entered them. If one transfer fails, the other can finish and the
+  warning stays visible until you edit again. If you change the selection,
+  the drawer keeps it and asks you to paste again. A new question cannot
+  take the paste. Answers accept text, including paths. Wait for a paste
+  to finish before adding a quote, saving a comment or submitting an answer.
+  Canceling a comment drops any paste still on the way.
 - Quotes, attached files and the selected delegate scroll together above
   the message. Tab or Shift+Tab to a file to open it or to its remove
   button to leave it out. Enter and Space activate the focused button.

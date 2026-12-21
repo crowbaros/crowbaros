@@ -52,6 +52,7 @@ pub(crate) struct SelectionPillSnapshot {
 /// Open state of the floating Quote comment popover.
 #[derive(Clone, Debug)]
 pub(crate) struct QuotePopoverState {
+    pub(crate) target: Arc<str>,
     pub(crate) editing_id: Option<u64>,
     pub(crate) preview: String,
     pub(crate) markdown: String,
