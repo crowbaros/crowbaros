@@ -228,7 +228,7 @@ pub(super) struct WorkingSubagent {
 
 struct SubagentRun {
     turn: u64,
-    stopped: bool,
+    stopped: Option<bool>,
 }
 
 /// A message steered into a thread's turn under way, whose taking the
@@ -682,7 +682,7 @@ impl TurnTracker {
         {
             *run = Some(SubagentRun {
                 turn: subagent.turn,
-                stopped: subagent.stop_asked.is_some(),
+                stopped: Some(subagent.stop_asked.is_some()),
             });
         }
         self.working_subagents.insert(subagent_id, subagent)
@@ -714,7 +714,7 @@ impl TurnTracker {
         if let Some(sessions) = self.harness_children.get_mut(thread_id) {
             for run in sessions.values_mut().flatten() {
                 if requested_turn.is_none_or(|turn| turn == run.turn) {
-                    run.stopped = true;
+                    run.stopped = Some(true);
                 }
             }
         }
@@ -1145,8 +1145,21 @@ impl TurnTracker {
         false
     }
 
+    pub(super) fn note_subagent_end(&mut self, thread_id: &str, session: &str, turn: u64, stopped: bool) {
+        if let Some(run) = self
+            .harness_children
+            .get_mut(thread_id)
+            .and_then(|children| children.get_mut(session))
+        {
+            run.get_or_insert(SubagentRun {
+                turn,
+                stopped: stopped.then_some(true),
+            });
+        }
+    }
+
     pub(super) fn launcher_stopped(&self, thread_id: &str, session: &str) -> Option<bool> {
-        Some(self.harness_children.get(thread_id)?.get(session)?.as_ref()?.stopped)
+        self.harness_children.get(thread_id)?.get(session)?.as_ref()?.stopped
     }
 
     pub(super) fn contains_harness_child_where(
@@ -3109,6 +3122,7 @@ mod tests {
                 tracker.hold_working_subagent("subagent".into(), subagent());
                 tracker.take_working_subagent("subagent");
                 tracker.ask_subagents_to_stop("thread", Some(5), Instant::now());
+                tracker.note_subagent_end("thread", "session", 4, true);
                 assert_eq!(tracker.launcher_stopped("thread", "session"), Some(false));
                 assert!(
                     tracker
@@ -3152,6 +3166,9 @@ mod tests {
         )
         .unwrap();
         let stopped = |service: &Service| service.recorded().stop_over_launcher("thread", "launcher", 2).is_some();
+        assert!(stopped(&service));
+        assert!(service.turns.insert_harness_child("thread", "launcher"));
+        service.turns.note_subagent_end("thread", "launcher", 1, false);
         assert!(stopped(&service));
         db.execute("UPDATE turns SET state='working' WHERE turn_number=1", [])
             .unwrap();

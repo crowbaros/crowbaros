@@ -1699,23 +1699,40 @@ fn a_subagent_the_harness_launches_under_a_held_stop_before_it_says_anything_is_
 
 #[test]
 fn a_nested_child_after_its_stopped_launcher_is_stopped_without_a_request() {
-    check_late_nested_stop("ses_slow", false, false);
+    check_late_nested_stop(LateLauncher::Stopped, false, false);
 }
 
 #[test]
 fn stopping_a_turn_catches_late_children_of_a_launcher_that_already_finished() {
-    check_late_nested_stop("ses_first", false, false);
+    check_late_nested_stop(LateLauncher::Finished, false, false);
+    check_late_nested_stop(LateLauncher::EndOnly, false, false);
 }
 
 #[test]
 fn a_whole_thread_stop_catches_late_children_of_stopped_and_finished_launchers() {
-    check_late_nested_stop("ses_slow", true, false);
-    check_late_nested_stop("ses_first", true, true);
+    check_late_nested_stop(LateLauncher::Stopped, true, false);
+    check_late_nested_stop(LateLauncher::Finished, true, true);
 }
 
-fn check_late_nested_stop(launcher: &str, whole_thread: bool, gate_on_newer: bool) {
+enum LateLauncher {
+    Stopped,
+    Finished,
+    EndOnly,
+}
+
+fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_newer: bool) {
     let dir = TempDir::new();
-    let mut steps = vec![json!({ "kind": "subagent_start", "id": "ses_first", "title": "First", "prompt": "First" })];
+    let mut steps = Vec::new();
+    let first_title = if matches!(launcher, LateLauncher::EndOnly) {
+        "Subagent"
+    } else {
+        steps.push(json!({ "kind": "subagent_start", "id": "ses_first", "title": "First", "prompt": "First" }));
+        "First"
+    };
+    let launcher = match launcher {
+        LateLauncher::Stopped => "ses_slow",
+        LateLauncher::Finished | LateLauncher::EndOnly => "ses_first",
+    };
     let mut after = vec![
         json!({ "kind": "subagent_end", "subagent": "ses_first", "status": "completed" }),
         json!({ "kind": "text", "text": "First reported." }),
@@ -1788,7 +1805,7 @@ fn check_late_nested_stop(launcher: &str, whole_thread: bool, gate_on_newer: boo
         .expect("stopped turn in resumed record");
     let subagents = first["subagents"].as_array().unwrap();
     assert_eq!(
-        subagents.iter().find(|sub| sub["title"] == "First").unwrap()["state"],
+        subagents.iter().find(|sub| sub["title"] == first_title).unwrap()["state"],
         "done"
     );
     let slow_turn = if gate_on_newer { newer_turn } else { first_turn };

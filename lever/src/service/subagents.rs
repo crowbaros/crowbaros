@@ -263,7 +263,9 @@ impl Service {
         let tracked_changed = if record.state == SubagentState::Working {
             self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, stop_asked)
         } else {
-            let was_working = self.record().subagent_stopped_working(thread_id, &record.id);
+            let was_working =
+                self.record()
+                    .subagent_stopped_working(&patch, recorded_turn, &record, stop_asked.is_some());
             broadcasts.extend(
                 self.record()
                     .flush_subagent_text(thread_id, recorded_turn, &record.id, None, log),

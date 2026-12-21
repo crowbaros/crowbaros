@@ -2529,10 +2529,22 @@ impl<'a> Recorder<'a> {
     /// Ends the tracking of a thread's subagent that no longer works, and
     /// says whether it worked. The quiet a turn the harness began waits
     /// for counts from now.
-    pub(super) fn subagent_stopped_working(&mut self, thread_id: &str, subagent_id: &str) -> bool {
-        let was_working = self.turns.take_working_subagent(subagent_id).is_some();
+    pub(super) fn subagent_stopped_working(
+        &mut self,
+        patch: &SubagentPatch<'_>,
+        turn: u64,
+        record: &SubagentRecord,
+        stop_asked: bool,
+    ) -> bool {
+        let was_working = self.turns.take_working_subagent(&record.id).is_some();
+        self.turns.note_subagent_end(
+            patch.thread_id,
+            patch.harness_session_id,
+            turn,
+            record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
+        );
         if was_working {
-            self.turns.heard_from(thread_id);
+            self.turns.heard_from(patch.thread_id);
         }
         was_working
     }
