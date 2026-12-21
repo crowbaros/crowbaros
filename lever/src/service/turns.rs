@@ -413,20 +413,26 @@ impl TurnTracker {
             .push(&self.secrets, thread_id, text)
     }
 
-    pub(super) fn drain_thought_redactors(&mut self, thread_id: &str) -> Vec<(String, OutputRedactor)> {
-        let mut keys: Vec<(String, String)> = self
-            .thought_redactors
-            .keys()
-            .filter(|(tid, _)| tid == thread_id)
-            .cloned()
-            .collect();
-        keys.sort();
-        keys.into_iter()
-            .filter_map(|key| {
-                let redactor = self.thought_redactors.remove(&key)?;
-                Some((key.1, redactor))
-            })
-            .collect()
+    pub(super) fn flush_thoughts(&mut self, thread_id: &str, interrupted_turn: Option<u64>) -> Vec<(String, String)> {
+        let anonymous = interrupted_turn.and_then(|turn| self.break_thought(thread_id, turn));
+        let mut tails = Vec::new();
+        self.thought_redactors.retain(|(thread, key), redactor| {
+            if thread != thread_id {
+                return true;
+            }
+            let can_resume = interrupted_turn.is_some() && anonymous.as_ref() != Some(key);
+            let tail = if can_resume {
+                redactor.flush_images()
+            } else {
+                redactor.flush(&self.secrets, thread_id)
+            };
+            if !tail.is_empty() {
+                tails.push((key.clone(), tail));
+            }
+            redactor.has_pending_secret()
+        });
+        tails.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        tails
     }
 
     pub(super) fn redact_output(&mut self, thread_id: &str, act_id: &str, text: &str) -> String {
@@ -481,7 +487,7 @@ impl TurnTracker {
 
     /// Closes any active anonymous reasoning burst on `(thread_id, turn)` so
     /// reasoning after intervening text, acts, or compactions starts a new block.
-    pub(super) fn break_thought(&mut self, thread_id: &str, turn: u64) -> Option<String> {
+    fn break_thought(&mut self, thread_id: &str, turn: u64) -> Option<String> {
         self.active_thoughts
             .get_mut(&(thread_id.to_string(), turn))
             .and_then(|(_, current)| current.take())

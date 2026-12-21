@@ -388,6 +388,14 @@ impl OutputRedactor {
         self.images.push(&safe)
     }
 
+    pub(super) fn has_pending_secret(&self) -> bool {
+        self.prefix.is_some()
+    }
+
+    pub(super) fn flush_images(&mut self) -> String {
+        self.images.flush()
+    }
+
     pub(super) fn flush(&mut self, secrets: &Secrets, thread: &str) -> String {
         let mut text = if let Some(prefix) = self.prefix.take() {
             let (safe, _) = redact(prefix.text.as_str(), secrets.patterns(thread), false, &prefix.matches);

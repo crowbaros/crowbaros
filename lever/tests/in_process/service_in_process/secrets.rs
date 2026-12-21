@@ -319,6 +319,54 @@ fn public_descriptors_are_checked_on_the_decoded_strings() {
 }
 
 #[test]
+fn a_named_thought_keeps_a_private_prefix_until_it_resumes_or_the_turn_ends() {
+    let mut s = Session::new("ask-first");
+    s.supply();
+    let thought = |text: String| HarnessEvent::ThoughtChunk {
+        thread_id: s.thread.clone(),
+        harness_thought_id: Some("check".into()),
+        text,
+    };
+    let (prefix, suffix) = SAMPLE.split_at(8);
+    s.handle.push_events([
+        thought(format!("Checking iV{prefix}")),
+        HarnessEvent::TextChunk {
+            thread_id: s.thread.clone(),
+            text: "In progress.".into(),
+        },
+        HarnessEvent::Act {
+            thread_id: s.thread.clone(),
+            harness_call_id: "status".into(),
+            is_new: true,
+            kind: Some("execute".into()),
+            title: Some("Check".into()),
+            state: Some("done".into()),
+            detail: None,
+        },
+        thought(format!("{suffix} or {prefix}")),
+        HarnessEvent::PromptFinished {
+            thread_id: s.thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    let events = s.service.on_harness_readable(&mut s.log).broadcasts;
+    let resumed = s.resume();
+    let thoughts = resumed["turns"][0]["thoughts"].as_array().unwrap();
+    assert_eq!(thoughts.len(), 1);
+    let thought = &thoughts[0];
+    let broadcast: String = events
+        .iter()
+        .filter(|event| event.message["event"] == "thought" && event.message["thought"] == thought["thought"])
+        .map(|event| event.message["text"].as_str().unwrap())
+        .collect();
+    let expected = format!("Checking iV[redacted] or {prefix}");
+    assert_eq!(broadcast, expected);
+    assert_eq!(thought["text"], expected);
+    s.check_storage();
+}
+
+#[test]
 fn private_answers_are_redacted_before_broadcast_and_storage_across_stream_chunks() {
     let mut s = Session::new("ask-first");
     s.supply();

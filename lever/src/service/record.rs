@@ -1753,13 +1753,8 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn break_thought(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        let _ = self.turns.break_thought(thread_id, turn);
         let mut broadcasts = Vec::new();
-        for (key, mut redactor) in self.turns.drain_thought_redactors(thread_id) {
-            let tail = redactor.flush(self.turns.secrets(), thread_id);
-            if tail.is_empty() {
-                continue;
-            }
+        for (key, tail) in self.turns.flush_thoughts(thread_id, Some(turn)) {
             match self
                 .store
                 .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
@@ -2233,19 +2228,16 @@ impl<'a> Recorder<'a> {
                 }
             }
         }
-        for (key, mut redactor) in self.turns.drain_thought_redactors(thread_id) {
-            let tail = redactor.flush(self.turns.secrets(), thread_id);
-            if !tail.is_empty() {
-                match self
-                    .store
-                    .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
-                {
-                    Err(err) => store_failed(log, &err),
-                    Ok((id, at, seq, _)) => broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: thought_event(thread_id, turn, &id, tail, at, seq),
-                    }),
-                }
+        for (key, tail) in self.turns.flush_thoughts(thread_id, None) {
+            match self
+                .store
+                .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
+            {
+                Err(err) => store_failed(log, &err),
+                Ok((id, at, seq, _)) => broadcasts.push(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: thought_event(thread_id, turn, &id, tail, at, seq),
+                }),
             }
         }
         // Flush redactors for non-working subagents so finished entries do not linger in memory.
