@@ -1603,8 +1603,8 @@ historical behavior evidence, not a current Fedora workflow.
   checks the choices again. Picking a replacement Model on the same
   harness keeps the access mode you chose. If the project or its folder
   changes, choose the destination again before sending. If the folder
-  is temporarily unavailable, restore it and press Enter to check it
-  and send. The draft stays open while you fix a choice or pick another
+  is temporarily unavailable, restore it and choose **Check & send**
+  or press Enter. The draft stays open while you fix a choice or pick another
   destination. If the folder picker is still waiting for a listing, let
   it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
