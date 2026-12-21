@@ -1345,7 +1345,7 @@ impl AgentController {
                 is_code: quote.is_code,
                 code_language: quote.code_language,
                 comment: String::new(),
-                source: None,
+                source: quote.place.map(super::types::QuoteSource::from_thread),
                 images: Vec::new(),
                 set_sticky: false,
             },

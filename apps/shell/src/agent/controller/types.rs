@@ -393,9 +393,11 @@ pub(crate) enum ThreadAction {
     DiscardDraft(String),
 }
 
-/// Provenance metadata for a quote captured outside the current thread.
+/// Where a quote came from: a window, the clipboard, or a place in a thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct QuoteSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thread: Option<crate::agent::quote_place::QuotePlace>,
     pub(crate) app_id: Option<String>,
     pub(crate) title: Option<String>,
     #[serde(skip)]
@@ -416,6 +418,13 @@ pub(crate) struct QuoteSource {
 }
 
 impl QuoteSource {
+    pub(crate) fn from_thread(place: crate::agent::quote_place::QuotePlace) -> Self {
+        Self {
+            thread: Some(place),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn is_native_document(&self) -> bool {
         !self.from_clipboard && self.app_id.as_deref().is_some_and(Self::is_document_app)
     }
@@ -545,6 +554,9 @@ impl QuoteSource {
     }
 
     pub(crate) fn card_label(&self) -> String {
+        if let Some(place) = &self.thread {
+            return truncate_chars(place.name(), 64);
+        }
         if self.from_clipboard {
             return "From clipboard".to_string();
         }
@@ -560,6 +572,9 @@ impl QuoteSource {
     }
 
     pub(crate) fn markdown_header(&self) -> Option<String> {
+        if let Some(place) = &self.thread {
+            return place.header();
+        }
         if self.from_clipboard {
             return Some("From clipboard:".to_string());
         }
@@ -782,6 +797,7 @@ pub(crate) struct SideQuote {
     pub(crate) markdown: String,
     pub(crate) is_code: bool,
     pub(crate) code_language: Option<String>,
+    pub(crate) place: Option<crate::agent::quote_place::QuotePlace>,
 }
 
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.

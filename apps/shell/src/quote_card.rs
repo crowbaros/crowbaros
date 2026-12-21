@@ -15,7 +15,11 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{prelude::*, *};
 
-pub(crate) use excerpt::{Excerpt, preview_snippet, quote_preview};
+#[cfg(test)]
+pub(crate) use excerpt::drawn;
+pub(crate) use excerpt::{
+    Excerpt, Fit as ExcerptFit, around_runs, fitted as quote_words, preview_snippet, quote_preview,
+};
 pub(crate) use fit::Fit;
 pub(crate) use order::{Parts, Stop};
 
@@ -44,6 +48,8 @@ pub(crate) enum CardEvent {
     /// Attach or remove the visible image.
     Attach,
     RemovePicture(u64),
+    /// Open the message a thread quote came from.
+    OpenSource,
 }
 
 /// Where a host hears what the person did in its card.
@@ -190,6 +196,7 @@ impl Card {
         }
         Parts {
             close: true,
+            source: false,
             destination: self.destination.is_some(),
             attach: self.attach.as_ref().is_some_and(|a| !a.busy),
             pictures: self.pictures.iter().map(|p| p.id).collect(),
@@ -245,6 +252,7 @@ pub(crate) struct QuoteCard {
     comment: Entity<Composer>,
     card: FocusHandle,
     close: FocusHandle,
+    source: FocusHandle,
     destination: FocusHandle,
     attach: FocusHandle,
     remove: FocusHandle,
@@ -268,6 +276,7 @@ impl QuoteCard {
             comment,
             card: cx.focus_handle(),
             close: cx.focus_handle(),
+            source: cx.focus_handle(),
             destination: cx.focus_handle(),
             attach: cx.focus_handle(),
             remove: cx.focus_handle(),
@@ -331,6 +340,7 @@ impl QuoteCard {
     pub(crate) fn handle(&self, stop: Stop, cx: &App) -> FocusHandle {
         match stop {
             Stop::Close => self.close.clone(),
+            Stop::Source => self.source.clone(),
             Stop::Destination => self.destination.clone(),
             Stop::Attach => self.attach.clone(),
             Stop::Picture(id) => self
@@ -465,6 +475,7 @@ impl QuoteCard {
         let mut pictures = self.pictures.borrow_mut();
         let own = [
             (Stop::Close, &self.close),
+            (Stop::Source, &self.source),
             (Stop::Destination, &self.destination),
             (Stop::Attach, &self.attach),
             (Stop::Remove, &self.remove),
@@ -562,6 +573,20 @@ impl QuoteCard {
         }
     }
 
+    /// `element`, made one of the card's stops: it takes the keyboard at
+    /// `stop`, but not from a pointer press, and tells `report` when it is
+    /// clicked or activated with Enter or Space.
+    pub(crate) fn stop(&self, element: Stateful<Div>, stop: Stop, report: &Report, cx: &App) -> Stateful<Div> {
+        activate(
+            element
+                .track_focus(&self.handle(stop, cx))
+                .on_mouse_down(MouseButton::Left, keyboard_only)
+                .cursor_pointer(),
+            event_for(stop),
+            report,
+        )
+    }
+
     /// The whole card, as both hosts show it.
     pub(crate) fn render(
         &self,
@@ -636,7 +661,15 @@ impl QuoteCard {
         } else {
             let shown = !excerpt.is_empty();
             body = body
-                .when(shown, |body| body.child(excerpt::block(&excerpt, fit.excerpt_lines, p)))
+                .when(shown, |body| {
+                    body.child(excerpt::block(
+                        &excerpt,
+                        fit.excerpt_lines,
+                        width - 2. * (fit::PADDING + fit::BORDER),
+                        p,
+                        window,
+                    ))
+                })
                 .children(attach.map(|attach| self.attach_row(attach, p, &report, cx)))
                 .when(!pictures.is_empty(), |body| {
                     body.child(self.pictures(&pictures, width, tallest, p, &report, cx))
@@ -978,6 +1011,7 @@ fn cancel_or_close_menu(comment: &Entity<Composer>, report: &Report, window: &mu
 fn event_for(stop: Stop) -> Option<CardEvent> {
     match stop {
         Stop::Close => Some(CardEvent::Cancel),
+        Stop::Source => Some(CardEvent::OpenSource),
         Stop::Destination => Some(CardEvent::Destination),
         Stop::Attach => Some(CardEvent::Attach),
         Stop::Picture(id) => Some(CardEvent::RemovePicture(id)),

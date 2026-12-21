@@ -619,7 +619,7 @@ fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut Tes
             selection.head.offset = 0;
             assert!(v.open_quote_popover_from_selection(w, cx));
             assert_eq!(v.quote_popover_snapshot().unwrap().markdown, source);
-            assert_eq!(v.quote_popover_snapshot().unwrap().preview, title);
+            assert_eq!(v.quote_popover_snapshot().unwrap().preview, "Old title");
             assert_eq!(v.model.read(cx).agent.state().turns()[0].answer, source);
         });
     });

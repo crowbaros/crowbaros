@@ -76,6 +76,15 @@ pub(crate) fn accent_ink(p: Palette) -> u32 {
     }
 }
 
+/// The words a quote takes, where they are shown among the text around
+/// them on `ground`: an opaque fill a little way from `ground` towards the
+/// focus colour, lighter than a live selection, and the words' `ink` moved
+/// only as far as it must to read at 4.5:1 or better on that fill.
+pub(crate) fn quote_mark(p: Palette, ground: u32, ink: u32) -> (u32, u32) {
+    let fill = mix(ground, p.focus, if p.is_dark() { 0.16 } else { 0.1 });
+    (fill, crowbar_theme::ensure_contrast(ink, fill, 4.5))
+}
+
 /// The fill of a field to write in.
 pub(crate) fn field_fill(p: Palette) -> u32 {
     if p.is_dark() {
