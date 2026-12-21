@@ -717,10 +717,10 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
     let path = session(&dir.0.join("account"), &cwd, FIRST);
     let helpers = path.parent().unwrap().join(FIRST).join("subagents");
     fs::create_dir_all(&helpers).unwrap();
-    for (agent, call) in [
-        ("alice", "toolu_left"),
-        ("bob", "toolu_right"),
-        ("carol", "toolu_right"),
+    for (agent, call, name) in [
+        ("a100", "toolu_left", "alice"),
+        ("a200", "toolu_right", "bob"),
+        ("a300", "toolu_right", "carol"),
     ] {
         fs::write(
             helpers.join(format!("agent-{agent}.meta.json")),
@@ -731,7 +731,7 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
             helpers.join(format!("agent-{agent}.jsonl")),
             json!({
                 "type":"assistant","sessionId":FIRST,"agentId":agent,"isSidechain":true,
-                "message":{"role":"assistant","content":format!("Answer from {agent}")}
+                "message":{"role":"assistant","content":format!("Answer from {name}")}
             })
             .to_string(),
         )
@@ -745,12 +745,12 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
             {"type":"tool_use","id":"toolu_up","name":"Agent","input":{"description":"Up","prompt":"Go up"}},
             {"type":"tool_use","id":"toolu_down","name":"Agent","input":{"description":"Down","prompt":"Go down"}}
         ]}}),
-        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"alice","toolUseId":"toolu_left","content":"Left only"},
+        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"a100","toolUseId":"toolu_left","content":"Left only"},
             "message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"toolu_right","content":"Result for right"},
                 {"type":"tool_result","tool_use_id":"toolu_left","content":"Result for left"}
             ]}}),
-        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"alice","content":"Unlinked result"},
+        json!({"type":"user","sessionId":FIRST,"toolUseResult":{"agentId":"a100","content":"Unlinked result"},
             "message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"toolu_up","content":"Result for up"},
                 {"type":"tool_result","tool_use_id":"toolu_down","content":"Result for down"}
@@ -806,4 +806,114 @@ fn changing_accounts_after_import_cannot_resume_the_same_session_id_in_another_s
             .iter()
             .all(|e| e["event"] != "spawn" || e["no_session_persistence"] == true)
     );
+}
+
+#[test]
+fn replay_keeps_literal_prefixes_and_activity_offsets_while_hiding_split_shares() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let msg = |role: &str, content: Value| json!({"type":role,"cwd":cwd,"sessionId":FIRST,"message":{"role":role,"content":content}});
+    fs::write(path, lines(&[
+        msg("user", json!([
+            {"type":"text","text":"Compare a <"},
+            {"type":"text","text":"b<sha"},
+            {"type":"text","text":"red-selection>Private selection</sha"},
+            {"type":"text","text":"red-selection>"},
+            {"type":"image"},
+            {"type":"text","text":"Keep <share"}
+        ])),
+        msg("assistant", json!([
+            {"type":"text","text":"Check é <"},
+            {"type":"tool_use","name":"Bash","id":"toolu_check","input":{"command":"check"}},
+            {"type":"text","text":"b <shar"},
+            {"type":"tool_use","name":"Task","id":"toolu_check_task","input":{"description":"Check","prompt":"Inspect"}}
+        ])),
+        msg("assistant", json!([
+            {"type":"text","text":"e"},
+            {"type":"text","text":"d-window>Private window</shared-"},
+            {"type":"text","text":"window>Finish <shar"}
+        ])),
+        msg("user", json!([
+            {"type":"tool_result","tool_use_id":"toolu_check","content":[
+                {"type":"text","text":"Done<shared-"},
+                {"type":"text","text":"clipboard>Private result</shared-clipboard>"}
+            ]},
+            {"type":"tool_result","tool_use_id":"toolu_check_task","content":"Done\n\nagentId: linked"}
+        ])),
+        msg("user",json!("Next")),
+        msg("assistant",json!("Open<shared-tree>Private tree")),
+        msg("assistant",json!("Private tail")),
+        msg("user",json!("End")),
+        msg("assistant",json!("Visible"))
+    ])).unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    let turn = &saved["turns"][0];
+    assert_eq!(turn["message"], "Compare a <\nb\n[Image]\nKeep <share");
+    assert_eq!(turn["answer"], "Check é <\nb \nFinish <shar");
+    assert_eq!(turn["acts"][0]["at"], "Check é <".len());
+    assert_eq!(turn["subagents"][0]["at"], "Check é <\nb ".len());
+    assert_eq!(turn["acts"][0]["detail"], "Done");
+    assert_eq!(turn["subagents"][0]["messages"][1]["text"], "Done");
+    assert_eq!(saved["turns"][1]["answer"], "Open");
+    assert_eq!(saved["turns"][2]["answer"], "Visible");
+    assert_no_claude_internals(&saved, &["Private", "agentId:", "toolu_", "<shared-"]);
+}
+
+#[test]
+fn replay_redacts_helper_and_launcher_ids_in_nested_text_and_acts() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let helpers = path.parent().unwrap().join(FIRST).join("subagents");
+    fs::create_dir_all(&helpers).unwrap();
+    let msg = |role: &str, content: Value| json!({"type":role,"cwd":cwd,"sessionId":FIRST,"message":{"role":role,"content":content}});
+    let child = |role: &str, content: Value| {
+        let mut row = msg(role, content);
+        row["isSidechain"] = json!(true);
+        row["agentId"] = json!("agent42");
+        row
+    };
+    fs::write(&path, lines(&[
+        msg("user", json!("Review")),
+        msg("assistant", json!([{"type":"tool_use","name":"Agent","id":"toolu_launch","input":{"description":"Review","prompt":"Inspect"}}])),
+        msg("user", json!([{"type":"tool_result","tool_use_id":"toolu_launch","content":"agent42 toolu_launch"}]))
+    ])).unwrap();
+    fs::write(
+        helpers.join("agent-agent42.meta.json"),
+        r#"{"toolUseId":"toolu_launch"}"#,
+    )
+    .unwrap();
+    let raw = "Inspect agent42 and toolu_launch";
+    fs::write(
+        helpers.join("agent-agent42.jsonl"),
+        lines(&[
+            child(
+                "assistant",
+                json!([
+                    {"type":"text","text":raw},
+                    {"type":"tool_use","id":"toolu_child","name":"Bash","input":{"command":raw}}
+                ]),
+            ),
+            child(
+                "user",
+                json!([{"type":"tool_result","tool_use_id":"toolu_child","content":raw}]),
+            ),
+        ]),
+    )
+    .unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    let helper = &saved["turns"][0]["subagents"][0];
+    let visible = "Inspect [redacted] and [redacted]";
+    assert_eq!(helper["messages"][1]["text"], visible);
+    assert_eq!(helper["acts"][0]["title"], visible);
+    assert_eq!(helper["acts"][0]["detail"], visible);
+    assert_eq!(helper["acts"][0]["at"], visible.len());
+    assert_no_claude_internals(&saved, &["agent42", "toolu_"]);
 }

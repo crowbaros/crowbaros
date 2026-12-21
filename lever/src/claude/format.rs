@@ -511,10 +511,13 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
                     && let Some(text) = block.get("text").and_then(Value::as_str)
                     && !text.is_empty()
                 {
-                    parts.push(text.to_string());
+                    parts.push(text);
                 }
             }
-            parts.join("\n")
+            crate::fulcrum::visible_share_blocks(parts)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
         }
         _ => return None,
     };

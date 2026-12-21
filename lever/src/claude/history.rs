@@ -3,7 +3,7 @@ use super::format::{format_tool_call, format_tool_result_detail, redact_claude_t
 use super::protocol::is_valid_uuid;
 use super::transcript::{MAX_TRANSCRIPT, Transcript, projects};
 use super::{configured_dir, store_key};
-use crate::fulcrum::{StreamingShareFenceStripper, strip_share_fences};
+use crate::fulcrum::{strip_share_fences, visible_share_blocks};
 use crate::harness::{HarnessConfig, HarnessEvent, ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
 use crowbar_fs::{open_dir_beneath_nofollow, open_regular_beneath_nofollow};
 use serde_json::Value;
@@ -116,7 +116,8 @@ struct Replay<'a> {
     history: SessionHistory,
     calls: HashMap<String, Call>,
     agents: HashMap<String, Option<String>>,
-    shares: StreamingShareFenceStripper,
+    ids: Vec<&'a str>,
+    blocks: Vec<String>,
 }
 
 impl<'a> Replay<'a> {
@@ -127,7 +128,8 @@ impl<'a> Replay<'a> {
             history: SessionHistory::default(),
             calls: HashMap::new(),
             agents: HashMap::new(),
-            shares: StreamingShareFenceStripper::default(),
+            ids: vec![session],
+            blocks: Vec::new(),
         }
     }
 
@@ -135,7 +137,7 @@ impl<'a> Replay<'a> {
         if let Some(text) = prompt {
             self.finish_text();
             self.history.turns.push(ImportedTurn {
-                message: redact_claude_text(text, vec![self.session]),
+                message: redact_claude_text(text, self.ids.clone()),
                 reference: row["promptId"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
@@ -183,23 +185,32 @@ impl<'a> Replay<'a> {
     }
 
     fn text(&mut self, text: &str) {
-        let text = self.shares.push(text);
-        if text.is_empty() {
-            return;
+        if !text.is_empty() {
+            self.blocks.push(text.to_owned());
         }
-        let Some(turn) = self.history.turns.last_mut() else {
-            return;
-        };
-        let answer = &mut turn.answer;
-        if !answer.is_empty() && !answer.ends_with('\n') && !text.starts_with('\n') {
-            answer.push('\n');
-        }
-        answer.push_str(&redact_claude_text(&text, vec![self.session]));
     }
 
     fn finish_text(&mut self) {
-        if let Some(turn) = self.history.turns.last_mut() {
-            turn.answer.push_str(&std::mem::take(&mut self.shares).flush());
+        let Some(turn) = self.history.turns.last_mut() else {
+            return;
+        };
+        let mut offsets = vec![0];
+        for text in visible_share_blocks(self.blocks.drain(..)) {
+            if !text.is_empty() {
+                if !turn.answer.is_empty() && !turn.answer.ends_with('\n') && !text.starts_with('\n') {
+                    turn.answer.push('\n');
+                }
+                turn.answer.push_str(&redact_claude_text(&text, self.ids.clone()));
+            }
+            offsets.push(turn.answer.len() as u64);
+        }
+        for at in turn
+            .acts
+            .iter_mut()
+            .filter_map(|act| act.at.as_mut())
+            .chain(turn.subagents.iter_mut().filter_map(|sub| sub.at.as_mut()))
+        {
+            *at = offsets[*at as usize];
         }
     }
 
@@ -216,8 +227,10 @@ impl<'a> Replay<'a> {
         let index = self.history.turns.len() - 1;
         let turn = &mut self.history.turns[index];
         let input = &block["input"];
-        let at = Some(turn.answer.len() as u64);
-        let clean = |text: &str| redact_claude_text(&strip_share_fences(text), vec![self.session, id]);
+        let at = Some(self.blocks.len() as u64);
+        let mut ids = self.ids.clone();
+        ids.push(id);
+        let clean = |text: &str| redact_claude_text(&strip_share_fences(text), ids.clone());
         if matches!(name, "Agent" | "Task") {
             self.calls.insert(id.into(), Call::Helper(index, turn.subagents.len()));
             let title = usable_task_title(input["description"].as_str())
@@ -252,12 +265,14 @@ impl<'a> Replay<'a> {
         };
         let failed = block["is_error"] == true;
         let state = if failed { "failed" } else { "done" };
+        let mut ids = self.ids.clone();
+        ids.push(id);
         match self.calls.get(id) {
             Some(&Call::Act(t, i)) => {
                 let act = &mut self.history.turns[t].acts[i];
                 act.state = state.into();
                 if let Some(output) = format_tool_result_detail(&act.title, block.get("content"), failed) {
-                    act.detail = Some(redact_claude_text(&output, vec![self.session, id]));
+                    act.detail = Some(redact_claude_text(&output, ids));
                 }
             }
             Some(&Call::Helper(t, i)) => {
@@ -266,6 +281,7 @@ impl<'a> Replay<'a> {
                 let agent = result["agentId"].as_str().filter(|s| valid_agent(s));
                 if let Some(agent) = agent {
                     link_agent(&mut self.agents, id, agent);
+                    ids.push(agent);
                 }
                 let detail = format_tool_result_detail("", result.get("content"), failed)
                     .or_else(|| format_tool_result_detail("", block.get("content"), failed))
@@ -275,7 +291,7 @@ impl<'a> Replay<'a> {
                             .take_while(|line| !line.trim_start().starts_with("agentId:"))
                             .collect::<Vec<_>>()
                             .join("\n");
-                        redact_claude_text(&visible, vec![self.session, id, agent.unwrap_or_default()])
+                        redact_claude_text(visible.trim(), ids)
                     })
                     .filter(|text| !text.is_empty());
                 if failed {
@@ -299,12 +315,15 @@ impl<'a> Replay<'a> {
             let Some(Some(agent)) = self.agents.get(call) else {
                 continue;
             };
+            helper.answer = redact_claude_text(&helper.answer, vec![agent]);
+            helper.error = helper.error.take().map(|text| redact_claude_text(&text, vec![agent]));
             let path = dir.join(format!("agent-{agent}.jsonl"));
             let Ok(file) = Transcript::open(root, &path, remaining) else {
                 continue;
             };
             remaining -= file.metadata.len();
-            let mut child = Self::new(self.home, self.session);
+            let mut child = Replay::new(self.home, self.session);
+            child.ids.extend([agent.as_str(), call.as_str()]);
             child.history.turns.push(ImportedTurn::default());
             let valid = file.rows(|row| {
                 if matches!(row["type"].as_str(), Some("user" | "assistant")) {

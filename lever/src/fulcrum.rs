@@ -335,6 +335,33 @@ impl StreamingShareFenceStripper {
     }
 }
 
+pub(crate) fn visible_share_blocks<S: AsRef<str>>(blocks: impl IntoIterator<Item = S>) -> impl Iterator<Item = String> {
+    let mut text = String::new();
+    let ends: Vec<_> = blocks
+        .into_iter()
+        .map(|block| {
+            text.push_str(block.as_ref());
+            text.len()
+        })
+        .collect();
+    let mut shares = StreamingShareFenceStripper::default();
+    let mut start = 0;
+    ends.into_iter().map(move |end| {
+        let mut visible = shares.push(&text[start..end]);
+        start = end;
+        if shares.closing_tag.is_none()
+            && !shares.pending.is_empty()
+            && !SHARE_FENCE_TAGS.iter().any(|(open, _)| {
+                open.strip_prefix(&shares.pending)
+                    .is_some_and(|rest| text[end..].starts_with(rest))
+            })
+        {
+            visible.push_str(&shares.flush());
+        }
+        visible
+    })
+}
+
 pub(crate) fn strip_share_fences(text: &str) -> String {
     let mut current = text.to_string();
     let mut stripped_any = false;
@@ -951,6 +978,30 @@ mod tests {
         out.push_str(&unclosed.push("SECRET_PART_2"));
         out.push_str(&unclosed.flush());
         assert_eq!(out, "ok ");
+    }
+
+    #[test]
+    fn completed_blocks_preserve_literal_prefixes_and_hide_every_split_of_a_share() {
+        for (open, close) in SHARE_FENCE_TAGS {
+            for i in 1..open.len() {
+                let start = format!("Before {}", &open[..i]);
+                assert_eq!(
+                    visible_share_blocks([&start, "x"]).collect::<Vec<_>>(),
+                    [start.as_str(), "x"]
+                );
+                for j in 1..close.len() {
+                    let middle = format!("{}private{}", &open[i..], &close[..j]);
+                    let end = format!("{}\nAfter", &close[j..]);
+                    let kept = visible_share_blocks([&start, &middle, &end]).collect::<Vec<_>>();
+                    assert_eq!(kept, ["Before ", "", "After"], "{open} at {i}, {close} at {j}");
+                }
+            }
+            let split = format!("{open}private{close}")
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>();
+            assert!(visible_share_blocks(split).all(|part| part.is_empty()));
+        }
     }
 
     #[test]

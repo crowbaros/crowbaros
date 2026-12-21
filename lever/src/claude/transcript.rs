@@ -1,6 +1,6 @@
 use super::format::redact_claude_text;
 use crate::discovery::{meta_indicates_subagent, parse_rfc3339_unix};
-use crate::fulcrum::{StreamingShareFenceStripper, strip_share_fences};
+use crate::fulcrum::{strip_share_fences, visible_share_blocks};
 use crate::harness::ExternalSession;
 use crowbar_fs::open_regular_beneath_nofollow;
 use serde_json::Value;
@@ -185,21 +185,16 @@ pub(super) fn user_prompt(row: &Value) -> Option<String> {
         if blocks.iter().any(|block| block["type"] == "tool_result") {
             return None;
         }
-        let mut shares = StreamingShareFenceStripper::default();
-        let mut text = blocks
-            .iter()
-            .filter_map(|block| match block["type"].as_str()? {
-                "text" => block["text"].as_str(),
-                "image" => Some("[Image]"),
-                "document" => Some("[Document]"),
-                _ => None,
-            })
-            .map(|text| shares.push(text))
+        let parts = blocks.iter().filter_map(|block| match block["type"].as_str()? {
+            "text" => block["text"].as_str(),
+            "image" => Some("[Image]"),
+            "document" => Some("[Document]"),
+            _ => None,
+        });
+        visible_share_blocks(parts)
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
-            .join("\n");
-        text.push_str(&shares.flush());
-        text
+            .join("\n")
     };
     let text = strip_share_fences(&text);
     let first = text.trim_start();
