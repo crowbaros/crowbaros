@@ -166,7 +166,9 @@ fn private_fields_describe_the_reason_and_temporary_scope_to_screen_readers(cx: 
         node.role() == Role::Group
             && node.description().is_some_and(|description| {
                 description.contains("Connect to the service")
-                    && description.contains("Temporary file · up to 24h · not saved in chat")
+                    && description.contains("The Agent gets temporary files for up to 24 hours.")
+                    && description.contains("Other apps on your account can read them.")
+                    && description.contains("Lever keeps your answer out of chat.")
             })
     }));
 }

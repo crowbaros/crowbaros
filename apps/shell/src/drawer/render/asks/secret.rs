@@ -87,7 +87,14 @@ impl AgentSurface {
         };
         let short = chrome::short_display(window, p);
         let pad = if short { 6. } else { 12. };
-        let scope = "Temporary file · up to 24h · not saved in chat";
+        let lifetime = match secret.ttl_seconds {
+            3600 => "1 hour".to_owned(),
+            seconds if seconds.is_multiple_of(3600) => format!("{} hours", seconds / 3600),
+            seconds => agent::format_elapsed(i64::try_from(seconds).unwrap_or(i64::MAX)),
+        };
+        let scope = format!(
+            "The Agent gets temporary files for up to {lifetime}. Other apps on your account can read them. Lever keeps your answer out of chat."
+        );
         let gap = px(if short { 4. } else { 8. });
         let scope_line = div()
             .flex_none()
@@ -97,7 +104,7 @@ impl AgentSurface {
             .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
             .line_height(p.interface.line(18.))
-            .child(scope);
+            .child(scope.clone());
         let mut body = div()
             .id("private-input-scroll")
             .aria_description(format!("{} · {scope}", secret.reason))

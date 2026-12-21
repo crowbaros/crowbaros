@@ -1166,7 +1166,8 @@ historical behavior evidence, not a current Fedora workflow.
   unfolds the request and puts the keyboard on its heading. It leaves the
   draft and every choice untouched.
   For an external credential, the drawer shows who asked, the reason and
-  how long the temporary file can last. **Open** names the sign-in host
+  how long the temporary files can last. Other apps on your account can
+  read those files. **Open** names the sign-in host
   and opens it in your default browser. Check the host before signing in.
   A private field hides what you type. Use its eye button to check it.
   Tab and Shift+Tab move between the link, fields and buttons. Enter
