@@ -43,7 +43,7 @@ impl Overlay {
             .text_size(p.interface.px(12.))
             .child(format!("Recent ({count})"))
             .on_click(cx.listener(|s, event, _, cx| {
-                if fresh(event) && !s.busy && s.sheet.is_none() {
+                if fresh(event) && !s.busy && s.uncovered() {
                     s.set_sheet(Some(Sheet::Recents(0)));
                     cx.notify();
                 }
@@ -90,7 +90,11 @@ impl Overlay {
                 .child(img(thumbnail).size_full().object_fit(ObjectFit::Contain))
                 .on_click(cx.listener(move |s, event, w, cx| {
                     if fresh(event)
-                        && matches!((&s.sheet, cursor), (None, None) | (Some(Sheet::Recents(_)), Some(_)))
+                        && (if cursor.is_some() {
+                            matches!(s.sheet, Some(Sheet::Recents(_)))
+                        } else {
+                            s.uncovered()
+                        })
                         && s.model.read(cx).screenshots.recent().len() == count
                     {
                         s.recall(index, w, cx);

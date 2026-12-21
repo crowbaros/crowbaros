@@ -107,10 +107,10 @@ impl Picker {
     }
 
     pub(super) fn enter(&mut self) -> Option<Event> {
-        match self.aim.enter(&self.frozen) {
-            Some(selection) => self.take(selection),
-            None => Some(Event::Began),
-        }
+        self.aim
+            .enter(&self.frozen)
+            .and_then(|selection| self.take(selection))
+            .or(Some(Event::Began))
     }
 
     pub(super) fn cycle_aspect(&mut self, reverse: bool) {
@@ -157,7 +157,11 @@ impl Picker {
 
     pub(super) fn key(&mut self, event: &KeyDownEvent, last: Option<&LastRegion>, text: TextSize) -> Reply {
         if !self.repeat.allows(event) {
-            return Reply::Ignored;
+            return if self.has_sheet() {
+                Reply::Handled
+            } else {
+                Reply::Ignored
+            };
         }
         let stroke = &event.keystroke;
         let mods = stroke.modifiers;

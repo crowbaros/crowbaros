@@ -3,8 +3,8 @@
 use super::{LauncherClient, Overlay, Screen, click, drag, editing, editor as draft, show, test_model};
 use crate::screenshot::{Saved, edit_last};
 use gpui::{
-    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext,
-    VisualTestContext, point, px, size,
+    KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext, point, px, size,
 };
 
 fn key(name: &'static str, held: bool) -> KeyDownEvent {
@@ -221,10 +221,7 @@ fn recalling_with_nothing_recent_closes_the_open_sheet_and_says_so(cx: &mut Test
 
 #[gpui::test]
 fn an_arrow_held_while_choosing_a_recent_capture_cannot_move_the_region(cx: &mut TestAppContext) {
-    let model = test_model(LauncherClient::default(), cx);
-    let saved = Saved::encode(draft().document, (1, 0)).unwrap();
-    model.update(cx, |m, _| m.screenshots.remember(&saved));
-    let mut win = show(&model, cx);
+    let (_model, mut win) = with_a_recent_capture(cx);
     win.simulate_resize(size(px(320.), px(200.)));
     win.simulate_keystrokes("r");
     drag(&mut win, (60., 40.), (200., 120.));
@@ -248,4 +245,103 @@ fn an_arrow_held_while_choosing_a_recent_capture_cannot_move_the_region(cx: &mut
     win.simulate_event(key("right", false));
     win.run_until_parked();
     assert_ne!(region(&mut win), before);
+}
+
+fn with_a_recent_capture(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, VisualTestContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let saved = Saved::encode(draft().document, (1, 0)).unwrap();
+    model.update(cx, |m, _| m.screenshots.remember(&saved));
+    let win = show(&model, cx);
+    (model, win)
+}
+
+#[gpui::test]
+fn a_sheet_opened_during_a_press_on_a_recent_capture_keeps_the_click(cx: &mut TestAppContext) {
+    for (width, target) in [(800., "Edit recent screenshot 1"), (320., "Recent (1)")] {
+        for (open, close) in [("m", "Close modes"), ("shift-/", "Hide shortcuts")] {
+            let (model, mut win) = with_a_recent_capture(cx);
+            win.simulate_resize(size(px(width), px(width * 0.75)));
+            win.run_until_parked();
+            let at = win.debug_bounds(target).unwrap().center();
+            win.simulate_mouse_move(at, None, Default::default());
+            win.run_until_parked();
+            win.simulate_event(press(at, 1));
+            win.update(|w, cx| {
+                w.dispatch_event(PlatformInput::KeyDown(key(open, false)), cx);
+                let nudged = MouseMoveEvent {
+                    position: at + point(px(1.), px(0.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                };
+                w.dispatch_event(PlatformInput::MouseMove(nudged), cx);
+                w.dispatch_event(PlatformInput::MouseUp(release(at, 1)), cx);
+            });
+            win.run_until_parked();
+            assert!(win.debug_bounds(close).is_some(), "{target} {close}");
+            assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_none()));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_rest_of_a_double_click_on_a_sheet_does_not_reach_the_editor(cx: &mut TestAppContext) {
+    let (model, mut win) = with_a_recent_capture(cx);
+    let at = point(px(400.), px(300.));
+    win.simulate_keystrokes("m");
+    win.run_until_parked();
+    let outside = point(px(20.), px(20.));
+    win.simulate_event(press(outside, 1));
+    win.simulate_event(release(outside, 1));
+    cx.update(|cx| edit_last(&model, cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("d");
+    let view = editing(&mut win);
+    let dragging = |win: &VisualTestContext| {
+        view.read_with(
+            win,
+            |v, _| matches!(&v.screen, Screen::Edit(editor) if editor.dragging()),
+        )
+    };
+    win.simulate_event(press(at, 2));
+    assert!(!dragging(&win));
+    win.simulate_event(release(at, 2));
+    win.simulate_event(press(at, 1));
+    assert!(dragging(&win));
+}
+
+#[gpui::test]
+fn enter_on_an_empty_region_still_clears_the_recall_message(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("r");
+    drag(&mut win, (160., 140.), (164., 240.));
+    win.simulate_keystrokes("left left left left left left h");
+    win.run_until_parked();
+    let says = |win: &mut VisualTestContext| {
+        crowbar_ui::assert_window_tree(win)
+            .find(gpui::Role::Status, "No recent screenshot")
+            .is_some()
+    };
+    assert!(win.debug_bounds("Capture").is_none(), "the region is empty");
+    assert!(says(&mut win));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(!says(&mut win));
+}
+
+#[gpui::test]
+fn letting_go_of_alt_over_the_recent_captures_puts_the_loupe_away(cx: &mut TestAppContext) {
+    let (_model, mut win) = with_a_recent_capture(cx);
+    let alt = |held| ModifiersChangedEvent {
+        modifiers: if held { Modifiers::alt() } else { Modifiers::default() },
+        capslock: Default::default(),
+    };
+    win.simulate_resize(size(px(320.), px(200.)));
+    win.simulate_event(alt(true));
+    win.run_until_parked();
+    assert!(win.debug_bounds("Pixel loupe").is_some());
+    click(&mut win, "Recent (1)");
+    win.simulate_event(alt(false));
+    click(&mut win, "Close recents");
+    assert!(win.debug_bounds("Pixel loupe").is_none());
 }

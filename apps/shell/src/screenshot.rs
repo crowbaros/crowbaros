@@ -426,6 +426,10 @@ impl Overlay {
         }
     }
 
+    fn uncovered(&self) -> bool {
+        self.sheet.is_none() && !matches!(&self.screen, Screen::Pick(picker) if picker.has_sheet())
+    }
+
     fn active(&self, w: &Window, cx: &App) -> bool {
         let model = self.model.read(cx);
         !model.snapshot.locked && overlay(model).is_some_and(|window| *window == w.window_handle())
@@ -436,6 +440,9 @@ impl Overlay {
         self.model
             .update(cx, |m, _| m.screenshot_editor = Some(w.window_handle()));
         self.repeat.reset();
+        if matches!(&self.screen, Screen::Pick(picker) if picker.wants_fresh_press()) {
+            self.fresh.require();
+        }
         self.screen = Screen::Edit(editor(document, self.model.read(cx)));
         self.replace_preview(image, w, cx);
         log::info!("SHELL screenshot edit=true");

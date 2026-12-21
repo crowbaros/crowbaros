@@ -165,6 +165,16 @@ impl Picker {
         self.aim.selection().and_then(|s| self.frozen.pixel_rect(s))
     }
 
+    /// Whether the picker's own sheet is open, which holds back the host's controls beside it.
+    pub(crate) fn has_sheet(&self) -> bool {
+        self.sheet.is_some()
+    }
+
+    /// Whether the next press must start afresh, for a host that puts another view in its place.
+    pub(crate) fn wants_fresh_press(&self) -> bool {
+        self.fresh.is_required()
+    }
+
     pub(crate) fn toggle_shortcuts(&mut self) {
         if !self.dragging() {
             self.set_sheet(if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {

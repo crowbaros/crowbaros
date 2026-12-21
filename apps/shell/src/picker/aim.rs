@@ -175,7 +175,7 @@ impl Aim {
     pub(super) fn new(target: Target, mode: Mode, pointer: Position) -> Self {
         let (width, height) = target.logical_size();
         let pointer = (pointer.0.clamp(0., width), pointer.1.clamp(0., height));
-        Self {
+        let mut aim = Self {
             target,
             mode,
             tools_at_top: false,
@@ -186,7 +186,9 @@ impl Aim {
             keyboard_window: None,
             pressed: None,
             region: None,
-        }
+        };
+        aim.set_mode(mode);
+        aim
     }
 
     pub(super) fn set_mode(&mut self, mode: Mode) {

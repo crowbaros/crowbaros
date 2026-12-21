@@ -51,7 +51,7 @@ const fn switch(id: &'static str, starts_on: bool, key: fn(&gpui::Keystroke) -> 
     }
 }
 
-static SETUP: Setup = Setup {
+const SETUP: Setup = Setup {
     name: "Film controls",
     opens_in: Mode::Region,
     modes: &[Mode::Region, Mode::Window, Mode::Display],
@@ -268,6 +268,35 @@ fn escape_closes_the_sheet_then_the_drag_then_tells_the_caller(cx: &mut TestAppC
     );
 }
 
+fn press(key: &'static str, held: bool) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held: held,
+        prefer_character_input: false,
+    }
+}
+
+#[test]
+fn a_picker_that_opens_in_window_has_one_ready_to_take() {
+    static WINDOW: Setup = Setup {
+        opens_in: Mode::Window,
+        switches: &[],
+        ..SETUP
+    };
+    let start = picker(&WINDOW);
+    let aim = super::Aim::new(start.aim.target, WINDOW.opens_in, (790., 590.));
+    assert!(matches!(aim.selection(), Some(Selection::Window { .. })));
+}
+
+#[test]
+fn a_key_held_since_before_a_sheet_opened_stays_under_it() {
+    let mut picker = picker(&SETUP);
+    let key = |picker: &mut Picker, held| picker.key(&press("x", held), None, Default::default());
+    assert!(matches!(key(&mut picker, false), Reply::Ignored));
+    picker.show_modes();
+    assert!(matches!(key(&mut picker, true), Reply::Handled));
+}
+
 proptest! {
     #[test]
     fn no_key_reaches_a_mode_the_caller_does_not_offer(
@@ -296,12 +325,7 @@ proptest! {
             selection: Selection::Region { start: (10., 10.), end: (90., 90.) },
         };
         for key in keys {
-            let event = KeyDownEvent {
-                keystroke: Keystroke::parse(key).unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            };
-            let reply = picker.key(&event, Some(&last), Default::default());
+            let reply = picker.key(&press(key, false), Some(&last), Default::default());
             prop_assert!(modes.contains(&picker.mode()), "{key} reached {:?}", picker.mode());
             if key == "ctrl-a" && !modes.contains(&Mode::Display) {
                 prop_assert!(!matches!(reply, Reply::Tell(_)));

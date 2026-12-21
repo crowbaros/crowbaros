@@ -173,6 +173,10 @@ impl FreshPress {
         self.0 = true;
     }
 
+    pub(crate) fn is_required(&self) -> bool {
+        self.0
+    }
+
     pub(crate) fn refuses(&mut self, event: &MouseDownEvent, stale: bool, covered: bool) -> bool {
         if stale || (!covered && self.0 && event.click_count > 1) {
             return true;

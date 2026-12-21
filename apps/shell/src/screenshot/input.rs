@@ -155,10 +155,8 @@ impl Overlay {
             return;
         }
         match &mut self.screen {
-            Screen::Pick(picker) => {
-                if !picker.dragging() {
-                    self.set_sheet(None);
-                }
+            Screen::Pick(_) => {
+                self.set_sheet(None);
                 if let Screen::Pick(picker) = &mut self.screen {
                     picker.toggle_shortcuts();
                 }
