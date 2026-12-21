@@ -908,6 +908,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         BTreeSet::from(
             [
                 "add-provider",
+                "agent-home",
                 "answer",
                 "archive",
                 "cancel-project-copy",
@@ -966,6 +967,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         BTreeSet::from(
             [
                 "activity",
+                "agent-home",
                 "changes",
                 "commands",
                 "default-mode",
@@ -1574,6 +1576,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(source["passage"], json!({"offset":0,"text":"Ask first","bytes":9}));
     record(hits, &mut seen_replies, &mut seen_events);
     record(stale, &mut seen_replies, &mut seen_events);
+    let resolved = ask_lever(&mut person, example("agent-home"));
+    assert_eq!(
+        &resolved,
+        blocks.iter().find(|block| block["reply"] == "agent-home").unwrap()
+    );
+    record(resolved, &mut seen_replies, &mut seen_events);
     for op in ["add-provider", "set-capabilities"] {
         let result = ask_lever(&mut person, example(op));
         assert_eq!(result["reply"], "capability-status", "{result}");

@@ -1201,7 +1201,7 @@ pub(crate) fn status(lever: &mut Connection) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
-fn ago(seconds: u64) -> String {
+pub(crate) fn ago(seconds: u64) -> String {
     let count = |count: u64, unit: &str| format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" });
     match seconds {
         0..60 => "just now".to_string(),

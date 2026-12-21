@@ -31,6 +31,7 @@ crowbar-agent --resume ID --unqueue Q  # take back message Q that waits in a thr
 crowbar-agent --resume ID (--project N [--place DIR] | --path DIR)
                                        # make a thread a project in ~/Projects/N or DIR
 crowbar-agent --stop ID                # stop a thread and its attached work
+crowbar-agent home --help              # manage personal instructions and skills
 crowbar-agent harnesses                # list harness instances and their state
 crowbar-agent harnesses check [ID]     # re-probe harness instance state
 crowbar-agent harnesses add ID KIND PROGRAM [--name N] [--accent #RRGGBB]
@@ -360,7 +361,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `promote`, `reviewers`, `review`, `research`, `efforts`, `commands`,
+- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `promote`, `reviewers`, `review`, `research`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.
@@ -372,6 +373,56 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 | 2 | The command line asks for nothing the client does |
 | 75 | Lever let the client go for falling behind, and the turn goes on: `--resume ID` picks it up |
 | 130 | Ctrl-C stopped the turn or left while waiting on Lever |
+
+## Personal instructions and skills
+
+Save Markdown in the [Agent's home](../README.md#personal-instructions-and-skills).
+The first save creates a private Git repository at `~/.crowbar-agent`.
+Keep credentials and private machine details out of the text. Git keeps
+the earlier versions after you remove a file.
+
+```sh
+printf '%s\n' 'Check the examples.' | crowbar-agent home edit global/instructions/style.md
+crowbar-agent home edit global/skills/check/SKILL.md < SKILL.md
+crowbar-agent home list
+crowbar-agent home read global/instructions/style.md > draft.md
+```
+
+`read` writes the Markdown to standard output and the revision to standard
+error. Edit the draft outside the Agent's home. For the following commands,
+use the full commit ID you read for `REV` and a version you want to restore
+for `OLD`.
+
+```sh
+crowbar-agent home edit global/instructions/style.md --expect REV < draft.md
+crowbar-agent home history global/instructions/style.md
+crowbar-agent home read global/instructions/style.md --at OLD
+crowbar-agent home recover global/instructions/style.md OLD --expect REV
+crowbar-agent home remove global/instructions/style.md --expect REV
+crowbar-agent home recover global/instructions/style.md OLD
+```
+
+Each save prints its revision. Use that revision for the next change.
+If the file changed, read it again and compare it with your draft. If
+you made edits directly in the checkout, review them in Git before saving.
+`history` shows how to ask for older versions when there are more.
+
+Replace `global` with `machine/ID`, `harness/ID` or `project/ID` to limit
+a definition to that scope. Pick a short machine label. Find the instance
+and project IDs with the first two commands below.
+
+```sh
+crowbar-agent harnesses
+crowbar-agent home projects
+crowbar-agent home resolve --machine desk --harness one --project p-a
+```
+
+`resolve` shows which personal files apply. When the same kind and name
+appear more than once, the project wins, followed by the harness, machine
+and global scopes. The other paths show whether the text matches or
+conflicts. Omit a flag to leave out that scope. Append `--json` to any
+definition command to read its result as JSON. These commands do not
+start a thread, edit repository guidance or change a harness's access.
 
 ## Generating and editing images
 

@@ -299,6 +299,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
         WireReply::ReviewTargets { .. }
         | WireReply::TitleModel { .. }
+        | WireReply::AgentHome(_)
         | WireReply::CapabilityStatus(_)
         | WireReply::ThreadImageStatus(_)
         | WireReply::GeneratedImage(_)

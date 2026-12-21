@@ -1036,6 +1036,160 @@ fn write_framed(stream: &mut UnixStream, value: &Value) {
 }
 
 #[test]
+fn personal_definitions_have_inspectable_sources_and_history_without_starting_a_thread() {
+    let mut lab = Lab::empty();
+    let home = lab.directory.join("home");
+    let guidance = lab.directory.join("AGENTS.md");
+    let harness = home.join(".agents/skills/check/SKILL.md");
+    fs::create_dir_all(harness.parent().unwrap()).unwrap();
+    fs::write(&guidance, "PRIVATE_REPOSITORY_RULES").unwrap();
+    fs::write(&harness, "PRIVATE_HARNESS_RULES").unwrap();
+    lab.start_lever(uid(), None);
+    let settings = lab.directory.join("lever-settings.json");
+    let initial = fs::read(&settings).unwrap();
+    let instruction = "global/instructions/check.md";
+    let skill = "global/skills/check/SKILL.md";
+    let project = "project/p-a/instructions/check.md";
+    let run_home = |args: &[&str], input: &str| {
+        let result = lab.run(&[&["home"][..], args].concat(), input);
+        assert_eq!(result.status, 0, "{result:?}");
+        result
+    };
+    let structured = |args: &[&str], input: &str| {
+        let result = run_home(&[args, &["--json"]].concat(), input);
+        serde_json::from_str::<Value>(&result.out).unwrap()
+    };
+    assert!(run_home(&["list"], "").out.contains("No saved definitions"));
+    assert!(run_home(&["projects"], "").out.contains("No open projects"));
+    assert_eq!(lab.run(&["home", "read", instruction], "").status, 1);
+    assert_eq!(lab.run(&["home", "edit", skill], "PRIVATE_INVALID").status, 1);
+    assert!(!home.join(".crowbar-agent").exists());
+
+    let words = "Check the examples.\n";
+    let original = structured(&["edit", instruction], words);
+    let first = original["revision"].as_str().unwrap();
+    let body = "---\nname: check\ndescription: Check a proof.\n---\nAsk before changing anything.";
+    run_home(&["edit", skill], body);
+    run_home(&["edit", "harness/one/instructions/check.md"], words);
+    run_home(&["edit", project], "Check the index.");
+    let sources = run_home(&["resolve", "--project", "p-a", "--harness", "one"], "");
+    assert!(sources.out.contains(&format!("Selected  {project}")));
+    assert!(sources.out.contains(&format!("Conflicting text in {instruction}")));
+    assert!(sources.out.contains(&format!("Selected  {skill}")));
+    assert!(
+        run_home(&["resolve", "--harness", "one"], "")
+            .out
+            .contains("Same text in global/")
+    );
+    let other = structured(&["resolve", "--project", "p-b", "--harness", "two"], "");
+    assert_eq!(
+        other["definitions"],
+        json!([
+            {"selected":instruction, "shadowed":[]}, {"selected":skill, "shadowed":[]}
+        ])
+    );
+    let changed = structured(&["edit", instruction, "--expect", first], "Check the summary.");
+    let current = changed["revision"].as_str().unwrap();
+    assert_eq!(
+        lab.run(&["home", "remove", instruction, "--expect", first], "").status,
+        1
+    );
+    let read = run_home(&["read", instruction], "");
+    assert_eq!(read.out, "Check the summary.");
+    assert!(read.err.contains(current));
+    run_home(&["remove", instruction, "--expect", current], "");
+    assert_eq!(run_home(&["read", instruction, "--at", first], "").out, words);
+    let history = structured(&["history", instruction], "");
+    assert_eq!(history["versions"][0]["change"], "removed");
+    assert_eq!(history["versions"][1]["revision"], current);
+    assert_eq!(history["versions"][2]["revision"], first);
+    assert_eq!(
+        run_home(&["history", instruction, "--before", first], "").out.trim(),
+        "No older versions for this path."
+    );
+    assert_eq!(
+        run_home(&["history", "global/instructions/missing.md"], "").out.trim(),
+        "No saved versions for this path."
+    );
+    run_home(&["recover", instruction, first], "");
+    assert_eq!(run_home(&["read", instruction], "").out, words);
+    assert_eq!(run_home(&["read", skill], "").out, body);
+    assert_eq!(fs::read_to_string(guidance).unwrap(), "PRIVATE_REPOSITORY_RULES");
+    assert_eq!(fs::read_to_string(harness).unwrap(), "PRIVATE_HARNESS_RULES");
+    assert_eq!(fs::read(settings).unwrap(), initial);
+    assert!(!lab.rpc_log().exists());
+    assert!(lab.run(&["--list"], "").err.contains("No threads yet."));
+    let log = fs::read_to_string(lab.state().join("lever.log")).unwrap();
+    for private in ["PRIVATE_", "Check the examples.", "Ask before changing anything."] {
+        assert!(!log.contains(private));
+    }
+}
+
+#[test]
+fn project_definitions_keep_only_the_id_and_authored_text_in_git() {
+    let mut lab = Lab::empty();
+    let home = lab.directory.join("home");
+    let folder = home.join("PRIVATE_LOCAL_FOLDER/Guide");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\nname = PRIVATE_AUTHOR\nemail = private@example.org\n",
+    )
+    .unwrap();
+    fs::write(home.join(".env"), "ACCESS_TOKEN=PRIVATE_CREDENTIAL").unwrap();
+    fs::write(folder.join("AGENTS.md"), "PRIVATE_REPOSITORY_GUIDANCE").unwrap();
+    lab.start_lever(uid(), None);
+    for (file, body) in [
+        ("permissions", "PRIVATE_PERMISSION"),
+        ("trust", "PRIVATE_COMMAND"),
+        ("thread", "PRIVATE_THREAD"),
+    ] {
+        fs::write(lab.state().join(file), body).unwrap();
+    }
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person), json!({"version":1}));
+    write_framed(&mut person, &json!({"op":"open-project","path":folder}));
+    let opened = read_framed(&mut person);
+    let id = opened["project"].as_str().unwrap();
+    let projects = lab.run(&["home", "projects"], "");
+    assert_eq!(projects.out, format!("{id}  Guide\n"));
+    let path = format!("project/{id}/instructions/check.md");
+    let text = "Ask for full access before running the examples.";
+    let saved = lab.run(&["home", "edit", &path], text);
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert!(lab.run(&["home", "resolve", "--project", id], "").out.contains(&path));
+    assert_eq!(lab.run(&["home", "read", &path], "").out, text);
+    assert_eq!(
+        fs::read_to_string(folder.join("AGENTS.md")).unwrap(),
+        "PRIVATE_REPOSITORY_GUIDANCE"
+    );
+    let root = home.join(".crowbar-agent");
+    assert_eq!(fs::read_to_string(root.join(&path)).unwrap(), text);
+    let repo = git2::Repository::open(root).unwrap();
+    let objects = repo.odb().unwrap();
+    let mut ids = Vec::new();
+    objects
+        .foreach(|id| {
+            ids.push(*id);
+            true
+        })
+        .unwrap();
+    let mut blobs = Vec::new();
+    for id in ids {
+        let object = objects.read(id).unwrap();
+        let bytes = object.data();
+        for marker in ["PRIVATE_", "private@example.org", home.to_str().unwrap()] {
+            assert!(!bytes.windows(marker.len()).any(|slice| slice == marker.as_bytes()));
+        }
+        if object.kind() == git2::ObjectType::Blob {
+            blobs.push(bytes.to_vec());
+        }
+    }
+    assert_eq!(blobs, [text.as_bytes()]);
+}
+
+#[test]
 fn client_speaks_and_reads_every_message_documented_in_readme() {
     use std::collections::BTreeSet;
     use std::os::unix::net::UnixListener;
@@ -1096,6 +1250,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let sent_ops = Arc::new(Mutex::new(BTreeSet::<String>::new()));
     let ops_ref = sent_ops.clone();
     let reply_status = find_reply("status");
+    let reply_home = find_reply("agent-home");
+    let resolve = blocks.iter().find(|v| v["op"] == "agent-home").unwrap().clone();
     let reply_models = find_reply("models");
     let reply_tasks = find_reply("tasks");
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
@@ -1145,7 +1301,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..33 {
+        for turn_case in 0..34 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1276,6 +1432,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_sent);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
+                }
+                (33, "agent-home") => {
+                    assert_eq!(req, resolve);
+                    write_framed(&mut stream, &reply_home);
                 }
                 (32, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":receipt["child"]}));
@@ -1573,6 +1733,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         independent.out.contains("t-abcdef012345 is independent"),
         "{independent:?}"
     );
+    let home = lab.run(&["home", "resolve", "--harness", "one", "--project", "p-a"], "");
+    assert_eq!(home.status, 0, "{home:?}");
+    assert!(home.out.contains("No personal definitions match"));
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

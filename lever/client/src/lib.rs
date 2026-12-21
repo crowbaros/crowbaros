@@ -8,6 +8,7 @@ mod cli;
 mod commands;
 mod connection;
 mod ended;
+mod home;
 mod links;
 mod onboarding;
 mod render;
@@ -32,6 +33,17 @@ pub fn run() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        Ok(Command::HomeHelp) => {
+            println!("{}", home::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Home { mut request, json }) => {
+            if let Err(why) = home::input(&mut request) {
+                eprintln!("crowbar-agent: {why}");
+                return ExitCode::from(2);
+            }
+            Command::Home { request, json }
+        }
         Ok(Command::Version) => {
             println!("crowbar-agent {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -39,7 +51,12 @@ pub fn run() -> ExitCode {
         Ok(Command::Login { instance }) => return onboarding::login(instance.as_deref()),
         Ok(asked) => asked,
         Err(why) => {
-            eprintln!("crowbar-agent: {why}\n{USAGE}");
+            let usage = if args.first().is_some_and(|arg| arg == "home") {
+                home::USAGE
+            } else {
+                USAGE
+            };
+            eprintln!("crowbar-agent: {why}\n{usage}");
             return ExitCode::from(2);
         }
     };
@@ -101,6 +118,8 @@ pub fn run() -> ExitCode {
         } => commands::make_project(&mut lever, thread, name.as_deref(), place.as_deref(), path.as_deref()),
         Command::DefaultMode { mode } => commands::default_mode(&mut lever, mode.as_deref()),
         Command::DefaultStart { update } => commands::default_start(&mut lever, update.clone()),
+        Command::Home { request, json } => home::execute(&mut lever, request, *json),
+        Command::HomeProjects => home::projects(&mut lever),
         Command::Harnesses => commands::harnesses(&mut lever),
         Command::HarnessesCheck { instance } => commands::harnesses_check(&mut lever, instance.as_deref()),
         Command::HarnessesAdd(opts) => commands::harnesses_add(&mut lever, opts),
@@ -126,7 +145,7 @@ pub fn run() -> ExitCode {
         Command::CapabilityStatus { json } => commands::capability_status(&mut lever, *json),
         Command::GenerateImage(args) => commands::generate_image(&mut lever, args),
         Command::Status => commands::status(&mut lever),
-        Command::Login { .. } | Command::Help | Command::Version => Ok(Ended::Done),
+        Command::Login { .. } | Command::Help | Command::HomeHelp | Command::Version => Ok(Ended::Done),
     };
     const {
         assert!(128 + libc::SIGINT == 130);

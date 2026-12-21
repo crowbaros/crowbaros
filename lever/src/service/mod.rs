@@ -1578,6 +1578,14 @@ impl Service {
         self.pending_actions.cancel_peer(peer_id);
     }
 
+    pub(crate) fn set_person_home(&mut self, home: PathBuf) {
+        self.pending_actions.set_person_home(home);
+    }
+
+    fn agent_home(&mut self, peer: u64, request: crowbar_protocol::lever::AgentHomeRequest) -> wire::RequestOutcome {
+        self.pending_actions.agent_home(peer, request)
+    }
+
     fn store_dir(&self) -> Option<PathBuf> {
         self.store.path().parent().map(Path::to_path_buf)
     }
