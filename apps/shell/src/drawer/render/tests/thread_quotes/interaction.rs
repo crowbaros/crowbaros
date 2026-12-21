@@ -24,7 +24,11 @@ fn check_dialog_position(win: &mut VisualTestContext, clear: gpui::Bounds<gpui::
 #[gpui::test]
 fn the_menu_and_comment_leave_a_sent_quotes_source_in_view(cx: &mut TestAppContext) {
     cx.update(crowbar_ui::load_fonts);
-    for width in [320., 427., 760.] {
+    for (width, title) in [
+        (320., "Release plan"),
+        (427., "Release plan for the summer ferry schedule and harbor map"),
+        (760., "Release plan"),
+    ] {
         let sent = format!("{HEADER}\n> the second option\n\nIs this cheaper?");
         let (view, win) = drawer_with(
             cx,
@@ -32,6 +36,11 @@ fn the_menu_and_comment_leave_a_sent_quotes_source_in_view(cx: &mut TestAppConte
                 {"turn":1,"message":"Which?","state":"done","answer":ANSWER},
                 {"turn":2,"message":sent,"state":"done","answer":"Yes."}
             ]),
+        );
+        projects::deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[{"thread":THREAD,"title":title,"state":"done"}]}),
         );
         win.simulate_resize(size(px(width), px(960.)));
         win.run_until_parked();
@@ -41,7 +50,10 @@ fn the_menu_and_comment_leave_a_sent_quotes_source_in_view(cx: &mut TestAppConte
         let (source, selected) = view.read_with(win, |v, _| {
             let frame = v.quotes.last_frame.borrow();
             let scope = frame.scope_segments("turn-user-2");
-            assert!(scope[0].display_text.contains("Release plan"));
+            assert!(scope[0].display_text.contains(title));
+            if title != "Release plan" {
+                assert!(scope[0].bounds.size.height > scope[0].layout.line_height());
+            }
             (
                 scope[0].bounds,
                 frame.selection_bounds(v.quotes.selection.as_ref().unwrap()).unwrap(),
