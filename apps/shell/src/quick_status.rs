@@ -324,8 +324,32 @@ pub(crate) struct QuickStatus {
     pub(crate) transfer: TransferQuickState,
     pub(crate) brightness: BrightnessState,
     pub(crate) display_scale: DisplayScaleQuickState,
-    /// The text size the shell saved last, until the saved appearance next arrives.
-    pub(crate) text_size: Option<TextSize>,
+    /// A text size the shell saved that the appearance it shows has not reached yet.
+    pub(crate) text_size: Option<SavedTextSize>,
+}
+
+/// A text size and the revision of the saved appearance that carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SavedTextSize {
+    pub(crate) size: TextSize,
+    pub(crate) revision: u64,
+}
+
+impl QuickStatus {
+    /// Notes a size the launcher saved at `revision`, unless the appearance
+    /// already shown, at `shown`, is as new.
+    pub(crate) fn text_size_saved(&mut self, size: TextSize, revision: u64, shown: u64) {
+        if revision > shown && self.text_size.is_none_or(|noted| revision > noted.revision) {
+            self.text_size = Some(SavedTextSize { size, revision });
+        }
+    }
+
+    /// Forgets the noted size once the appearance shown has reached it.
+    pub(crate) fn appearance_shown(&mut self, revision: u64) {
+        if self.text_size.is_some_and(|noted| revision >= noted.revision) {
+            self.text_size = None;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

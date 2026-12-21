@@ -333,8 +333,10 @@ fn control(label: &'static str, action: impl Action, p: UiPalette) -> gpui::Stat
         .id(label)
         .role(gpui::Role::Button)
         .aria_label(label)
-        .px_3()
-        .py_1()
+        .h(p.grow(29.))
+        .px(px(12.))
+        .flex()
+        .items_center()
         .rounded_md()
         .cursor_pointer()
         .text_size(p.interface.px(13.))
@@ -666,7 +668,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_toolbar_grows_with_the_text_size_and_keeps_its_controls_apart(cx: &mut TestAppContext) {
+    fn the_toolbar_grows_with_larger_text_never_shrinks_and_keeps_its_controls_apart(cx: &mut TestAppContext) {
         use crowbar_ui::crowbar_theme::typography::TextSize;
 
         let dir = tempfile::tempdir().unwrap();
@@ -712,7 +714,7 @@ mod tests {
                 heights.push(tree.find(gpui::Role::Button, "Save").unwrap().bounds.unwrap().height());
             }
             assert!(
-                heights[0] < heights[1] && heights[1] < heights[2],
+                (heights[0] - heights[1]).abs() < 0.5 && heights[1] < heights[2],
                 "{width}: {heights:?}"
             );
         }

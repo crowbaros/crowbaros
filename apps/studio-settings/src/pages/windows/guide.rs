@@ -364,7 +364,7 @@ impl Render for Guide {
                             } else {
                                 12.
                             }))
-                            .when(compact, |d| d.line_height(px(16.)))
+                            .when(compact, |d| d.line_height(p.interface.line(16.)))
                             .child(
                                 div()
                                     .id("guide-title")
@@ -405,8 +405,8 @@ impl Render for Guide {
                     } else {
                         16.
                     }))
-                    .child(save.when(small, |d| crate::layout::small(p, d).h(px(30.))))
-                    .child(cancel.when(small, |d| crate::layout::small(p, d).h(px(30.)))),
+                    .child(save.when(small, |d| crate::layout::small(p, d).h(p.grow(30.))))
+                    .child(cancel.when(small, |d| crate::layout::small(p, d).h(p.grow(30.)))),
             )
     }
 }

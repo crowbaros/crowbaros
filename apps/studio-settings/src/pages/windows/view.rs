@@ -173,7 +173,7 @@ impl View<'_> {
             .max_w_full()
             .px(px(10.))
             .when(Layout::fit(self.w) == Layout::Compact, |d| {
-                d.h(px(32.)).px(px(7.)).text_size(p.interface.px(TEXT_SUPPORTING))
+                d.h(p.grow(32.)).px(px(7.)).text_size(p.interface.px(TEXT_SUPPORTING))
             })
             .map(|d| crate::scroll::target(d, focus.is_focused(self.w)))
     }

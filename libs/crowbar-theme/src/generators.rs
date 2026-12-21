@@ -8,7 +8,6 @@ use crate::{
 };
 use std::fmt::Write as _;
 
-/// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
 /// The GSettings schema GTK reads its interface settings from, and the namespace the portal serves them in.
 pub const GTK_INTERFACE_SETTINGS: &str = "org.gnome.desktop.interface";
 /// The key of GTK's text scaling factor in [`GTK_INTERFACE_SETTINGS`].
@@ -32,6 +31,7 @@ fn foot_font(size: TextSize) -> Option<String> {
     (!size.is_default()).then(|| format!("font={FOOT_FONT}:size={points}"))
 }
 
+/// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
 pub fn render_foot_ini(active: &ActiveTheme) -> String {
     let c = &active.colors;
     let initial = if active.studio || active.appearance.is_dark() {

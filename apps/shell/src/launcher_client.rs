@@ -395,10 +395,10 @@ impl LauncherClient {
             .map(|saved| saved.notice)
     }
 
-    /// Saves the person's text size for every theme and display.
-    pub(crate) fn set_text_size(&self, size: crowbar_theme::typography::TextSize) -> Result<(), String> {
+    /// Saves the person's text size for every theme and display, and gives the revision that carries it.
+    pub(crate) fn set_text_size(&self, size: crowbar_theme::typography::TextSize) -> Result<u64, String> {
         self.theme_applied(&Request::SetTextSize { px: size.px() }, None)
-            .map(drop)
+            .map(|applied| applied.revision)
             .map_err(|error| error.to_string())
     }
 

@@ -28,7 +28,7 @@ pub(crate) fn activity_mark(
     let m = model.read(cx);
     let state = m.agent.state();
     let mark = state.mark();
-    let p = m.palette();
+    let p = bar_width.map_or(m.palette(), |width| crate::ui::bar_palette(m.palette(), width));
     if m.agent.stopping() {
         return Some(
             div()

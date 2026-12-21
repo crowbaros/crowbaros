@@ -24,6 +24,17 @@ pub(crate) fn bar_strip(text: TextSize) -> f32 {
     text.grow(BAR_HEIGHT)
 }
 
+/// The width below which a bar is cramped: too narrow to hold larger text beside its controls.
+pub(crate) const BAR_CRAMPED_BELOW: f32 = 600.;
+
+/// `p` as a bar `width` wide draws it: the person's text size, or the default in a cramped bar.
+pub(crate) fn bar_palette(mut p: crate::theme::Palette, width: f32) -> crate::theme::Palette {
+    if width < BAR_CRAMPED_BELOW {
+        p.ui = p.ui.cramped(TextSize::DEFAULT);
+    }
+    p
+}
+
 /// The dock's layer, with room above the dock for one line of its label.
 pub(crate) fn dock_layer_height(text: TextSize) -> f32 {
     DOCK_LAYER_HEIGHT - DOCK_LABEL_LINE + text.grow(DOCK_LABEL_LINE)

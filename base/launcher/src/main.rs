@@ -762,8 +762,7 @@ impl ShellServer {
                 "appearance-watch",
                 move |stream| {
                     let follow = |saved: &crowbar_theme::store::SavedAppearance| {
-                        let size = saved.preferences().text_size;
-                        writes.text_scaling.follow(&person, size, &mut SystemRunner);
+                        writes.text_scaling.want(saved.preferences().text_size);
                     };
                     appearance_watch::serve(&person, stream, &writes.trials, &buffered, &follow);
                     writes.trials.set_locked(true);
@@ -915,6 +914,11 @@ fn run(args: &[String]) -> Result<(), String> {
     let person_listener = listen_person(&person_socket(person.uid))
         .map_err(|e| format!("The launcher could not bind the person socket: {e}"))?;
     let writes = Arc::new(WriteLocks::default());
+    std::thread::spawn({
+        let writes = Arc::clone(&writes);
+        let person = person.clone();
+        move || writes.text_scaling.run(&person, &mut SystemRunner)
+    });
     let person_server = Arc::new(PersonServer {
         person: person.clone(),
         writes: Arc::clone(&writes),
@@ -1096,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn gsettings_takes_each_new_text_size_once_as_the_person_and_again_after_a_failure() {
+    fn gsettings_takes_the_latest_wanted_text_size_once_as_the_person_and_again_after_a_failure() {
         use crowbar_theme::typography::TextSize;
 
         let home = tempfile::tempdir().unwrap();
@@ -1108,8 +1112,21 @@ mod tests {
         };
         let mut runner = FakeRunner::with_outputs([answer(false), answer(true), answer(true)].into());
         let scaling = gtk_text::TextScaling::default();
-        for px in [18, 18, 18, 13, 13] {
-            scaling.follow(&alex, TextSize::new(px).unwrap(), &mut runner);
+        let size = |px| TextSize::new(px).unwrap();
+        assert!(!scaling.give(&alex, &mut runner));
+        for (wanted, ran) in [
+            (vec![18], true),
+            (vec![], false),
+            (vec![18], true),
+            (vec![18], false),
+            (vec![11, 20, 13], true),
+            (vec![13], false),
+        ] {
+            for px in &wanted {
+                scaling.want(size(*px));
+            }
+            assert_eq!(scaling.give(&alex, &mut runner), ran, "{wanted:?}");
+            assert!(!scaling.give(&alex, &mut runner), "{wanted:?}");
         }
         let ran: Vec<_> = runner
             .outputs_ran
@@ -3468,6 +3485,22 @@ esac
         accept.join().unwrap();
         home.save_wallpaper([0x73; 16]);
         expect_revision(&mut events, 2);
+        let mut gsettings = FakeRunner::with_outputs(
+            [CommandOutput {
+                success: true,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }]
+            .into(),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !server.writes.text_scaling.give(&server.person, &mut gsettings) {
+            assert!(std::time::Instant::now() < deadline, "the watch noted no text size");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(gsettings.outputs_ran.len(), 1);
+        assert_eq!(gsettings.outputs_ran[0].program, "/usr/bin/gsettings");
+        assert_eq!(gsettings.outputs_ran[0].args.last().map(String::as_str), Some("1.0"));
         drop(events);
         wait_until(
             || server.appearance_watch.active.load(Ordering::Acquire) == 0,

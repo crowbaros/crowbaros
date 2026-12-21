@@ -24,7 +24,7 @@ enum Update {
     Transfer(TransferQuickState),
     DisplayScales(DisplayScaleQuickState),
     DisplayScale { output: String, scale_120: u32 },
-    TextSize(TextSize),
+    TextSize { size: TextSize, revision: u64 },
 }
 
 impl DeviceRequest {
@@ -87,7 +87,9 @@ impl Change {
                 .set_output_scale(&output, scale_120)
                 .map(|()| Update::DisplayScale { output, scale_120 })
                 .map_err(|e| e.to_string()),
-            Self::TextSize(size) => launcher.set_text_size(size).map(|()| Update::TextSize(size)),
+            Self::TextSize(size) => launcher
+                .set_text_size(size)
+                .map(|revision| Update::TextSize { size, revision }),
         }
     }
 
@@ -106,10 +108,13 @@ impl Change {
 }
 
 impl Update {
-    fn publish(self, status: &mut QuickStatus) -> Option<Event> {
+    fn publish(self, status: &mut QuickStatus, appearance_shown: u64) -> Option<Event> {
         match self {
             Self::All(current) => {
-                *status = current;
+                *status = QuickStatus {
+                    text_size: status.text_size,
+                    ..current
+                };
                 None
             }
             Self::Audio(audio, kind) => {
@@ -151,8 +156,8 @@ impl Update {
                 status.display_scale.update_scale(&output, scale_120);
                 None
             }
-            Self::TextSize(size) => {
-                status.text_size = Some(size);
+            Self::TextSize { size, revision } => {
+                status.text_size_saved(size, revision, appearance_shown);
                 None
             }
         }
@@ -224,8 +229,9 @@ fn run(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
                 let outcome = result.as_ref().map(drop).map_err(Clone::clone);
                 let next = model.update(cx, |m, _| {
                     let next = m.quick_requests.finish(outcome);
+                    let shown = m.appearance_revision;
                     if let Ok(update) = result
-                        && let Some(event) = update.publish(&mut m.quick_status)
+                        && let Some(event) = update.publish(&mut m.quick_status, shown)
                         && !request.superseded_by(next.as_ref())
                     {
                         let _ = m.tx.send(event);

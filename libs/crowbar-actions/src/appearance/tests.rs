@@ -3871,6 +3871,30 @@ fn typography_actions_retain_a_locked_choice_and_expose_the_adjustment_underneat
 }
 
 #[test]
+fn undoing_and_restoring_a_text_size_rewrite_the_terminal_settings_that_carry_it() {
+    let fx = Fixture::new("text-size-terminal");
+    let foot = || fs::read_to_string(fx.paths.xdg_config_dir().join("foot/theme.ini")).unwrap();
+    let larger = "font=IBM Plex Mono:size=16\n";
+    run_json("appearance", "set", json!({"text_size": 20}), &fx.paths).unwrap();
+    assert!(foot().contains(larger), "{}", foot());
+    let undone = undo(&fx.paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(undone.fields, [AppearanceField::TextSize]);
+    assert_eq!(undone.appearance.text_size.px(), 13);
+    assert!(undone.applications.is_some());
+    assert!(!foot().contains("font="), "{}", foot());
+    let restored = restore(
+        &fx.paths,
+        &AppearanceRestoreArgs {
+            revision: 1,
+            expected_revision: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(restored.appearance.text_size.px(), 20);
+    assert!(foot().contains(larger), "{}", foot());
+}
+
+#[test]
 fn reviewing_an_undo_of_a_text_size_names_the_size_now_and_the_size_it_would_restore() {
     let fx = Fixture::new("text-size-review");
     let set = |px| {

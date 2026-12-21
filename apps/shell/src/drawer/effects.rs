@@ -675,8 +675,17 @@ impl MarkOverlay {
     }
 }
 
+fn mark_overlay_size(p: crate::theme::Palette) -> Size<Pixels> {
+    size(p.grow(super::MARK_OVERLAY_WIDTH), chip_height(p) + px(10.))
+}
+
 impl Render for MarkOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wanted = mark_overlay_size(self.model.read(cx).palette());
+        let viewport = window.viewport_size();
+        if (viewport.width - wanted.width).abs() >= px(1.) || (viewport.height - wanted.height).abs() >= px(1.) {
+            cx.defer_in(window, move |_, window, _| window.resize(wanted));
+        }
         let m = self.model.read(cx);
         let p = m.palette();
         let show_stop = m.agent.state().mark_shows_stop();
@@ -757,8 +766,8 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
                         MARK_LAYER,
                         Layer::Overlay,
                         Anchor::TOP | Anchor::RIGHT,
-                        p.grow(super::MARK_OVERLAY_WIDTH).into(),
-                        f32::from(chip_height(p)) + 10.,
+                        mark_overlay_size(p).width.into(),
+                        mark_overlay_size(p).height.into(),
                         Some(-1.),
                         KeyboardInteractivity::None,
                     ),

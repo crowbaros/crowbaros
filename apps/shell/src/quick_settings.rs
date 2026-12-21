@@ -416,14 +416,17 @@ pub(crate) fn read_devices(model: &Entity<Model>, cx: &mut App) -> async_channel
     input::dispatch_waiting(model, DeviceRequest::Read, cx)
 }
 
-/// Makes `change` as a Quick Settings control does, in order with the panel
-/// and media keys, and returns where its outcome arrives.
 /// The person's text size once every change the shell has queued lands.
 pub(crate) fn text_size(model: &Model) -> TextSize {
-    let saved = model.quick_status.text_size.unwrap_or(model.palette().text_size());
+    let saved = model
+        .quick_status
+        .text_size
+        .map_or(model.palette().text_size(), |noted| noted.size);
     model.quick_requests.text_size(saved)
 }
 
+/// Makes `change` as a Quick Settings control does, in order with the panel
+/// and media keys, and returns where its outcome arrives.
 pub(crate) fn change(
     model: &Entity<Model>,
     change: Change,

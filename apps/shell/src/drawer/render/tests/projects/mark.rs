@@ -970,6 +970,42 @@ fn the_working_mark_keeps_its_share_highlight_under_the_pointer(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_fullscreen_mark_resizes_its_layer_when_the_text_size_changes(cx: &mut TestAppContext) {
+    use crate::ui::text_sizes;
+
+    let (model, _bar) = desktop(cx, false, 1);
+    model.update(cx, |m, _| {
+        m.snapshot.workspace = 1;
+        m.snapshot.clients = vec![crate::compositor::Client {
+            fullscreen: true,
+            placement: Default::default(),
+            address: "0x1".into(),
+            output: "Virtual-2".into(),
+            workspace: crate::compositor::Workspace { id: 1 },
+            ..Default::default()
+        }];
+    });
+    assert!(cx.update(|cx| crate::drawer::sync_mark_overlay(&model, cx)));
+    let handle = model.read_with(cx, |m, _| m.mark_overlay.as_ref().unwrap().0);
+    let mut overlay = VisualTestContext::from_window(handle, cx);
+    let mut heights = Vec::new();
+    for pixels in [13, 20, 11] {
+        let p = text_sizes::set(&model, pixels, &mut overlay);
+        overlay.update(|w, _| w.refresh());
+        overlay.run_until_parked();
+        let asked = overlay.update(|w, _| w.bounds().size);
+        overlay.simulate_resize(asked);
+        overlay.run_until_parked();
+        let viewport = overlay.update(|w, _| w.viewport_size());
+        let chips = crate::drawer::mark::chip_height(p);
+        assert_eq!(viewport.height, chips + px(10.), "{pixels}");
+        assert_eq!(viewport.width, p.grow(crate::drawer::MARK_OVERLAY_WIDTH), "{pixels}");
+        heights.push(viewport.height);
+    }
+    assert!(heights[1] > heights[0] && heights[2] == heights[0], "{heights:?}");
+}
+
+#[gpui::test]
 fn fullscreen_controls_follow_their_own_display_without_a_pointer_move(cx: &mut TestAppContext) {
     let (model, _bar) = desktop(cx, false, 1);
     model.update(cx, |m, _| {

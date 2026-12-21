@@ -15,13 +15,10 @@ from desktop_session import AGENT_SUMMON, APPEARANCE_CONFIG
 from scenarios import compact_notifications, launcher_entries, portal
 
 FOOT_THEME = '.config/foot/theme.ini'
-# Each size, the font line foot's generated settings carry for it, and GTK's factor.
 SIZES = ((20, 'font=IBM Plex Mono:size=16', 17 / 11), (11, 'font=IBM Plex Mono:size=9', 9 / 11))
-# The least share of a window's pixels that moves when its text is laid out at another size.
 TEXT_CHANGE = 0.02
 CHROMIUM_PAGE = ('data:text/html,<title>Text size</title><body style="font:16px sans-serif">'
                  '<p>The quick brown fox jumps over the lazy dog.</p>')
-# A GTK 3 window with one line of text, large enough to be found on the display.
 GTK3_WINDOW = '''
 import ctypes
 gtk = ctypes.CDLL("libgtk-3.so.0")

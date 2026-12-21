@@ -150,9 +150,13 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
         }));
         cx.refresh_windows();
     });
-    for width in [
-        213., 240., 280., 320., 360., 400., 480., 520., 560., 600., 640., 720., 800., 940., 1280., 320.,
-    ] {
+    for (pixels, width) in crate::ui::text_sizes::WALK.into_iter().flat_map(|pixels| {
+        [
+            213., 240., 280., 320., 360., 400., 480., 520., 560., 600., 640., 720., 800., 940., 1280., 320.,
+        ]
+        .map(|width| (pixels, width))
+    }) {
+        crate::ui::text_sizes::set(&model, pixels, cx);
         let report = resized(&mut win, width);
         let scale = win.update(|w, _| w.scale_factor());
         let stop = model
@@ -160,12 +164,12 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
             .unwrap();
         assert!(
             stop.x >= 0. && stop.w >= 35. && stop.x + stop.w <= width,
-            "{width} {stop:?}"
+            "{pixels} px at {width} {stop:?}"
         );
         let timer = report.find(Role::Button, "Timer running, 05:00").unwrap();
         assert!(
             timer.bounds.unwrap().width() / f64::from(scale) >= 34.,
-            "{width} {timer:?}"
+            "{pixels} px at {width} {timer:?}"
         );
         for (role, name) in [
             (Role::Button, CLOCK),
@@ -174,7 +178,10 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
             (Role::Status, "Agent working"),
             (Role::Button, "Stop"),
         ] {
-            assert!(report.find(role, name).is_some(), "{width} missing {name}");
+            assert!(
+                report.find(role, name).is_some(),
+                "{pixels} px at {width} missing {name}"
+            );
         }
         assert!(
             report.controls.iter().any(|c| c.name.contains("Workspace 9")),

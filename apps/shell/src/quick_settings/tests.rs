@@ -926,22 +926,60 @@ fn size_of_compact_panel() -> gpui::Size<gpui::Pixels> {
 }
 
 #[gpui::test]
-fn the_text_size_readout_follows_the_saved_appearance_once_it_arrives(cx: &mut TestAppContext) {
+fn the_text_size_readout_shows_the_newest_saved_size_whichever_arrives_first(cx: &mut TestAppContext) {
+    use crate::quick_status::SavedTextSize;
     use crowbar_theme::typography::TextSize;
 
+    let size = |px| TextSize::new(px).unwrap();
+    let appearance = |revision, px| {
+        let mut update = crate::theme_catalog::fallback(true, None);
+        update.saved.revision = revision;
+        update.saved.preferences.text_size = size(px);
+        update.saved.catalog.active.text_size = size(px);
+        update
+    };
     let (model, mut win) = open(devices(), cx);
     let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
     let shown = |win: &mut VisualTestContext| panel.read_with(win, |panel, cx| panel.text_size(cx).px());
     assert_eq!(shown(&mut win), 13);
-    model.update(cx, |m, _| m.quick_status.text_size = TextSize::new(18));
+
+    let reply = |model: &Entity<Model>, cx: &mut TestAppContext, px, revision| {
+        model.update(cx, |m, _| {
+            let seen = m.appearance_revision;
+            m.quick_status.text_size_saved(size(px), revision, seen);
+        });
+    };
+    reply(&model, cx, 18, 7);
     assert_eq!(shown(&mut win), 18);
-    let mut update = crate::theme_catalog::fallback(true, None);
-    update.saved.revision = 7;
-    update.saved.preferences.text_size = TextSize::new(15).unwrap();
-    update.saved.catalog.active.text_size = TextSize::new(15).unwrap();
-    cx.update(|cx| assert!(crate::apply_appearance(&model, update, cx)));
+    cx.update(|cx| assert!(crate::apply_appearance(&model, appearance(6, 14), cx)));
+    assert_eq!(shown(&mut win), 18, "an older appearance leaves the newer saved size");
+    cx.update(|cx| assert!(crate::apply_appearance(&model, appearance(7, 18), cx)));
     assert_eq!(model.read_with(cx, |m, _| m.quick_status.text_size), None);
-    assert_eq!(shown(&mut win), 15);
+    assert_eq!(shown(&mut win), 18);
+
+    cx.update(|cx| assert!(crate::apply_appearance(&model, appearance(9, 15), cx)));
+    reply(&model, cx, 20, 8);
+    assert_eq!(model.read_with(cx, |m, _| m.quick_status.text_size), None);
+    assert_eq!(shown(&mut win), 15, "a late reply cannot replace a newer appearance");
+
+    reply(&model, cx, 16, 11);
+    reply(&model, cx, 12, 10);
+    assert_eq!(
+        model.read_with(cx, |m, _| m.quick_status.text_size),
+        Some(SavedTextSize {
+            size: size(16),
+            revision: 11
+        })
+    );
+    model.update(cx, |m, _| {
+        m.quick_status = QuickStatus {
+            text_size: m.quick_status.text_size,
+            ..devices()
+        };
+    });
+    assert_eq!(shown(&mut win), 16);
+    cx.update(|cx| assert!(crate::apply_appearance(&model, appearance(12, 14), cx)));
+    assert_eq!(shown(&mut win), 14, "a newer commit from elsewhere wins");
 }
 
 #[gpui::test]
