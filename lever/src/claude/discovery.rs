@@ -1,11 +1,10 @@
-use super::configured_dir;
 use super::protocol::is_valid_uuid;
 use super::transcript::{MAX_TRANSCRIPT, Transcript, projects};
+use super::{configured_dir, private_account};
 use crate::discovery::{Listing, SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{ExternalSession, HarnessConfig};
 use crate::keyring::Keyring;
 use crowbar_fs::dir_watcher::Target;
-use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -17,18 +16,18 @@ pub(crate) fn discoverer(
     _keyring: Option<Arc<dyn Keyring>>,
     sensitive_env: Vec<String>,
 ) -> Option<Box<dyn SessionDiscoverer>> {
-    let private = sensitive_env
-        .iter()
-        .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV));
+    if private_account(&sensitive_env) {
+        return None;
+    }
     Some(Box::new(ClaudeDiscovery {
-        root: (!private).then(|| configured_dir(config).join("projects")),
+        root: configured_dir(config).join("projects"),
         extra: config.watch_paths.clone(),
         cache: Mutex::default(),
     }))
 }
 
 struct ClaudeDiscovery {
-    root: Option<PathBuf>,
+    root: PathBuf,
     extra: Vec<PathBuf>,
     cache: Mutex<HashMap<PathBuf, Cached>>,
 }
@@ -55,9 +54,7 @@ impl ClaudeDiscovery {
 
 impl SessionDiscoverer for ClaudeDiscovery {
     fn watch_specs(&self) -> Vec<Target> {
-        let Some(root) = &self.root else {
-            return Vec::new();
-        };
+        let root = &self.root;
         let mut targets = watch_specs_from_paths(&self.extra);
         targets.push(Target {
             dir: root.clone(),
@@ -73,16 +70,12 @@ impl SessionDiscoverer for ClaudeDiscovery {
     }
 
     fn has_store_data(&self) -> bool {
-        self.root
-            .as_ref()
-            .is_some_and(|root| root.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        self.root.symlink_metadata().is_ok_and(|m| m.is_dir())
     }
 
     fn list_sessions(&self) -> Result<Listing, String> {
         let mut listing = Listing::default();
-        let Some(root) = &self.root else {
-            return Ok(listing);
-        };
+        let root = &self.root;
         let mut cache = HashMap::new();
         let mut sessions = BTreeMap::new();
         for dir in projects(root).map_err(|_| "Could not list Claude Code projects.")? {

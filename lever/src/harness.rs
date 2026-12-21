@@ -186,6 +186,7 @@ pub struct HarnessLaunchOptions {
     pub review_home: Option<PathBuf>,
     pub image_generation: Option<EphemeralImageSession>,
     pub session_continuation_key: Option<String>,
+    pub sensitive_env: Vec<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
     pub background_compaction: Option<bool>,

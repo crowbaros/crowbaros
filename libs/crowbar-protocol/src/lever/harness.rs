@@ -561,6 +561,30 @@ impl HarnessInstanceConfig {
         self.effective_env_from(std::env::var_os("HOME").as_deref(), default_opencode_config_dir)
     }
 
+    pub fn effective_env_with_secrets(
+        &self,
+        default_opencode_config_dir: Option<&Path>,
+        secrets: &[(String, super::SecretValue)],
+    ) -> Vec<(String, String)> {
+        if self.kind == HarnessKind::ClaudeCode
+            && secrets
+                .iter()
+                .any(|(key, _)| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV))
+        {
+            let mut resolved = self.clone();
+            resolved
+                .env
+                .extend(secrets.iter().map(|(key, value)| (key.clone(), value.as_str().into())));
+            return resolved.effective_env(default_opencode_config_dir);
+        }
+        let mut env = self.effective_env(default_opencode_config_dir);
+        for (key, value) in secrets {
+            env.retain(|(name, _)| name != key);
+            env.push((key.clone(), value.as_str().to_owned()));
+        }
+        env
+    }
+
     pub(super) fn effective_env_from(
         &self,
         home: Option<&OsStr>,

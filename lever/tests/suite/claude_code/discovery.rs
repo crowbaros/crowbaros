@@ -765,3 +765,45 @@ fn a_result_for_parallel_helpers_needs_an_unambiguous_link_to_each_child_file() 
     assert_eq!(helpers[2]["messages"][1]["text"], "Result for up");
     assert_eq!(helpers[3]["messages"][1]["text"], "Result for down");
 }
+
+#[test]
+fn changing_accounts_after_import_cannot_resume_the_same_session_id_in_another_store() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("work");
+    fs::create_dir(&cwd).unwrap();
+    let original = dir.0.join("account");
+    let other = dir.0.join("other");
+    fs::write(
+        session(&original, &cwd, FIRST),
+        dialogue(&cwd, FIRST, "Original", "First answer"),
+    )
+    .unwrap();
+    let (lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let thread = rows[0]["thread"].as_str().unwrap();
+    assert_eq!(resume(&mut peer, thread)["turns"][0]["answer"], "First answer");
+    drop(lever);
+
+    write_stub_account(&other, "other@example.org");
+    let target = session(&other, &cwd, FIRST);
+    let contents = dialogue(&cwd, FIRST, "Other", "Other answer");
+    fs::write(&target, &contents).unwrap();
+    let script = common::write_script(&dir.0, &json!({}));
+    let log = dir.0.join("other-spawns");
+    let instance = claude_instance_json("claude-code", "Claude Code", &script, Some(&log), Some(&other));
+    let (_lever, mut peer) = start_instance(&dir.0, instance);
+    let (_, turn) = send_to(&mut peer, Some(thread), None, "Continue here", &cwd);
+    let events = turn_events(&mut peer, thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.to_string().contains("original Claude Code account folder"))
+    );
+    assert_eq!(fs::read_to_string(target).unwrap(), contents);
+    assert!(
+        live_log_entries(&log)
+            .iter()
+            .all(|e| e["event"] != "spawn" || e["no_session_persistence"] == true)
+    );
+}

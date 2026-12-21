@@ -754,6 +754,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
         };
         let opts = HarnessLaunchOptions {
             session_continuation_key: None,
+            sensitive_env: Vec::new(),
             thread_id: is_thread.then(|| "t-init".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -878,6 +879,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
         &cfg,
         HarnessLaunchOptions {
             session_continuation_key: None,
+            sensitive_env: Vec::new(),
             thread_id: Some("t-stream".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -965,6 +967,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
         &cfg,
         HarnessLaunchOptions {
             session_continuation_key: None,
+            sensitive_env: Vec::new(),
             thread_id: Some("t-perm".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -1143,6 +1146,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
         &cfg,
         HarnessLaunchOptions {
             session_continuation_key: None,
+            sensitive_env: Vec::new(),
             thread_id: Some("t-steer".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -1210,6 +1214,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
             &cfg,
             HarnessLaunchOptions {
                 session_continuation_key: None,
+                sensitive_env: Vec::new(),
                 thread_id: Some("t-cancel".into()),
                 cgroup_dir: None,
                 mcp_server: None,
@@ -1325,6 +1330,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
         &cfg,
         HarnessLaunchOptions {
             session_continuation_key: None,
+            sensitive_env: Vec::new(),
             thread_id: Some("t-blk".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -1823,4 +1829,83 @@ fn claude_streams_thinking_and_compacting_status() {
         matches!(events.as_slice(), [HarnessEvent::Compaction { status: CompactionStatus::InProgress, session_id, id: None }] if session_id == "s-1"),
         "{events:?}"
     );
+}
+
+#[test]
+fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_recording_its_path() {
+    use super::ClaudeHarness;
+    use crate::harness::{Harness, HarnessEvent, HarnessLaunchOptions};
+    use crate::keyring::{Keyring, MemoryKeyring};
+    use crate::settings::{to_harness_config, to_harness_config_with_secrets};
+
+    let root = std::env::temp_dir().join(format!("claude-private-{}", new_uuid_v4()));
+    let keys = MemoryKeyring::unlocked();
+    for (key, relative, expected) in [
+        ("HOME", None, ".claude"),
+        ("HOME", Some("~/account"), "account"),
+        ("CLAUDE_CONFIG_DIR", Some("~/team/one"), "team/one"),
+        ("CLAUDE_CONFIG_DIR", Some("team/two"), "team/two"),
+    ] {
+        let mut instance = super::builtin_instance();
+        instance.enabled = true;
+        instance.program = "/bin/false".into();
+        instance.sensitive_env = vec![key.into()];
+        let home = root.join("private-home");
+        let account = home.join(expected);
+        std::fs::create_dir_all(account.join("projects")).unwrap();
+        let value = if key == "HOME" {
+            instance.config_dir = relative.map(String::from);
+            home.to_str().unwrap()
+        } else {
+            instance.env.insert("HOME".into(), home.display().to_string());
+            relative.unwrap()
+        };
+        keys.seed(&instance.id, key, value);
+        let scope = super::claude_continuation_key(&instance, &root);
+        let mut other = instance.clone();
+        other.id = "other".into();
+        assert_ne!(scope, super::claude_continuation_key(&other, &root));
+        assert!(super::discoverer(&to_harness_config(&instance), None, instance.sensitive_env.clone()).is_none());
+
+        let launch = |saved: Option<String>| {
+            let secrets = keys.read_env(&instance.id, &instance.sensitive_env).unwrap();
+            let cfg = to_harness_config_with_secrets(&instance, &secrets);
+            let options = HarnessLaunchOptions {
+                thread_id: Some("thread".into()),
+                session_continuation_key: saved,
+                sensitive_env: instance.sensitive_env.clone(),
+                ..Default::default()
+            };
+            ClaudeHarness::spawn_with_options(&cfg, options).unwrap()
+        };
+        let first = launch(None);
+        assert_eq!(super::configured_dir(&first.config), account);
+        if relative.is_some() {
+            assert!(
+                first
+                    .config
+                    .env
+                    .iter()
+                    .any(|(name, path)| name == "CLAUDE_CONFIG_DIR" && Path::new(path) == account)
+            );
+        }
+        let saved = first.session_continuation_key().unwrap().to_string();
+        assert!(!saved.contains("private-home") && !saved.contains(expected));
+        drop(first);
+        let id = new_uuid_v4();
+        let mut resumed = launch(Some(saved.clone()));
+        resumed.ensure_session("thread", 2, root.to_str().unwrap(), Some(&id), &[]);
+        assert!(resumed.resuming_existing && resumed.transport.is_some());
+        Box::new(resumed).kill_tree(&[]);
+
+        keys.seed(&instance.id, key, root.join("different").to_str().unwrap());
+        let mut changed = launch(Some(saved));
+        changed.ensure_session("thread", 3, root.to_str().unwrap(), Some(&id), &[]);
+        assert!(changed.transport.is_none());
+        assert!(matches!(
+            changed.pending_events.back(),
+            Some(HarnessEvent::SessionFailed { .. })
+        ));
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

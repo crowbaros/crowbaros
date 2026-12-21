@@ -42,6 +42,7 @@ use protocol::{
     set_permission_mode_request, stop_task_request, user_message_line,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -92,6 +93,7 @@ fn claude_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_con
 }
 
 fn configured_dir(config: &HarnessConfig) -> PathBuf {
+    let home = config.home_dir();
     config
         .env
         .iter()
@@ -99,7 +101,27 @@ fn configured_dir(config: &HarnessConfig) -> PathBuf {
         .find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV)
         .map(|(_, value)| value.trim())
         .filter(|s| !s.is_empty())
-        .map_or_else(|| config.home_dir().join(".claude"), PathBuf::from)
+        .map_or_else(
+            || home.join(".claude"),
+            |value| {
+                home.join(crowbar_protocol::lever::expand_tilde_from(
+                    value,
+                    Some(home.as_os_str()),
+                ))
+            },
+        )
+}
+
+fn private_account(sensitive_env: &[String]) -> bool {
+    sensitive_env
+        .iter()
+        .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV))
+}
+
+fn private_store_key(dir: &Path) -> String {
+    let canonical = crate::harness::canonicalize_best_effort(dir);
+    let fingerprint = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    format!("claude:store:{fingerprint:x}")
 }
 
 fn store_key(dir: &Path) -> String {
@@ -108,6 +130,9 @@ fn store_key(dir: &Path) -> String {
 }
 
 fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
+    if private_account(&instance.sensitive_env) {
+        return format!("claude:private-instance:{}", instance.id);
+    }
     store_key(&instance.claude_home(home_dir))
 }
 
@@ -229,6 +254,7 @@ struct PendingSubagentLaunch {
 pub(crate) struct ClaudeHarness {
     config: HarnessConfig,
     options: HarnessLaunchOptions,
+    private_store: Option<String>,
     home: PathBuf,
     plans_dir: PathBuf,
     is_probe_slot: bool,
@@ -301,7 +327,10 @@ impl ClaudeHarness {
         options: HarnessLaunchOptions,
     ) -> Result<Self, HarnessSpawnError> {
         let home = config.home_dir();
-        let plans_dir = configured_dir(config).join("plans");
+        let dir = configured_dir(config);
+        let private_store =
+            (options.review.is_none() && private_account(&options.sensitive_env)).then(|| private_store_key(&dir));
+        let plans_dir = dir.join("plans");
 
         let is_probe_slot = options.thread_id.is_none();
         let in_cgroup = options.cgroup_dir.is_some();
@@ -309,6 +338,7 @@ impl ClaudeHarness {
         let mut harness = Self {
             config: config.clone(),
             options: options.clone(),
+            private_store,
             home,
             plans_dir,
             is_probe_slot,
@@ -644,6 +674,10 @@ impl Harness for ClaudeHarness {
         self.session_efforts.get(session_id)
     }
 
+    fn session_continuation_key(&self) -> Option<&str> {
+        self.private_store.as_deref()
+    }
+
     fn opening_session(&self) -> bool {
         self.review.is_some() && self.pending_session.is_some()
     }
@@ -671,13 +705,14 @@ impl Harness for ClaudeHarness {
         };
         let (session_id, resume, afresh) = match existing_session_id {
             Some(sid) if is_valid_uuid(sid) => {
-                if self.options.review.is_none()
-                    && self
-                        .options
-                        .session_continuation_key
-                        .as_ref()
-                        .is_some_and(|key| *key != store_key(&configured_dir(&self.config)))
-                {
+                let saved = self.options.session_continuation_key.as_deref();
+                let matches = match self.private_store.as_deref() {
+                    Some(current) => {
+                        saved == Some(current) && current == private_store_key(&configured_dir(&self.config))
+                    }
+                    None => saved.is_none_or(|key| key == store_key(&configured_dir(&self.config))),
+                };
+                if self.options.review.is_none() && !matches {
                     self.pending_events.push_back(HarnessEvent::SessionFailed {
                         thread_id: thread_id.into(),
                         turn,
@@ -724,6 +759,7 @@ impl Harness for ClaudeHarness {
         if self.options.thread_id.as_deref() != Some(thread_id)
             || self.options.unsaved
             || self.options.review.is_some()
+            || self.private_store.is_some()
             || self.options.image_generation.is_some()
             || self.transport.is_some()
             || self.history.is_some()
