@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+
+fn project_menu(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    (view, win)
+}
+
+fn pin_second_project(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    let mut list = projects();
+    list["projects"][1]["pinned"] = json!(true);
+    list["projects"][1]["name"] = json!("Reference");
+    deliver(view, win, list);
+    assert_eq!(
+        view.read_with(win, |v, cx| v.model.read(cx).agent.project().saved[0].id.clone()),
+        "two"
+    );
+}
+
+#[gpui::test]
+fn enter_keeps_the_chosen_project_when_the_inventory_changes_order(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    win.simulate_keystrokes("ctrl-p up");
+    pin_second_project(&view, win);
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        view.read_with(win, |v, cx| v.model.read(cx).agent.project().panel.clone()),
+        ProjectPanel::Inspect("two".into())
+    );
+}
+
+#[gpui::test]
+fn draft_destinations_follow_the_highlight_through_a_reorder_until_the_search_changes(cx: &mut TestAppContext) {
+    for (keys, filter, expected) in [
+        ("ctrl-shift-p", "", "/work/Books"),
+        ("ctrl-shift-p down", "", "/other/Books"),
+        ("ctrl-shift-p", "books", "/other/Books"),
+        ("ctrl-shift-p down", "work", "/work/Books"),
+    ] {
+        let (view, win) = project_menu(cx);
+        win.simulate_input("Hold this");
+        win.simulate_keystrokes(keys);
+        win.update(gpui::Window::simulate_next_frame);
+        pin_second_project(&view, win);
+        if !filter.is_empty() {
+            win.simulate_input(filter);
+        }
+        win.simulate_keystrokes("enter");
+        win.simulate_input(" here");
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().cwd(), Some(expected), "{keys}, {filter}");
+            assert_eq!(agent.current_draft(), "Hold this here");
+            assert!(!agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
+fn releasing_a_project_action_never_picks_a_replacement_folder(cx: &mut TestAppContext) {
+    for (keys, control, changing_primary) in [
+        ("ctrl-p down down down enter", "project-terminal:one:1", false),
+        ("ctrl-shift-p", "destination:one", true),
+    ] {
+        let (view, win) = project_menu(cx);
+        win.simulate_resize(size(px(427.), px(920.)));
+        win.simulate_input("Hold this");
+        win.simulate_keystrokes(keys);
+        let point = control_bounds(&view, win, control).unwrap().center();
+        win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+        let mut list = projects();
+        if changing_primary {
+            list["projects"][0]["primary"] = json!("/work/Notes");
+        } else {
+            list["projects"][0]["folders"] = json!(["/maps"]);
+        }
+        deliver(&view, win, list);
+        assert!(control_bounds(&view, win, control).unwrap().contains(&point));
+        win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(agent.project_form_open(), "{control}");
+            assert!(agent.project().error.is_none(), "{control}");
+            assert_eq!(agent.current_draft(), "Hold this");
+        });
+        click_drawer_control(&view, win, control);
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            if changing_primary {
+                assert_eq!(agent.state().cwd(), Some("/work/Notes"));
+            } else {
+                assert!(agent.project().error.is_some());
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn a_folder_replaced_in_place_requires_a_new_click(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    let mut list = projects();
+    list["projects"][0]["folder_identities"] = json!({"/work/Books":"1:2"});
+    deliver(&view, win, list.clone());
+    win.simulate_keystrokes("ctrl-shift-p");
+    let point = control_bounds(&view, win, "destination:one").unwrap().center();
+    win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+    list["projects"][0]["folder_identities"] = json!({"/work/Books":"1:3"});
+    deliver(&view, win, list);
+    win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().picking_destination()));
+    win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+    let mut unchanged = projects();
+    unchanged["projects"][0]["folder_identities"] = json!({"/work/Books":"1:3"});
+    unchanged["projects"][1]["name"] = json!("Other books");
+    deliver(&view, win, unchanged);
+    win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().cwd(), Some("/work/Books"))
+    });
+}
+
+#[gpui::test]
+fn a_folder_refresh_keeps_the_chosen_app_and_path_in_view(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    let mut list = projects();
+    win.simulate_keystrokes("ctrl-p down down down enter up");
+    let selected = |win: &mut VisualTestContext, expected: &str| {
+        win.update(gpui::Window::simulate_next_frame);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, row) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(row.label(), Some(expected), "{:?}", row.role());
+    };
+    selected(win, "Open terminal here, /docs");
+    list["projects"][0]["folder_identities"] = json!({"/work/Books":"1:1"});
+    deliver(&view, win, list.clone());
+    selected(win, "Open terminal here, /docs");
+    list["projects"][0]["folders"] = json!(["/one", "/two", "/three", "/four", "/docs"]);
+    deliver(&view, win, list);
+    selected(win, "Open terminal here, /docs");
+    let bounds = control_bounds(&view, win, "project-terminal:one:5").unwrap();
+    let area = view.read_with(win, |v, _| v.project_row.scroll.bounds());
+    assert!(
+        area.top() <= bounds.top() && bounds.bottom() <= area.bottom(),
+        "{bounds:?} in {area:?}"
+    );
+    win.simulate_keystrokes("up");
+    selected(win, "Open in Files, /docs");
+}
+
+#[gpui::test]
+fn enter_follows_the_highlight_when_a_project_leaves_the_list(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    win.simulate_keystrokes("ctrl-p up");
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[{"id":"one","name":"Books","primary":"/work/Books"}]}),
+    );
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        view.read_with(win, |v, cx| v.model.read(cx).agent.project().panel.clone()),
+        ProjectPanel::Inspect("one".into())
+    );
+}

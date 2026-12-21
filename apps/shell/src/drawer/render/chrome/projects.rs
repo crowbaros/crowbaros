@@ -2,6 +2,8 @@
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
 use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
+use crate::drawer::ProjectCursor;
+use crowbar_protocol::lever::ProjectSummary;
 
 mod clone;
 mod moves;
@@ -15,10 +17,40 @@ pub(in crate::drawer::render) struct ProjectItem {
     glyph: &'static str,
     name: String,
     detail: String,
+    folder_key: Option<u64>,
     pick: Pick,
 }
 
+fn folder_key(project: &ProjectSummary, path: &str) -> u64 {
+    let identity = project.folder_identities.get(path).map(|dir| &dir.0);
+    gpui::hash(&(&project.id, &project.name, path, identity))
+}
+
 impl ProjectItem {
+    fn action(&self) -> Option<&ThreadAction> {
+        match &self.pick {
+            Pick::Action(action) => Some(action),
+            Pick::Source(_) => None,
+        }
+    }
+
+    fn matches(&self, target: &ThreadAction) -> bool {
+        use ThreadAction::OpenProjectFolder;
+
+        match (self.action(), target) {
+            (
+                Some(OpenProjectFolder { project, app, path, .. }),
+                OpenProjectFolder {
+                    project: id,
+                    app: what,
+                    path: folder,
+                    ..
+                },
+            ) => (project, app, path) == (id, what, folder),
+            (action, _) => action == Some(target),
+        }
+    }
+
     fn id(&self) -> String {
         match &self.pick {
             Pick::Source(key) => format!("project-source:{key}"),
@@ -48,17 +80,49 @@ impl ProjectItem {
     }
 }
 
+impl ProjectCursor {
+    fn show(&mut self, items: &[ProjectItem], index: usize) {
+        self.index = index;
+        self.action = items.get(index).and_then(ProjectItem::action).cloned().map(Box::new);
+        self.scroll.scroll_to_item(index);
+    }
+
+    pub(in crate::drawer::render) fn highlighted(&mut self, items: &[ProjectItem]) -> usize {
+        if items.is_empty() {
+            self.reset();
+        } else if !items
+            .get(self.index)
+            .is_some_and(|item| item.action() == self.action.as_deref())
+        {
+            let index = self
+                .action
+                .as_deref()
+                .and_then(|action| items.iter().position(|item| item.matches(action)))
+                .unwrap_or_else(|| self.index.min(items.len() - 1));
+            self.show(items, index);
+        }
+        self.index
+    }
+
+    pub(in crate::drawer::render) fn step_project(&mut self, items: &[ProjectItem], up: bool) {
+        let index = stepped_row(self.highlighted(items), items.len(), up);
+        self.show(items, index);
+    }
+}
+
 pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &str) -> Vec<ProjectItem> {
     let source = |key, glyph, name: &str, detail: &str| ProjectItem {
         glyph,
         name: name.into(),
         detail: detail.into(),
+        folder_key: None,
         pick: Pick::Source(key),
     };
-    let entry = |p: &crowbar_protocol::lever::ProjectSummary, action| ProjectItem {
+    let entry = |p: &ProjectSummary, action| ProjectItem {
         glyph: crate::catalog::project_icon(&p.icon).name(),
         name: p.name.clone(),
         detail: display_folder_path(&p.primary, proj.browse_home.as_deref()),
+        folder_key: Some(folder_key(p, &p.primary)),
         pick: Pick::Action(action),
     };
     match &proj.panel {
@@ -84,6 +148,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     glyph: "reply",
                     name: "No project".into(),
                     detail: "Start in your home folder".into(),
+                    folder_key: None,
                     pick: Pick::Action(ThreadAction::SetDestination(None)),
                 });
             }
@@ -112,6 +177,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     glyph: "copy",
                     name: "Clone a Git repository".into(),
                     detail: "Open the clone as a project".into(),
+                    folder_key: None,
                     pick: Pick::Action(ThreadAction::CloneProject),
                 },
             ];
@@ -137,10 +203,12 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     glyph: "plus",
                     name: format!("New thread in {}", project.name),
                     detail: display_folder_path(&project.primary, proj.browse_home.as_deref()),
+                    folder_key: Some(folder_key(project, &project.primary)),
                     pick: Pick::Action(ThreadAction::NewInProject(id.clone())),
                 },
             ];
             for (index, path) in std::iter::once(&project.primary).chain(&project.folders).enumerate() {
+                let key = folder_key(project, path);
                 for (app, glyph, name) in [
                     (FolderApp::Files, "folder", "Open in Files"),
                     (FolderApp::Terminal, "terminal", "Open terminal here"),
@@ -149,6 +217,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                         glyph,
                         name: name.into(),
                         detail: display_folder_path(path, proj.browse_home.as_deref()),
+                        folder_key: Some(key),
                         pick: Pick::Action(ThreadAction::OpenProjectFolder {
                             project: id.clone(),
                             index,
@@ -162,6 +231,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                         glyph: "folder",
                         name: "Recover folder".into(),
                         detail: display_folder_path(path, proj.browse_home.as_deref()),
+                        folder_key: Some(key),
                         pick: Pick::Action(ThreadAction::RecoverFolder(path.clone())),
                     });
                 }
@@ -178,6 +248,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                 glyph: "reply",
                 name: "No project".into(),
                 detail: "Keep this thread outside projects".into(),
+                folder_key: None,
                 pick: Pick::Action(ThreadAction::ChooseProject(None)),
             });
             items
@@ -444,7 +515,7 @@ impl AgentSurface {
     }
 
     pub(in crate::drawer::render) fn project_popup(
-        &self,
+        &mut self,
         controller: &AgentRenderSnapshot,
         column: f32,
         p: Palette,
@@ -536,6 +607,7 @@ impl AgentSurface {
         let mut card = div()
             .id("agent-project")
             .role(Role::Dialog)
+            .track_focus(&self.focus)
             .aria_label(title.clone())
             .max_h_full()
             .w(px((column - 2. * style::GUTTER).min(520.)))
@@ -619,7 +691,7 @@ impl AgentSurface {
                             .child("No matching project. Try a name or folder path."),
                     );
                 }
-                let on = self.project_row.index.min(items.len().saturating_sub(1));
+                let on = self.project_row.highlighted(&items);
                 let mut rows = div()
                     .id("project-options")
                     .role(Role::List)
@@ -636,6 +708,10 @@ impl AgentSurface {
                     .gap(px(2.));
                 for (at, item) in items.into_iter().enumerate() {
                     let id = item.id();
+                    let key = match item.folder_key {
+                        Some(folder) => ElementId::from((ElementId::from(folder), id.clone())),
+                        None => ElementId::from(id.clone()),
+                    };
                     let title = format!("{}, {}", item.name, item.detail);
                     let selected = at == on;
                     let direct = matches!(
@@ -651,7 +727,7 @@ impl AgentSurface {
                     let enabled = !busy && (state.connected() || proj.picking_destination());
                     rows = rows.child(
                         div()
-                            .id(SharedString::from(id.clone()))
+                            .id(key)
                             .role(Role::Button)
                             .aria_label(title.clone())
                             .aria_disabled(!enabled)

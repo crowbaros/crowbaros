@@ -335,13 +335,23 @@ struct PickerHarness {
 #[derive(Default)]
 struct ProjectCursor {
     index: usize,
+    action: Option<Box<ThreadAction>>,
     scroll: ScrollHandle,
 }
 
 impl ProjectCursor {
     fn reset(&mut self) {
         self.index = 0;
+        self.action = None;
         self.scroll.set_offset(Point::default());
+    }
+}
+
+fn project_search_hint(project: &agent::controller::ProjectFormState) -> &'static str {
+    if project.picking_destination() {
+        "Find a project by name or folder"
+    } else {
+        "Filter folders or enter a path"
     }
 }
 
@@ -542,8 +552,7 @@ impl AgentSurface {
         });
         let picker_sub = cx.observe(&picker_search, |_, _, cx| cx.notify());
         let project_search = cx.new(|cx| {
-            let mut field = crowbar_ui::TextInput::new("Filter, or type a path", 512, cx)
-                .with_aria_label("Filter folders or enter a path")
+            let mut field = crowbar_ui::TextInput::new(project_search_hint(model.read(cx).agent.project()), 512, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
                 .with_text_size(14.)
                 .with_line_height(20.)
@@ -1232,6 +1241,7 @@ impl AgentSurface {
             ViewEffect::ProjectFormOpened => {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let project = self.model.read(cx).agent.project();
+                let hint = project_search_hint(project);
                 self.project_step = if project.browse_open {
                     ProjectStep::Folder
                 } else if matches!(project.panel, agent::controller::ProjectPanel::Clone(_)) {
@@ -1244,7 +1254,10 @@ impl AgentSurface {
                     .update(cx, crowbar_ui::TextInput::clear);
                 self.project_row.reset();
                 self.picker_open = false;
-                self.project_search.update(cx, |input, cx| input.set_text("", cx));
+                self.project_search.update(cx, |input, cx| {
+                    input.set_placeholder(hint, cx);
+                    input.set_text("", cx);
+                });
                 cx.notify();
             }
             ViewEffect::ScrollToBottom => {

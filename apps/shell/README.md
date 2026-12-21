@@ -1605,6 +1605,9 @@ historical behavior evidence, not a current Fedora workflow.
   destination. If the folder picker is still waiting for a listing, let
   it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
+  If a project moves in the list, the keyboard highlight follows it.
+  Changing the search starts at the first match. If the folder under a
+  pressed button changes, release it and click again to use the new folder.
   When Lever finds more than one possible project for a thread, **Choose project** or
   `Ctrl+Shift+P` offers the candidates and **No project**. This choice
   keeps the thread’s working folder. Stop remains available in the picker.

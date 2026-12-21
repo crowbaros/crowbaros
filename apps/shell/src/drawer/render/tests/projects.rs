@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod clone;
 mod mark;
+mod menu;
 mod moves;
 mod organization;
 
@@ -465,27 +466,6 @@ fn same_named_project_rows_show_separate_paths_and_leave_a_list_open_on_return(c
 }
 
 #[gpui::test]
-fn enter_follows_the_highlight_when_a_project_leaves_the_list(cx: &mut TestAppContext) {
-    bind(cx);
-    let model = new_thread_before_inventory(cx);
-    let (view, win) =
-        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    deliver(&view, win, projects());
-    win.simulate_keystrokes("ctrl-p up");
-    deliver(
-        &view,
-        win,
-        json!({"event":"projects","projects":[{"id":"one","name":"Books","primary":"/work/Books"}]}),
-    );
-    win.simulate_keystrokes("enter");
-    assert_eq!(
-        model.read_with(win, |m, _| m.agent.project().panel.clone()),
-        ProjectPanel::Inspect("one".into())
-    );
-}
-
-#[gpui::test]
 fn a_folder_check_still_in_flight_keeps_creation_disabled(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
@@ -736,6 +716,7 @@ fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(c
     assert!(has(win, Role::Button, "New thread in Books"));
     win.simulate_input("Keep this");
     click_drawer_control(&view, win, "draft-destination");
+    assert!(has(win, Role::TextInput, "Find a project by name or folder"));
     win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));
     win.simulate_input("/OTHER");
     assert!(has(win, Role::Button, "Books, /other/Books"));

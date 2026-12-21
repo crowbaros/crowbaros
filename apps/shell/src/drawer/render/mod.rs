@@ -1060,7 +1060,9 @@ impl Render for AgentSurface {
             .relative()
             .flex()
             .key_context("AgentSurface")
-            .track_focus(&self.focus)
+            .when(!showing_project_form || controller.fork_folders.is_some(), |root| {
+                root.track_focus(&self.focus)
+            })
             .when(!self.attachment_tips_ready(), |d| {
                 d.on_mouse_move(cx.listener(Self::resume_attachment_tips))
             })
@@ -1298,14 +1300,18 @@ impl Render for AgentSurface {
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
-                        (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
-                            let rows = if this.project_step == ProjectStep::Sources {
-                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
-                                    .len()
-                            } else {
+                        (ProjectStep::Sources, "up" | "down") => {
+                            let items =
+                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            if !items.is_empty() {
+                                this.project_row.step_project(&items, key == "up");
+                                cx.notify();
+                            }
+                        }
+                        (ProjectStep::Folder, "up" | "down") => {
+                            let rows =
                                 folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
-                                    .len()
-                            };
+                                    .len();
                             if rows > 0 {
                                 this.project_row.index = stepped_row(this.project_row.index, rows, key == "up");
                                 this.project_row.scroll.scroll_to_item(this.project_row.index);
@@ -1331,7 +1337,7 @@ impl Render for AgentSurface {
                         (ProjectStep::Sources, "enter") if plain => {
                             let items =
                                 project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
-                            if let Some(item) = items.get(this.project_row.index.min(items.len().saturating_sub(1))) {
+                            if let Some(item) = items.get(this.project_row.highlighted(&items)) {
                                 item.activate(this, w, cx);
                             }
                         }
