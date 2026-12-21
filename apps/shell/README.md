@@ -311,9 +311,11 @@ historical behavior evidence, not a current Fedora workflow.
   their named actions. Search by thread title, project, harness or
   activity. Threads with the same title in one project have the same
   numbers as in the Agent's surface. Their start times help tell them
-  apart. Use `@#2` to find the second one. On small screens the footer
-  names the selected thread's project. Press Tab to see the project
-  and harness together.
+  apart. Use `@#2` to find the second one. If no thread matches a
+  number, Enter leaves the search open. In an `@` search the first
+  letter of each word can already match a folder or activity.
+  On small screens the footer names the selected thread's project.
+  Press Tab to see the project and harness together.
   Each result shows the current activity or how the turn ended, such as
   **Waiting for you**, **Stopping**, **Failed** or **Done**. Enter opens
   the thread in the Agent's surface. You can start typing your reply

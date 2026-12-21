@@ -64,6 +64,12 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     }
     let text = query.text.to_lowercase();
     let terms: Vec<_> = text.split_whitespace().collect();
+    let agent_search = query.domain == Some(Domain::Agent);
+    let numbered = agent_search
+        && terms.iter().any(|term| {
+            term.strip_prefix('#')
+                .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+        });
     let normalized = (terms.len() > 1).then(|| terms.join(" "));
     let phrase = normalized.as_deref().unwrap_or(&text);
     let mut matches = Vec::new();
@@ -74,13 +80,13 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
             continue;
         }
         if matches!(item.kind, super::ItemKind::Ask { .. }) {
-            if !text.is_empty() {
+            if !text.is_empty() && !numbered {
                 ask = Some(index);
             }
             continue;
         }
         spans.clear();
-        if let Some(score) = score(item, phrase, &terms, &mut spans) {
+        if let Some(score) = score(item, phrase, &terms, agent_search, &mut spans) {
             let score = match &item.kind {
                 super::ItemKind::Command(command) if command.matches_intent(phrase) => EXACT,
                 super::ItemKind::Setting(page) if super::settings::matches_intent(page, phrase) => EXACT,
@@ -116,7 +122,13 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
         .collect()
 }
 
-fn score(item: &LauncherItem, text: &str, terms: &[&str], spans: &mut Vec<Range<usize>>) -> Option<usize> {
+fn score(
+    item: &LauncherItem,
+    text: &str,
+    terms: &[&str],
+    agent_search: bool,
+    spans: &mut Vec<Range<usize>>,
+) -> Option<usize> {
     if text.is_empty() {
         return Some(0);
     }
@@ -132,13 +144,13 @@ fn score(item: &LauncherItem, text: &str, terms: &[&str], spans: &mut Vec<Range<
     }
     let mut weakest = WORD;
     for &term in terms {
-        let value = term_score(item, term, spans)?;
+        let value = term_score(item, term, agent_search, spans)?;
         weakest = weakest.min(value);
     }
     Some(weakest)
 }
 
-fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) -> Option<usize> {
+fn term_score(item: &LauncherItem, term: &str, agent_search: bool, spans: &mut Vec<Range<usize>>) -> Option<usize> {
     let name = &item.folded;
     let mut occurrences = name.match_indices(term).map(|(i, _)| i);
     if let Some(first) = occurrences.next() {
@@ -181,7 +193,7 @@ fn term_score(item: &LauncherItem, term: &str, spans: &mut Vec<Range<usize>>) ->
             spans.truncate(before);
             return Some(ALIAS);
         }
-        partial |= term.len() > 1 && alias.starts_with(term);
+        partial |= (agent_search || term.len() > 1) && alias.starts_with(term);
     }
     if partial {
         spans.truncate(before);

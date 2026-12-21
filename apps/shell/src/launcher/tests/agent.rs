@@ -227,6 +227,67 @@ fn a_project_match_names_each_folder_and_never_opens_a_replacement(cx: &mut Test
 }
 
 #[gpui::test]
+fn typing_a_scoped_folder_or_status_never_puts_send_ahead_of_the_match(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        for event in [
+            serde_json::json!({"event":"projects","projects":[
+                {"id":"maps","name":"Atlas","primary":"/work/Atlas","folders":["/work/Field Maps"]}
+            ]}),
+            serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Route","waiting":true}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for (words, expected) in [
+        ("field maps", "crowbaros:project/maps"),
+        ("waiting for you", "crowbaros:thread/a"),
+    ] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input("@");
+        for letter in words.chars() {
+            win.simulate_input(&letter.to_string());
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| {
+                    assert_eq!(
+                        v.selected_item().map(|item| item.id.as_str()),
+                        Some(expected),
+                        "{}",
+                        v.query
+                    );
+                })
+                .unwrap();
+        }
+    }
+}
+
+#[gpui::test]
+fn enter_leaves_a_missing_thread_number_in_search(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    model.update(cx, |m, _| m.agent = agent::connected_controller());
+    cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+    for query in ["@#", "@#2", "@Route #3"] {
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input(query);
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(!m.agent.state().sending(), "{query}");
+            assert!(m.popover::<Launcher>().is_some() && m.agent_window.is_none());
+        });
+        handle
+            .read_with(cx, |v, _| assert!(v.selected_item().is_none()))
+            .unwrap();
+    }
+}
+
+#[gpui::test]
 fn only_an_unscoped_or_agent_query_with_no_strong_match_offers_to_send(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| {
