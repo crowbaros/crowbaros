@@ -584,6 +584,12 @@ impl Service {
             self.listing_failed(instance_id, rescan, log);
             return Effects::default();
         };
+        if found.unreadable > 0 {
+            let _ = log.write(
+                Event::Error,
+                &format!("skipped unreadable external session files: {}", found.unreadable),
+            );
+        }
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.export_retry_pending = found.retry_at.is_some();
             if let Some(retry) = found.retry_at {

@@ -1,6 +1,7 @@
 //! End-to-end CI integration tests for Lever's Claude Code adapter
 //! (`crowbar-lever` driving `crowbar-stub-claude`).
 
+mod discovery;
 pub(crate) mod project_actions;
 
 use crate::common;

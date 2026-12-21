@@ -63,6 +63,7 @@ pub trait SessionDiscoverer: Send + Sync {
 #[derive(Default)]
 pub struct Listing {
     pub sessions: Vec<ExternalSession>,
+    pub unreadable: usize,
     /// The store, watched since the listing was taken, when it is.
     pub watcher: Option<StoreWatcher>,
 }
@@ -106,6 +107,7 @@ impl KnownSessions {
 pub struct Classified {
     /// The sessions to apply: threads, subagents, and those already known.
     pub sessions: Vec<ExternalSession>,
+    pub unreadable: usize,
     /// Whether the store may have changed after the listing was taken: it
     /// ran commands of the harness's own then, which write to its store, or
     /// the listing saw a write then.
@@ -172,6 +174,7 @@ impl DiscoveryRunner {
             let mut listing = discoverer.list_sessions()?;
             let fingerprint = listing_fingerprint(&listing.sessions);
             let mut found = discoverer.classify_sessions(std::mem::take(&mut listing.sessions), &known);
+            found.unreadable += listing.unreadable;
             // Fold changes observed during the job so only post-handoff changes re-trigger.
             found.changed_after |= listing.changed_since();
             Ok((found, fingerprint))

@@ -2,6 +2,7 @@
 //! NDJSON stdio protocol behind Lever's [`Harness`] port.
 
 mod caller;
+mod discovery;
 mod events;
 pub(crate) mod format;
 pub(crate) mod probe;
@@ -9,24 +10,24 @@ mod protocol;
 mod review;
 pub(crate) use review::supports_review;
 mod session;
+mod transcript;
 pub(crate) mod transport;
 
 #[cfg(test)]
 mod tests;
 
 use crate::actions::ActionPermission;
-use crate::discovery::SessionDiscoverer;
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand,
     HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, TurnOutcome,
 };
-use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
 use crowbar_protocol::lever::{
     CLAUDE_CONFIG_DIR_ENV, DEFAULT_CLAUDE_CODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
     RequestQuestion,
 };
+pub(crate) use discovery::discoverer;
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
@@ -43,7 +44,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 
 /// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
@@ -90,35 +90,25 @@ fn claude_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_con
     Some(base.join("skills"))
 }
 
-fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
-    let effective_home = crate::harness::instance_home_dir(instance, home_dir);
-    let configured = match instance.env.get(CLAUDE_CONFIG_DIR_ENV) {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(crowbar_protocol::lever::expand_tilde_from(
-                    trimmed,
-                    Some(effective_home.as_os_str()),
-                ))
-            }
-        }
-        None => instance
-            .config_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|raw| crowbar_protocol::lever::expand_tilde_from(raw, Some(effective_home.as_os_str()))),
-    };
-    let base = configured.unwrap_or_else(|| effective_home.join(".claude"));
-    let path = if base.is_absolute() {
-        base
-    } else {
-        effective_home.join(base)
-    };
-    let canonical = crate::harness::canonicalize_best_effort(&path);
+fn config_dir(home: &Path, raw: Option<&str>) -> PathBuf {
+    let raw = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".claude");
+    home.join(crowbar_protocol::lever::expand_tilde_from(raw, Some(home.as_os_str())))
+}
+
+fn configured_dir(config: &HarnessConfig) -> PathBuf {
+    let raw = config.env.iter().rev().find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV);
+    config_dir(&config.home_dir(), raw.map(|(_, value)| value.as_str()))
+}
+
+fn store_key(dir: &Path) -> String {
+    let canonical = crate::harness::canonicalize_best_effort(dir);
     format!("claude:home:{}", canonical.to_string_lossy())
+}
+
+fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
+    let home = crate::harness::instance_home_dir(instance, home_dir);
+    let configured = instance.env.get(CLAUDE_CONFIG_DIR_ENV).or(instance.config_dir.as_ref());
+    store_key(&config_dir(&home, configured.map(String::as_str)))
 }
 
 /// Description of the Claude Code harness kind.
@@ -154,14 +144,6 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::ClaudeCode.has_small_title_model());
-
-pub(crate) fn discoverer(
-    _config: &HarnessConfig,
-    _keyring: Option<Arc<dyn Keyring>>,
-    _sensitive_env: Vec<String>,
-) -> Option<Box<dyn SessionDiscoverer>> {
-    None
-}
 
 enum PendingControl {
     Context {
@@ -317,27 +299,8 @@ impl ClaudeHarness {
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
     ) -> Result<Self, HarnessSpawnError> {
-        let home = config
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "HOME")
-            .map(|(_, v)| PathBuf::from(v))
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("/"));
-
-        let plans_dir = config
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == CLAUDE_CONFIG_DIR_ENV)
-            .map(|(_, v)| v.trim())
-            .filter(|s| !s.is_empty())
-            .map_or_else(
-                || home.join(".claude").join("plans"),
-                |dir| crowbar_protocol::lever::expand_tilde(dir).join("plans"),
-            );
+        let home = config.home_dir();
+        let plans_dir = configured_dir(config).join("plans");
 
         let is_probe_slot = options.thread_id.is_none();
         let in_cgroup = options.cgroup_dir.is_some();

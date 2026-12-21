@@ -181,7 +181,11 @@ impl AcpSessionDiscoverer {
         drop(stdin);
         drop(stdout);
         child.finish(Duration::from_millis(300));
-        outcome.map(|sessions| Listing { sessions, watcher })
+        outcome.map(|sessions| Listing {
+            sessions,
+            watcher,
+            ..Listing::default()
+        })
     }
 }
 

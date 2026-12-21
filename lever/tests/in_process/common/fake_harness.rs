@@ -1007,7 +1007,7 @@ impl SessionDiscoverer for FakeSessionDiscoverer {
     fn list_sessions(&self) -> Result<Listing, String> {
         Ok(Listing {
             sessions: self.sessions.lock().unwrap().clone(),
-            watcher: None,
+            ..Listing::default()
         })
     }
 }
