@@ -1600,6 +1600,17 @@ mod tests {
         assert!(reply.contains("\"x_bp\":2000"));
         assert!(reply.contains("\"org.example.Editor\""));
         assert_eq!(
+            state.control_request(0, r#"{"op":"clear_window_placement"}"#),
+            super::ok_reply()
+        );
+        let only_app = state.control_request(0, fixture!("window_placement_config.request"));
+        assert!(only_app.contains("\"global\":null"));
+        assert!(only_app.contains("\"org.example.Editor\""));
+        assert_eq!(
+            state.control_request(0, fixture!("configure_window_default.request")),
+            super::ok_reply()
+        );
+        assert_eq!(
             json(&state.control_request(0, fixture!("clear_window_placement.request"))),
             json(fixture!("clear_window_placement.reply"))
         );

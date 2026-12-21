@@ -967,16 +967,23 @@ fn geometry_lists_the_visible_frame_and_mode_and_preserves_older_clients() {
     ] {
         assert_eq!(snapped.field(name), &Json::Number(value), "{name}");
     }
-    for (request, state) in [
-        (xdg_toplevel::Request::SetMaximized, placement_state::MAXIMIZED),
+    for (request, state, rect) in [
+        (
+            xdg_toplevel::Request::SetMaximized,
+            placement_state::MAXIMIZED,
+            (0, 0, 640, 400),
+        ),
         (
             xdg_toplevel::Request::SetFullscreen { output: None },
             placement_state::FULLSCREEN,
+            (0, 0, 636, 366),
         ),
     ] {
         app.request(first.toplevel, request).unwrap();
         app.roundtrip().unwrap();
-        assert_eq!(window(&mut actions, "One").geometry.unwrap().state, state);
+        let current = window(&mut actions, "One").geometry.unwrap();
+        assert_eq!(current.state, state);
+        assert_eq!(current.rect, rect);
     }
     assert_eq!(actions.minimize_window(&info.id).unwrap(), Answer::Done);
     assert_eq!(

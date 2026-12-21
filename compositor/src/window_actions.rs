@@ -573,7 +573,7 @@ impl State {
             {
                 use crowbar_windows_list_v1::placement_state as state;
                 let area = self.usable_area(output);
-                let content = window.fitted.unwrap_or_else(|| self.window_rect(window));
+                let content = window.tile().unwrap_or_else(|| self.window_rect(window));
                 let mut outer = if window.mode == Mode::Fullscreen {
                     content
                 } else {

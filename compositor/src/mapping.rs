@@ -3,13 +3,12 @@
 //!
 //! A new window opens on the workspace showing, on the output the pointer is
 //! on, inside the room the shell's layers leave. It opens above and takes
-//! the keyboard, as on any desktop. A dialog,
-//! a window with a parent, opens on its parent's workspace, centred over its
-//! parent, and stays above it: raising a window raises its dialogs with it,
-//! and raising a dialog raises the windows it belongs to beneath it. A
-//! parent that is not mapped is no parent. A parent that unmaps passes its
-//! dialogs to its own parent. The parent may be another client's window,
-//! named through xdg-foreign (`xdg_foreign.rs`).
+//! the keyboard, as on any desktop. A dialog opens on its parent's workspace,
+//! centred over its parent, and stays above it. Raising a window raises
+//! its dialogs with it. Raising a dialog raises the windows it belongs
+//! to beneath it. A parent that is not mapped is no parent. A parent that
+//! unmaps passes its dialogs to its own parent. The parent may be another
+//! client's window, named through xdg-foreign (`xdg_foreign.rs`).
 //! A dialog takes the keyboard only if its parent has it. A window of the
 //! person's that maps while they type, soon after a thread said it was
 //! starting an app, opens beneath the window their keys go to and does not
