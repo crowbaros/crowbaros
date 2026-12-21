@@ -6,6 +6,7 @@ use crowbar_probe::{Client, Error, Toplevel};
 use fulcrum_wire::{
     Arg, ObjectId,
     protocol::{
+        wayland::wl_surface,
         xdg_activation_v1::{xdg_activation_token_v1, xdg_activation_v1},
         xdg_shell::xdg_toplevel,
     },
@@ -19,7 +20,9 @@ use crate::common::{
     keys_heard,
 };
 
+const BTN_LEFT: u32 = 0x110;
 const KEY_A: u32 = 30;
+const KEY_LEFTMETA: u32 = 125;
 const PERSON: u32 = 0xff20_4080;
 const AGENTS: u32 = 0xffd0_6010;
 const LAUNCHED: u32 = 0xff10_b050;
@@ -264,19 +267,50 @@ fn a_launch_answered_where_the_person_is_visiting_leaves_the_window_there() {
     assert_eq!(&active(&now), window(&now, "Page").field("id"));
 }
 
+fn act_on(control: &mut Control, op: &str, title: &str) {
+    let id = window(&windows(control), title).field("id").text().to_string();
+    assert_eq!(
+        reply(control, &format!(r#"{{"op":"{op}","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+}
+
+/// The person visits the Agent's workspace, drags Page sideways, and leaves.
+fn drag_page(desk: &mut Desk, to_x: i32) {
+    reply(&mut desk.control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#);
+    let rect = desk.compositor.with(|state| state.window_rects())[0];
+    desk.compositor.pointer(rect.x + 20, rect.y + 20);
+    desk.compositor.key(KEY_LEFTMETA, true);
+    desk.compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
+    desk.compositor.pointer(to_x, rect.y + 20);
+    desk.compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
+    desk.compositor.key(KEY_LEFTMETA, false);
+    assert_ne!(desk.compositor.with(|state| state.window_rects())[0].x, rect.x);
+    reply(&mut desk.control, r#"{"op":"focus_workspace","id":1}"#);
+}
+
 #[test]
 fn a_launched_window_comes_to_the_display_the_pointer_is_on() {
-    for maximized in [false, true] {
+    type Arrange = fn(&mut Desk);
+    let maximize: Arrange = |desk| {
+        desk.agents
+            .request(desk.page.toplevel, xdg_toplevel::Request::SetMaximized)
+            .unwrap();
+        desk.agents.roundtrip().unwrap();
+        desk.agents.redraw(&desk.page, (400, 300), LAUNCHED).unwrap();
+    };
+    let cases: [(&str, (i32, i32), Arrange); 5] = [
+        ("as it opened", (1920, 1080), |_| {}),
+        ("maximized", (1920, 1080), maximize),
+        ("past the left edge", (1280, 800), |desk| drag_page(desk, 1)),
+        ("past a narrow display", (1080, 1920), |desk| drag_page(desk, 1270)),
+        ("maximized onto a small display", (800, 600), maximize),
+    ];
+    for (case, size, arrange) in cases {
         let mut desk = desk();
-        if maximized {
-            desk.agents
-                .request(desk.page.toplevel, xdg_toplevel::Request::SetMaximized)
-                .unwrap();
-            desk.agents.roundtrip().unwrap();
-            desk.agents.redraw(&desk.page, (400, 300), LAUNCHED).unwrap();
-        }
-        desk.compositor.with(|state| {
-            state.add_output("TEST-2", (1920, 1080), 60_000);
+        arrange(&mut desk);
+        desk.compositor.with(move |state| {
+            state.add_output("TEST-2", size, 60_000);
         });
         desk.compositor.pointer(OUTPUT_SIZE.0 + 600, 400);
         let token = launch(&mut desk.control);
@@ -285,14 +319,123 @@ fn a_launched_window_comes_to_the_display_the_pointer_is_on() {
 
         let now = windows(&mut desk.control);
         is_at(&now, "Page", 1);
-        assert_eq!(
-            window(&now, "Page").field("output"),
-            &Json::String("TEST-2".into()),
-            "maximized: {maximized}"
-        );
-        assert!(has_colour(&desk.compositor.screen(1), LAUNCHED));
-        assert!(!has_colour(&desk.compositor.screen(0), LAUNCHED));
+        assert_eq!(window(&now, "Page").field("output").text(), "TEST-2", "{case}");
+        assert!(has_colour(&desk.compositor.screen(1), LAUNCHED), "{case}");
+        assert!(!has_colour(&desk.compositor.screen(0), LAUNCHED), "{case}");
     }
+}
+
+#[test]
+fn with_no_display_a_launched_window_stays_in_its_agents_workspace() {
+    let mut desk = desk();
+    let (old, new) = (launch(&mut desk.control), launch(&mut desk.control));
+    desk.compositor.with(|state| {
+        let output = state.outputs()[0].number;
+        state.remove_output(output);
+    });
+    answer(&mut desk.agents, &old, &desk.page);
+    desk.agents
+        .open_toplevel_then("New", APP, (400, 300), LAUNCHED, |client, window| {
+            activate(client, &new, window)
+        })
+        .unwrap();
+
+    let now = windows(&mut desk.control);
+    for title in ["Page", "New"] {
+        is_at(&now, title, 0);
+        assert_ne!(&active(&now), window(&now, title).field("id"), "{title}");
+    }
+}
+
+#[test]
+fn a_minimized_window_that_answers_a_launch_comes_back_with_its_dialog() {
+    let mut desk = desk();
+    let page = desk.page.toplevel;
+    desk.agents
+        .open_toplevel_then("Dialog", APP, (200, 100), LAUNCHED, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(page)),
+                },
+            )
+        })
+        .unwrap();
+    act_on(&mut desk.control, "minimize_window", "Page");
+    let token = launch(&mut desk.control);
+    answer(&mut desk.agents, &token, &desk.page);
+
+    let now = windows(&mut desk.control);
+    for title in ["Page", "Dialog"] {
+        is_at(&now, title, 1);
+        assert_eq!(window(&now, title).field("minimized"), &Json::Bool(false), "{title}");
+    }
+    is_at(&now, "Other", 0);
+    assert_eq!(&active(&now), window(&now, "Page").field("id"));
+}
+
+#[test]
+fn a_launch_answered_by_a_new_window_ends_a_visit_to_an_agents_workspace() {
+    let mut desk = desk();
+    reply(&mut desk.control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#);
+    let token = launch(&mut desk.control);
+    desk.agents
+        .open_toplevel_then("New", APP, (400, 300), LAUNCHED, |client, window| {
+            activate(client, &token, window)
+        })
+        .unwrap();
+
+    let now = windows(&mut desk.control);
+    is_at(&now, "New", 1);
+    assert_eq!(now.field("visiting"), &Json::Null);
+    assert_eq!(&active(&now), window(&now, "New").field("id"));
+}
+
+#[test]
+fn a_window_may_answer_a_launch_after_its_first_configure() {
+    let mut desk = desk();
+    desk.compositor.with(|state| {
+        state.add_output("TEST-2", (1920, 1080), 60_000);
+    });
+    desk.compositor.pointer(OUTPUT_SIZE.0 + 600, 400);
+    let token = launch(&mut desk.control);
+    let new = desk
+        .agents
+        .open_toplevel_then("New", APP, (400, 300), LAUNCHED, |client, window| {
+            client.request(window.toplevel, xdg_toplevel::Request::SetMaximized)?;
+            client.request(window.surface, wl_surface::Request::Commit)?;
+            client.roundtrip()?;
+            activate(client, &token, window)
+        })
+        .unwrap();
+    desk.agents.roundtrip().unwrap();
+    desk.agents.redraw(&new, (400, 300), LAUNCHED).unwrap();
+
+    let now = windows(&mut desk.control);
+    is_at(&now, "New", 1);
+    assert_eq!(&active(&now), window(&now, "New").field("id"));
+    let rects = desk.compositor.with(|state| state.window_rects());
+    assert!(rects.last().unwrap().width > 1900, "{rects:?}");
+}
+
+#[test]
+fn an_open_window_that_answers_while_locked_is_restored_and_wants_attention() {
+    let mut desk = desk();
+    act_on(&mut desk.control, "minimize_window", "Page");
+    let token = launch(&mut desk.control);
+    desk.compositor.with(|state| state.lock("test"));
+    answer(&mut desk.agents, &token, &desk.page);
+    keys_heard(&mut desk.agents);
+    desk.compositor.key(KEY_A, true);
+    desk.compositor.key(KEY_A, false);
+    assert!(keys_heard(&mut desk.agents).is_empty());
+
+    desk.compositor.with(crowbar_compositor::State::unlock);
+    let now = windows(&mut desk.control);
+    is_at(&now, "Page", 1);
+    assert_eq!(window(&now, "Page").field("minimized"), &Json::Bool(false));
+    assert_eq!(window(&now, "Page").field("attention"), &Json::Bool(true));
+    assert!(has_colour(&desk.compositor.screen(0), LAUNCHED));
 }
 
 #[test]

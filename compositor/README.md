@@ -92,7 +92,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   keyboard. A window that is not mapped yet opens there instead. One in a
   workspace on view stays where it is, and one on another of the nine is
   shown there. A thread's window stays the thread's. A token works once, for
-  60 s. A client that asks for a token is given one that activates nothing,
+  60 s. While the desktop is locked the window comes without the keyboard and
+  wants attention. A client that asks for a token is given one that activates nothing,
   so neither an app nor a thread can move the person's keyboard with it.
 - **xdg-foreign**, version 1 of `zxdg_exporter_v2` and `zxdg_importer_v2`:
   one client exports a window and is sent a handle of 128 random bits.
@@ -158,7 +159,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **The Agent's workspaces** (`src/agent_workspaces.rs`): a window that a client of a thread's Wayland
   socket maps is that thread's, and the snapshot and the desktop context name
   the thread. One with no parent opens in its thread's Agent's workspace, not
-  on the person's, never takes the person's keyboard, and wants no attention.
+  on the person's, never takes the person's keyboard, and wants no attention,
+  unless it answers the person's launch (xdg-activation, above).
   An Agent's workspace is not one of the nine: it is 1280 by 800 logical
   units of its own (`AGENT_WORKSPACE_SIZE`), and needs no display, so a
   thread's window maps, is captured, and is used with none connected. While
@@ -635,7 +637,7 @@ hexadecimal:
 <- 00 00 00 0d {"version":1}
 <- 00 00 00 5c {"event":"snapshot","workspace":1,"active":null,"locked":false,"visiting":null,"windows":[]}
 -> 00 00 00 12 {"op":"launching"}
-<- 00 00 00 0e {"reply":"ok"}
+<- 00 00 00 40 {"reply":"launching","token":"6b1f0c9e27d84a35b2c4e8f7a9135d60"}
 ```
 
 ### Messages
@@ -1233,7 +1235,8 @@ and is never refused for typing.
 
 **An app a thread starts.** `crowbar apps start` called by a thread runs the
 app on the thread's own socket, so its windows open in the thread's Agent's
-workspace and never take the person's keyboard. With `for: "person"`, it
+workspace and never take the person's keyboard, unless one answers the
+person's launch (`src/activation.rs`). With `for: "person"`, it
 goes through Base's launcher onto the person's socket instead. Either way,
 `crowbar` sends `starting_app` first, so a window of the person's that comes
 of it, the one the person asked for or one an app hands to a copy of itself

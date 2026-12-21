@@ -2,7 +2,8 @@
 //!
 //! A window that a client of a thread's Wayland socket maps is that thread's.
 //! It opens in the thread's Agent's workspace, not on the person's, and never
-//! takes the person's keyboard. The thread sees and uses it with no share,
+//! takes the person's keyboard, unless it answers the person's launch
+//! (`activation.rs`). The thread sees and uses it with no share,
 //! wherever it sits, and goes on doing so while the desktop is locked.
 //!
 //! An Agent's workspace is not one of the nine. It has a size of its own,

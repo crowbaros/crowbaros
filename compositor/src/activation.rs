@@ -1,22 +1,8 @@
 //! xdg-activation: the window that answers the person's launch comes to them.
 //!
-//! An app that runs already is often handed a launch by the process the
-//! launch started, and answers it with a window it has or a new one. That
-//! process may be a thread's, whose windows open in its Agent's workspace.
-//! So Fulcrum gives the shell a token for each launch it announces
-//! (`launching`), the launcher puts the token in the app's environment, and
-//! the app passes it to whichever process answers. The window that process
-//! activates with the token is the one the person asked for: it comes to
-//! their workspace, on the display the pointer is on, and takes the
-//! keyboard. One in a workspace on view stays where it is, and one on
-//! another of the nine is shown there. It stays the thread's where a thread
-//! opened it, and no other window moves but its dialogs and the windows it
-//! belongs to.
-//!
-//! A token works once, within [`crate::model::launches::LAUNCH_AGE`]. Only
-//! the shell's announcement makes one that works. A client that asks for a
-//! token is given one, as the protocol has it, that activates nothing, so
-//! neither an app nor a thread can move the person's keyboard with it.
+//! Only the token in the reply to the shell's `launching` activates a window,
+//! once, within [`crate::model::launches::LAUNCH_AGE`]. A client that asks
+//! for a token is given one that activates nothing.
 
 use std::{borrow::Cow, time::Instant};
 
@@ -37,8 +23,8 @@ impl State {
     /// The shell is about to start an app for the person: the token that
     /// lets the app's window come to them.
     pub(crate) fn announce_launch(&mut self) -> Result<String, String> {
-        self.note_launching();
         let token = random_handle().map_err(|error| format!("no random bytes for a token: {error}"))?;
+        self.note_launching();
         self.launches_mut().announce(token.clone(), Instant::now());
         Ok(token)
     }
@@ -102,17 +88,28 @@ impl State {
     }
 
     /// Brings the window that answered the person's launch to them, and
-    /// gives it the keyboard.
+    /// gives it the keyboard, or while the desktop is locked, their
+    /// attention. With no display, the window stays where it is.
     pub(crate) fn bring_launched_window(&mut self, surface: SurfaceId) {
+        let Some(output) = self.output_for_new_window() else {
+            return;
+        };
         log::info!("windows: {} answers the person's launch", window_id(surface));
         if let Some(from) = self.workspace_of(surface)
             && is_agent_workspace(from)
             && !self.workspace_is_showing(from)
         {
-            let to = self.workspace();
-            self.carry_to_new_window_output(surface, from, to);
-            self.move_to_workspace(surface, to);
+            self.bring_from_agent_workspace(surface, from, output);
         }
-        self.focus_window(surface);
+        if self.locked() {
+            self.unminimize_window(surface);
+            self.raise(surface);
+        } else {
+            self.focus_window(surface);
+        }
+        let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus)) == Some(surface);
+        if let Some(window) = self.window_mut(surface) {
+            window.attention = !focused;
+        }
     }
 }

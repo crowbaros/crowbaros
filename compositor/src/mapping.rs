@@ -77,10 +77,10 @@ impl State {
             self.configure(surface);
         }
         self.window_shown(surface);
-        // Mark unfocused windows as needing attention, but not thread windows no launch asked for (shown in their agent workspace).
+        // Mark unfocused human windows as needing attention, but not thread windows (shown in their agent workspace).
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus)) == Some(surface);
-        if let Some(window) = self.window_mut(surface) {
-            window.attention = !focused && (launched || window.thread.is_none());
+        if !launched && let Some(window) = self.window_mut(surface) {
+            window.attention = !focused && window.thread.is_none();
         }
     }
 

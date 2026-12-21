@@ -66,20 +66,26 @@ impl State {
         }
     }
 
-    /// Before a window leaves an Agent's workspace for the person's: it and
-    /// the windows that go with it are put where that workspace would show
-    /// them on the display a new window opens on.
-    pub(crate) fn carry_to_new_window_output(&mut self, surface: SurfaceId, from: u32, to: u32) {
+    /// Brings a window, and the windows that go with it, from the Agent's
+    /// workspace `from` to the person's workspace on `output`: where the
+    /// Agent's workspace would show them there, kept on that display.
+    pub(crate) fn bring_from_agent_workspace(&mut self, surface: SurfaceId, from: u32, output: u64) {
         let Some(workspace) = self.agent_workspace(from) else {
             return;
         };
         let (size, origin) = (workspace.size, workspace.origin);
-        let there = self.agent_workspace_anchor(self.output_for_new_window(), size);
+        let there = self.agent_workspace_anchor(Some(output), size);
+        let to = self.workspace();
         for member in self.moving_with(surface, to) {
+            let bounds = self.content_bounds(member, self.placement_bounds(output));
+            let geometry = self.window_geometry(member);
             if let Some(window) = self.window_mut(member).filter(|window| window.workspace == from) {
                 window.shift(there.0 - origin.0, there.1 - origin.1);
+                window.location =
+                    crate::windows::clamp_location(window.location, (geometry.width, geometry.height), bounds);
             }
         }
+        self.move_to_workspace(surface, to);
     }
 
     /// The windows that go with a window moved to a workspace: itself, and
