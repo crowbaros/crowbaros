@@ -43,8 +43,6 @@ def run(session):
 
 def exercise(stub, folder, project):
     session = stub.session
-    starts = project_timing.harness_starts(stub)
-    calls = stub.stub_requests()
     note = 'Keep the last paragraph'
 
     def expect(name, check):
@@ -62,6 +60,9 @@ def exercise(stub, folder, project):
     drafts.composer(session, '', folder)
     session.type(note)
     drafts.composer(session, note, folder)
+    starts = project_timing.harness_starts(stub)
+    session.check('Lever recorded the setup probe', starts > 0)
+    calls = stub.stub_requests()
     session.key('ctrl', 'k')
     session.type('heron')
     expect('each project has a matching message', lambda v: results(v, True))

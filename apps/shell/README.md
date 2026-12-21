@@ -1490,6 +1490,24 @@ historical behavior evidence, not a current Fedora workflow.
   every project. Press **All projects** to return to the full list. The
   drawer remembers the focused project, order, expanded headings, selected
   work, keyboard row and reading positions across restarts.
+- Press `Ctrl+K` or click the magnifying glass in the thread list to
+  find work or a command. Type a project name, folder, thread title or
+  words from a saved message. Use Up and Down to choose a result and
+  Enter to open it, or click it.
+- Search covers **All projects** on this machine, including completed
+  work, Side threads and older messages. A focused project starts
+  with just that project. With a project selected, press Tab or click
+  the scope below the search field to switch between it and all projects.
+  Archived threads stay out of the results.
+- Each matching message shows an excerpt, the turn, the thread and the
+  project. **More messages** reaches the next page. Open an excerpt to
+  read the message in context. **Back to results** or `Alt+Left` returns
+  to the same result. Escape closes search and puts the keyboard back
+  where you started. It keeps your draft and text selection. If a result
+  moves or disappears, choose another result or edit the search.
+- You can search and read saved messages without starting a Model.
+  This leaves [what the Agent can read](../../lever/README.md#who-can-read-a-thread)
+  unchanged. **Stop all** and the waiting count stay available during a search.
 - Each row shows the title and a state or age. When titles match within
   a project, the drawer numbers them in start order. Hover or open the
   details for the start time, or the thread ID if the times match or

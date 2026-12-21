@@ -1059,6 +1059,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "project-copies"
                     | "cancel-project-copy"
                     | "read-changes"
+                    | "search-history"
+                    | "open-history"
                     | "set-project-start"
                     | "launch-thread"
                     | "list-projects"

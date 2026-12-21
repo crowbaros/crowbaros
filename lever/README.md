@@ -1655,8 +1655,10 @@ accessibility bus that Base keeps beside the session bus (#530).
 
 You can open your work across projects in the drawer or from a terminal.
 That includes questions at home and saved assignments. The person's
-[`list`](#list) can include archived threads. The Agent's history tools
-work during a live turn and follow the calling thread's current project.
+[`list`](#list) can include archived threads. [Drawer search](#search-history-and-open-history)
+finds saved messages across projects without starting a harness.
+The Agent's history tools work during a live turn and follow the
+calling thread's current project.
 
 - An ordinary thread can read itself. Two threads need the same saved
   project ID to read each other. Matching titles, folder names, paths
@@ -1795,9 +1797,10 @@ connection at once without replying.
 ### Messages
 
 Once both sides have stated version 1, the peer sends JSON objects carrying an
-`"op"` string. Lever answers each request with a JSON object carrying a
-`"reply"` string, and pushes live thread updates carrying an `"event"` string
-to peers subscribed to that thread (via `send` or `resume`). Every event
+`"op"` string. Lever replies with a JSON object carrying a `"reply"` string.
+A [search](#search-history-and-open-history) can supersede an earlier one
+before it gets a reply. Lever pushes live updates carrying an `"event"`
+string to peers subscribed to that thread. Every event
 carries `"seq"`, a number that only grows over all the events Lever sends
 while it runs, and starts again when Lever does. A part of a thread's record
 (`resume` and `read-turns`) carries the `seq` of the last event Lever sent
@@ -4506,6 +4509,54 @@ no longer matches has no `source` and adds no subscription. For example,
 Keep the current selection until the reply arrives. Open the source
 only if the person still wants that link and it still waits in both
 the watched list and the record.
+
+#### `search-history` and `open-history`
+
+Only the drawer's surface socket accepts these operations. The
+[Agent's history tools](#who-can-read-a-thread) keep their own scope.
+Ctrl+K matches names and folders in the drawer. Lever searches the
+person's saved messages, follow-ups and replies, including
+completed work and Side threads. It skips archived threads and
+incomplete imports.
+
+```json
+{"op":"search-history","request":7,"text":"ask first","project":"p-books"}
+```
+
+Omit `project` for all local work. Use up to 512 UTF-8 bytes of literal
+text. Matching ignores case. The newest search supersedes earlier
+requests on the same connection. Empty text cancels a scan. Only the
+current search needs an answer.
+
+The `history-results` reply echoes `request`. Its `page.matches` holds
+up to 32 excerpts and links. For another page, send the same text and
+project with a new request number and copy `page.next` into `cursor`.
+A null page means search is unavailable. An empty list of matches with
+no next page means the search reached the end.
+
+```json
+{"reply":"history-results","request":7,"page":{"matches":[{"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"}},"excerpt":"Ask first"}],"next":null}}
+```
+
+Send the whole link. For a thread title, omit the message `point`.
+
+```json
+{"op":"open-history","request":8,"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"}}}
+```
+
+Lever scans a read-only SQLite snapshot outside the service loop.
+It checks the thread's current project, archive status and message
+before sending an excerpt and again before opening the link.
+The `history-source` reply echoes `request`. When the link is current,
+`source` contains the saved [thread record](#resume) and Lever subscribes
+the connection. The drawer reads [earlier turns](#read-turns) until the
+chosen message is in view. Neither operation loads a session from a harness.
+
+A stale link adds no subscription and returns a null `source`.
+
+```json
+{"reply":"history-source","request":8,"source":null}
+```
 
 #### `resume`
 

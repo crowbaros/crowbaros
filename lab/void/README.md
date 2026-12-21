@@ -24,6 +24,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
+| [Project search](#review-project-search) | `lab/void/desktop_check.py --only project-search` | Five `search-*.png` frames, both scopes, an older reply, Back and an unsent draft |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
@@ -261,6 +262,7 @@ Use the full desktop check for locking, two displays and recovery.
 comparing the list, scrolling, a new draft and its first letter.
 Use the [long thread](project-timing.md#type-and-scroll-in-a-long-thread)
 to time a key and a wheel step with 160 turns open.
+[Measure search in GPUI](#measure-search-in-gpui) with the same list sizes.
 
 ### Review project preferences
 
@@ -362,6 +364,42 @@ The check compares harness starts and Model requests before and after
 list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
+
+### Review project search
+
+Run `lab/void/desktop_check.py --only project-search` in a disposable
+guest. The [scenario](scenarios/project_search.py) puts a matching
+reply in each of two projects. One is the second reply in a thread
+with 160 turns. Read the five `search-*.png` frames in order.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Start a project draft, type a note, press Ctrl+K and type `heron` | 01 | Both excerpts, distinct project and thread names, and keyboard focus in the search field |
+| Tab | 02 | Only the result in Workshop-01 remains |
+| Enter | 03 | The second reply about the heron is in view with the surrounding messages |
+| Alt+Left | 04 | The same scope, search text and selected result |
+| Tab, Escape, type ` here` | 05 | The original draft ends with the new text in the same project |
+
+The check compares harness starts and scripted Model requests before
+and after navigation. Inspect `desktop.log` and `results.json`.
+
+### Measure search in GPUI
+
+After preparing GPUI, run
+`lab/void/search_timing.py --release --output .lab/search.json`.
+The [driver](search_timing.py) builds Lever and the shell test binary.
+It uses an isolated temporary home, no harnesses and no guest. It
+verifies 2 projects with 20 threads, then 30 projects with 600 threads.
+Both sizes use the same 160-turn conversation and two matching replies.
+
+Each scope gets one warm-up and 20 measured searches. The clock runs
+from the first key in `heron` until GPUI lays out the older reply's
+result inside a 427 × 860 window. The check verifies the accessible
+excerpt, title, project, scope and input focus. It opens the reply,
+checks its position, returns to the selected result and checks the
+draft. The report includes raw microseconds, median and p95 in
+milliseconds. This measures the drawer, socket and local store. It
+excludes compositor presentation and physical display latency.
 
 ### Review generated images
 

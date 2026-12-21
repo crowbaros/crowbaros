@@ -926,6 +926,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "make-project",
                 "models",
                 "move-to-project",
+                "open-history",
                 "promote",
                 "project-capability-status",
                 "project-copies",
@@ -939,6 +940,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "review",
                 "review-targets",
                 "tasks",
+                "search-history",
                 "send",
                 "set-capabilities",
                 "set-default-mode",
@@ -976,6 +978,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "free-models",
                 "forked",
                 "fork-folder",
+                "history-results",
+                "history-source",
                 "list",
                 "mode-set",
                 "model-set",
@@ -1546,6 +1550,29 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     record(list_after_a_missed_change(), &mut seen_replies, &mut seen_events);
     let example = |op: &str| blocks.iter().find(|block| block["op"] == op).unwrap().clone();
+    let mut drawer = handshake(&lever.surface);
+    let mut search = example("search-history");
+    search["project"] = opened["project"].clone();
+    let hits = ask_lever(&mut drawer, search);
+    let mut expected = blocks.iter().find(|b| b["reply"] == "history-results").unwrap().clone();
+    let link = &mut expected["page"]["matches"][0]["link"];
+    assert_eq!(*link, example("open-history")["link"]);
+    link["project"] = opened["project"].clone();
+    link["thread"] = sent["thread"].clone();
+    assert_eq!(hits, expected);
+    let mut open = example("open-history");
+    let stale = ask_lever(&mut drawer, open.clone());
+    assert_eq!(&stale, blocks.iter().find(|b| b["reply"] == "history-source").unwrap());
+    open["link"] = hits["page"]["matches"][0]["link"].clone();
+    let source = ask_lever(&mut drawer, open);
+    assert_eq!(source["reply"], "history-source");
+    assert_eq!(source["source"]["thread"], sent["thread"]);
+    assert_eq!(
+        source["source"]["turns"][0]["message"],
+        hits["page"]["matches"][0]["excerpt"]
+    );
+    record(hits, &mut seen_replies, &mut seen_events);
+    record(source, &mut seen_replies, &mut seen_events);
     for op in ["add-provider", "set-capabilities"] {
         let result = ask_lever(&mut person, example(op));
         assert_eq!(result["reply"], "capability-status", "{result}");
