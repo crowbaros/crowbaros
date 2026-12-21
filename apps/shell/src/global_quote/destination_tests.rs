@@ -939,3 +939,183 @@ fn a_busy_attach_row_takes_no_keyboard(cx: &mut TestAppContext) {
         assert!(focused(&mut win, stop), "Tab reaches {stop:?}");
     }
 }
+
+fn to_row(win: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let scale = win.update(|w, _| w.scale_factor());
+    crowbar_ui::assert_window_tree(win)
+        .controls
+        .iter()
+        .find(|c| c.name.starts_with("Change destination"))
+        .unwrap()
+        .center_logical(scale)
+        .unwrap()
+}
+
+fn options(win: &mut VisualTestContext) -> usize {
+    crowbar_ui::assert_window_tree(win)
+        .controls
+        .iter()
+        .filter(|c| c.role == Role::ListBoxOption)
+        .count()
+}
+
+#[gpui::test]
+fn a_click_on_to_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    let (model, mut win) = opened(cx);
+    let at = to_row(&mut win);
+    win.simulate_click(at, Modifiers::default());
+    win.run_until_parked();
+    assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(focused(&mut win, Stop::Comment));
+    win.simulate_input("Typed after the list");
+    win.simulate_click(at, Modifiers::default());
+    win.run_until_parked();
+    let all = options(&mut win);
+    for click_count in [1, 2] {
+        win.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        });
+        win.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count,
+        });
+    }
+    win.run_until_parked();
+    assert!(!focused(&mut win, Stop::Destination));
+    assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
+    win.simulate_input("zzzz");
+    win.run_until_parked();
+    assert!(all > 0);
+    assert_eq!(options(&mut win), 0);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(focused(&mut win, Stop::Comment));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    model.update(cx, |m, _| {
+        let id = m.agent.primary_quoted_target().unwrap();
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::OpenDraft(id)));
+        assert_eq!(
+            m.agent.render_snapshot().staged_quotes[0].comment,
+            "Typed after the list"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_click_on_to_while_an_image_is_prepared_leaves_the_comment_focused(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (_, mut win) = pictured(cx, "Selected passage");
+    popover(&mut win, |popover, _, _| {
+        popover.snapshot = Some(super::OfferedSnapshot::Loading);
+    });
+    let at = to_row(&mut win);
+    win.simulate_click(at, gpui::Modifiers::default());
+    win.run_until_parked();
+    assert!(popover(&mut win, |popover, _, _| popover.picker.is_none()));
+    assert!(focused(&mut win, Stop::Comment));
+}
+
+#[gpui::test]
+fn the_attach_row_keeps_the_keyboard_after_a_key_press(cx: &mut TestAppContext) {
+    use crate::quote_card::Stop;
+    let (_, mut win) = pictured(cx, "Selected passage");
+    offering(&mut win);
+    win.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    assert!(focused(&mut win, Stop::Attach));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(popover(&mut win, |popover, _, _| popover.images.len() == 1));
+    assert!(focused(&mut win, Stop::Attach));
+    win.simulate_keystrokes("space");
+    win.run_until_parked();
+    assert!(popover(&mut win, |popover, _, _| popover.images.len() == 2));
+    assert!(focused(&mut win, Stop::Attach));
+}
+
+fn aside_quote(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
+    let model = with_draft(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
+            {"thread":"b","title":"Outline","project":"notes","cwd":"/work/Notes"},
+            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff"}}
+        ]})).unwrap());
+    });
+    let aside = model.read_with(cx, |m, _| {
+        m.agent
+            .quote_target_options()
+            .into_iter()
+            .find(|choice| choice.target == crate::agent::QuoteTarget::Thread("aside".into()))
+            .unwrap()
+    });
+    let (model, mut win) = pictured_for(model, cx, "Selected passage");
+    popover(&mut win, |popover, _, _| popover.destination = aside);
+    (model, win)
+}
+
+fn nothing_offered(win: &mut VisualTestContext) {
+    assert!(popover(win, |popover, _, _| popover.notice.is_none()
+        && popover.picker.is_none()));
+}
+
+#[gpui::test]
+fn enter_on_a_picture_quote_whose_thread_is_gone_says_the_destination_changed(cx: &mut TestAppContext) {
+    let model = with_draft(cx);
+    let outline = model.read_with(cx, |m, _| {
+        m.agent
+            .quote_target_options()
+            .into_iter()
+            .find(|choice| choice.target == crate::agent::QuoteTarget::Thread("b".into()))
+            .unwrap()
+    });
+    let (model, mut win) = pictured_for(model, cx, "Selected passage");
+    popover(&mut win, |popover, _, _| popover.destination = outline);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"threads","threads":[]})).unwrap());
+    });
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(
+            Role::Status,
+            "The destination changed. Choose where to stage this quote."
+        )
+        .is_some()
+    );
+    assert!(
+        tree.find(Role::Status, "Choose a destination that accepts images.")
+            .is_none()
+    );
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+}
+
+#[gpui::test]
+fn enter_offers_nothing_on_a_locked_desktop_or_while_an_image_is_prepared(cx: &mut TestAppContext) {
+    let (model, mut win) = aside_quote(cx);
+    model.update(cx, |m, _| m.snapshot.locked = true);
+    win.simulate_keystrokes("enter ctrl-enter");
+    win.run_until_parked();
+    nothing_offered(&mut win);
+    model.update(cx, |m, _| m.snapshot.locked = false);
+    popover(&mut win, |popover, _, _| {
+        popover.snapshot = Some(super::OfferedSnapshot::Loading);
+    });
+    win.simulate_keystrokes("enter ctrl-enter");
+    win.run_until_parked();
+    nothing_offered(&mut win);
+    assert_eq!(model.read_with(cx, |m, _| m.agent.total_staged_quotes()), 0);
+}

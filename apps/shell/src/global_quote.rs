@@ -99,26 +99,29 @@ impl Popover for GlobalQuotePopover {
 }
 
 impl GlobalQuotePopover {
-    fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn may_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.preparing_image()
             || self.card.pasting(cx)
             || self.model.read(cx).snapshot.locked
             || (self.text.trim().is_empty() && self.images.is_empty())
         {
-            return;
+            return false;
         }
-        if !self
-            .model
-            .read(cx)
-            .agent
-            .quote_target_options()
-            .contains(&self.destination)
-        {
-            self.notice = Some("The destination changed. Choose where to stage this quote.");
-            self.open_picker(window, cx);
-            return;
-        }
-        if self.offer_image_destinations(window, cx) {
+        let agent = &self.model.read(cx).agent;
+        let notice = if !agent.quote_target_options().contains(&self.destination) {
+            "The destination changed. Choose where to stage this quote."
+        } else if !self.images.is_empty() && !agent.accepts_image_quote(&self.destination.target) {
+            "Choose a destination that accepts images."
+        } else {
+            return true;
+        };
+        self.notice = Some(notice);
+        self.open_picker(window, cx);
+        false
+    }
+
+    fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_stage(window, cx) {
             return;
         }
         let agent = &self.model.read(cx).agent;
@@ -172,20 +175,11 @@ impl GlobalQuotePopover {
 }
 
 impl GlobalQuotePopover {
-    fn offer_image_destinations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.images.is_empty() || self.model.read(cx).agent.accepts_image_quote(&self.destination.target) {
-            return false;
-        }
-        self.notice = Some("Choose a destination that accepts images.");
-        self.open_picker(window, cx);
-        true
-    }
-
     fn on_card(&mut self, event: CardEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             CardEvent::Confirm { open } => self.confirm(open, window, cx),
             CardEvent::Blocked => {
-                self.offer_image_destinations(window, cx);
+                self.may_stage(window, cx);
             }
             CardEvent::Cancel => self.close(window, cx),
             CardEvent::Destination if self.picker.is_some() => self.close_picker(window, cx),

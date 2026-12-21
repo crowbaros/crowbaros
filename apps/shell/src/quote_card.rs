@@ -204,7 +204,8 @@ pub(crate) struct Keys {
     pub(crate) order: Vec<Stop>,
     /// Enter confirms.
     pub(crate) confirm: bool,
-    /// Ctrl+Enter confirms and opens.
+    /// The card has an action that confirms and opens, which Ctrl+Enter
+    /// presses.
     pub(crate) open: bool,
     /// Ctrl+P opens the list of destinations.
     pub(crate) destination: bool,
@@ -222,7 +223,7 @@ impl Keys {
         Self {
             order: order::order(parts),
             confirm: !parts.disabled,
-            open: parts.open && !parts.disabled,
+            open: parts.open,
             ..Self::default()
         }
     }
@@ -423,11 +424,11 @@ impl QuoteCard {
                     }
                     "enter" if !mods.shift && !choosing => {
                         cx.stop_propagation();
-                        if event.is_held {
-                        } else if !confirm {
-                            report(&CardEvent::Blocked, window, cx);
-                        } else if open || !mods.control {
+                        if event.is_held || (mods.control && !open) {
+                        } else if confirm {
                             report(&CardEvent::Confirm { open: mods.control }, window, cx);
+                        } else {
+                            report(&CardEvent::Blocked, window, cx);
                         }
                     }
                     "p" if mods.control && !mods.shift && destination => {
@@ -645,6 +646,7 @@ impl QuoteCard {
             .gap(px(8.))
             .cursor_pointer()
             .hover(move |s| s.border_color(rgb(tokens::accent_ink(p))))
+            .on_mouse_down(MouseButton::Left, keyboard_only)
             .child(
                 div()
                     .flex_none()
@@ -706,19 +708,14 @@ impl QuoteCard {
         if attach.busy {
             row.opacity(0.5)
         } else {
-            let comment = self.comment.focus_handle(cx);
-            let row = activate(
+            activate(
                 row.track_focus(&self.handle(Stop::Attach, cx))
+                    .on_mouse_down(MouseButton::Left, keyboard_only)
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(tokens::hover_fill(p)))),
                 Some(CardEvent::Attach),
                 report,
-            );
-            row.on_click(move |press: &ClickEvent, w, cx| {
-                if !press.is_keyboard() {
-                    w.focus(&comment, cx);
-                }
-            })
+            )
         }
     }
 
@@ -925,6 +922,10 @@ fn shortcut(keys: &'static str, p: Palette) -> Div {
         .text_size(p.mono.px(tokens::META))
         .text_color(rgb(p.muted))
         .child(keys)
+}
+
+fn keyboard_only(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    window.prevent_default();
 }
 
 fn cancel_or_close_menu(comment: &Entity<Composer>, report: &Report, window: &mut Window, cx: &mut App) {

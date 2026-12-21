@@ -141,3 +141,59 @@ fn a_tall_drawer_card_keeps_the_comment_room_it_had() {
         composer::whole_line_height(240. - 120. - 36. - 10.)
     ));
 }
+
+struct Host {
+    card: super::QuoteCard,
+    open: Option<&'static str>,
+    heard: std::rc::Rc<std::cell::RefCell<Vec<super::CardEvent>>>,
+}
+
+impl gpui::Render for Host {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::ParentElement;
+        let heard = self.heard.clone();
+        let report: super::Report = std::rc::Rc::new(move |event, _, _| heard.borrow_mut().push(*event));
+        let card = super::Card {
+            actions: super::Actions {
+                confirm: "Add",
+                open: self.open,
+                enabled: false,
+                hint: "".into(),
+            },
+            width: 380.,
+            room: 400.,
+            tallest: 400.,
+            ..super::Card::default()
+        };
+        let p = crate::theme::Palette::for_preferences(&crate::theme::before_any_is_read());
+        gpui::div().child(self.card.render(card, p, window, cx, report))
+    }
+}
+
+#[gpui::test]
+fn a_disabled_card_reports_blocked_only_for_a_key_that_would_have_confirmed(cx: &mut gpui::TestAppContext) {
+    use super::CardEvent::Blocked;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (open, ctrl_enter) in [(None, vec![]), (Some("Open draft"), vec![Blocked])] {
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let host_heard = heard.clone();
+        let window = cx.add_window(move |window, cx| {
+            let p = crate::theme::Palette::for_preferences(&crate::theme::before_any_is_read());
+            let card = super::QuoteCard::new(p, cx);
+            card.focus_comment(window, cx);
+            Host {
+                card,
+                open,
+                heard: host_heard,
+            }
+        });
+        let mut win = gpui::VisualTestContext::from_window(window.into(), cx);
+        win.run_until_parked();
+        win.simulate_keystrokes("ctrl-enter");
+        assert_eq!(*heard.borrow(), ctrl_enter, "{open:?}");
+        heard.borrow_mut().clear();
+        win.simulate_keystrokes("enter");
+        assert_eq!(*heard.borrow(), [Blocked], "{open:?}");
+    }
+}
