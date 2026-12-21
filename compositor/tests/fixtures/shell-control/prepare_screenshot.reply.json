@@ -5,5 +5,6 @@
   "height": 800,
   "scale_120": 120,
   "pointer": [97, 83],
-  "windows": [[48, 48, 400, 300]]
+  "windows": [[48, 48, 400, 300]],
+  "window_ids": ["0x1"]
 }

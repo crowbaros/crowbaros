@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="crowbar_recorder_v1">
+  <copyright>
+    Copyright © 2026 CrowbarOS contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="what the CrowbarOS recorder captures beyond a display or a window">
+    Fulcrum's private Wayland protocol for the recorder service. It is offered
+    on the recorder's own socket alone, beside the ext_image_copy_capture_v1
+    family, and never to the shell, the person's apps, Lever or a thread.
+
+    Every capture session on that socket records for the person. Its scene is
+    what the display shows, less the asks and the layers Fulcrum leaves out of
+    a recording by name: the recording mark, the countdown and notification
+    cards. While the desktop is locked no source can be captured, and the lock
+    stops every session.
+  </description>
+
+  <interface name="crowbar_recorder_source_manager_v1" version="1">
+    <description summary="capture sources for a region of a display">
+      Makes an ext_image_capture_source_v1 for part of a display, for use with
+      ext_image_copy_capture_manager_v1 as any other source.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_region" value="0" summary="the region is empty or its corner is negative"/>
+    </enum>
+
+    <enum name="lock_state">
+      <entry name="unlocked" value="0" summary="sources can be captured"/>
+      <entry name="locked" value="1" summary="nothing can be captured"/>
+    </enum>
+
+    <event name="lock_state">
+      <description summary="whether the desktop is locked">
+        Sent once when the manager is bound and again on each change. On a
+        lock it comes before the stopped event of every session the lock ends,
+        so the recorder can tell a lock from a closed window or a display that
+        went away.
+      </description>
+      <arg name="state" type="uint" enum="lock_state"/>
+    </event>
+
+    <request name="create_region_source">
+      <description summary="create a source for a region of an output">
+        The region is in the output's logical coordinates, from its top left
+        corner. Fulcrum clips it to the output and captures it at the output's
+        native pixels. A region wholly outside the output makes a source whose
+        sessions stop at once. The session stops when the output goes away.
+        An empty region or a negative corner is the invalid_region error.
+      </description>
+      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="delete this object">
+        The sources this manager made stay valid.
+      </description>
+    </request>
+  </interface>
+</protocol>
