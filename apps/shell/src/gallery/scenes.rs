@@ -157,10 +157,25 @@ pub(super) fn scene(name: &str) -> Scene {
         "quotes-sent" | "quotes-sent-details" => {
             let mut thread = settled();
             let from = "From Chromium \u{2014} images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=images&oq=images&sourceid=chrome&ie=UTF-8):";
+            let command = "xdg-mime default google-chrome.desktop \\";
+            let code = chrome_reply_place(
+                ", so this does the same thing:\n\n",
+                command,
+                "\n  x-scheme-handler/http x-schem",
+            )
+            .and_then(|place| place.header())
+            .unwrap_or_default();
+            let reply = chrome_reply_place(
+                "I'll check which browser is the default now, and where that is set.\n\n",
+                "Chromium is the default browser on Base",
+                ", because the image ships it in /etc/xdg/mimeapps.list.",
+            )
+            .and_then(|place| place.header())
+            .unwrap_or_default();
             thread.turns.push(turn(
                 2,
                 &format!(
-                    "{from}\n\nUse this one for the header\n\n{from}\n\nWhat is this?\n\nFrom Terminal \u{2014} ~/Code/site (window id: 0x2a, app_id: foot, workspace: 1):\n> error[E0382]: borrow of moved value: `pages`\n\nWhy does this fail?\n\nAnd tidy the page while you are there."
+                    "{from}\n\nUse this one for the header\n\n{from}\n\nWhat is this?\n\nFrom Terminal \u{2014} ~/Code/site (window id: 0x2a, app_id: foot, workspace: 1):\n> error[E0382]: borrow of moved value: `pages`\n\nWhy does this fail?\n\n{reply}\n> Chromium is the default browser on Base\n\nIs that still so after the update?\n\n{code}\n```sh\n{command}\n```\n\nDoes this need sudo?\n\nAnd tidy the page while you are there."
                 ),
                 "The first picture suits the header: it is wide enough to crop.",
                 TurnState::Done,
@@ -194,12 +209,12 @@ pub(super) fn scene(name: &str) -> Scene {
             let mut then = vec![Then::Intent(quote(&id, "", "Interesting", chrome(), &["dusk"]))];
             if name != "quotes-one" {
                 then.push(Then::Intent(quote_of_thread(
-                    "Chrome registers itself as a handler for web links, but xdg-settings still names Chromium.",
-                    "Does this need a restart to take effect?",
+                    "A choice in your own ~/.config/mimeapps.list wins over that file",
+                    "So my own file wins over the system one?",
                     None,
                 )));
                 then.push(Then::Intent(quote_of_thread(
-                    "xdg-settings set default-web-browser google-chrome.desktop",
+                    "xdg-mime default google-chrome.desktop \\",
                     "",
                     Some("sh"),
                 )));

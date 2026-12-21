@@ -11,12 +11,16 @@ use std::{
 };
 
 use base64::Engine as _;
-use crowbar_protocol::lever::{MAX_THUMBNAIL_BASE64_BYTES, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
+use crowbar_protocol::lever::{ForkPoint, MAX_THUMBNAIL_BASE64_BYTES, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
 use gpui::{prelude::*, *};
 
 use super::{AgentSurface, ControlFrame};
 use crate::{
-    agent::{AgentState, types::ThreadSummary},
+    agent::{
+        AgentState,
+        quote_place::{QuotePlace, sent_words},
+        types::ThreadSummary,
+    },
     markdown,
     quote_card::QuoteCard,
     theme::Palette,
@@ -43,6 +47,8 @@ pub(super) enum Copied {
 #[derive(Clone, Debug)]
 pub(crate) struct SelectionPillSnapshot {
     pub(crate) in_parent: bool,
+    /// Whether a quote of the selection would take any words.
+    pub(crate) quotable: bool,
     pub(crate) extracted: ExtractedSelection,
     pub(crate) anchor: Bounds<Pixels>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
@@ -54,6 +60,7 @@ pub(crate) struct SelectionPillSnapshot {
 pub(crate) struct QuotePopoverState {
     pub(crate) target: Arc<str>,
     pub(crate) editing_id: Option<u64>,
+    pub(crate) place: Option<QuotePlace>,
     pub(crate) preview: String,
     pub(crate) markdown: String,
     pub(crate) is_code: bool,
@@ -383,11 +390,21 @@ pub(crate) struct SegmentMeta {
     pub(crate) segment_ix: usize,
     pub(crate) display_text: String,
     pub(crate) spans: Vec<DisplaySpan>,
+    /// What the drawer shows in the segment that is not the message's words.
+    pub(crate) labels: Vec<Range<usize>>,
     pub(crate) block_kind: BlockKind,
     pub(crate) join_plain: Cow<'static, str>,
     pub(crate) join_markdown: Cow<'static, str>,
     pub(crate) layout: TextLayout,
     pub(crate) bounds: Bounds<Pixels>,
+}
+
+/// What a quote of a selection takes: its words and Markdown, and where in
+/// its thread they are when that can be said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SelectedQuote {
+    pub(crate) extracted: ExtractedSelection,
+    pub(crate) place: Option<QuotePlace>,
 }
 
 /// Plain-text and Markdown projections of the current selection.
@@ -415,6 +432,8 @@ pub(crate) struct SegmentContent<'a> {
 #[derive(Default)]
 pub(crate) struct SelectionFrame {
     pub(crate) segments: Vec<SegmentMeta>,
+    /// The thread and the message whose words each scope shows.
+    pub(crate) messages: HashMap<String, (String, ForkPoint, usize)>,
     pub(crate) parent_area: Option<Bounds<Pixels>>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     pub(crate) subagent_area: Option<Bounds<Pixels>>,
@@ -423,6 +442,7 @@ pub(crate) struct SelectionFrame {
 impl SelectionFrame {
     pub(crate) fn clear(&mut self) {
         self.segments.clear();
+        self.messages.clear();
         self.thread_area = None;
         self.parent_area = None;
         self.subagent_area = None;
@@ -493,14 +513,9 @@ impl SelectionFrame {
         true
     }
 
-    /// Extracts plain text and Markdown for `selection`.
-    pub(crate) fn extract(&self, selection: &ThreadSelection) -> Option<ExtractedSelection> {
-        if selection.is_empty() {
-            return None;
-        }
-        let segs = self.scope_segments(&selection.scope);
-        let content: Vec<SegmentContent<'_>> = segs
-            .iter()
+    fn scope_content(&self, scope: &str) -> Vec<SegmentContent<'_>> {
+        self.scope_segments(scope)
+            .into_iter()
             .map(|s| SegmentContent {
                 segment_ix: s.segment_ix,
                 display_text: &s.display_text,
@@ -509,8 +524,84 @@ impl SelectionFrame {
                 join_plain: s.join_plain.as_ref(),
                 join_markdown: s.join_markdown.as_ref(),
             })
-            .collect();
-        extract_from_segments(&content, selection)
+            .collect()
+    }
+
+    /// Extracts plain text and Markdown for `selection`.
+    pub(crate) fn extract(&self, selection: &ThreadSelection) -> Option<ExtractedSelection> {
+        if selection.is_empty() {
+            return None;
+        }
+        extract_from_segments(&self.scope_content(&selection.scope), selection)
+    }
+
+    fn message_parts<'a>(&'a self, scopes: Vec<&'a str>) -> Vec<(&'a str, Vec<MessageSegment<'a>>)> {
+        scopes
+            .into_iter()
+            .map(|scope| {
+                let segments = self
+                    .scope_segments(scope)
+                    .into_iter()
+                    .map(|s| MessageSegment {
+                        segment_ix: s.segment_ix,
+                        display_text: &s.display_text,
+                        spans: &s.spans,
+                        labels: &s.labels,
+                        block_kind: &s.block_kind,
+                        join_plain: s.join_plain.as_ref(),
+                        join_markdown: s.join_markdown.as_ref(),
+                    })
+                    .collect();
+                (scope, segments)
+            })
+            .collect()
+    }
+
+    /// Whether a quote of `selection` would take any words.
+    pub(crate) fn quotable(&self, selection: &ThreadSelection) -> bool {
+        self.message_parts(vec![selection.scope.as_str()])
+            .first()
+            .is_some_and(|(_, segments)| quotable(segments, selection))
+    }
+
+    /// What a quote of `selection` takes, as [`quoted_words`] decides it,
+    /// and where in its thread the words are: the thread, the message, and
+    /// the message's text around them. A reply's text is all of its parts
+    /// in order.
+    pub(crate) fn quote(&self, selection: &ThreadSelection, state: &AgentState) -> Option<SelectedQuote> {
+        let (thread, point, scopes) = match self.messages.get(&selection.scope) {
+            Some((thread, point, _)) => {
+                let mut scopes: Vec<(&str, usize)> = self
+                    .messages
+                    .iter()
+                    .filter(|(_, (other, at, _))| other == thread && at == point)
+                    .map(|(scope, (_, _, order))| (scope.as_str(), *order))
+                    .collect();
+                scopes.sort_by_key(|(_, order)| *order);
+                (
+                    Some(thread.as_str()),
+                    Some(*point),
+                    scopes.into_iter().map(|(scope, _)| scope).collect(),
+                )
+            }
+            None if selection.scope.starts_with("parent-") => (None, None, vec![selection.scope.as_str()]),
+            None => (state.thread(), None, vec![selection.scope.as_str()]),
+        };
+        let parts = self.message_parts(scopes);
+        let title = |thread: &str| {
+            state
+                .threads()
+                .iter()
+                .find(|row| row.thread == thread)
+                .map_or_else(String::new, |row| row.title.clone())
+        };
+        let quoted = quoted_words(&parts, selection)?;
+        let place = thread
+            .and_then(|thread| QuotePlace::record(&quoted.text, quoted.words.clone(), thread, point, &title(thread)));
+        Some(SelectedQuote {
+            extracted: quoted.extracted,
+            place,
+        })
     }
 
     /// Bounding box covering the selected text glyphs, used to anchor the floating pill.
@@ -640,6 +731,8 @@ pub(crate) struct SelectableSegmentSpec {
     pub(crate) text: StyledText,
     pub(crate) display_text: String,
     pub(crate) spans: Vec<DisplaySpan>,
+    /// What the drawer shows in the segment that is not the message's words.
+    pub(crate) labels: Vec<Range<usize>>,
     pub(crate) block_kind: BlockKind,
     pub(crate) join_plain: Cow<'static, str>,
     pub(crate) join_markdown: Cow<'static, str>,
@@ -679,6 +772,19 @@ impl<'a> SelectionRenderCtx<'a> {
             .copied()
     }
 
+    /// Records that `scope` shows the words of `point` in `thread`, so a
+    /// quote from it can say where it came from.
+    pub(crate) fn mark_message(&self, scope: &str, thread: Option<&str>, point: ForkPoint) {
+        if let Some(thread) = thread {
+            let mut frame = self.frame.borrow_mut();
+            let order = frame.messages.len();
+            frame
+                .messages
+                .entry(scope.to_string())
+                .or_insert_with(|| (thread.to_string(), point, order));
+        }
+    }
+
     pub(crate) fn can_follow(&self, row: &ThreadSummary, anchored: bool) -> bool {
         super::can_follow_thread(self.state, &row.thread, anchored)
     }
@@ -703,6 +809,7 @@ impl<'a> SelectionRenderCtx<'a> {
             segment_ix,
             display_text: spec.display_text,
             spans: spec.spans,
+            labels: spec.labels,
             block_kind: spec.block_kind,
             join_plain: spec.join_plain,
             join_markdown: spec.join_markdown,
@@ -725,6 +832,7 @@ impl<'a> SelectionRenderCtx<'a> {
             text: styled,
             display_text: text,
             spans: Vec::new(),
+            labels: Vec::new(),
             block_kind: BlockKind::Plain,
             join_plain: Cow::Borrowed(join),
             join_markdown: Cow::Borrowed(join),
@@ -750,6 +858,7 @@ pub(crate) struct SelectableText {
     segment_ix: usize,
     display_text: String,
     spans: Vec<DisplaySpan>,
+    labels: Vec<Range<usize>>,
     block_kind: BlockKind,
     join_plain: Cow<'static, str>,
     join_markdown: Cow<'static, str>,
@@ -863,6 +972,7 @@ impl Element for SelectableText {
             segment_ix: self.segment_ix,
             display_text: self.display_text.clone(),
             spans: self.spans.clone(),
+            labels: self.labels.clone(),
             block_kind: self.block_kind.clone(),
             join_plain: self.join_plain.clone(),
             join_markdown: self.join_markdown.clone(),
@@ -1105,7 +1215,7 @@ pub(crate) fn code_fence_for(code: &str) -> String {
 pub(crate) fn format_fenced_code(language: Option<&str>, code: &str) -> String {
     let fence = code_fence_for(code);
     let lang = language.map_or_default(str::trim);
-    if lang.is_empty() {
+    if lang.is_empty() || lang.contains('`') {
         format!("{fence}\n{code}\n{fence}")
     } else {
         format!("{fence}{lang}\n{code}\n{fence}")
@@ -1368,6 +1478,281 @@ pub(crate) fn reconstruct_inline_markdown(
     (out, formatted)
 }
 
+fn plain_join<'a>(prev: &BlockKind, kind: &BlockKind, join: &'a str) -> &'a str {
+    match (prev, kind) {
+        (
+            BlockKind::TableCell {
+                table_ix: prev_table,
+                row_ix: prev_row,
+                ..
+            },
+            BlockKind::TableCell { table_ix, row_ix, .. },
+        ) if prev_table == table_ix => {
+            if prev_row == row_ix {
+                "\t"
+            } else {
+                "\n"
+            }
+        }
+        _ => join,
+    }
+}
+
+/// One selectable segment of a message as a quote reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct MessageSegment<'a> {
+    pub(crate) segment_ix: usize,
+    pub(crate) display_text: &'a str,
+    pub(crate) spans: &'a [DisplaySpan],
+    /// What the drawer shows in the segment that is not the message's words.
+    pub(crate) labels: &'a [Range<usize>],
+    pub(crate) block_kind: &'a BlockKind,
+    pub(crate) join_plain: &'a str,
+    pub(crate) join_markdown: &'a str,
+}
+
+struct OwnSegment {
+    segment_ix: usize,
+    text: String,
+    spans: Vec<DisplaySpan>,
+    regions: Vec<(Range<usize>, Range<usize>)>,
+}
+
+impl OwnSegment {
+    fn of(seg: &MessageSegment<'_>) -> Self {
+        let display = seg.display_text;
+        let thread_link = |span: &DisplaySpan| {
+            span.look.thread_label.is_some()
+                || span.look.link.as_deref().is_some_and(|url| {
+                    crowbar_protocol::lever::LinkTarget::parse(url) != crowbar_protocol::lever::LinkTarget::Other
+                })
+        };
+        let mut added: Vec<(Range<usize>, String)> =
+            seg.labels.iter().map(|range| (range.clone(), String::new())).collect();
+        for span in seg.spans {
+            let Some(url) = &span.look.link else {
+                continue;
+            };
+            if thread_link(span) {
+                let words = span
+                    .look
+                    .thread_label
+                    .as_deref()
+                    .map_or_else(|| url.clone(), |label| markdown::line(label).text);
+                added.push((span.range.clone(), words));
+            } else if let Some(end) = span.label_end.filter(|end| *end < span.range.end) {
+                added.push((end..span.range.end, String::new()));
+            }
+        }
+        added.sort_by_key(|(range, _)| range.start);
+        let mut own = Self {
+            segment_ix: seg.segment_ix,
+            text: String::with_capacity(display.len()),
+            spans: Vec::new(),
+            regions: Vec::new(),
+        };
+        let mut at = 0;
+        for (range, words) in added {
+            let start = clamp_char_boundary(display, range.start);
+            let end = clamp_char_boundary(display, range.end);
+            if start < at || start >= end {
+                continue;
+            }
+            own.text.push_str(&display[at..start]);
+            let from = own.text.len();
+            own.text.push_str(&words);
+            own.regions.push((start..end, from..own.text.len()));
+            at = end;
+        }
+        own.text.push_str(&display[at..]);
+        own.spans = seg
+            .spans
+            .iter()
+            .filter_map(|span| {
+                let range = own.at(span.range.start, false)..own.at(span.range.end, true);
+                let label_end = if span.look.link.is_some() {
+                    Some(range.end)
+                } else {
+                    span.label_end.map(|end| own.at(end, true))
+                };
+                (range.start < range.end).then(|| DisplaySpan {
+                    range,
+                    look: span.look.clone(),
+                    label_end,
+                })
+            })
+            .collect();
+        own
+    }
+
+    fn at(&self, offset: usize, ends: bool) -> usize {
+        let mut after = (0, 0);
+        for (shown, own) in &self.regions {
+            if offset <= shown.start {
+                return own.start - (shown.start - offset);
+            }
+            if offset < shown.end {
+                return if ends { own.end } else { own.start };
+            }
+            after = (shown.end, own.end);
+        }
+        after.1 + (offset - after.0)
+    }
+}
+
+/// What a quote of a selection takes: the words, the Markdown that sends
+/// them, and where they are in the text of their message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuotedWords {
+    /// Its `plain` is the words, and its `markdown` what the quote sends.
+    pub(crate) extracted: ExtractedSelection,
+    /// The message's own words, all of `scopes` in order.
+    pub(crate) text: String,
+    /// Where the words are in `text`.
+    pub(crate) words: Range<usize>,
+}
+
+/// The one place a quote's words are decided. `selection` lies in one of
+/// `scopes`, the parts of a message in order. Everything a quote takes
+/// comes from one range of the message's own words: text the drawer adds
+/// is never in it, a thread link it touches is taken whole, and its ends
+/// are cut as [`sent_words`] says. The words, the Markdown sent and the
+/// range the place records all come from that range.
+pub(crate) fn quoted_words(
+    scopes: &[(&str, Vec<MessageSegment<'_>>)],
+    selection: &ThreadSelection,
+) -> Option<QuotedWords> {
+    if selection.is_empty() {
+        return None;
+    }
+    let owned: Vec<Vec<OwnSegment>> = scopes
+        .iter()
+        .map(|(_, segments)| segments.iter().map(OwnSegment::of).collect())
+        .collect();
+    let (start, end) = selection.ordered();
+    let mut text = String::new();
+    let mut bases: Vec<Vec<usize>> = Vec::with_capacity(scopes.len());
+    let mut prev: Option<(usize, &BlockKind)> = None;
+    let (mut from, mut to) = (None, None);
+    for (at, ((scope, segments), own)) in scopes.iter().zip(&owned).enumerate() {
+        let mut scope_bases = Vec::with_capacity(segments.len());
+        for (seg, own) in segments.iter().zip(own) {
+            if !own.text.is_empty() {
+                if let Some((prev_scope, prev_kind)) = prev {
+                    text.push_str(if prev_scope == at {
+                        plain_join(prev_kind, seg.block_kind, seg.join_plain)
+                    } else {
+                        "\n\n"
+                    });
+                }
+                prev = Some((at, seg.block_kind));
+            }
+            let base = text.len();
+            if *scope == selection.scope {
+                if seg.segment_ix == start.segment {
+                    from = Some(base + own.at(clamp_char_boundary(seg.display_text, start.offset), false));
+                }
+                if seg.segment_ix == end.segment {
+                    to = Some(base + own.at(clamp_char_boundary(seg.display_text, end.offset), true));
+                }
+            }
+            scope_bases.push(base);
+            text.push_str(&own.text);
+        }
+        bases.push(scope_bases);
+    }
+    let selected = from?..to?;
+    if selected.start >= selected.end {
+        return None;
+    }
+    let at = scopes.iter().position(|(scope, _)| *scope == selection.scope)?;
+    let core = sent_words(&text, selected.clone(), false)?;
+    let within = |base: usize, own: &OwnSegment| base..base + own.text.len();
+    let segments: Vec<(&MessageSegment<'_>, &OwnSegment, usize)> = scopes[at]
+        .1
+        .iter()
+        .zip(&owned[at])
+        .zip(&bases[at])
+        .filter(|((_, own), _)| !own.text.is_empty())
+        .map(|((seg, own), base)| (seg, own, *base))
+        .collect();
+    let overlapping = |range: Range<usize>| {
+        segments.iter().filter(move |(_, own, base)| {
+            let span = within(*base, own);
+            span.start < range.end && range.start < span.end
+        })
+    };
+    let block = |kind: &BlockKind| match kind {
+        BlockKind::CodeLine { block_id, .. } => Some(block_id.clone()),
+        _ => None,
+    };
+    let mut blocks = overlapping(core).map(|(seg, _, _)| block(seg.block_kind));
+    let code_block = match blocks.next() {
+        Some(Some(first)) if blocks.all(|other| other.as_ref() == Some(&first)) => Some(first),
+        _ => None,
+    };
+    let mut words = sent_words(&text, selected.clone(), code_block.is_some())?;
+    if let Some(first) = code_block
+        .as_ref()
+        .and_then(|id| overlapping(selected.clone()).find(|(seg, _, _)| block(seg.block_kind).as_ref() == Some(id)))
+    {
+        words.start = words.start.max(within(first.2, first.1).start);
+    }
+    let touched: Vec<_> = overlapping(words.clone()).collect();
+    let point = |offset: usize, ends: bool| {
+        touched.iter().find_map(|(_, own, base)| {
+            let span = within(*base, own);
+            let inside = if ends {
+                span.start < offset && offset <= span.end
+            } else {
+                span.start <= offset && offset < span.end
+            };
+            inside.then(|| SelectionPoint {
+                segment: own.segment_ix,
+                offset: offset - base,
+            })
+        })
+    };
+    let resolved = ThreadSelection {
+        scope: selection.scope.clone(),
+        anchor: point(words.start, false)?,
+        head: point(words.end, true)?,
+        granularity: SelectionGranularity::Char,
+        anchor_word: 0..0,
+        anchor_snippet: None,
+        tail_snippet: None,
+    };
+    let content: Vec<SegmentContent<'_>> = scopes[at]
+        .1
+        .iter()
+        .zip(&owned[at])
+        .map(|(seg, own)| SegmentContent {
+            segment_ix: own.segment_ix,
+            display_text: &own.text,
+            spans: &own.spans,
+            block_kind: seg.block_kind,
+            join_plain: seg.join_plain,
+            join_markdown: seg.join_markdown,
+        })
+        .collect();
+    let mut extracted = extract_from_segments(&content, &resolved)?;
+    extracted.plain = text[words.clone()].to_string();
+    Some(QuotedWords { extracted, text, words })
+}
+
+/// Whether [`quoted_words`] would give `selection` a quote, reading only the
+/// segments of its part, `segments`, that the selection spans. Those alone
+/// decide it.
+pub(crate) fn quotable(segments: &[MessageSegment<'_>], selection: &ThreadSelection) -> bool {
+    let (start, end) = selection.ordered();
+    let spanned: Vec<MessageSegment<'_>> = segments
+        .iter()
+        .filter(|seg| (start.segment..=end.segment).contains(&seg.segment_ix))
+        .copied()
+        .collect();
+    quoted_words(&[(selection.scope.as_str(), spanned)], selection).is_some()
+}
+
 /// Extracts plain text and Markdown from ordered `segments` for `selection`.
 pub(crate) fn extract_from_segments(
     segments: &[SegmentContent<'_>],
@@ -1389,19 +1774,11 @@ pub(crate) fn extract_from_segments(
     let mut plain = String::new();
     for (idx, (seg, range)) in selected.iter().enumerate() {
         if idx > 0 {
-            match (selected[idx - 1].0.block_kind, seg.block_kind) {
-                (
-                    BlockKind::TableCell {
-                        table_ix: prev_table,
-                        row_ix: prev_row,
-                        ..
-                    },
-                    BlockKind::TableCell { table_ix, row_ix, .. },
-                ) if *prev_table == *table_ix => {
-                    plain.push_str(if *prev_row == *row_ix { "\t" } else { "\n" });
-                }
-                _ => plain.push_str(seg.join_plain),
-            }
+            plain.push_str(plain_join(
+                selected[idx - 1].0.block_kind,
+                seg.block_kind,
+                seg.join_plain,
+            ));
         }
         let mut from = range.start;
         for span in seg.spans {

@@ -80,6 +80,7 @@ fn segment(
         text: StyledText::new(text.to_owned()).with_highlights(accents),
         display_text: text.to_owned(),
         spans: Vec::new(),
+        labels: Vec::new(),
         join_plain: join.into(),
         join_markdown: join.into(),
         links: Vec::new(),

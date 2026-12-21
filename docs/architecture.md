@@ -1287,6 +1287,31 @@ today from the deliveries that establish these guarantees.
   Send delivers it. A link back to the source is local to the shell
   session and follows a successful send to that thread. It needs a
   matching personal window ID and app and grants no access to contents.
+- **A thread quote carries its place.** When the person quotes words
+  from a thread, the shell records the thread, the message by its deep
+  message link, and up to 32 characters of that message's text on each
+  side of the words, cut on character boundaries
+  (`agent::quote_place` in the shell). The text is the message as the
+  drawer shows it, where a selection maps exactly, without what the drawer
+  adds: a link's host, a thread link's current title and status, and the
+  place of a quote the message itself carries. A reply's text is all of
+  its parts in order. One range of that text decides a quote's words: the
+  words the card shows, the words the place records and the words sent
+  all come from it. A thread link it touches is taken whole. Prose keeps
+  no space at either end. Code keeps the indentation of its first line
+  and drops the blank lines before it and the space after it. When the same
+  words with the same text around them appear more than once in the
+  message, the place also says which one it is. The harness receives a line before the quote that
+  names the thread and message and gives the text before and after as
+  escaped strings on that one line, apart from the selected words. The
+  words follow on the next line as a blockquote, or as fenced code when
+  they are code, then the person's comment:
+  `From thread "Release plan" (message: crowbar-thread://t-51c79fa368ab#turn-3-reply, text before: " could ship the first option or ", text after: " and wait for the review."):`.
+  The drawer reads back only a line the shell writes itself, and only with
+  the words under it. The place goes with **Ask in Side** and **Add to
+  conversation**, and is saved with the draft. The link is text and gives
+  the Agent no access to another thread. A quote from an app carries no
+  text from around it.
 - **Lever prepares its own [managed copies](../lever/README.md#create-project-copy-project-copies-cancel-project-copy).**
   Each copy starts from one registered folder. A bounded worker verifies
   its identity and builds a private directory in Lever's state. Ordinary

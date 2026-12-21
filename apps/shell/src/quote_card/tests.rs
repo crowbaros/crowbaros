@@ -27,7 +27,7 @@ fn text() -> impl Strategy<Value = (TextSize, bool)> {
 
 fn parts() -> impl Strategy<Value = Parts> {
     (
-        any::<bool>(),
+        (any::<bool>(), any::<bool>()),
         any::<bool>(),
         any::<bool>(),
         proptest::collection::btree_set(0_u64..64, 0..5),
@@ -35,15 +35,18 @@ fn parts() -> impl Strategy<Value = Parts> {
         any::<bool>(),
         any::<bool>(),
     )
-        .prop_map(|(close, destination, attach, pictures, remove, open, disabled)| Parts {
-            close,
-            destination,
-            attach,
-            pictures: pictures.into_iter().collect(),
-            remove,
-            open,
-            disabled,
-        })
+        .prop_map(
+            |((close, source), destination, attach, pictures, remove, open, disabled)| Parts {
+                close,
+                source,
+                destination,
+                attach,
+                pictures: pictures.into_iter().collect(),
+                remove,
+                open,
+                disabled,
+            },
+        )
 }
 
 proptest! {
@@ -53,6 +56,7 @@ proptest! {
         let place = |stop: Stop| stops.iter().position(|s| *s == stop);
         for (stop, shown) in [
             (Stop::Close, parts.close),
+            (Stop::Source, parts.source),
             (Stop::Destination, parts.destination),
             (Stop::Attach, parts.attach),
             (Stop::Comment, true),
@@ -70,6 +74,7 @@ proptest! {
         prop_assert_eq!(&pictures, &parts.pictures);
         let comment = place(Stop::Comment).unwrap();
         prop_assert!(place(Stop::Close).is_none_or(|at| at == 0));
+        prop_assert!(place(Stop::Source).is_none_or(|at| at == usize::from(parts.close)));
         for before in [Stop::Destination, Stop::Attach].into_iter().chain(pictures.iter().map(|&id| Stop::Picture(id))) {
             prop_assert!(place(before).is_none_or(|at| at < comment));
         }

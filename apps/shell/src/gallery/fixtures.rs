@@ -1563,8 +1563,35 @@ pub(super) fn quote(thread: &str, text: &str, comment: &str, source: QuoteSource
     }))
 }
 
+/// Where in the Chrome thread's first reply `words` were quoted, between
+/// `before` and `after` as the drawer shows that reply.
+pub(super) fn chrome_reply_place(
+    before: &str,
+    words: &str,
+    after: &str,
+) -> Option<crate::agent::quote_place::QuotePlace> {
+    let text = format!("{before}{words}{after}");
+    crate::agent::quote_place::QuotePlace::record(
+        &text,
+        before.len()..before.len() + words.len(),
+        "t-chrome",
+        Some(crowbar_protocol::lever::ForkPoint {
+            turn: 1,
+            message: crowbar_protocol::lever::ForkMessage::Reply,
+        }),
+        "Set Chrome as the default browser",
+    )
+}
+
 /// A quote of the thread's own words, as the drawer's selection stages it.
 pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&str>) -> AgentIntent {
+    let (before, after) = match code_language {
+        Some(_) => (
+            ", so this does the same thing:\n\n",
+            "\n  x-scheme-handler/http x-schem",
+        ),
+        None => ("s it in /etc/xdg/mimeapps.list. ", ", so you can set Chrome in eithe"),
+    };
     AgentIntent::AddQuote(Box::new(QuoteInput {
         preview: text.into(),
         markdown: match code_language {
@@ -1574,6 +1601,7 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
         is_code: code_language.is_some(),
         code_language: code_language.map(str::to_string),
         comment: comment.into(),
+        source: chrome_reply_place(before, text, after).map(crate::agent::QuoteSource::from_thread),
         ..Default::default()
     }))
 }

@@ -65,6 +65,7 @@ fn quote() -> Box<SideQuote> {
         markdown: "**Monday**".into(),
         is_code: false,
         code_language: None,
+        place: None,
     })
 }
 
@@ -719,4 +720,106 @@ fn a_picture_quoted_after_discarding_the_side_draft_in_view_is_refused_without_a
     assert_eq!(effects, []);
     assert_eq!(ctrl.render_snapshot().active_unsent, None);
     assert_eq!(ctrl.total_staged_quotes(), 0);
+}
+
+fn placed_quote(thread: &str) -> Box<SideQuote> {
+    let text = "Which day? Monday, unless the room is taken.";
+    let start = text.find("Monday").unwrap();
+    let place = crate::agent::quote_place::QuotePlace::record(
+        text,
+        start..start + "Monday".len(),
+        thread,
+        Some(crowbar_protocol::lever::ForkPoint {
+            turn: 1,
+            message: crowbar_protocol::lever::ForkMessage::Reply,
+        }),
+        "Check dates",
+    )
+    .unwrap();
+    Box::new(SideQuote {
+        place: Some(place),
+        ..*quote()
+    })
+}
+
+#[test]
+fn a_quote_carried_into_side_or_back_to_the_conversation_names_its_thread_and_message() {
+    let mut ctrl = with_parent(None);
+    let started = start(&mut ctrl, Some(placed_quote("t-5ce")));
+    let staged = &ctrl.render_snapshot().staged_quotes;
+    assert_eq!(staged.len(), 1);
+    let header = "From thread \"Check dates\" (message: crowbar-thread://t-5ce#turn-1-reply, \
+                  text before: \"Which day? \", text after: \", unless the room is taken.\"):";
+    assert_eq!(
+        crate::agent::controller::compose_message_with_quotes(staged, ""),
+        format!("{header}\n> **Monday**")
+    );
+    let kept = saved(&started);
+    let kept_place = kept
+        .quotes
+        .values()
+        .flatten()
+        .find_map(|quote| quote.source.as_ref()?.thread.as_ref());
+    assert_eq!(kept_place.map(|place| place.thread.as_str()), Some("t-5ce"));
+
+    let mut ctrl = with_parent(None);
+    list(&mut ctrl, None, &["one"]);
+    act(&mut ctrl, ThreadAction::Open("one".into()));
+    resume(&mut ctrl, aside("one"));
+    act(
+        &mut ctrl,
+        ThreadAction::AddToConversation {
+            thread: "one".into(),
+            quote: placed_quote("t-0e"),
+        },
+    );
+    assert_eq!(ctrl.state().thread(), Some("source"));
+    let staged = &ctrl.render_snapshot().staged_quotes;
+    assert!(
+        crate::agent::controller::compose_message_with_quotes(staged, "")
+            .starts_with("From thread \"Check dates\" (message: crowbar-thread://t-0e#turn-1-reply, ")
+    );
+}
+
+#[test]
+fn quotes_in_a_draft_saved_before_thread_places_load_and_send() {
+    let mut archive = serde_json::to_value(DraftArchive::default()).unwrap();
+    archive["quotes"] = json!({"source": [
+        {"id": 3, "preview": "Monday", "markdown": "**Monday**", "is_code": false, "code_language": null,
+         "comment": "Why?", "source": null, "images": []},
+        {"id": 4, "preview": "cargo test", "markdown": "cargo test", "is_code": false, "code_language": null,
+         "comment": "", "images": [],
+         "source": {"app_id": "foot", "title": "Terminal", "workspace": 1, "url": null, "file_path": null,
+                    "line_start": null, "line_end": null, "page": null, "from_clipboard": false}}
+    ]});
+    archive["last_quote"] = json!(4);
+    let archive: DraftArchive = serde_json::from_value(archive).unwrap();
+    let mut ctrl = connect(archive);
+    list(&mut ctrl, None, &[]);
+    act(&mut ctrl, ThreadAction::Open("source".into()));
+    let mut record = parent();
+    record["working"] = json!(false);
+    record["turns"][1]["state"] = json!("done");
+    resume(&mut ctrl, record);
+    let staged = ctrl.render_snapshot().staged_quotes;
+    assert_eq!(staged.len(), 2);
+    assert!(
+        staged
+            .iter()
+            .all(|quote| quote.source.as_ref().is_none_or(|s| s.thread.is_none()))
+    );
+    let expected = "> **Monday**\n\nWhy?\n\nFrom Terminal (app_id: foot, workspace: 1):\n> cargo test";
+    assert_eq!(
+        crate::agent::controller::compose_message_with_quotes(&staged, ""),
+        expected
+    );
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        sent.iter().any(|e| matches!(e,
+            AgentEffect::SendLeverCommand(AgentCommand::Send { text, .. })
+            | AgentEffect::ResumeAndSend { command: AgentCommand::Send { text, .. }, .. }
+            if text == expected
+        )),
+        "{sent:?}"
+    );
 }

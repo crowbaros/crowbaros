@@ -1702,6 +1702,7 @@ impl AgentSurface {
                 turn: turn.turn,
                 message: ForkMessage::Steer(index as u32),
             };
+            sel.mark_message(scope, controller.state.thread(), point);
             let row = self.steered_message_block(
                 controller,
                 SteerRow {
@@ -1824,10 +1825,12 @@ impl AgentSurface {
                 message: ForkMessage::Message,
             };
             let group_id = SharedString::from(format!("person-msg-{}", turn.turn));
+            let scope = format!("turn-user-{}", turn.turn);
+            sel.mark_message(&scope, controller.state.thread(), point);
             let bubble = (!turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()))
                 .then(|| {
                     message_bubble_with(
-                        &format!("turn-user-{}", turn.turn),
+                        &scope,
                         turn.message.clone(),
                         in_quotes,
                         !compact,
@@ -2127,6 +2130,14 @@ impl AgentSurface {
                         format!("md-{}-{prose_idx}", turn.turn)
                     };
                     prose_idx += 1;
+                    sel.mark_message(
+                        &prefix,
+                        controller.state.thread(),
+                        ForkPoint {
+                            turn: turn.turn,
+                            message: ForkMessage::Reply,
+                        },
+                    );
                     let answer = answer_blocks(
                         &prefix,
                         markdown::answer_part(text, &mut fence),

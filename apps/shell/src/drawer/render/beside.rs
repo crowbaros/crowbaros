@@ -1,17 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-
-fn message(text: String, p: Palette) -> Div {
-    div().w_full().flex().justify_end().child(
-        div()
-            .max_w(relative(0.86))
-            .px(px(14.))
-            .py(px(9.))
-            .rounded(px(style::RADIUS_L))
-            .bg(rgb(markdown_view::bubble_fill(p)))
-            .child(text),
-    )
-}
+use crowbar_protocol::lever::{ForkMessage, ForkPoint};
 
 pub(super) struct ParentPane<'a> {
     pub(super) parent: &'a std::sync::Arc<agent::AgentState>,
@@ -93,7 +82,22 @@ impl AgentSurface {
                                 .child(wait_came_line(&turn.message)),
                         );
                     } else if !turn.message.is_empty() {
-                        record = record.child(message(turn.message.clone(), p));
+                        let scope = format!("parent-user-{}", turn.turn);
+                        sel.mark_message(
+                            &scope,
+                            parent.thread(),
+                            ForkPoint {
+                                turn: turn.turn,
+                                message: ForkMessage::Message,
+                            },
+                        );
+                        record = record.child(markdown_view::message_bubble(
+                            &scope,
+                            turn.message.clone(),
+                            p,
+                            &surface.quote_sources(cx),
+                            &sel,
+                        ));
                     }
                     let activity = match &turn.state {
                         agent::TurnState::Working
@@ -150,8 +154,17 @@ impl AgentSurface {
                                 ));
                             }
                             agent::TimelineItem::Prose(text) => {
+                                let scope = format!("parent-md-{}-{index}", turn.turn);
+                                sel.mark_message(
+                                    &scope,
+                                    parent.thread(),
+                                    ForkPoint {
+                                        turn: turn.turn,
+                                        message: ForkMessage::Reply,
+                                    },
+                                );
                                 record = record.child(markdown_view::answer_blocks(
-                                    &format!("parent-md-{}-{index}", turn.turn),
+                                    &scope,
                                     markdown::answer_part(text, &mut fence),
                                     p,
                                     &surface.code_view(cx),
@@ -159,7 +172,24 @@ impl AgentSurface {
                                 ));
                             }
                             agent::TimelineItem::Steer(steer) => {
-                                record = record.child(message(steer.text.clone(), p));
+                                let scope = format!("parent-steer-{}-{index}", turn.turn);
+                                if let Some(at) = turn.steered.iter().position(|s| std::ptr::eq(s, steer)) {
+                                    sel.mark_message(
+                                        &scope,
+                                        parent.thread(),
+                                        ForkPoint {
+                                            turn: turn.turn,
+                                            message: ForkMessage::Steer(at as u32),
+                                        },
+                                    );
+                                }
+                                record = record.child(markdown_view::message_bubble(
+                                    &scope,
+                                    steer.text.clone(),
+                                    p,
+                                    &surface.quote_sources(cx),
+                                    &sel,
+                                ));
                             }
                             agent::TimelineItem::TaskGroup(group) => {
                                 record = record.child(surface.inline_task_group(&controller, group, p, now, cx));

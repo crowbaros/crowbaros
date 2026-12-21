@@ -39,6 +39,7 @@ use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
         controller::{QuoteAt, QuoteInput},
+        quote_place::QuotePlace,
     },
     composer::{Composer, PastePoint},
     compositor, drawer_place,
@@ -1642,6 +1643,11 @@ impl AgentSurface {
                     self.remove_staged_quotes(AgentIntent::RemoveQuote(id), window, cx);
                 }
             }
+            CardEvent::OpenSource => {
+                if let Some(place) = self.quotes.popover.as_ref().and_then(|popover| popover.place.clone()) {
+                    self.open_quote_source(&place, window, cx);
+                }
+            }
             CardEvent::Blocked | CardEvent::Destination | CardEvent::Attach | CardEvent::RemovePicture(_) => {}
         }
     }
@@ -1676,11 +1682,61 @@ impl AgentSurface {
         let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel))?;
         Some(selection::SelectionPillSnapshot {
             in_parent: sel.scope.starts_with("parent-"),
+            quotable: frame.quotable(sel),
             extracted,
             anchor,
             thread_area: frame.area_for(Some(anchor)),
             copied: self.quotes.copied.as_ref().map(|(format, _)| *format),
         })
+    }
+
+    /// What a link to where a thread quote came from shows: the message's
+    /// name, and whether it opens now. `None` when the thread is missing,
+    /// archived or deleted.
+    pub(crate) fn quote_source_target(&self, place: &QuotePlace, cx: &App) -> Option<(String, bool)> {
+        let state = self.model.read(cx).agent.state();
+        let row = link_targets(state).find(|row| row.thread == place.thread)?;
+        let title = Some(row.title.trim()).filter(|t| !t.is_empty()).unwrap_or(place.name());
+        Some((
+            agent::quote_place::message_name(title, place.point),
+            can_follow_thread(state, &row.thread, place.point.is_some()),
+        ))
+    }
+
+    /// Opens the message a thread quote came from.
+    /// A comment being changed is kept first, while its quote's thread is
+    /// still the one open.
+    pub(crate) fn open_quote_source(&mut self, place: &QuotePlace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pasting_comment(cx) {
+            return;
+        }
+        if self.quote_editing_id().is_some() {
+            self.finish_quote_popover(false, window, cx);
+        }
+        self.open_thread_link(place.thread.clone(), place.point, window, cx);
+    }
+
+    /// What a quote of the active selection takes, and where it is.
+    pub(crate) fn selection_quote(&self, state: &agent::AgentState) -> Option<selection::SelectedQuote> {
+        let sel = self.quotes.selection.as_ref().filter(|s| !s.is_empty())?;
+        self.quotes.last_frame.borrow().quote(sel, state)
+    }
+
+    /// Fills a quote carried to Side or back to the conversation with what
+    /// a quote of the selection takes, as the person acts. `None` when the
+    /// selection holds no words to quote.
+    pub(crate) fn with_selection_place(&self, mut action: ThreadAction, cx: &App) -> Option<ThreadAction> {
+        if let ThreadAction::Side { quote: Some(quote), .. } | ThreadAction::AddToConversation { quote, .. } =
+            &mut action
+        {
+            let selected = self.selection_quote(self.model.read(cx).agent.state())?;
+            quote.preview = selected.extracted.plain;
+            quote.markdown = selected.extracted.markdown;
+            quote.is_code = selected.extracted.is_code;
+            quote.code_language = selected.extracted.code_language;
+            quote.place = selected.place;
+        }
+        Some(action)
     }
 
     /// Starts a pointer-driven text selection inside a thread message scope.
@@ -1958,18 +2014,20 @@ impl AgentSurface {
         let Some(sel) = self.quotes.selection.as_ref().filter(|s| !s.is_empty()) else {
             return false;
         };
-        let (extracted, anchor) = {
+        let (quote, anchor) = {
             let frame = self.quotes.last_frame.borrow();
-            let Some(extracted) = frame.extract(sel) else {
+            let Some(quote) = frame.quote(sel, self.model.read(cx).agent.state()) else {
                 return false;
             };
             let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel));
-            (extracted, anchor)
+            (quote, anchor)
         };
         self.close_picker(false, window, cx);
+        let selection::SelectedQuote { extracted, place } = quote;
         self.quotes.popover = Some(selection::QuotePopoverState {
             target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: None,
+            place,
             preview: extracted.plain,
             markdown: extracted.markdown,
             is_code: extracted.is_code,
@@ -2000,6 +2058,7 @@ impl AgentSurface {
         self.quotes.popover = Some(selection::QuotePopoverState {
             target: self.model.update(cx, |m, _| m.agent.track_quote()),
             editing_id: Some(quote.id),
+            place: quote.source.as_ref().and_then(|source| source.thread.clone()),
             preview: quote.preview.clone(),
             markdown: quote.markdown.clone(),
             is_code: quote.is_code,
@@ -2136,7 +2195,7 @@ impl AgentSurface {
                 is_code: popover.is_code,
                 code_language: popover.code_language,
                 comment,
-                source: None,
+                source: popover.place.map(agent::QuoteSource::from_thread),
                 images: Vec::new(),
             })),
         };

@@ -839,7 +839,10 @@ historical behavior evidence, not a current Fedora workflow.
   button to leave it out. Enter and Space activate the focused button.
   Focus a quote to edit its comment with Enter. In the comment, press
   Enter to save or Escape to cancel. Tab and Shift+Tab move between
-  the comment and its actions. Leaving the card saves the edit.
+  the comment and its actions, and, for a quote from a thread, the link
+  to its message, which Enter opens after saving the comment. While a
+  paste into the comment is on the way the link waits with Save.
+  Leaving the card saves the edit.
   Adding a quote from a reply returns the keyboard to the message.
   **Clear quotes** removes all the quotes.
   After removing one or more quotes, Shift+Tab from the message reaches
@@ -1017,6 +1020,19 @@ historical behavior evidence, not a current Fedora workflow.
   can only open a thread already in your list. A missing, archived or deleted
   thread shows **Unavailable** in muted text. Following a link gives the Agent
   no access to another thread.
+- A quote from a thread tells the Agent where it came from: the thread,
+  the message and up to 32 characters of that message on each side of
+  the selection. The quote shows that text dimmed around the marked
+  words while you write its comment, in its row and card while it is
+  staged, and after you send it, so you see everything the Agent gets.
+  When the words are too long for the room, the comment card, the row
+  and the open card leave out the middle of the words, so their start,
+  their end and the text on both sides stay in view; the Agent still
+  gets every word.
+  The parent beside a Side shows sent quotes the same way. A staged or sent quote
+  names its message and opens it, and shows **Unavailable** once the
+  thread is archived, deleted or missing. **Ask in Side** and **Add to
+  conversation** carry the same place.
 - An answer shows Markdown paragraphs, headings, lists, quotes, strong and
   emphasised words, links, inline code, fenced code in the mono face and
   tables as rows of cells. The drawer keeps line breaks in paragraphs,

@@ -6,6 +6,8 @@
 pub(crate) enum Stop {
     /// The close button in the card's title row.
     Close,
+    /// The link to the message a thread quote came from.
+    Source,
     Destination,
     Attach,
     /// The remove button on one of the quote's pictures.
@@ -22,6 +24,7 @@ pub(crate) enum Stop {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parts {
     pub(crate) close: bool,
+    pub(crate) source: bool,
     pub(crate) destination: bool,
     pub(crate) attach: bool,
     pub(crate) pictures: Vec<u64>,
@@ -33,11 +36,15 @@ pub(crate) struct Parts {
 }
 
 /// The card's stops in the order they read: its title row's close button,
-/// what it quotes and where it goes, the comment, then the actions.
+/// where its words came from, what it quotes and where it goes, the
+/// comment, then the actions.
 pub(crate) fn order(parts: &Parts) -> Vec<Stop> {
     let mut stops = Vec::new();
     if parts.close {
         stops.push(Stop::Close);
+    }
+    if parts.source {
+        stops.push(Stop::Source);
     }
     if parts.destination {
         stops.push(Stop::Destination);

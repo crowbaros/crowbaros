@@ -17,6 +17,7 @@ mod placement;
 mod side;
 mod text_size;
 mod thread_links;
+mod thread_quotes;
 mod visible_turns;
 
 #[test]
@@ -4267,6 +4268,7 @@ fn a_sent_quotes_first_line_reads_as_where_it_came_from_with_the_rest_set_aside(
             .into_iter()
             .map(|block| match block {
                 BubbleBlock::Source { label, details } => format!("source {label} +{}", details.len()),
+                BubbleBlock::Thread(place) => format!("thread {}", place.link().unwrap_or_default()),
                 BubbleBlock::Text(text) => format!("text {text}"),
                 BubbleBlock::Quote(text) => format!("quote {text}"),
                 BubbleBlock::Code { text, .. } => format!("code {text}"),
@@ -4343,6 +4345,7 @@ fn a_sent_messages_quotes_each_keep_their_comment_and_the_persons_own_words_stan
                     quote,
                     match block {
                         BubbleBlock::Source { label, .. } => format!("source {label}"),
+                        BubbleBlock::Thread(place) => format!("thread {}", place.link().unwrap_or_default()),
                         BubbleBlock::Text(text) => format!("text {text}"),
                         BubbleBlock::Quote(text) => format!("quote {text}"),
                         BubbleBlock::Code { text, .. } => format!("code {text}"),
