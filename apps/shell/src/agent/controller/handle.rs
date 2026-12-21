@@ -1235,15 +1235,11 @@ impl AgentController {
             }
             AgentIntent::OpenSecretUrl(request) => {
                 if let Some(ask) = self.pending_ask()
-                    && !ask.collapsed
                     && ask.link.request == request
-                    && let super::types::PendingAskKind::Request {
-                        request, sending: None, ..
-                    } = ask.kind
-                    && let Some(url) = request.secret.and_then(|secret| secret.url)
-                    && crowbar_protocol::launcher::web_url_host(&url).is_some()
+                    && let Some(url) = ask.private_request().and_then(|secret| secret.url.as_deref())
+                    && crowbar_protocol::launcher::web_url_host(url).is_some()
                 {
-                    effects.push(AgentEffect::OpenUrl(url));
+                    effects.push(AgentEffect::OpenUrl(url.to_owned()));
                 }
             }
             AgentIntent::AnswerRequest { request, answer } => {

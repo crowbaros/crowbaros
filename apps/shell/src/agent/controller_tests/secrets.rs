@@ -107,6 +107,16 @@ fn only_the_active_expanded_private_request_can_open_its_url_or_submit() {
             .contains(&AgentEffect::OpenUrl("https://example.org/sign-in".into()))
     };
     assert!(!opens(&mut ctrl, "stale"));
+    let mut ordinary = waiting();
+    let mut command = ordinary.state().turns()[0].requests[0].clone();
+    command.kind = "command".into();
+    ordinary.handle_event(AgentEvent::Request {
+        thread: "t-1".into(),
+        turn: 1,
+        request: command,
+    });
+    assert!(ordinary.pending_ask().is_some());
+    assert!(!opens(&mut ordinary, "first"));
     assert!(opens(&mut ctrl, "first"));
     ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
     assert!(!opens(&mut ctrl, "first"));

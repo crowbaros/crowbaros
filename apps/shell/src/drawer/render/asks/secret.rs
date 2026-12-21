@@ -93,7 +93,7 @@ impl AgentSurface {
             seconds => agent::format_elapsed(i64::try_from(seconds).unwrap_or(i64::MAX)),
         };
         let scope = format!(
-            "The Agent gets temporary files for up to {lifetime}. Other apps on your account can read them. Lever keeps your answer out of chat."
+            "Lever sends the Agent paths to temporary files. Other apps on your account can read the files for up to {lifetime}."
         );
         let gap = px(if short { 4. } else { 8. });
         let scope_line = div()
