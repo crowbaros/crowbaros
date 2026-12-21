@@ -370,7 +370,16 @@ impl Launcher {
         let sending_was_offered = self.ask_sends;
         let selected = self
             .selected_item()
-            .filter(|_| self.navigated || self.menu.is_some() || self.busy)
+            .filter(|item| {
+                self.navigated
+                    || self.menu.is_some()
+                    || self.busy
+                    || (!self.query.trim().is_empty()
+                        && matches!(
+                            item.kind,
+                            ItemKind::Thread { .. } | ItemKind::Project { .. } | ItemKind::ProjectAction(_)
+                        ))
+            })
             .map(|item| item.id.clone());
         if let Some(items) = items {
             self.items = items;

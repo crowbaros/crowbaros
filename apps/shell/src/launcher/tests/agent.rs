@@ -636,6 +636,61 @@ fn the_launcher_keeps_the_list_number_and_withdraws_the_offer_to_answer_after_st
 }
 
 #[gpui::test]
+fn a_new_title_cannot_take_enter_from_a_matching_thread_or_project(cx: &mut TestAppContext) {
+    for (term, first, edit) in [
+        ("Harbor", "crowbaros:thread/a", false),
+        ("Harbor", "crowbaros:thread/a", true),
+        ("Atlas", "crowbaros:project/maps", false),
+    ] {
+        let (model, handle, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({"event":"projects","projects":[
+                    {"id":"maps","name":"Atlas notes","primary":"/work/Atlas"}
+                ]}))
+                .unwrap(),
+            );
+        });
+        for (title, state) in [("Checking the route", "working"), (term, "done")] {
+            model.update(cx, |m, _| {
+                m.agent.handle_event(
+                    parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                        {"thread":"a","title":"Harbor maps","state":"done"},
+                        {"thread":"b","title":title,"state":state}
+                    ]}))
+                    .unwrap(),
+                );
+            });
+            cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+            if state == "working" {
+                win.simulate_input(&format!("@{term}"));
+            }
+            win.run_until_parked();
+            handle
+                .read_with(cx, |v, _| assert_eq!(v.selected_item().unwrap().id, first))
+                .unwrap();
+        }
+        if edit {
+            win.simulate_keystrokes("backspace r");
+            win.run_until_parked();
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            if term == "Atlas" {
+                assert!(
+                    matches!(&m.agent.project().panel, agent::controller::ProjectPanel::Inspect(id) if id == "maps")
+                );
+            } else {
+                assert_eq!(m.agent.state().thread(), Some(if edit { "b" } else { "a" }));
+            }
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
 fn a_selected_thread_cannot_drop_back_to_sending_a_loose_match(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     model.update(cx, |m, _| m.agent = agent::connected_controller());
