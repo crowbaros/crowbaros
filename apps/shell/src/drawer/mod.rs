@@ -1573,7 +1573,7 @@ impl AgentSurface {
 
     pub(crate) fn reset_selection_for_thread_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_lightbox_image(Some(window), cx);
-        self.take_comment(cx);
+        self.leave_quote_target(cx);
         self.quotes.reset();
     }
 
@@ -2195,40 +2195,70 @@ impl AgentSurface {
         self.suspend_quote(cx);
     }
 
+    fn leave_quote_target(&mut self, cx: &mut Context<Self>) {
+        let Some(popover) = &self.quotes.popover else {
+            return;
+        };
+        let agent = &self.model.read(cx).agent;
+        if !agent.tracks_quote(&popover.target) {
+            self.take_comment(cx);
+        } else if agent.state().list_view() || !agent.matches_draft_target(&popover.target) {
+            if popover.editing_id.is_none()
+                && self.quote_send_blocker(cx).is_none()
+                && self.quotes.card.comment_text(cx).is_empty()
+            {
+                self.take_comment(cx);
+            } else {
+                self.suspend_quote(cx);
+                self.quotes.card = QuoteCard::new(self.model.read(cx).palette(), cx);
+            }
+        }
+    }
+
     fn suspend_quote(&mut self, cx: &mut Context<Self>) {
         if let Some(mut popover) = self.quotes.popover.take() {
             self.quotes.save_after_paste = None;
+            self.quotes.comment_blur = None;
+            self.input.update(cx, |input, _| input.trap_tab = false);
             popover.anchor = None;
             let comment = self.quote_comment_entity();
             comment.update(cx, Composer::close_context_menu);
-            self.model
-                .update(cx, |m, _| m.drawer_quote = Some((popover, comment.into())));
+            self.model.update(cx, |m, _| {
+                m.drawer_quotes.retain(|(saved, _)| m.agent.tracks_quote(&saved.target));
+                m.drawer_quotes.push((popover, comment.into()));
+            });
         }
     }
 
     fn resume_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.model.read(cx).drawer_quote.is_none() {
+        self.leave_quote_target(cx);
+        let model = self.model.read(cx);
+        if model.drawer_quotes.is_empty() || !model.agent.composer_visible() || model.agent.project_form_open() {
             return false;
         }
-        let Some((popover, comment)) = self.model.update(cx, |m, _| m.drawer_quote.take()) else {
+        let Some((popover, comment)) = self.model.update(cx, |m, _| {
+            m.drawer_quotes.retain(|(saved, _)| m.agent.tracks_quote(&saved.target));
+            let index = m
+                .drawer_quotes
+                .iter()
+                .position(|(saved, _)| m.agent.matches_draft_target(&saved.target))?;
+            Some(m.drawer_quotes.swap_remove(index))
+        }) else {
             return false;
         };
         let model = self.model.read(cx);
         let agent = &model.agent;
-        if !agent.composer_visible()
-            || agent.project_form_open()
-            || !agent.matches_draft_target(&popover.target)
-            || popover
-                .editing_id
-                .is_some_and(|id| !agent.render_snapshot().staged_quotes.iter().any(|quote| quote.id == id))
+        if popover
+            .editing_id
+            .is_some_and(|id| !agent.render_snapshot().staged_quotes.iter().any(|quote| quote.id == id))
         {
             return false;
         }
         let Ok(comment) = comment.downcast::<Composer>() else {
             return false;
         };
-        self.code_thread = agent.state().thread().map(str::to_owned);
         let palette = model.palette();
+        self.quotes.comment_blur = None;
         self.quotes.card = QuoteCard::with_comment(comment, cx);
         self.quotes.card.set_palette(palette, cx);
         self.quotes.popover = Some(popover);

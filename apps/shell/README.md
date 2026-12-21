@@ -1053,7 +1053,9 @@ historical behavior evidence, not a current Fedora workflow.
   Clicking outside closes an empty comment unless a paste is in progress
   or needs another try. Once you type, the comment stays open even if
   you click outside or the linked thread changes name. Hide the drawer
-  and return to the same thread to continue the comment before adding it.
+  or visit another thread from the launcher. When you return, each thread
+  keeps its own unfinished comment and caret until you add it, cancel it
+  or end the thread. Unfinished comments last only while Shell is running.
   Escape cancels the comment. Escape on a selection clears it and puts
   the keyboard back in the message.
   A web link shows the destination's host beside the title. Clicking copies

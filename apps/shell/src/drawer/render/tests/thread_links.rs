@@ -1260,9 +1260,14 @@ fn selection_actions_copy_both_formats_and_quote_from_the_keyboard(cx: &mut Test
 }
 
 fn quote_exhibition_link(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
-    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
     let source = format!("[{}](https://example.org)", "Notes for the exhibition. ".repeat(12));
     let (view, win) = drawer(cx, &source);
+    quote_first_reply(&view, win);
+    (view, win)
+}
+
+fn quote_first_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    use crate::drawer::selection::{SelectionPoint, ThreadSelection};
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             let segment = v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone();
@@ -1286,7 +1291,6 @@ fn quote_exhibition_link(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut
         });
     });
     win.run_until_parked();
-    (view, win)
 }
 
 #[gpui::test]
@@ -1614,6 +1618,65 @@ fn a_reopened_comment_only_adds_its_quote_once_and_only_to_its_own_thread(cx: &m
             }
         });
     }
+}
+
+#[gpui::test]
+fn visiting_another_thread_keeps_an_unfinished_comment_with_its_own_passage(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    win.simulate_input("Check dates");
+    win.simulate_keystrokes("left left left left left");
+    let model = put_away(view, win);
+    let (view, win) = reopen(cx, model, false);
+    let visit = |thread: &str, win: &mut VisualTestContext| {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx)));
+        win.run_until_parked();
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":thread,"turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":thread}
+            ]}),
+        );
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.state.thread(), Some(thread));
+            assert!(!snap.state.sending());
+            assert!(snap.staged_quotes.is_empty());
+        });
+    };
+    visit("t-abc", win);
+    assert!(!view.read_with(win, |v, _| v.has_quote_popover()));
+    win.simulate_input("Separate note");
+    quote_first_reply(&view, win);
+    win.simulate_input("See table");
+    visit("parent", win);
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    win.simulate_input("the ");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        let snap = agent.render_snapshot();
+        assert_eq!(snap.staged_quotes.len(), 1);
+        assert_eq!(snap.staged_quotes[0].comment, "Check the dates");
+        assert!(snap.staged_quotes[0].markdown.contains("https://example.org"));
+        assert_eq!(snap.draft, "Keep this draft");
+        assert_eq!(agent.draft_for("t-abc"), Some("Separate note"));
+        assert!(!snap.state.sending());
+    });
+    visit("t-abc", win);
+    assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+    win.simulate_input(" two");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.staged_quotes.len(), 1);
+        assert_eq!(snap.staged_quotes[0].comment, "See table two");
+        assert_eq!(snap.staged_quotes[0].markdown, "t-abc");
+        assert_eq!(snap.draft, "Separate note");
+        assert!(!snap.state.sending());
+    });
 }
 
 #[gpui::test]

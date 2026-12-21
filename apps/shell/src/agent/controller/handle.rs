@@ -1663,6 +1663,7 @@ impl AgentController {
             self.in_hand.history.selected = None;
         }
         self.forget_quote_window(thread);
+        self.composer.forget_quote(thread);
         self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);
         self.composer.ignored.remove(thread);

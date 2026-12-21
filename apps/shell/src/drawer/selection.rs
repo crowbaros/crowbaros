@@ -270,7 +270,6 @@ impl QuoteSelection {
         self.drag_origin = None;
         self.pending_link = None;
         self.copied = None;
-        self.popover = None;
         self.tray_unfolded = false;
         self.details_shown.clear();
         self.lightbox = None;
