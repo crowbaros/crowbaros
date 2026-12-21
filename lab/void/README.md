@@ -1059,12 +1059,14 @@ one prompt in a fresh thread. Shift+Ctrl+Enter should leave the question
 in a new draft. The check types a space and `tx` immediately after the
 shortcut, then presses Backspace to correct the typo. The draft should
 end in ` today` once typing finishes, with no click or send. Check the
-**Done** badges under `@done` and the thread that Enter opens. Under
-`@build proof`, Tab should show the command and its folder.
+**Done** badges under `@done` and the thread that Enter opens. Enter on
+`@#9` should leave the empty search results open. Replacing the search
+with `@#2` should find the second thread and open it without sending.
+Under `@build proof`, Tab should show the command and its folder.
 Only **Run action** should write the proof in LauncherBook. Check for
 **Succeeded** on the action. A thread with a pending command should appear
 on Home and under `@waiting`. Enter returns to the request so the person
-can decline it. The thirteen captures are named `launcher-agent-*.png`.
+can decline it. The fifteen captures are named `launcher-agent-*.png`.
 
 `desktop_check.py --only launcher` checks the shell, Fulcrum and launcher
 service against the build. It installs a sample entry and icon while the

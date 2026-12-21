@@ -89,6 +89,23 @@ def run(session):
         session.capture('launcher-agent-07-reopened')
         hide()
 
+        ask('@#9')
+        session.key('ret')
+        session.capture('launcher-agent-07a-missing')
+        session.check('a missing thread number leaves the drawer closed',
+                      not session.agent_view()['drawer_up'] and len(sends()) == 2)
+        session.key('ctrl', 'a')
+        session.type('@#2')
+        session.capture('launcher-agent-07b-number')
+        session.key('ret')
+        numbered = session.wait('the second matching thread opens',
+                                lambda: (v := session.agent_view()) and v['drawer_up']
+                                and v['state']['thread'] == second['state']['thread']
+                                and v['state']['turns'] and v)
+        session.check('the same search opens thread two without sending',
+                      len(sends()) == 2 and numbered['state']['turns'][0]['message'] == 'editor')
+        hide()
+
         folder = stub.tmp + '/LauncherBook'
         session.python(f'from pathlib import Path\nPath({folder!r}).mkdir()', stub.person)
         saved = stub.lever_surface({'op': 'open-project', 'path': folder})
