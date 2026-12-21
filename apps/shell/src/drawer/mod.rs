@@ -668,6 +668,11 @@ impl AgentSurface {
         style::fitted(self.model.read(cx).palette(), self.scroll.viewport_height)
     }
 
+    /// The height this surface last drew at, which decides whether it is cramped.
+    pub(crate) fn height(&self) -> Option<f32> {
+        self.scroll.viewport_height
+    }
+
     pub(crate) fn fit_palette(&mut self, window: &Window, cx: &mut Context<Self>) -> crate::theme::Palette {
         let before = self.palette(cx).to_ui_palette();
         self.scroll.viewport_height = Some(window.viewport_size().height.into());

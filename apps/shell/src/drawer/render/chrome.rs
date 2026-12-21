@@ -2467,7 +2467,7 @@ impl AgentSurface {
             state,
             view,
             inline_settings,
-            picker::ComposerModelTip(self.model.clone(), self.scroll.viewport_height),
+            picker::ComposerModelTip(self.model.clone(), self.height()),
             cx,
         );
         let mut buttons = self.composer_action_buttons(controller, p, cx);
