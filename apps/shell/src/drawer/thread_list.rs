@@ -4,6 +4,7 @@ mod position;
 mod requests;
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, UpdateProject};
 use gpui::{prelude::FluentBuilder as _, *};
+pub(super) use menu::search::SearchHit;
 pub(super) use requests::control_id as request_control;
 use std::collections::{HashMap, HashSet};
 

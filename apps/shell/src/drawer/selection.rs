@@ -16,7 +16,8 @@ use gpui::{prelude::*, *};
 
 use super::{
     AgentSurface, ControlFrame,
-    reading::{Highlight, Reading, SearchHit},
+    reading::{Highlight, Reading},
+    thread_list::SearchHit,
 };
 pub(crate) use crate::model::{SelectionGranularity, SelectionPoint, ThreadSelection};
 use crate::{

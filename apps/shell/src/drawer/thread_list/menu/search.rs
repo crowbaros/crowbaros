@@ -1,7 +1,8 @@
 use super::*;
 use crate::agent::types::{AgentCommand, HistoryDelivery, ThreadSummary};
-use crate::drawer::reading::SearchHit;
-use crowbar_protocol::lever::{HistoryCursor, HistoryLink, HistoryPage, HistoryQuery, ProjectSummary};
+use crowbar_protocol::lever::{
+    HistoryCursor, HistoryLink, HistoryPage, HistoryPassage, HistoryPosition, HistoryQuery, ProjectSummary,
+};
 use crowbar_ui::{TextInput, TextInputEvent};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -26,6 +27,40 @@ enum Target {
 impl Target {
     fn enabled(&self) -> bool {
         !matches!(self, Self::Command(entry) if !entry.enabled)
+    }
+}
+
+pub(in crate::drawer) struct SearchHit {
+    pub(in crate::drawer) point: ForkPoint,
+    pub(in crate::drawer) position: HistoryPosition,
+    passage: HistoryPassage,
+}
+
+impl SearchHit {
+    fn new(link: &HistoryLink, passage: Option<HistoryPassage>) -> Option<Self> {
+        let position = link.position.as_ref()?;
+        let passage = passage?;
+        let at = usize::try_from(position.offset.checked_sub(passage.offset)?).ok()?;
+        if position.text.is_empty() || !passage.text.get(at..)?.starts_with(&position.text) {
+            return None;
+        }
+        Some(Self {
+            point: link.point?,
+            position: position.clone(),
+            passage,
+        })
+    }
+
+    pub(in crate::drawer) fn excerpt(&self) -> String {
+        let mut text = String::new();
+        if self.passage.offset != 0 {
+            text.push('…');
+        }
+        text.push_str(&self.passage.text);
+        if self.passage.bytes.saturating_sub(self.passage.offset) > self.passage.text.len() as u64 {
+            text.push('…');
+        }
+        text
     }
 }
 
@@ -288,10 +323,7 @@ impl AgentSurface {
             if let Some(row) = &search.row {
                 self.restore_row(row, w, cx);
             } else if !search.from_list && self.model.read(cx).agent.state().list_view() {
-                self.close_thread_menu(cx);
                 self.navigation_mut().focus_first = true;
-                self.focus_list_start(w, cx);
-                return;
             } else {
                 w.focus(search.previous.as_ref().unwrap_or(&self.focus), cx);
             }
@@ -595,7 +627,7 @@ impl Navigation {
                 if open
                     && search.selected.is_none()
                     && !search.stale
-                    && !(search.page.matches.is_empty() && search.page.next.is_some())
+                    && (!search.page.matches.is_empty() || search.page.next.is_none())
                 {
                     let later = search.cursors.len() > 1;
                     let targets = self.search_targets(agent);

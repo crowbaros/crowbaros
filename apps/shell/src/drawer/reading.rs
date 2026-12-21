@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::AgentSurface;
 use crate::agent::{AgentState, ReadingPlace};
-use crowbar_protocol::lever::{ForkPoint, HistoryLink, HistoryPassage, HistoryPosition};
+use crowbar_protocol::lever::ForkPoint;
 use crowbar_ui::Typeface;
 use gpui::{prelude::*, *};
 use std::{
@@ -18,40 +18,6 @@ pub(crate) const TAIL_PIN_THRESHOLD_PX: f32 = 16.;
 
 type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
 type MessageBounds = Vec<(ForkPoint, Bounds<Pixels>)>;
-
-pub(super) struct SearchHit {
-    pub(super) point: ForkPoint,
-    pub(super) position: HistoryPosition,
-    passage: HistoryPassage,
-}
-
-impl SearchHit {
-    pub(super) fn new(link: &HistoryLink, passage: Option<HistoryPassage>) -> Option<Self> {
-        let position = link.position.as_ref()?;
-        let passage = passage?;
-        let at = usize::try_from(position.offset.checked_sub(passage.offset)?).ok()?;
-        if position.text.is_empty() || !passage.text.get(at..)?.starts_with(&position.text) {
-            return None;
-        }
-        Some(Self {
-            point: link.point?,
-            position: position.clone(),
-            passage,
-        })
-    }
-
-    pub(super) fn excerpt(&self) -> String {
-        let mut text = String::new();
-        if self.passage.offset != 0 {
-            text.push('…');
-        }
-        text.push_str(&self.passage.text);
-        if self.passage.bytes.saturating_sub(self.passage.offset) > self.passage.text.len() as u64 {
-            text.push('…');
-        }
-        text
-    }
-}
 
 type MatchLine = Rc<Cell<Option<(ForkPoint, Bounds<Pixels>)>>>;
 

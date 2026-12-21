@@ -188,7 +188,7 @@ impl Store {
         };
         let start = position.offset.saturating_sub(192);
         let count = (position.offset - start) as usize + position.text.len() + 512;
-        self.conn.prepare_cached(
+        let mut statement = self.conn.prepare_cached(
             "WITH original(body) AS (
               SELECT CASE ?3
                 WHEN 0 THEN message
@@ -198,9 +198,18 @@ impl Store {
               FROM turns WHERE thread_id=?1 AND turn_number=?2 AND NOT import_pending
                 AND (?3!=0 OR origin IS NULL OR origin NOT IN ('wait','harness','task-result'))
             ) SELECT length(CAST(body AS BLOB)), substr(CAST(body AS BLOB),?4,?5) FROM original WHERE body IS NOT NULL"
-        )?.query_row(params![link.thread,point.turn as i64,part,(start+1) as i64,count as i64],|row| {
-            Ok(passage(position,start,row.get::<_,i64>(0)? as u64,row.get_ref(1)?.as_blob()?))
-        }).optional().map(Option::flatten)
+        )?;
+        statement
+            .query_row(
+                params![link.thread, point.turn as i64, part, (start + 1) as i64, count as i64],
+                |row| {
+                    let bytes: i64 = row.get(0)?;
+                    let slice = row.get_ref(1)?.as_blob()?;
+                    Ok(passage(position, start, bytes as u64, slice))
+                },
+            )
+            .optional()
+            .map(Option::flatten)
     }
 }
 

@@ -42,12 +42,20 @@ fn generated_prompts_are_hidden_but_their_replies_are_searchable() {
     let db = Connection::open(path).unwrap();
     fixture(&db);
     for origin in ["wait", "harness", "task-result"] {
+        let lookup = |text: &str| json!({"op":"search-history","request":1,"text":text});
         db.execute(
-            "UPDATE turns SET origin=?1, message='Call end_wait', answer='The clock rang.' WHERE thread_id='t-route'",
+            "UPDATE turns SET origin=NULL, message='Call end_wait' WHERE thread_id='t-route'",
+            [],
+        )
+        .unwrap();
+        finish_scan(&mut svc, &mut log, &lookup("end_wait"));
+        db.execute(
+            "UPDATE turns SET origin=?1, answer='The clock rang.' WHERE thread_id='t-route'",
             [origin],
         )
         .unwrap();
-        let lookup = |text: &str| json!({"op":"search-history","request":1,"text":text});
+        let stale = project_reply(&mut svc, &mut log, 3);
+        assert_eq!(stale["page"]["matches"], json!([]), "{origin}");
         let hidden = search(&mut svc, &mut log, lookup("end_wait"));
         assert_eq!(hidden["matches"], json!([]), "{origin}");
         let visible = search(&mut svc, &mut log, lookup("clock rang"));
@@ -407,6 +415,11 @@ fn repeated_searches_share_one_worker_and_leave_requests_and_stop_available() {
         .unwrap()
         .message["request"];
     let idle = svc.wait_poll_fds().len();
+    finish_scan(
+        &mut svc,
+        &mut log,
+        &json!({"op":"search-history","request":0,"text":"Page"}),
+    );
     for n in 1..=40 {
         let query = json!({"op":"search-history","request":n,"text":"heron"});
         assert!(svc.handle_request(3, false, false, &query, &mut log).reply.is_none());
