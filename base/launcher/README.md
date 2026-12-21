@@ -129,13 +129,13 @@ to `gio launch` so a filename starting with `-` is never parsed as an option.
 
 On the shell's socket, `launch`, `launch_action`, `open_folder`,
 `open_terminal` and `customize_theme` also take an optional
-`activation_token`: Fulcrum's one-use token for that launch, 1 to 128 ASCII letters and digits. The launcher puts it
-in the app's environment as `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`,
-so an app that hands the launch to a copy already running can hand on the
-token too, and Fulcrum brings the right window to the person. A malformed
-token refuses the launch. The person's socket refuses the field, since a
-start from there, such as an Agent's, is not the person's own choice in the
-shell.
+`activation_token`: Fulcrum's one-use token for that launch, 1 to 128 ASCII
+letters and digits. The launcher puts it in the app's environment as
+`XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`, so an app that hands the
+launch to a copy already running can hand on the token too, and Fulcrum brings
+the right window to the person. A malformed token refuses the launch. The
+person's socket refuses the field, since a start from there, such as an
+Agent's, is not the person's own choice in the shell.
 
 ## The shell's `open_terminal` request
 

@@ -52,12 +52,12 @@ like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 Studio Settings and Lever Settings call `settings_navigation::acquire_or_forward`
 before opening a window. The first process holds an advisory lock and accepts
 one bounded request at a time on its private socket. Later invocations forward
-the requested page or focus the existing window. The later process then shows
-that window with `crowbar_actions::windows::show_running_app`. A launch from
-the shell brings it to the person, with the token Fulcrum gave for the launch.
-Any other start, or a token Fulcrum does not take, focuses it where it is. `SettingsNavigation` delivers
-requests on the window thread so each app can protect its drafts. A disconnected
-listener leaves a socket that the next lock holder can replace.
+the requested page, then show the existing window with
+`crowbar_actions::windows::show_running_app`. A launch from the shell brings
+it to the person, with the token Fulcrum gave for the launch. Any other start,
+or a token Fulcrum does not take, focuses it where it is. `SettingsNavigation`
+delivers requests on the window thread so each app can protect its drafts. A
+disconnected listener leaves a socket that the next lock holder can replace.
 
 ## Visual attachments
 

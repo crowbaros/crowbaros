@@ -37,7 +37,8 @@
     an ask, or the lock screen: the shell's windows are never listed, and a
     request that names one is refused not_found. Every request is refused
     locked while the desktop is locked. A thread's request that would change
-    where the person's keys go is refused typing while the person types.
+    where the person's keys go is refused typing while the person types,
+    except activate_window, whose token is the person's own launch.
 
     Version 2 adds starting_app, which the `crowbar` command sends before a
     thread starts an app, so that a window of the person's apps that opens
@@ -59,6 +60,9 @@
 
     Version 7 adds authoritative outer-frame geometry and placement state
     for listed windows on workspaces 1 to 9 with an output.
+
+    Version 8 adds activate_window, which answers the person's launch with a
+    window.
   </description>
 
   <interface name="crowbar_windows_v1" version="8">

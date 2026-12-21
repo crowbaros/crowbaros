@@ -21,7 +21,8 @@
 //!   thread's request that would change where the person's keys go is then
 //!   refused `typing`; one that leaves the keyboard where it is goes ahead.
 //!   A close always may move it, since the app may answer with a window of
-//!   its own.
+//!   its own. `activate_window` is never refused for it, since its token is
+//!   the person's own launch.
 //!   The person's own call is their own hand, and is never refused for it.
 //! - **A close says what became of the window.** From version 3, Fulcrum
 //!   answers a close once the window goes, once its app opens a window whose
