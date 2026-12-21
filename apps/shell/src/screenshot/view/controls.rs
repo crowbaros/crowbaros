@@ -154,6 +154,9 @@ impl Overlay {
                             && let Screen::Pick(picker, _) = &mut s.screen
                         {
                             picker.press_guide(coords(&picker.target, event.position, w));
+                            if picker.dragging() {
+                                s.empty_recall = None;
+                            }
                             cx.notify();
                         }
                     }))
