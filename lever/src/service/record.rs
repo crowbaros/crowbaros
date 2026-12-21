@@ -14,7 +14,7 @@ use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
-use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError};
+use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, CommitThreadMove, CopyLaunch, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate,
     QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store,
@@ -31,8 +31,22 @@ use crowbar_protocol::lever::{
     RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+pub(super) struct ProjectCatalog {
+    pub(super) projects: Vec<ProjectSummary>,
+    pub(super) hidden: Vec<ProjectSummary>,
+}
+
+impl ProjectCatalog {
+    fn new(store: &Store, projects: Vec<ProjectSummary>) -> Result<Self, ProjectError> {
+        Ok(Self {
+            projects,
+            hidden: store.hidden_projects()?,
+        })
+    }
+}
 
 /// A thread's record as it is to be read: what the store holds, with the
 /// ends the store has yet to take and what works and waits now.
@@ -109,6 +123,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn project_start(&self, id: &str) -> Result<(String, ProjectStart), ProjectError> {
         self.store.project_start(id)
+    }
+
+    pub(super) fn outside_projects(&self, folders: &[Folder]) -> Result<bool, ProjectError> {
+        self.store.outside_projects(folders)
     }
 
     pub(super) fn starting_project(
@@ -242,6 +260,14 @@ impl<'a> Recorded<'a> {
         Ok(rows)
     }
 
+    pub(super) fn project_for_action(
+        &self,
+        selected: &str,
+        owner: Option<&str>,
+    ) -> Result<crate::store::LaunchProject, ProjectError> {
+        self.store.resolve_project(Some(selected), None, owner)
+    }
+
     pub(super) fn launch_project(
         &self,
         project: Option<&str>,
@@ -300,8 +326,12 @@ impl<'a> Recorded<'a> {
         Ok(prior)
     }
 
-    pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
-        self.store.projects()
+    pub(super) fn project_paths(&self) -> Result<BTreeMap<String, ProjectPaths>, ProjectError> {
+        self.store.project_paths()
+    }
+
+    pub(super) fn projects(&self) -> Result<ProjectCatalog, ProjectError> {
+        ProjectCatalog::new(self.store, self.store.projects()?)
     }
 
     pub(super) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> bool {
@@ -1215,16 +1245,27 @@ impl<'a> Recorder<'a> {
         self.store.save_copy_setup(copy, expected, next, launch)
     }
 
+    pub(super) fn remove_project(&self, project: &str) -> Result<(), ProjectError> {
+        self.store.remove_project(project)
+    }
+
+    pub(super) fn update_missing_projects(
+        &self,
+        checked: BTreeMap<String, ProjectPaths>,
+    ) -> Result<bool, ProjectError> {
+        self.store.update_missing_projects(checked)
+    }
+
     pub(super) fn save_action_project(
         &self,
         expected: &ActionProject,
         next: &ActionProject,
-    ) -> Result<Vec<ProjectSummary>, ProjectError> {
-        self.store.save_action_project(expected, next)
+    ) -> Result<ProjectCatalog, ProjectError> {
+        ProjectCatalog::new(self.store, self.store.save_action_project(expected, next)?)
     }
 
-    pub(super) fn save_project_start(&self, change: &SetProjectStart) -> Result<Vec<ProjectSummary>, ProjectError> {
-        self.store.save_project_start(change)
+    pub(super) fn save_project_start(&self, change: &SetProjectStart) -> Result<ProjectCatalog, ProjectError> {
+        ProjectCatalog::new(self.store, self.store.save_project_start(change)?)
     }
 
     pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
@@ -2492,7 +2533,7 @@ impl<'a> Recorder<'a> {
         destination: &PreparedProject,
         meta: &ThreadMeta,
         old_session: Option<&str>,
-    ) -> Result<(Vec<crowbar_protocol::lever::ProjectSummary>, bool), ProjectError> {
+    ) -> Result<(ProjectCatalog, bool), ProjectError> {
         let (projects, reset) = self.store.move_thread_to_project(
             thread_id,
             destination,
@@ -2503,7 +2544,7 @@ impl<'a> Recorder<'a> {
         if reset && let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.handoff_pending = false;
         }
-        Ok((projects, reset))
+        Ok((ProjectCatalog::new(self.store, projects)?, reset))
     }
 
     /// Notes that the harness took the history a thread's turn handed it,

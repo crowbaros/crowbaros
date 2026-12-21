@@ -1717,7 +1717,7 @@ pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
         connected(None),
         home(),
         instances(),
-        AgentEvent::Projects(vec![book, photos, old], Some(HOME.to_owned())),
+        AgentEvent::Projects(vec![], vec![book, photos, old], Some(HOME.to_owned())),
         AgentEvent::Threads {
             threads,
             finished: false,

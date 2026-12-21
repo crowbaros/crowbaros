@@ -1219,11 +1219,11 @@ fn the_project_list_supplies_home_without_having_to_browse_the_folder() {
         cmd,
         AgentCommand::ListDirs { .. }
     )));
-    ctrl.handle_event(AgentEvent::Projects(vec![], Some("/home/crowbar".into())));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![], Some("/home/crowbar".into())));
     assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
     assert!(!ctrl.project_form_open());
     assert!(ctrl.project().browse_dir.is_none());
-    ctrl.handle_event(AgentEvent::Projects(vec![], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![], None));
     ctrl.handle_intent(AgentIntent::DrawerClosed);
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));

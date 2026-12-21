@@ -617,8 +617,7 @@ impl Service {
     }
 
     fn outside_projects(&self, folders: &[Folder]) -> Result<bool, ProjectError> {
-        Ok(matches!(self.recorded().starting_project(None, folders)?,
-            crate::store::ThreadProject::Matched(ids) if ids.is_empty()))
+        self.recorded().outside_projects(folders)
     }
 
     fn retry_in_folder(&self, queued: &str, folders: Option<&[Folder]>) -> bool {

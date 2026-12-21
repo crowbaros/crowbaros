@@ -238,6 +238,7 @@ fn running_apps_desktop_actions_and_project_folders_use_the_base_socket(cx: &mut
                 });
             }
             m.agent.handle_event(AgentEvent::Projects(
+                vec![],
                 vec![ProjectSummary {
                     id: "books".into(),
                     name: "Books".into(),

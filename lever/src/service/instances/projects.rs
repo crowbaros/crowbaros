@@ -660,6 +660,19 @@ impl PendingProject {
         std::mem::take(scheduled).then_some(deferred)
     }
 
+    fn deferred_scans(pending: &mut [Self]) -> Option<BTreeSet<String>> {
+        let mut deferred = BTreeSet::new();
+        for job in pending {
+            if let Some((_, ProjectCheck::Folders(FolderJob::Availability(batch, _)))) = &mut job.request {
+                if batch.deferred().is_none() {
+                    batch.defer();
+                }
+                deferred.insert(batch.deferred()?.to_owned());
+            }
+        }
+        (deferred.len() < 3).then_some(deferred)
+    }
+
     fn has_room(pending: &[Self], peer: Option<u64>, evidence: bool) -> bool {
         pending.len() < 8
             && (!evidence || pending.iter().filter(|job| job.evidence).count() < 3)
@@ -679,6 +692,7 @@ impl PendingProject {
     fn deadline(&self) -> Option<Instant> {
         let (peer, check) = self.request.as_ref()?;
         if matches!(check, ProjectCheck::Folders(FolderJob::Match(batch)) if batch.deferred().is_some())
+            || matches!(check, ProjectCheck::Folders(FolderJob::Availability(..)))
             || (peer.is_none() && self.creating())
         {
             return None;
@@ -735,6 +749,20 @@ impl PendingProject {
 }
 
 impl Service {
+    pub(in super::super) fn watch_projects(&mut self, peer: u64) {
+        self.instances.project_watchers.insert(peer);
+        self.instances.next_project_scan.get_or_insert_with(Instant::now);
+    }
+
+    pub(in super::super) fn take_project_scan(&mut self) -> Option<BTreeSet<String>> {
+        let now = Instant::now();
+        if now < self.instances.next_project_scan? {
+            return None;
+        }
+        self.instances.next_project_scan = Some(now + Duration::from_secs(3));
+        PendingProject::deferred_scans(&mut self.instances.projects)
+    }
+
     pub(in super::super) fn schedule_project_matches(&mut self) {
         self.instances.match_projects = true;
     }
@@ -826,7 +854,7 @@ impl Service {
         let crate::store::HistoryAccess::Project(id) = record.agent_history_access(caller, target)? else {
             return None;
         };
-        let project = record.launch_project(Some(&id), None).ok()?;
+        let project = record.action_project(&id).ok()?;
         Some(ProjectScope {
             id,
             name: project.name,
@@ -1296,6 +1324,7 @@ impl Service {
             .projects
             .iter()
             .filter_map(PendingProject::deadline)
+            .chain(self.instances.next_project_scan)
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .min()
     }
@@ -1315,6 +1344,34 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stalled_scan_defers_only_the_project_being_checked_and_returns_no_stale_neighbors() {
+        let folders = FolderJob::availability(
+            ["a-slow", "b-local"]
+                .into_iter()
+                .map(|id| (id.into(), crate::project::ProjectPaths::default()))
+                .collect(),
+        );
+        let mut jobs = [PendingProject {
+            moving: None,
+            evidence: false,
+            request: Some((None, ProjectCheck::Folders(folders.clone()))),
+            deadline: Instant::now(),
+            wake: UnixStream::pair().unwrap().0,
+            result: mpsc::channel().1,
+        }];
+        for _ in 0..2 {
+            assert_eq!(
+                PendingProject::deferred_scans(&mut jobs),
+                Some(BTreeSet::from(["a-slow".into()]))
+            );
+        }
+        let CheckedFolders::Availability(changes) = folders.run(Path::new("/home/person")).unwrap() else {
+            panic!()
+        };
+        assert_eq!(changes.keys().collect::<Vec<_>>(), ["a-slow"]);
+    }
+
     #[test]
     fn a_slow_folder_has_a_deadline_and_cannot_block_unrelated_matches() {
         let start = Instant::now();

@@ -49,7 +49,7 @@ impl AgentController {
         {
             let name = match thread.project.as_deref() {
                 Some(id) => {
-                    let Some(project) = self.project().get(id) else {
+                    let Some(project) = self.project().recoverable(id) else {
                         continue;
                     };
                     &project.name

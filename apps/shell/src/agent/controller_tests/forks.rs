@@ -633,3 +633,24 @@ fn open_origin_on_the_current_thread_resets_scroll_and_remembers_the_target_mess
     let place = ctrl.render_snapshot().place.unwrap();
     assert_eq!((place.turn, place.message), (1, Some(ForkMessage::Message)));
 }
+
+#[test]
+fn a_hidden_project_keeps_its_fork_source_and_existing_quote_target() {
+    use crate::agent::QuoteTarget;
+    let mut ctrl = with_source();
+    open_fork(&mut ctrl);
+    receive(
+        &mut ctrl,
+        json!({"event":"projects","projects":[],"hidden":[{"id":"one","name":"Site","primary":"/work/site"}]}),
+    );
+    act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
+    let folders = ctrl.render_snapshot().fork_folders.unwrap();
+    assert_eq!(folders.source.as_deref(), Some("/work/site"));
+    let choices = ctrl.quote_target_options();
+    assert_eq!(choices[0].target, QuoteTarget::Thread("child".into()));
+    assert!(
+        !choices
+            .iter()
+            .any(|choice| matches!(choice.target, QuoteTarget::NewInProject(_)))
+    );
+}

@@ -328,7 +328,7 @@ impl AgentSurface {
                 let project = parent.unwrap_or(thread).project.as_deref().map_or_else(
                     || "No project".to_owned(),
                     |id| {
-                        agent.project().get(id).map_or_else(
+                        agent.project().recoverable(id).map_or_else(
                             || "Project unavailable".into(),
                             |p| rows::project_name(p, &agent.project().saved),
                         )

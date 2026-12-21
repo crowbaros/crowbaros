@@ -343,6 +343,9 @@ pub enum ClientRequest {
     },
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
+    RemoveProject {
+        project: String,
+    },
     RunProjectScript(super::RunProjectScript),
     CancelProjectScript(super::CancelProjectScript),
     SetProjectStart(SetProjectStart),
@@ -691,6 +694,8 @@ pub enum Reply {
         #[serde(default)]
         home: Option<String>,
         projects: Vec<ProjectSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hidden: Vec<ProjectSummary>,
     },
     ProjectList(super::ProjectPage),
     ProjectScript(Box<super::ProjectScriptRun>),
@@ -909,6 +914,8 @@ pub enum Event {
     ProjectScript(Box<super::ProjectScriptRun>),
     Projects {
         projects: Vec<ProjectSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hidden: Vec<ProjectSummary>,
     },
     ThreadChanges {
         #[serde(default, deserialize_with = "deserialize_lenient_vec")]

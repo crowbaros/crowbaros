@@ -59,6 +59,7 @@ impl AgentController {
                 | ThreadAction::Rename { .. }
                 | ThreadAction::MoveProject { .. }
                 | ThreadAction::RecentProjects
+                | ThreadAction::RemoveProject(_)
                 | ThreadAction::UpdateProject(_)
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
@@ -144,6 +145,13 @@ impl AgentController {
             }
             ThreadAction::RecentProjects => {
                 self.in_hand.history.by_recent_use(&mut self.project.saved);
+            }
+            ThreadAction::RemoveProject(id) => {
+                if !self.state.connected() || self.project.get(&id).is_none() || self.project.saving {
+                    return false;
+                }
+                self.state.clear_error();
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::RemoveProject(id)));
             }
             ThreadAction::UpdateProject(change) => {
                 if !self.state.connected() || self.project.get(&change.project).is_none() {
@@ -294,7 +302,7 @@ impl AgentController {
                     .flatten();
                 self.in_hand
                     .forks
-                    .folder_action(action, key, &self.state, &self.project.saved, effects);
+                    .folder_action(action, key, &self.state, &self.project, effects);
             }
             ThreadAction::List => {
                 let previous = self.current_destination();
@@ -547,6 +555,7 @@ impl AgentController {
                 }
             }
             ThreadAction::AddProject
+            | ThreadAction::HiddenProjects
             | ThreadAction::CloneProject
             | ThreadAction::InspectProject(_)
             | ThreadAction::AskMove(_)
@@ -557,10 +566,11 @@ impl AgentController {
                 }
                 let panel = match action {
                     ThreadAction::AddProject => ProjectPanel::Add,
+                    ThreadAction::HiddenProjects if !self.project.hidden.is_empty() => ProjectPanel::Hidden,
                     ThreadAction::CloneProject if self.project.panel == ProjectPanel::Add => {
                         ProjectPanel::Clone(CloneStep::Edit(String::new()))
                     }
-                    ThreadAction::InspectProject(id) if self.project.get(&id).is_some() => {
+                    ThreadAction::InspectProject(id) if self.project.recoverable(&id).is_some() => {
                         self.in_hand.history.visit(&id);
                         ProjectPanel::Inspect(id)
                     }

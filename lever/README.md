@@ -3417,7 +3417,14 @@ explains how a choice changes what the Agent can find.
 
 - `{"op":"projects","watch":true}` returns `reply: "projects"` with
   `projects` and the home directory in `home`. It subscribes to
-  `event: "projects"` with the latest list.
+  `event: "projects"` with the latest list. While a client watches, Lever checks
+  saved folders every three seconds. If three checks stall, further
+  scans wait for a worker to return. The optional `hidden` list holds
+  projects removed by the person and projects with no matching folders.
+  Clients use it to recover folders and identify the source of a thread
+  move. Only `projects` lists destinations. An automatically hidden project
+  returns when an original folder is back at its saved path. A replacement
+  requires explicit recovery.
   Omit `watch` for a single read. Each entry has `id`, `name`, `primary`
   and an optional `folders` array of additional paths. An absent `pinned`
   means false and an absent `icon` means `folder`. The
@@ -3428,6 +3435,17 @@ explains how a choice changes what the Agent can find.
 - `{"op":"update-project","project":"p-book","name":"Field notes","pinned":true,"icon":"pencil"}`
   changes the name, pin or icon. See
   [`update-project`](#list-projects-and-update-project).
+- `{"op":"remove-project","project":"p-book"}` removes a project from
+  the lists and returns `ok`. Only the person can remove a project. Lever
+  keeps its files, copies, settings and thread history. Verified threads can
+  still read history, send and stop work, and use their own project's saved
+  actions. Forks and side conversations keep their source's membership.
+  Starting a conversation in the folder doesn't select a removed project
+  or inherit its starting choices. Reopen the primary folder or an additional
+  folder unique to the project, or use **Recover projects** to restore the
+  project with its original ID. A
+  shared folder change requires review of every owner, including hidden
+  projects. Other manually removed owners stay hidden.
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
   folder under an existing parent. The drawer offers `~/Projects` and
@@ -3986,7 +4004,8 @@ Choose exactly one destination.
 
 - `project` accepts a project ID or unique name and uses its primary folder.
 - `cwd` accepts a registered project folder's absolute path or its path
-  from `~/`. Shared folders need an unambiguous project choice.
+  from `~/`. Shared folders need an unambiguous project choice even if
+  only one owner is visible. Specify that project's ID to launch there.
 - `"plain_talk":true` starts without a project in the person's home.
 
 Choose where the thread works with `workspace`. Omit it for the project's

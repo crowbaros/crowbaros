@@ -574,3 +574,17 @@ fn undo_into_no_project_after(replace: impl Fn(&std::path::Path)) {
     h.assert_at(&request["from"]);
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+#[test]
+fn moving_out_of_a_removed_project_does_not_make_it_a_destination() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    assert_eq!(
+        h.person(json!({"op":"remove-project","project":request["from"]["project"]}))["reply"],
+        "ok"
+    );
+    assert_eq!(h.project(request.clone()), request["to"]["project"]);
+    assert_eq!(h.person(reversed(&request))["code"], "project-error");
+    h.assert_at(&request["to"]);
+}

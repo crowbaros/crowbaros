@@ -25,6 +25,7 @@ fn restored() -> AgentController {
     ctrl.handle_event(connected(true));
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
         Some("/home/person".into()),
     ));
@@ -64,6 +65,7 @@ fn leaving_manual_order_restores_the_order_of_unvisited_projects_before_the_next
     act(&mut ctrl, ThreadAction::RecentProjects);
     assert_eq!(ordered(&ctrl), ["one", "two"]);
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
         None,
     ));
@@ -90,7 +92,7 @@ fn recent_use_and_manual_order_keep_pins_first_and_remember_the_last_draft_in_ea
     let projects = || {
         let mut pinned = saved("pin", "/art");
         pinned.pinned = true;
-        AgentEvent::Projects(vec![saved("one", "/one"), saved("two", "/two"), pinned], None)
+        AgentEvent::Projects(vec![], vec![saved("one", "/one"), saved("two", "/two"), pinned], None)
     };
     let mut ctrl = restored();
     ctrl.handle_event(projects());
@@ -144,7 +146,7 @@ fn recent_use_and_manual_order_keep_pins_first_and_remember_the_last_draft_in_ea
     assert_eq!(ordered(&ctrl), ["pin", "one", "two"]);
     ctrl.handle_intent(AgentIntent::ListShown);
     assert_eq!(ordered(&ctrl), ["pin", "two", "one"]);
-    ctrl.handle_event(AgentEvent::Projects(Vec::new(), None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], Vec::new(), None));
     assert_eq!(ctrl.focused_project(), None);
     assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 2);
 }
@@ -190,7 +192,11 @@ fn a_list_with_no_drafts_recovers_its_thread_selection_and_reading_position() {
     let mut ctrl = AgentController::restore(saved, 13);
     ctrl.handle_event(connected(true));
     ctrl.handle_intent(AgentIntent::DrawerOpened);
-    ctrl.handle_event(AgentEvent::Projects(vec![super::saved("one", "/work/Books")], None));
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![],
+        vec![super::saved("one", "/work/Books")],
+        None,
+    ));
     ctrl.handle_event(list);
     assert!(ctrl.state().list_view());
     assert_eq!(ctrl.list_place(), &place);
@@ -243,10 +249,10 @@ fn a_restored_project_draft_waits_for_the_first_list_before_reporting_a_changed_
     assert_eq!(ctrl.render_snapshot().send_blocker(), Some("Loading projects…"));
     no_replay(&ctrl.handle_intent(AgentIntent::Enter));
     assert!(ctrl.state().error().is_none());
-    let list = || AgentEvent::Projects(vec![saved("one", "/work/Books")], None);
+    let list = || AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None);
     no_replay(&ctrl.handle_event(list()));
     assert!(ctrl.render_snapshot().send_blocker().is_none());
-    ctrl.handle_event(AgentEvent::Projects(Vec::new(), None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], Vec::new(), None));
     no_replay(&ctrl.handle_intent(AgentIntent::Enter));
     assert!(ctrl.state().error().unwrap().contains("folder changed"));
     no_replay(&ctrl.handle_event(list()));
@@ -275,7 +281,7 @@ fn project_edits_refresh_the_visible_and_saved_labels_without_retargeting_drafts
     updated.name = "Notes".into();
     updated.icon = ProjectIcon::Image;
     updated.pinned = true;
-    let saved = archive(&ctrl.handle_event(AgentEvent::Projects(vec![updated], None)));
+    let saved = archive(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![updated], None)));
     let current = ctrl.state().draft_project().unwrap();
     assert_eq!(current.name, "Notes");
     assert_eq!(current.icon, ProjectIcon::Image);
@@ -346,7 +352,7 @@ fn changing_draft_material_keeps_the_folder_warning_until_a_fresh_check() {
     project
         .folder_identities
         .insert(project.primary.clone(), DirectoryIdentity("1:2".into()));
-    ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("Keep this note".into()));
     let id = active(&ctrl);
@@ -1592,7 +1598,7 @@ fn a_late_receipt_keeps_the_edited_quote_and_any_new_text_in_the_saved_thread() 
 fn saved_drafts_follow_project_resets_only_for_choices_the_person_did_not_pick() {
     let mut ctrl = restored();
     ctrl.handle_event(settings_event());
-    ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![with_start()], None));
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     let inherited = active(&ctrl);
     ctrl.handle_intent(AgentIntent::DraftChanged("Inherit".into()));
@@ -1615,7 +1621,7 @@ fn saved_drafts_follow_project_resets_only_for_choices_the_person_did_not_pick()
     no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
     no_replay(&ctrl.handle_event(connected(true)));
     no_replay(&ctrl.handle_event(settings_event()));
-    let reset = ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    let reset = ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None));
     no_replay(&reset);
     assert_eq!(active(&ctrl), explicit);
     assert_eq!(ctrl.current_draft(), "Keep");
@@ -1637,7 +1643,7 @@ fn saved_drafts_follow_project_resets_only_for_choices_the_person_did_not_pick()
     act(&mut ctrl, ThreadAction::OpenRequest(link.clone()));
     ctrl.handle_event(requests::source(&link));
     assert_eq!(ctrl.state().thread(), Some("second"));
-    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None)));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![with_start()], None)));
     no_replay(&act(&mut ctrl, ThreadAction::BackFromVisit));
     assert_eq!(active(&ctrl), inherited);
     assert!(ctrl.state().draft_picks().is_empty());
@@ -1648,7 +1654,7 @@ fn saved_drafts_follow_project_resets_only_for_choices_the_person_did_not_pick()
     assert_eq!(ctrl.render_snapshot().staged_documents[0].name, "Plan.pdf");
     let mut unavailable = with_start();
     unavailable.start.instance = Some("gone".into());
-    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![unavailable], None)));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![unavailable], None)));
     assert!(ctrl.state().instance_unusable().is_some());
     no_replay(&ctrl.handle_intent(AgentIntent::Enter));
     assert!(!ctrl.state().sending());
@@ -1673,7 +1679,7 @@ fn a_draft_saved_before_project_preferences_keeps_its_original_harness() {
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_event(connected(true));
     ctrl.handle_event(settings_event());
-    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None)));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![with_start()], None)));
     assert_eq!(ctrl.state().pending_instance(), Some("other"));
     assert_eq!(ctrl.state().pending_model(), Some("beta/pro"));
     assert_eq!(ctrl.current_draft(), "Written earlier");
@@ -1687,6 +1693,7 @@ fn a_late_quote_and_a_file_for_a_blank_draft_receive_the_current_project_choices
     let blank = active(&ctrl);
     act(&mut ctrl, ThreadAction::NewInProject("two".into()));
     no_replay(&ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![with_start(), saved("two", "/other/Books")],
         None,
     )));
@@ -1707,7 +1714,7 @@ fn a_pending_first_message_keeps_its_checked_choices_and_retries_against_the_new
     for saved_to_disk in [false, true] {
         let mut ctrl = restored();
         ctrl.handle_event(settings_event());
-        ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None));
+        ctrl.handle_event(AgentEvent::Projects(vec![], vec![with_start()], None));
         act(&mut ctrl, ThreadAction::NewInProject("one".into()));
         let scope = ctrl.state().catalog_scope();
         ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
@@ -1715,7 +1722,7 @@ fn a_pending_first_message_keeps_its_checked_choices_and_retries_against_the_new
         ctrl.handle_intent(AgentIntent::DraftChanged("Start".into()));
         let drafts = archive(&ctrl.handle_intent(AgentIntent::Enter));
         let key = drafts.key().unwrap();
-        no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None)));
+        no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None)));
         assert_eq!(ctrl.state().active_instance(), Some("opencode"));
         ctrl.handle_intent(AgentIntent::DraftChanged("Keep this edit".into()));
         let ready = ctrl.handle_event(saved_event(&drafts, saved_to_disk));
@@ -1763,13 +1770,13 @@ fn replacing_a_project_folder_at_the_same_path_blocks_old_quotes_and_rechecks_a_
         );
         row
     };
-    ctrl.handle_event(AgentEvent::Projects(vec![project("1:2")], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project("1:2")], None));
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("At this location".into()));
     let scope = ctrl.state().catalog_scope();
     ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
     ctrl.handle_event(catalog(scope.clone(), effort("high")));
-    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![project("1:3")], None)));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![project("1:3")], None)));
     let stale = QuoteTarget::NewInProject(Box::new(project("1:2")));
     assert!(ctrl.handle_intent(quote_for(stale)).is_empty());
     no_replay(&ctrl.handle_intent(AgentIntent::Enter));
@@ -2014,4 +2021,40 @@ fn a_draft_saved_with_a_thread_quote_and_an_app_quote_loads_both_and_takes_anoth
     assert_eq!(staged.len(), 3);
     assert_eq!(staged[2].id, 3);
     assert_eq!(staged[2].preview, "Another line");
+}
+
+#[test]
+fn removing_a_project_waits_for_lever_and_keeps_its_unsent_work() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep this".into()));
+    let remove = ThreadAction::RemoveProject("one".into());
+    let command = AgentEffect::SendLeverCommand(AgentCommand::RemoveProject("one".into()));
+    assert!(act(&mut ctrl, remove.clone()).contains(&command));
+    assert!(ctrl.project().get("one").is_some());
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("two", "/other/Books")], None));
+    assert_eq!(ordered(&ctrl), ["two"]);
+    assert!(!act(&mut ctrl, remove).contains(&command));
+    assert_eq!(ctrl.current_draft(), "Keep this");
+    assert!(ctrl.render_snapshot().send_blocker().is_some());
+}
+
+#[test]
+fn manual_order_survives_a_folder_disappearing_and_returning() {
+    let mut ctrl = restored();
+    let destinations = || vec![saved("one", "/work/Books"), saved("two", "/other/Books")];
+    act(
+        &mut ctrl,
+        ThreadAction::MoveProject {
+            project: "two".into(),
+            up: true,
+        },
+    );
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
+    let mut visible = destinations();
+    let hidden = visible.remove(1);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden], visible, None));
+    assert_eq!(ordered(&ctrl), ["one"]);
+    ctrl.handle_event(AgentEvent::Projects(vec![], destinations(), None));
+    assert_eq!(ordered(&ctrl), ["two", "one"]);
 }

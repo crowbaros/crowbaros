@@ -90,6 +90,7 @@ impl AgentSurface {
                 up: item == MenuItem::MoveUp,
             },
             MenuItem::RecentUse => ThreadAction::RecentProjects,
+            MenuItem::ConfirmRemoval => ThreadAction::RemoveProject(id),
             _ => return,
         };
         self.action(action, w, cx);
@@ -213,6 +214,7 @@ impl AgentSurface {
         self.thread_menu = Some(ThreadMenu {
             id,
             reply,
+            removing_project: false,
             message: None,
             query: None,
             from_row: false,
@@ -317,6 +319,10 @@ impl AgentSurface {
         let state = agent.state();
         let connected = state.connected();
         match menu.kind {
+            RowKind::Project { .. } if menu.removing_project => {
+                agent.project().get(&menu.id)?;
+                Some((rows::removal_menu(connected && !agent.project().saving), Vec::new()))
+            }
             RowKind::Project { .. } => Some((
                 rows::project_menu(
                     &agent.project().saved,
@@ -358,7 +364,22 @@ impl AgentSurface {
             what,
         };
         let action = match item {
-            MenuItem::FocusProject
+            MenuItem::RemoveProject => {
+                if let Some(menu) = self.thread_menu.as_mut() {
+                    menu.removing_project = true;
+                    menu.row = Some(0);
+                    menu.copy_open = false;
+                }
+                cx.notify();
+                return;
+            }
+            MenuItem::CancelRemoval => {
+                self.dismiss_row_menu(window, cx);
+                return;
+            }
+            MenuItem::ConfirmRemoval if !menu.removing_project => return,
+            MenuItem::ConfirmRemoval
+            | MenuItem::FocusProject
             | MenuItem::ProjectSettings
             | MenuItem::PinProject
             | MenuItem::RenameProject
@@ -642,7 +663,13 @@ impl AgentSurface {
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let measure = MenuMeasure::new(p);
-        let header = if menu.query.is_some() { measure.item } else { 0. };
+        let header = if menu.removing_project {
+            measure.item * 3.
+        } else if menu.query.is_some() {
+            measure.item
+        } else {
+            0.
+        };
         let (left, top) = place_menu(
             (menu.at.x.into(), menu.at.y.into()),
             (measure.width, menu_height(&groups, measure) + header),
@@ -658,6 +685,37 @@ impl AgentSurface {
             )
             .left(px(left))
             .top(px(top));
+        if menu.removing_project {
+            let project = controller.project.get(&menu.id)?;
+            for (id, text, ink) in [
+                (
+                    "remove-title",
+                    format!("Remove {}?", rows::project_name(project, &controller.project.saved)),
+                    p.text,
+                ),
+                ("remove-path", project.primary.clone(), p.muted),
+                ("remove-detail", "Files and threads stay.".into(), p.muted),
+            ] {
+                panel = panel.child(
+                    div()
+                        .h(px(measure.item))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .text_size(p.interface.px(style::UI))
+                        .text_color(rgb(ink))
+                        .child(
+                            div()
+                                .id(id)
+                                .min_w_0()
+                                .role(Role::Label)
+                                .aria_label(text.clone())
+                                .text_ellipsis()
+                                .child(style::clipped_text(text.clone().into(), text.into(), p)),
+                        ),
+                );
+            }
+        }
         if let Some(query) = &menu.query {
             let label = if query.is_empty() {
                 "Type a command".to_owned()

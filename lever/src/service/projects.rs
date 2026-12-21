@@ -2,6 +2,7 @@ mod moves;
 
 use super::Service;
 use super::instances::{CancelledCopy, ProjectCheck};
+use super::record::ProjectCatalog;
 use super::wire::{
     Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request,
     store_failed, thread_updated,
@@ -11,7 +12,7 @@ use crate::project::copies::{self, CopyPlan};
 use crate::project::{CheckedFolders, FolderJob, ProjectError};
 use crowbar_protocol::lever::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, DirectoryIdentity, ErrorCode, Event, ForkThread,
-    ProjectCopies, ProjectSummary, Reply, SetProjectStart,
+    ProjectCopies, Reply, SetProjectStart,
 };
 
 fn answer(reply: Reply) -> RequestOutcome {
@@ -120,12 +121,30 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_projects(&self, watch: bool) -> RequestOutcome {
+    pub(super) fn remove_project(&mut self, project: &str) -> RequestOutcome {
+        match self
+            .record()
+            .remove_project(project)
+            .and_then(|()| self.project_saved(None))
+        {
+            Ok(outcome) => RequestOutcome {
+                broadcasts: outcome.broadcasts,
+                ..answer(Reply::Ok)
+            },
+            Err(error) => error_outcome(error.code(), error.message()),
+        }
+    }
+
+    pub(super) fn handle_projects(&mut self, peer: u64, watch: bool) -> RequestOutcome {
         match self.recorded().projects() {
-            Ok(projects) => RequestOutcome {
-                subscribe: watch.then(|| PROJECTS_SUBSCRIPTION.to_string()),
+            Ok(ProjectCatalog { projects, hidden }) => RequestOutcome {
+                subscribe: watch.then(|| {
+                    self.watch_projects(peer);
+                    PROJECTS_SUBSCRIPTION.to_string()
+                }),
                 ..answer(Reply::Projects {
                     home: Some(super::wire::default_cwd()),
+                    hidden,
                     projects,
                 })
             },
@@ -207,6 +226,17 @@ impl Service {
     }
 
     pub(super) fn match_known_projects(&mut self, log: &mut Log) {
+        if let Some(deferred) = self.take_project_scan() {
+            match self.recorded().project_paths() {
+                Ok(mut paths) => {
+                    paths.retain(|id, _| !deferred.contains(id));
+                    if !paths.is_empty() {
+                        self.start_project_check(None, ProjectCheck::Folders(FolderJob::availability(paths)));
+                    }
+                }
+                Err(error) => store_failed(log, error.message()),
+            }
+        }
         let Some(deferred) = self.take_project_matches() else {
             return;
         };
@@ -286,6 +316,13 @@ impl Service {
                     .choose_project(&thread, &cwd, &folders, project.as_deref())?;
                 project
             }
+            CheckedFolders::Availability(changes) => {
+                if changes.is_empty() || !self.record().update_missing_projects(changes)? {
+                    return Ok(answer(Reply::Ok));
+                }
+                self.schedule_project_matches();
+                None
+            }
             CheckedFolders::Matches(paths) => {
                 let changed = self.record().match_projects(paths)?;
                 self.schedule_project_matches();
@@ -304,11 +341,11 @@ impl Service {
     }
 }
 
-pub(super) fn saved(project: Option<String>, projects: Vec<ProjectSummary>) -> RequestOutcome {
+pub(super) fn saved(project: Option<String>, ProjectCatalog { projects, hidden }: ProjectCatalog) -> RequestOutcome {
     RequestOutcome {
         broadcasts: vec![Broadcast {
             thread_id: PROJECTS_SUBSCRIPTION.to_string(),
-            message: Event::Projects { projects }.into(),
+            message: Event::Projects { projects, hidden }.into(),
         }],
         ..answer(Reply::ProjectSaved { project })
     }

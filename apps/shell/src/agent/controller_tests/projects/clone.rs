@@ -20,7 +20,7 @@ fn editing() -> AgentController {
         resume_error: None,
     });
     ctrl.handle_intent(AgentIntent::DrawerOpened);
-    ctrl.handle_event(AgentEvent::Projects(vec![], Some("/home/person".into())));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![], Some("/home/person".into())));
     act(&mut ctrl, ThreadAction::AddProject);
     assert!(act(&mut ctrl, ThreadAction::CloneProject).contains(&AgentEffect::Focus(FocusTarget::ProjectRemote)));
     ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Books.git".into()));
@@ -95,7 +95,7 @@ fn a_reviewed_clone_registers_once_and_lands_on_the_durable_project_before_first
     registered
         .folder_identities
         .insert(job.args.destination.clone(), DirectoryIdentity("2:8:42".into()));
-    ctrl.handle_event(AgentEvent::Projects(vec![registered], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![registered], None));
     ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
     assert_eq!(ctrl.project().panel, ProjectPanel::Inspect("one".into()));
     assert_eq!(ctrl.project().saved.len(), 1);
@@ -131,6 +131,7 @@ fn confirmation_rechecks_the_saved_roots_and_preserves_manual_destinations() {
     assert_eq!(ctrl.project().folder, "/draft/Book");
     review(&mut ctrl);
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![ProjectSummary {
             folders: vec!["/draft/Book".into()],
             ..saved("other", "/work/Other")

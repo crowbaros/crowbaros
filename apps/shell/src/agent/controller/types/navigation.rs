@@ -93,8 +93,20 @@ impl DrawerHistory {
                     .collect();
                 self.recent.extend(unvisited);
             }
-            Arc::make_mut(projects).swap(index, other);
-            self.manual = Some(projects.iter().map(|p| p.id.clone()).collect());
+            let manual = self.manual.get_or_insert_with(Vec::new);
+            let known: HashSet<_> = manual.iter().collect();
+            let new: Vec<_> = projects
+                .iter()
+                .filter(|p| !known.contains(&p.id))
+                .map(|p| p.id.clone())
+                .collect();
+            manual.extend(new);
+            if let Some(first) = manual.iter().position(|item| item == id)
+                && let Some(second) = manual.iter().position(|item| item == &projects[other].id)
+            {
+                manual.swap(first, second);
+                Arc::make_mut(projects).swap(index, other);
+            }
         }
     }
 
@@ -104,15 +116,19 @@ impl DrawerHistory {
         projects.sort_by_key(|p| (!p.pinned, order.get(&p.id).copied().unwrap_or(usize::MAX)));
     }
 
-    pub(crate) fn refresh(&mut self, projects: &mut [ProjectSummary]) {
-        let ids: HashSet<_> = projects.iter().map(|p| &p.id).collect();
+    pub(crate) fn refresh(&mut self, projects: &mut [ProjectSummary], hidden: &[ProjectSummary]) {
+        let ids: HashSet<_> = projects.iter().chain(hidden).map(|p| &p.id).collect();
         self.recent.retain(|id| ids.contains(id));
         self.visits.retain(|id| ids.contains(id));
         if let Some(manual) = &mut self.manual {
             manual.retain(|id| ids.contains(id));
         }
         self.last.retain(|id, _| ids.contains(id));
-        if self.focused.as_ref().is_some_and(|id| !ids.contains(id)) {
+        if self
+            .focused
+            .as_ref()
+            .is_some_and(|id| !projects.iter().any(|p| p.id == *id))
+        {
             self.focused = None;
         }
         self.order(projects);
@@ -131,6 +147,18 @@ mod tests {
 
     fn ids(projects: &[ProjectSummary]) -> Vec<&str> {
         projects.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn manual_order_survives_reordering_while_a_project_is_hidden() {
+        let mut history = DrawerHistory::default();
+        let mut list = projects(&["one", "two", "three"]);
+        history.move_project("two", true, &mut list);
+        let mut visible = projects(&["two", "three"]);
+        history.refresh(Arc::make_mut(&mut visible), &projects(&["one"]));
+        history.move_project("three", true, &mut visible);
+        history.refresh(Arc::make_mut(&mut list), &[]);
+        assert_eq!(ids(&list), ["three", "one", "two"]);
     }
 
     #[test]

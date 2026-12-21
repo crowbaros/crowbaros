@@ -291,7 +291,7 @@ pub(crate) enum AgentEvent {
         thread: String,
         moved: ThreadMoveWire,
     },
-    Projects(Vec<ProjectSummary>, Option<String>),
+    Projects(Vec<ProjectSummary>, Vec<ProjectSummary>, Option<String>),
     CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::ActionError>),
     ProjectSaved(Option<String>),
     ProjectMade {
@@ -474,6 +474,7 @@ pub(crate) enum AgentCommand {
         before: u64,
     },
     OpenRequest(RequestLink),
+    RemoveProject(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
     RememberThread(String),
     Select {

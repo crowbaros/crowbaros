@@ -1301,6 +1301,17 @@ today from the deliveries that establish these guarantees.
   any copy separately. A terminal can start in a subfolder. A copy can
   live outside every project folder. Neither changes the project's identity.
   The shell never reconstructs membership by grouping paths or titles.
+- **Visibility controls new destinations.** Lever keeps the folder registrations,
+  preferences and existing thread membership of a hidden project. Verified
+  threads retain access to their project. Forks and side conversations inherit
+  that membership. A new conversation started from a folder or project list
+  cannot select a hidden project.
+  While clients watch the list, Lever checks each saved path and directory
+  identity off the service loop. A project becomes missing when every folder
+  is gone or replaced. Each returning folder triggers a membership check.
+  A project the person removed stays hidden until they reopen or recover it.
+  Recovery of a shared folder requires review of all owners, including hidden
+  projects.
 - **Opening a project folder is a desktop action.** Lever supplies the
   saved paths and their directory identities with each project. The
   shell checks the selected project and folder against that list.

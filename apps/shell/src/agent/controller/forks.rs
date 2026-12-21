@@ -1,8 +1,8 @@
-use super::{AgentEffect, AgentState, FocusTarget, FolderAction};
+use super::{AgentEffect, AgentState, FocusTarget, FolderAction, ProjectFormState};
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CopyStart, CreateProjectCopy, ForkOrigin, ForkPoint, ForkThread, ProjectCopies, ProjectCopyStatus,
-    ProjectSummary, TextSliceWire,
+    TextSliceWire,
 };
 use std::path::Path;
 
@@ -23,12 +23,11 @@ impl ForkFolders {
         self.pending.is_some()
     }
 
-    fn new(row: &ThreadSummary, projects: &[ProjectSummary]) -> Option<Self> {
+    fn new(row: &ThreadSummary, projects: &ProjectFormState) -> Option<Self> {
         let origin = row.fork.as_ref()?;
         let project = row.project.as_ref()?;
         let source = projects
-            .iter()
-            .find(|p| p.id == *project)
+            .recoverable(project)
             .and_then(|saved| {
                 std::iter::once(&saved.primary)
                     .chain(&saved.folders)
@@ -217,7 +216,7 @@ impl Forks {
         action: FolderAction,
         key: Option<String>,
         state: &AgentState,
-        projects: &[ProjectSummary],
+        projects: &ProjectFormState,
         effects: &mut Vec<AgentEffect>,
     ) {
         if self.folders.as_ref().is_some_and(ForkFolders::busy) {

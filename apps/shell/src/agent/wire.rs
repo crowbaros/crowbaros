@@ -244,7 +244,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             warning,
             announced: false,
         }),
-        WireReply::Projects { projects, home } => Some(AgentEvent::Projects(projects, home)),
+        WireReply::Projects { projects, home, hidden } => Some(AgentEvent::Projects(hidden, projects, home)),
         WireReply::ProjectSaved { project } => Some(AgentEvent::ProjectSaved(project)),
         WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
         WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
@@ -327,7 +327,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
         WireEvent::ProjectScript(_) | WireEvent::CapabilityStatus(_) => None,
-        WireEvent::Projects { projects } => Some(AgentEvent::Projects(projects, None)),
+        WireEvent::Projects { projects, hidden } => Some(AgentEvent::Projects(hidden, projects, None)),
         WireEvent::ThreadChanges {
             threads,
             removed,

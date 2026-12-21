@@ -25,7 +25,11 @@ fn conversation() -> AgentController {
         threads: vec![thread],
         finished: false,
     });
-    ctrl.handle_event(AgentEvent::Projects(destinations(), Some("/home/person".into())));
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![],
+        destinations(),
+        Some("/home/person".into()),
+    ));
     ctrl.handle_intent(AgentIntent::DraftChanged("Keep this private".into()));
     ctrl
 }
@@ -139,7 +143,7 @@ fn stale_reviews_and_interrupted_moves_never_start_another_thread_or_replay() {
     compare(&mut ctrl, Some("two"), Some("Chosen"));
     let mut projects = destinations();
     projects[1] = verified("two", "/other/Books", "1:3");
-    ctrl.handle_event(AgentEvent::Projects(projects, None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], projects, None));
     for action in [ThreadAction::StartFresh, ThreadAction::MoveConversation] {
         assert!(!has_command(&act(&mut ctrl, action), |_| true));
         assert!(ctrl.project().error.is_some());
@@ -213,7 +217,7 @@ fn a_failed_project_send_points_to_folder_recovery_without_resending_or_losing_t
         if !registered {
             let mut projects = destinations();
             projects[0].folder_identities.clear();
-            ctrl.handle_event(AgentEvent::Projects(projects, None));
+            ctrl.handle_event(AgentEvent::Projects(vec![], projects, None));
         }
         let sent = ctrl.handle_intent(AgentIntent::Enter);
         assert!(has_command(
@@ -237,7 +241,7 @@ fn a_failed_project_send_points_to_folder_recovery_without_resending_or_losing_t
 #[test]
 fn a_draft_rechecks_the_recovered_folder_only_when_the_person_sends_again() {
     let mut ctrl = project_controller();
-    ctrl.handle_event(AgentEvent::Projects(destinations(), None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], destinations(), None));
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("Keep this text".into()));
     no_start(&ctrl.handle_intent(AgentIntent::Enter));
@@ -256,22 +260,22 @@ fn a_draft_rechecks_the_recovered_folder_only_when_the_person_sends_again() {
     let action = ThreadAction::RecoverDraft(DraftRecovery::Folder(request.clone()));
     let mut other = destinations();
     other.push(verified("shared", "/home/person/Code", "1:1"));
-    ctrl.handle_event(AgentEvent::Projects(other, None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], other, None));
     let stale = act(&mut ctrl, action.clone());
     assert!(!ctrl.project_form_open());
     assert!(!has_command(&stale, |_| true));
-    ctrl.handle_event(AgentEvent::Projects(destinations(), None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], destinations(), None));
     act(&mut ctrl, action.clone());
     let mut changed = destinations();
     changed[0].primary = "/other/Folder".into();
     changed[0].folders.push("/home/person/Code".into());
-    ctrl.handle_event(AgentEvent::Projects(changed, None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], changed, None));
     assert!(!has_command(&act(&mut ctrl, ThreadAction::ConfirmRecovery), |_| true));
     assert!(!ctrl.project().saving);
     act(&mut ctrl, ThreadAction::CancelMakeProject);
     let choose = ctrl.render_snapshot().draft_recovery.unwrap();
     assert_eq!(choose, DraftRecovery::ChooseDestination("one".into()));
-    ctrl.handle_event(AgentEvent::Projects(destinations(), None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], destinations(), None));
     assert!(!has_command(
         &act(&mut ctrl, ThreadAction::RecoverDraft(choose)),
         |_| true
@@ -346,7 +350,7 @@ fn the_same_path_with_a_different_identity_needs_a_new_draft_choice() {
     ctrl.handle_intent(AgentIntent::DraftChanged("A new question".into()));
     let mut projects = destinations();
     projects[1] = verified("two", "/other/Books", "1:3");
-    ctrl.handle_event(AgentEvent::Projects(projects, None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], projects, None));
     no_start(&ctrl.handle_intent(AgentIntent::Enter));
     assert!(ctrl.state().error().is_some_and(|e| e.contains("changed")));
     assert_eq!(ctrl.current_draft(), "A new question");
@@ -398,16 +402,16 @@ fn a_background_move_or_replacement_clears_unsent_shares_when_only_the_lists_arr
         projects[0]
             .folder_identities
             .insert(path.into(), DirectoryIdentity("1:5".into()));
-        ctrl.handle_event(AgentEvent::Projects(projects.clone(), None));
+        ctrl.handle_event(AgentEvent::Projects(vec![], projects.clone(), None));
         act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
         assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
-        ctrl.handle_event(AgentEvent::Projects(projects.clone(), None));
+        ctrl.handle_event(AgentEvent::Projects(vec![], projects.clone(), None));
         assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
         let event = if replacement {
             projects[0]
                 .folder_identities
                 .insert(path.into(), DirectoryIdentity("1:6".into()));
-            AgentEvent::Projects(projects, None)
+            AgentEvent::Projects(vec![], projects, None)
         } else {
             let mut thread = ctrl.state().threads()[0].clone();
             thread.project = Some("two".into());
@@ -447,7 +451,7 @@ fn a_link_keeps_every_possible_folder_in_the_review_until_it_changes() {
     projects[0]
         .folder_identities
         .insert("/work/Images".into(), DirectoryIdentity("1:5".into()));
-    ctrl.handle_event(AgentEvent::Projects(projects.clone(), None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], projects.clone(), None));
     act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
     compare(&mut ctrl, Some("two"), None);
     let ProjectPanel::ReviewMove { request, .. } = &ctrl.project().panel else {
@@ -460,7 +464,7 @@ fn a_link_keeps_every_possible_folder_in_the_review_until_it_changes() {
     projects[0]
         .folder_identities
         .insert("/work/Images".into(), DirectoryIdentity("1:6".into()));
-    ctrl.handle_event(AgentEvent::Projects(projects, None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], projects, None));
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
     assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
     assert!(ctrl.project().error.is_some());
@@ -505,4 +509,59 @@ fn a_working_thread_stays_put_and_stop_remains_available_during_review() {
         &ctrl.handle_intent(AgentIntent::StopTurn),
         |cmd| matches!(cmd,AgentCommand::Stop{thread,..} if thread=="t-1")
     ));
+}
+
+#[test]
+fn a_hidden_project_can_be_the_source_of_a_move_but_not_a_new_destination() {
+    let mut ctrl = conversation();
+    let mut visible = destinations();
+    let hidden = visible.remove(0);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden.clone()], visible, None));
+    compare(&mut ctrl, Some("two"), None);
+    let sent = act(&mut ctrl, ThreadAction::MoveConversation);
+    let request = move_command(&sent);
+    assert_eq!(request.from.project.as_deref(), Some("one"));
+    assert_eq!(request.from.folder_identity, hidden.folder_identity(&request.from.cwd));
+    assert_eq!(request.to.project.as_deref(), Some("two"));
+    let mut ctrl = conversation();
+    compare(&mut ctrl, Some("two"), None);
+    let mut visible = destinations();
+    let hidden = visible.remove(1);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden], visible, None));
+    assert!(!has_command(&act(&mut ctrl, ThreadAction::MoveConversation), |_| true));
+}
+
+#[test]
+fn recovery_includes_hidden_owners_of_a_shared_folder() {
+    let mut ctrl = conversation();
+    let mut visible = destinations();
+    let hidden = visible.remove(0);
+    visible[0].folders.push(hidden.primary.clone());
+    visible[0].folder_identities.extend(hidden.folder_identities.clone());
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden.clone()], visible, None));
+    act(&mut ctrl, ThreadAction::InspectProject("two".into()));
+    act(&mut ctrl, ThreadAction::RecoverFolder(hidden.primary.clone()));
+    let review = act(&mut ctrl, ThreadAction::ConfirmRecovery);
+    assert!(has_command(
+        &review,
+        |cmd| matches!(cmd,AgentCommand::RecoverProjectFolder(r)
+        if r.project=="two" && r.shared==["one"] && r.path==hidden.primary)
+    ));
+}
+
+#[test]
+fn hiding_a_project_preserves_a_staged_share_until_the_folder_changes() {
+    use crate::agent::controller::ClipboardShareMode;
+    let mut ctrl = conversation();
+    act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+    let mut visible = destinations();
+    let hidden = visible.remove(0);
+    ctrl.handle_event(AgentEvent::Projects(vec![hidden], visible.clone(), None));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Once);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![verified("one", "/home/person/Code", "1:9")],
+        visible,
+        None,
+    ));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
 }

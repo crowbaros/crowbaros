@@ -338,7 +338,7 @@ impl AgentController {
             self.unfolded.changes = None;
         }
         self.shares
-            .check_destinations(&self.state, &self.project.saved, &event, &mut effects);
+            .check_destinations(&self.state, &self.project, &event, &mut effects);
         match event {
             AgentEvent::Changes {
                 thread,
@@ -362,11 +362,12 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
                 return effects;
             }
-            AgentEvent::Projects(mut projects, home) => {
+            AgentEvent::Projects(hidden, mut projects, home) => {
+                self.project.hidden = hidden.into();
                 if home.is_some() {
                     self.project.browse_home = home;
                 }
-                self.in_hand.history.refresh(&mut projects);
+                self.in_hand.history.refresh(&mut projects, &self.project.hidden);
                 self.state.refresh_project_label(&projects);
                 for draft in &mut self.composer.unsent_threads {
                     if let Some(saved) = &mut draft.project {
@@ -374,6 +375,9 @@ impl AgentController {
                     }
                 }
                 self.project.saved = projects.into();
+                if self.project.panel == super::ProjectPanel::Hidden && self.project.hidden.is_empty() {
+                    self.project.open(super::ProjectPanel::Add, &mut effects);
+                }
                 self.project.received_projects = true;
                 self.composer.refresh_projects(&self.project, &self.state);
                 self.refresh_project_start(&mut effects);

@@ -155,6 +155,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::FocusProject(None) => "all-projects".into(),
         ThreadAction::MoveProject { project, up } => format!("move-project:{project}:{up}"),
         ThreadAction::RecentProjects => "recent-projects".into(),
+        ThreadAction::RemoveProject(id) => format!("remove-project:{id}"),
         ThreadAction::UpdateProject(change) => format!("update-project:{}", change.project),
         ThreadAction::FindDestination { new_thread: true } => "new-thread-in".into(),
         ThreadAction::FindDestination { new_thread: false } => "draft-destination".into(),
@@ -167,6 +168,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
         ThreadAction::AddProject => "add-project".into(),
+        ThreadAction::HiddenProjects => "hidden-projects".into(),
         ThreadAction::CloneProject => "project-source:clone".into(),
         ThreadAction::ReviewClone => "project-clone-review".into(),
         ThreadAction::ConfirmClone => "project-clone-confirm".into(),
@@ -750,6 +752,7 @@ impl AgentSurface {
                 ThreadAction::FocusProject(_)
                     | ThreadAction::CheckDelivery(_)
                     | ThreadAction::AddProject
+                    | ThreadAction::HiddenProjects
                     | ThreadAction::ChangeView
                     | ThreadAction::CloneProject
                     | ThreadAction::ReviewClone

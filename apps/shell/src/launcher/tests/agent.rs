@@ -154,7 +154,8 @@ fn a_project_match_names_each_folder_and_never_opens_a_replacement(cx: &mut Test
     };
     model.update(cx, |m, _| {
         m.agent = agent::connected_controller();
-        m.agent.handle_event(AgentEvent::Projects(vec![project.clone()], None));
+        m.agent
+            .handle_event(AgentEvent::Projects(vec![], vec![project.clone()], None));
     });
     cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
     win.simulate_input("@ atlas  ÉTÉ");
@@ -204,7 +205,7 @@ fn a_project_match_names_each_folder_and_never_opens_a_replacement(cx: &mut Test
         .insert("/north/Maps".into(), DirectoryIdentity("1:48".into()));
     project.folders.remove(1);
     model.update(cx, |m, _| {
-        m.agent.handle_event(AgentEvent::Projects(vec![project], None));
+        m.agent.handle_event(AgentEvent::Projects(vec![], vec![project], None));
     });
     cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
     win.simulate_keystrokes("enter down enter");
@@ -1552,6 +1553,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
         m.agent_tx = Some(sender);
         m.agent = agent::connected_controller();
         m.agent.handle_event(AgentEvent::Projects(
+            vec![],
             ["one", "two"]
                 .map(|id| ProjectSummary {
                     id: id.into(),
@@ -1728,7 +1730,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     assert!(!ready.find(Role::MenuItem, run).unwrap().disabled);
     model.update(cx, |m, _| assert!(m.scripts.refresh(false)));
     cx.update(|cx| {
-        let removed = crate::events::Event::Agent(Box::new(AgentEvent::Projects(Vec::new(), None)));
+        let removed = crate::events::Event::Agent(Box::new(AgentEvent::Projects(vec![], Vec::new(), None)));
         crate::handle_events(&model, vec![removed], cx);
     });
     win.run_until_parked();

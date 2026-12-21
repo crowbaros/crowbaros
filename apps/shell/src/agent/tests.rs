@@ -7953,7 +7953,7 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
     let mut no_project = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
         match event {
-            AgentEvent::Projects(projects, _) => {
+            AgentEvent::Projects(_, projects, _) => {
                 if catalogs.is_empty() {
                     sender.dispatch(AgentCommand::OpenProject {
                         path: "/work/Books".into(),

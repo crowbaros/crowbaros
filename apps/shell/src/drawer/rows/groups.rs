@@ -158,6 +158,11 @@ impl<'a> Group<'a> {
         match self.project {
             Some(project) => project_name(project, projects),
             None if self.id.is_some() => "Project unavailable".into(),
+            None if self.threads.iter().any(|t| t.project.is_some())
+                || self.drafts.iter().any(|d| d.project.is_some()) =>
+            {
+                "Other threads".into()
+            }
             None => "No project".into(),
         }
     }
@@ -271,15 +276,25 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
 
 pub(crate) fn thread_hints(controller: &AgentController) -> HashMap<&str, TitleHint> {
     let mut groups = HashMap::<_, Group<'_>>::new();
+    let listed: HashSet<_> = controller.project().saved.iter().map(|p| p.id.as_str()).collect();
     for thread in controller.state().listed(false) {
         groups
-            .entry(thread.project.as_deref())
+            .entry(
+                thread
+                    .project
+                    .as_deref()
+                    .filter(|id| !controller.project().received_projects || listed.contains(id)),
+            )
             .or_default()
             .threads
             .push(thread);
     }
     for draft in controller.unsent_drafts().iter().filter(|draft| draft.side.is_none()) {
-        let project = draft.project.as_ref().map(|p| p.id.as_str());
+        let project = draft
+            .project
+            .as_ref()
+            .map(|p| p.id.as_str())
+            .filter(|id| !controller.project().received_projects || listed.contains(id));
         groups.entry(project).or_default().drafts.push(draft);
     }
     let now = crate::agent::unix_now();
@@ -302,15 +317,7 @@ fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Opt
             },
         );
     }
-    let mut group = |key: Option<&'a str>| {
-        if !groups.contains_key(&key) && key.is_some() {
-            order.push(key);
-        }
-        groups.entry(key).or_insert_with(|| Group {
-            id: key,
-            ..Group::default()
-        });
-    };
+    let listed: HashSet<_> = controller.project.saved.iter().map(|p| p.id.as_str()).collect();
     let drafts = controller
         .unsent_threads
         .iter()
@@ -320,13 +327,27 @@ fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Opt
             .as_deref()
             .and_then(|s| s.project.as_deref())
             .or_else(|| d.project.as_ref().map(|p| p.id.as_str()))
+            .filter(|id| !controller.project.received_projects || listed.contains(id))
     };
-    for draft in drafts.clone() {
-        group(draft_project(draft));
+    if !controller.project.received_projects {
+        let ids = drafts.clone().filter_map(draft_project).chain(
+            state
+                .threads()
+                .iter()
+                .filter(|t| !t.archived)
+                .filter_map(|t| t.project.as_deref()),
+        );
+        for id in ids {
+            groups.entry(Some(id)).or_insert_with(|| {
+                order.push(Some(id));
+                Group {
+                    id: Some(id),
+                    ..Group::default()
+                }
+            });
+        }
     }
-    for thread in state.threads().iter().filter(|t| !t.archived) {
-        group(thread.project.as_deref());
-    }
+    groups.insert(None, Group::default());
     order.push(None);
     for draft in drafts {
         if let Some(group) = groups.get_mut(&draft_project(draft)) {
@@ -347,6 +368,7 @@ fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Opt
         attached_to(thread)
             .and_then(|parent| owners.get(parent).copied())
             .unwrap_or(thread.project.as_deref())
+            .filter(|id| !controller.project.received_projects || listed.contains(id))
     };
     let beside = state.beside_parent().filter(|_| query.is_empty());
     for thread in state.threads().iter().filter(|t| !t.archived) {
