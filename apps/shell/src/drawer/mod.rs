@@ -199,11 +199,14 @@ pub(super) enum ShimmerArea {
     Chrome,
 }
 
+type AfterDraw = Box<dyn FnOnce(&mut App)>;
+
 /// The controls the drawer lays out in one frame, gathered as it prepaints
 /// so the control socket can say where each is.
 #[derive(Default)]
 pub(crate) struct ControlFrame {
     behind_file_picker: bool,
+    after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
@@ -3254,9 +3257,7 @@ impl AgentSurface {
         let keep = !self.popped && self.model.read(cx).agent_window == Some(window.window_handle());
         self.prepare_put_away(window, cx);
         if keep {
-            if self.frame.borrow().behind_file_picker {
-                window.set_input_region(None);
-            }
+            window.set_input_region(None);
             window::keep_layer(&self.model, self.output.clone(), window, cx);
         } else {
             window.remove_window();

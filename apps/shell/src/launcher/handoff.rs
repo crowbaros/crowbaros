@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::Launcher;
-use crate::{channel, drawer};
+use crate::drawer;
 use gpui::*;
 
 pub(super) struct Handoff {
     draft: Option<(EntityId, String)>,
-    _shown: Task<()>,
     _closed: Subscription,
 }
 
@@ -14,11 +13,27 @@ impl Handoff {
         let model = launcher.model.read(cx);
         let drawer = drawer::agent_window(model)?;
         let ready = model.compositor.after_agent_keyboard();
-        let (frame, drawn) = channel::channel();
+        let from = window.window_handle().downcast::<Launcher>()?;
+        let session = launcher.session;
+        let finish = move |cx: &mut App| {
+            let _ = from.update(cx, |view, w, _| {
+                if view.session == session && view.handoff.is_some() {
+                    w.set_layer_mapped(false);
+                }
+            });
+        };
         let draft = drawer
             .update(cx, |view, w, cx| {
-                w.on_next_frame(move |_, _| {
-                    let _ = frame.send(());
+                view.after_next_draw(w, move |cx| {
+                    if ready.is_closed() || !ready.is_empty() {
+                        finish(cx);
+                    } else {
+                        cx.spawn(async move |cx| {
+                            let _ = ready.recv().await;
+                            cx.update(finish);
+                        })
+                        .detach();
+                    }
                 });
                 view.focused_draft(w, cx)
             })
@@ -27,21 +42,7 @@ impl Handoff {
             this.handoff = None;
             w.set_layer_mapped(false);
         });
-        let session = launcher.session;
-        let shown = cx.spawn_in(window, async move |this, cx| {
-            let _ = drawn.recv().await;
-            let _ = ready.recv().await;
-            let _ = this.update_in(cx, |this, w, _| {
-                if this.session == session {
-                    w.set_layer_mapped(false);
-                }
-            });
-        });
-        Some(Self {
-            draft,
-            _shown: shown,
-            _closed: closed,
-        })
+        Some(Self { draft, _closed: closed })
     }
 
     pub(super) fn key(&self, event: &KeyDownEvent, model: &Entity<crate::model::Model>, cx: &mut App) {

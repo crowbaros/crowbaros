@@ -28,8 +28,12 @@ fn the_launcher_keeps_the_keyboard_and_the_first_letters_until_the_drawer_draws(
             m.agent_window.unwrap()
         });
         assert_eq!(launcher.read_with(cx, |v, _| v.query.clone()).unwrap(), query);
-        drawer.update(cx, |_, w, cx| w.simulate_next_frame(cx)).unwrap();
-        win.run_until_parked();
+        drawer
+            .update(cx, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                assert!(launcher.update(cx, |_, w, _| w.is_layer_mapped()).unwrap());
+            })
+            .unwrap();
         assert!(!win.update(|w, _| w.is_layer_mapped()), "{query}");
     }
 }

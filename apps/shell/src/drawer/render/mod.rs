@@ -108,6 +108,16 @@ fn top_fade(p: Palette) -> Div {
 }
 
 impl AgentSurface {
+    pub(crate) fn after_next_draw(&self, window: &Window, ready: impl FnOnce(&mut App) + 'static) {
+        let frame = Rc::downgrade(&self.frame);
+        window.on_next_frame(move |window, _| {
+            if let Some(frame) = frame.upgrade() {
+                frame.borrow_mut().after_draw = Some(Box::new(ready));
+                window.refresh();
+            }
+        });
+    }
+
     fn reveal_hidden_choice(&self, cx: &mut Context<Self>) -> bool {
         let frame = self.frame.borrow();
         let Some((id, reveal)) = &frame.menu_choice else {
@@ -173,7 +183,10 @@ impl AgentSurface {
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.clear_selection_frame_for_render();
-        let previous = self.frame.take();
+        let mut previous = self.frame.take();
+        if let Some(ready) = previous.after_draw.take() {
+            cx.defer(ready);
+        }
         self.prepare_shimmer_frame(cx);
         let model = self.model.read(cx);
         let active = &model.snapshot.active;
